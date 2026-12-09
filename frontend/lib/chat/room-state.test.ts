@@ -712,7 +712,7 @@ describe('applyFrame - error', () => {
 
   it('도구를 실행하지 못한 호출문 답변도 종결 오류다 — 흐름을 끝내고 다시 보내라는 문구를 띄운다(이슈 #441)', () => {
     const state = fold([
-      answer('', 'streaming'),
+      answer('부분 답변', 'streaming'),
       {
         type: 'error',
         threadId: THREAD,
