@@ -59,9 +59,22 @@ class ModelOutputFilterTest {
 	}
 
 	@Test
-	void aToolCallMentionedInsideAnAnswerIsNotDetected() {
-		assertThat(ModelOutputFilter.isUnexecutedToolCall("이렇게 부릅니다: " + CALL)).isFalse();
-		assertThat(ModelOutputFilter.isUnexecutedToolCall(CALL + "\n호출했습니다.")).isFalse();
+	void aToolCallMixedWithProseIsDetected() {
+		assertThat(ModelOutputFilter.isUnexecutedToolCall("확인하겠습니다.\n\n" + CALL + "\n검색 결과를 알려드리겠습니다.")).isTrue();
+		assertThat(ModelOutputFilter.isUnexecutedToolCall("{\n  \"name\": \"currentDateTime\",\n  \"arguments\": {}\n}")).isTrue();
+	}
+
+	@Test
+	void jsonInsideACodeFenceOrWithoutArgumentsIsNotDetected() {
+		assertThat(ModelOutputFilter.isUnexecutedToolCall("예시입니다:\n```json\n" + CALL + "\n```\n끝")).isFalse();
+		assertThat(ModelOutputFilter.isUnexecutedToolCall("{\"name\": \"홍길동\", \"age\": 3}")).isFalse();
+	}
+
+	@Test
+	void streamingStopsAtTheStartOfAToolCallInsideProse() {
+		assertThat(ModelOutputFilter.streaming("확인하겠습니다.\n\n{\n  \"na")).isEqualTo("확인하겠습니다.\n\n");
+		assertThat(ModelOutputFilter.streaming("확인하겠습니다.\n\n" + CALL + "\n뒤")).isEqualTo("확인하겠습니다.\n\n");
+		assertThat(ModelOutputFilter.streaming("값은 {\"title\": 1} 입니다")).isEqualTo("값은 {\"title\": 1} 입니다");
 	}
 
 	@Test
@@ -81,6 +94,7 @@ class ModelOutputFilterTest {
 	@Test
 	void forPromptDropsPollutedHistoryAndStripsThoughts() {
 		assertThat(ModelOutputFilter.forPrompt("leton\n" + CALL)).isNull();
+		assertThat(ModelOutputFilter.forPrompt("확인하겠습니다.\n" + CALL + "\n알려드리겠습니다.")).isNull();
 		assertThat(ModelOutputFilter.forPrompt("   ")).isNull();
 		assertThat(ModelOutputFilter.forPrompt(null)).isNull();
 		assertThat(ModelOutputFilter.forPrompt("<|channel>생각<channel|>답")).isEqualTo("답");
