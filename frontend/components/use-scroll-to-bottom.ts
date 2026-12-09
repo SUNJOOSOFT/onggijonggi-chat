@@ -4,7 +4,7 @@
  있을 때만 맨 아래로 자동 스크롤하는 훅.
  *********************************************************/
 
-import { useEffect, useRef, type RefObject } from 'react';
+import { type RefObject, useEffect, useRef } from 'react';
 
 // instant 스크롤의 서브픽셀 오차를 흡수하는 여유값 — 0px면 바닥에 있어도 오차로 "이탈"로
 // 오판해 자동 스크롤이 간헐적으로 멈출 수 있다.
@@ -22,20 +22,20 @@ export function useScrollToBottom<T extends HTMLElement>(): [
 
   useEffect(() => {
     const container = containerRef.current;
-    const end = endRef.current;
+    const end = endRef.current; // 바닥 표지. 이 요소가 있어야 감시를 시작한다
 
     if (container && end) {
       const handleScroll = () => {
         const distanceFromBottom =
-          container.scrollHeight -
-          container.scrollTop -
-          container.clientHeight;
+          container.scrollHeight - container.scrollTop - container.clientHeight;
         isAtBottomRef.current = distanceFromBottom <= BOTTOM_THRESHOLD_PX;
       };
 
       const observer = new MutationObserver(() => {
         if (isAtBottomRef.current) {
-          end.scrollIntoView({ behavior: 'instant', block: 'end' });
+          // scrollIntoView는 대화창뿐 아니라 브라우저 창까지 스크롤시킬 수 있다 — 근거 패널을 펼치는 높이 애니메이션처럼
+          // 변화가 연달아 생기면 창 스크롤이 따라 움직여 오른쪽 끝에 스크롤바가 생긴다(이슈 #443). 대화창만 움직인다.
+          container.scrollTop = container.scrollHeight;
         }
       });
 
