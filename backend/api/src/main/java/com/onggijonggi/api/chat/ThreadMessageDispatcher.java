@@ -781,17 +781,29 @@ public class ThreadMessageDispatcher {
 				.doOnNext(delta -> {
 					synchronized (state) {
 						if (state.closed || activeTurn.terminalClaimed.get()) return;
+						// 모델이 본문에 섞는 생각 글·실행되지 않은 도구 호출문은 화면·저장·다음 문맥에 남기지 않는다(이슈 #441).
+						// content는 걸러낸 본문(화면에 나간 것)이고, 받은 그대로는 raw에 쌓는다. 걸러낸 본문은 앞부분이 변하지 않고
+						// 늘어나기만 하므로 새로 늘어난 부분만 방송한다.
+						activeTurn.raw.append(delta);
+						String visible = ModelOutputFilter.streaming(activeTurn.raw);
 						int offset = activeTurn.content.length();
-						activeTurn.content.append(delta);
-						broadcastDelta(activeTurn, delta, offset);
+						if (visible.length() > offset && visible.startsWith(activeTurn.content.toString())) {
+							String shown = visible.substring(offset);
+							activeTurn.content.append(shown);
+							broadcastDelta(activeTurn, shown, offset);
+						}
 					}
 				})
-				.concatWith(Flux.defer(() -> activeTurn.hasNonBlankOutput.get()
-						? Flux.empty()
-						: Flux.error(new EmptyLlmOutputException())))
+				.concatWith(Flux.defer(() -> {
+					String finished = ModelOutputFilter.finished(activeTurn.raw);
+					if (finished.isBlank()) return Flux.error(new EmptyLlmOutputException());
+					// 본문 전체가 실행되지 않은 도구 호출문이면 성공 답변으로 남기지 않는다.
+					if (ModelOutputFilter.isUnexecutedToolCall(finished)) return Flux.error(new UnexecutedToolCallException());
+					return Flux.empty();
+				}))
 				.subscribe(ignored -> {
 				}, error -> handleTurnError(state, activeTurn, error),
-						() -> handleTurnComplete(state, activeTurn, activeTurn.content.toString()));
+						() -> handleTurnComplete(state, activeTurn, finalContent(activeTurn)));
 
 		synchronized (state) {
 			if (!state.closed && state.active == activeTurn) {
@@ -1053,7 +1065,13 @@ public class ThreadMessageDispatcher {
 			}
 			String role = msg.getAthKind() == AthKind.HUMAN ? "user"
 					: msg.getAthKind() == AthKind.SYSTEM ? "system" : "assistant";
-			messages.add(new ChatMessage(role, MsgFileService.withFiles(msg.getContent(), files.get(msg.getId()))));
+			String body = msg.getContent();
+			if ("assistant".equals(role)) {
+				// 앞 답변의 생각 글·실행되지 않은 도구 호출문은 다음 답을 끌고 가므로 문맥에 싣지 않는다(이슈 #441). 이미 저장된 답도 걸러진다.
+				body = ModelOutputFilter.forPrompt(body);
+				if (body == null) continue;
+			}
+			messages.add(new ChatMessage(role, MsgFileService.withFiles(body, files.get(msg.getId()))));
 			humanInContext |= msg.getId().equals(turn.humanMsgId());
 		}
 		messages.add(new ChatMessage("user",
@@ -1109,6 +1127,16 @@ public class ThreadMessageDispatcher {
 	* 끝 프레임 방송이 실패해도(대기열이 꽉 차 예외를 받음) 응답 생성 자체는 이미 끝난 뒤라, 방을 실패로 닫기 전에
 	* COMPLETE로 저장한다 — persistAgentCompletion()의 CAS 가드가 이후 실패 저장 시도를 무시하게 만든다.
 	*/
+	/**
+	 * 끝난 답변의 최종 본문(이슈 #441). 스트리밍 중 기다리던 끝부분까지 포함해 걸러낸 본문이며, content를 이것으로 맞춰 끝 프레임·저장·
+	 * 늦게 들어온 연결이 같은 값을 보게 한다.
+	 */
+	private static String finalContent(ActiveTurn activeTurn) {
+		String finished = ModelOutputFilter.finished(activeTurn.raw);
+		activeTurn.content.replace(0, activeTurn.content.length(), finished);
+		return finished;
+	}
+
 	private void handleTurnComplete(RoomAiState state, ActiveTurn activeTurn, String content) {
 		if (!activeTurn.claimTerminal()) return;
 		List<Citation> citations = answerCitations(activeTurn);
@@ -1133,10 +1161,12 @@ public class ThreadMessageDispatcher {
 
 		// 턴 제한 초과는 모델 오류와 문구를 가른다(이슈 #389) — MODEL_UNAVAILABLE이면 화면이 API 키 안내를 띄운다.
 		String code = error instanceof TurnTimeoutException ? "AI_TURN_TIMEOUT"
+				: error instanceof UnexecutedToolCallException ? "AI_TOOL_CALL_NOT_EXECUTED"
 				: error instanceof OpenAIServiceException || error instanceof EmptyLlmOutputException
 						? "MODEL_UNAVAILABLE" : "INTERNAL_ERROR";
 		String message = switch (code) {
 			case "AI_TURN_TIMEOUT" -> "응답 시간 제한을 넘었습니다.";
+			case "AI_TOOL_CALL_NOT_EXECUTED" -> "AI가 도구를 실행하지 못하고 호출문만 답했습니다. 다시 시도해 주세요.";
 			case "MODEL_UNAVAILABLE" -> "모델을 호출할 수 없습니다.";
 			default -> "AI 응답 처리 중 오류가 발생했습니다.";
 		};
@@ -1504,8 +1534,12 @@ public class ThreadMessageDispatcher {
 		 * 스레드가 쓰고 구독 스레드가 읽는다. */
 		private final AtomicReference<ToolActivity> currentActivity = new AtomicReference<>();
 
-		/** 지금까지 생성된 답변. 스트림 스레드가 쓰고 취소하는 스레드가 읽어서 StringBuffer다(이슈 #160). */
+		/** 지금까지 생성된 답변. 스트림 스레드가 쓰고 취소하는 스레드가 읽어서 StringBuffer다(이슈 #160).
+		 * 모델이 섞은 생각 글·호출문을 걸러낸 본문이다 — 화면에 나간 것과 저장할 것이 이것이다(이슈 #441). */
 		private final StringBuffer content = new StringBuffer();
+
+		/** 모델이 보낸 그대로의 본문(이슈 #441). 걸러내는 판단은 항상 이 누적 전체를 보고 한다. */
+		private final StringBuffer raw = new StringBuffer();
 
 		/** 모델이 부른 방 문서 검색(FOUND)으로 찾은 근거(이슈 #347). 도구 실행 스레드가 activeTurn을 잡고 새 목록으로
 		 * 바꾸고, 완료 프레임이 읽는다. */
@@ -1710,6 +1744,10 @@ public class ThreadMessageDispatcher {
 	}
 
 	private static final class EmptyLlmOutputException extends RuntimeException {
+	}
+
+	/** 모델이 도구를 부르지 않고 호출문을 본문 글자로 썼다(이슈 #441). 도구는 돌지 않았으므로 성공 답변이 아니다. */
+	private static final class UnexecutedToolCallException extends RuntimeException {
 	}
 
 	private static final class RoomBroadcastFailureException extends RuntimeException {

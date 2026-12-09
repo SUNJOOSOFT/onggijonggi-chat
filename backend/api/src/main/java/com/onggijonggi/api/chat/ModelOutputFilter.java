@@ -1,0 +1,124 @@
+package com.onggijonggi.api.chat;
+
+import java.util.regex.Pattern;
+
+/**
+ * Class Name : ModelOutputFilter.java
+ * Description : 모델이 답변 본문에 섞어 보내는 생각 글과 실행되지 않은 도구 호출문을 걸러낸다(이슈 #441). 거르지 않으면 화면에
+ *               보이고, 정상 답변으로 저장되고, 다음 답변의 문맥에 실려 이후 답을 끌고 간다.
+ *               - 생각 채널 구간(THOUGHT_START ~ THOUGHT_END)은 지운다. 끝 표지가 아직 오지 않았으면 그 뒤는 모두 생각으로 본다.
+ *               - 본문 전체가 {"name": …, "arguments": {…}} 꼴의 도구 호출문이면(앞에 짧은 영문 낱말이 붙어도) 실행되지 않은 호출이다.
+ *               스트리밍 조각 경계에 걸리지 않게 누적된 본문 전체를 보고 판정한다. 표지나 호출문일 수 있는 끝부분은 스트리밍 중에는 내보내지 않고
+ *               기다린다 — 확정되면(또는 끝나면) 그때 판단한다. 판정이 앞으로만 늘어나므로(앞서 내보낸 글자를 되돌리지 않는다) 화면은 이어 붙이기만 한다.
+ *               구분 표지 없이 "thought"로 시작하는 줄은 어디까지가 생각인지 알 수 없어 건드리지 않는다.
+ */
+final class ModelOutputFilter {
+
+	static final String THOUGHT_START = "<|channel>";
+	static final String THOUGHT_END = "<channel|>";
+	/** 도구 호출문일 수 있어 기다리는 최대 길이. 이보다 길어지면 일반 본문으로 본다. */
+	private static final int MAX_HOLD = 4000;
+	private static final String TOOL_CALL_OPEN = "<tool_call>";
+	private static final String TOOL_CALL_CLOSE = "</tool_call>";
+	private static final String NAME_KEY = "\"name\"";
+	/** 모델이 호출문 앞에 흘리는 짧은 영문 낱말("leton" 등)과 공백. */
+	private static final String JUNK_WORD = "(?:[A-Za-z]{0,16}\\s*)?";
+	private static final Pattern WHOLE_CALL = Pattern.compile("^(?:" + Pattern.quote(TOOL_CALL_OPEN) + "\\s*)?" + JUNK_WORD
+			+ "\\{\\s*\"name\"\\s*:\\s*\"[^\"\\r\\n]{1,80}\"\\s*,\\s*\"arguments\"\\s*:\\s*\\{[\\s\\S]*\\}\\s*\\}\\s*(?:"
+			+ Pattern.quote(TOOL_CALL_CLOSE) + ")?$");
+
+	private ModelOutputFilter() {
+	}
+
+	/**
+	 * 스트리밍 중에 화면에 내보낼 수 있는 본문. 아직 확정되지 않은 끝부분(표지의 앞부분, 호출문일 수 있는 글)은 뺀다.
+	 * 반환값은 호출을 거듭할수록 앞부분이 변하지 않고 늘어나기만 한다.
+	 */
+	static String streaming(CharSequence raw) {
+		String visible = withoutThought(raw.toString(), false);
+		return mayBecomeToolCall(visible) ? "" : visible;
+	}
+
+	/** 끝난 본문. 생각 구간을 지운 전체이며, 기다리던 끝부분도 포함한다. 호출문 여부는 {@link #isUnexecutedToolCall}로 따로 본다. */
+	static String finished(CharSequence raw) {
+		return withoutThought(raw.toString(), true);
+	}
+
+	/** 본문 전체가 실행되지 않은 도구 호출문이다. */
+	static boolean isUnexecutedToolCall(String text) {
+		return text != null && WHOLE_CALL.matcher(text.strip()).matches();
+	}
+
+	/**
+	 * 다음 답변의 문맥에 실을 이전 답변. 생각 구간을 지우고, 본문 전체가 호출문이거나 비면 null(문맥에서 뺀다).
+	 * 이미 저장된 오염된 답변도 이 경로로 걸러진다.
+	 */
+	static String forPrompt(String stored) {
+		if (stored == null) return null;
+		String text = finished(stored);
+		return text.isBlank() || isUnexecutedToolCall(text) ? null : text;
+	}
+
+	private static String withoutThought(String raw, boolean finished) {
+		StringBuilder out = new StringBuilder(raw.length());
+		boolean removedAny = false;
+		int from = 0;
+		while (true) {
+			int start = raw.indexOf(THOUGHT_START, from);
+			if (start < 0) {
+				String rest = raw.substring(from);
+				out.append(finished ? rest : withoutPartialMarker(rest));
+				break;
+			}
+			out.append(raw, from, start);
+			removedAny = true;
+			int end = raw.indexOf(THOUGHT_END, start + THOUGHT_START.length());
+			if (end < 0) break; // 끝 표지가 아직 없다 — 이 뒤는 모두 생각이다
+			from = end + THOUGHT_END.length();
+		}
+		String result = out.toString();
+		// 생각을 지운 자리에 남는 앞쪽 공백·줄바꿈은 정리한다. 생각이 없던 본문은 그대로 둔다.
+		return removedAny ? result.stripLeading() : result;
+	}
+
+	/** 끝이 표지의 앞부분("<|chan" 등)이면 그 부분은 아직 내보내지 않는다. */
+	private static String withoutPartialMarker(String text) {
+		int max = Math.min(THOUGHT_START.length() - 1, text.length());
+		for (int length = max; length > 0; length--) {
+			if (THOUGHT_START.startsWith(text.substring(text.length() - length))) {
+				return text.substring(0, text.length() - length);
+			}
+		}
+		return text;
+	}
+
+	/**
+	 * 지금까지의 본문이 도구 호출문의 앞부분일 수 있다. 앞의 짧은 영문 낱말·&lt;tool_call&gt;을 건너뛴 뒤 {"name"으로 이어지는 동안만 기다린다.
+	 * 한글이나 다른 글자가 나오면 그 순간 일반 본문이다. 너무 길어져도 일반 본문으로 본다.
+	 */
+	private static boolean mayBecomeToolCall(String visible) {
+		String text = visible.stripLeading();
+		if (text.isEmpty()) return false;
+		if (text.length() > MAX_HOLD) return false;
+		boolean tagged = text.startsWith(TOOL_CALL_OPEN);
+		if (tagged) {
+			text = text.substring(TOOL_CALL_OPEN.length()).stripLeading();
+		} else if (TOOL_CALL_OPEN.startsWith(text)) {
+			return true;
+		}
+		int i = 0;
+		while (i < text.length() && i < 16 && isAsciiLetter(text.charAt(i))) i++;
+		// 영문 낱말만 막 왔고 뒤에 공백도 없으면 일반 영어 답변의 첫 낱말일 수 있어 기다리지 않는다. 낱말 뒤에 공백·줄바꿈이 온 뒤에야 기다린다.
+		if (i == text.length() && i > 0 && !tagged) return false;
+		String rest = text.substring(i).stripLeading();
+		if (rest.isEmpty()) return true; // 낱말 뒤 공백까지 왔다 — 다음 글자를 본다
+		if (rest.charAt(0) != '{') return false;
+		rest = rest.substring(1).stripLeading();
+		if (rest.length() < NAME_KEY.length()) return NAME_KEY.startsWith(rest);
+		return rest.startsWith(NAME_KEY);
+	}
+
+	private static boolean isAsciiLetter(char c) {
+		return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+	}
+}

@@ -1,0 +1,89 @@
+package com.onggijonggi.api.chat;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import org.junit.jupiter.api.Test;
+
+/**
+ * Class Name : ModelOutputFilterTest.java
+ * Description : 모델 출력에서 생각 구간과 실행되지 않은 도구 호출문을 거르는 규칙을 검증한다(이슈 #441).
+ */
+class ModelOutputFilterTest {
+
+	private static final String CALL = "{\"name\": \"webSearch\", \"arguments\": {\"query\": \"x\"}}";
+
+	@Test
+	void thoughtSegmentsAreRemoved() {
+		String raw = "<|channel>thought\n생각 중<channel|>정답입니다.";
+
+		assertThat(ModelOutputFilter.finished(raw)).isEqualTo("정답입니다.");
+		assertThat(ModelOutputFilter.streaming(raw)).isEqualTo("정답입니다.");
+	}
+
+	@Test
+	void anUnterminatedThoughtDropsTheRest() {
+		assertThat(ModelOutputFilter.finished("앞 <|channel>끝나지 않은 생각")).isEqualTo("앞 ");
+		assertThat(ModelOutputFilter.streaming("앞 <|channel>끝나지 않은 생각")).isEqualTo("앞 ");
+	}
+
+	@Test
+	void aTrailingPartialMarkerIsHeldBackWhileStreamingButKeptWhenFinished() {
+		assertThat(ModelOutputFilter.streaming("안녕 <|chan")).isEqualTo("안녕 ");
+		assertThat(ModelOutputFilter.finished("안녕 <|chan")).isEqualTo("안녕 <|chan");
+	}
+
+	@Test
+	void streamingOnlyGrowsAsChunksArrive() {
+		String raw = "<|channel>생각<channel|>본문입니다";
+		String previous = "";
+		for (int end = 1; end <= raw.length(); end++) {
+			String now = ModelOutputFilter.streaming(raw.substring(0, end));
+			assertThat(now).startsWith(previous);
+			previous = now;
+		}
+		assertThat(previous).isEqualTo("본문입니다");
+	}
+
+	@Test
+	void plainTextIsLeftAlone() {
+		assertThat(ModelOutputFilter.streaming("그냥 답변")).isEqualTo("그냥 답변");
+		assertThat(ModelOutputFilter.finished("그냥 답변")).isEqualTo("그냥 답변");
+		assertThat(ModelOutputFilter.isUnexecutedToolCall("그냥 답변")).isFalse();
+	}
+
+	@Test
+	void aWholeTextToolCallIsDetected() {
+		assertThat(ModelOutputFilter.isUnexecutedToolCall(CALL)).isTrue();
+		assertThat(ModelOutputFilter.isUnexecutedToolCall("leton\n" + CALL)).isTrue();
+		assertThat(ModelOutputFilter.isUnexecutedToolCall("<tool_call>\n" + CALL + "\n</tool_call>")).isTrue();
+	}
+
+	@Test
+	void aToolCallMentionedInsideAnAnswerIsNotDetected() {
+		assertThat(ModelOutputFilter.isUnexecutedToolCall("이렇게 부릅니다: " + CALL)).isFalse();
+		assertThat(ModelOutputFilter.isUnexecutedToolCall(CALL + "\n호출했습니다.")).isFalse();
+	}
+
+	@Test
+	void textThatMayBecomeAToolCallIsHeldBackWhileStreaming() {
+		assertThat(ModelOutputFilter.streaming("leton\n{\"na")).isEmpty();
+		assertThat(ModelOutputFilter.streaming("leton\n" + CALL)).isEmpty();
+		assertThat(ModelOutputFilter.streaming("<tool_c")).isEmpty();
+	}
+
+	@Test
+	void holdEndsAsSoonAsTheTextCannotBeAToolCall() {
+		assertThat(ModelOutputFilter.streaming("answer")).isEqualTo("answer");
+		assertThat(ModelOutputFilter.streaming("Hello 안녕")).isEqualTo("Hello 안녕");
+		assertThat(ModelOutputFilter.streaming("{\"title\": 1}")).isEqualTo("{\"title\": 1}");
+	}
+
+	@Test
+	void forPromptDropsPollutedHistoryAndStripsThoughts() {
+		assertThat(ModelOutputFilter.forPrompt("leton\n" + CALL)).isNull();
+		assertThat(ModelOutputFilter.forPrompt("   ")).isNull();
+		assertThat(ModelOutputFilter.forPrompt(null)).isNull();
+		assertThat(ModelOutputFilter.forPrompt("<|channel>생각<channel|>답")).isEqualTo("답");
+		assertThat(ModelOutputFilter.forPrompt("정상 답변")).isEqualTo("정상 답변");
+	}
+}
