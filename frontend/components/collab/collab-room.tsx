@@ -40,9 +40,15 @@ import { ActivityLine } from '@/components/message';
 import { NoticeBanner } from '@/components/notice-banner';
 import { SidebarToggle } from '@/components/sidebar-toggle';
 import { TerminalStatusNote } from '@/components/terminal-status-note';
-import { useScrollToBottom } from '@/components/use-scroll-to-bottom';
+import {
+  ThreadDocumentsButton,
+  ThreadDocumentsPanel,
+  ThreadDocumentsProvider,
+} from '@/components/thread-documents';
 import { Button } from '@/components/ui/button';
+import { useScrollToBottom } from '@/components/use-scroll-to-bottom';
 import { fetchCollabThreads } from '@/lib/api/collab';
+import { useRateLimitRecovery } from '@/lib/api/rate-limit';
 import type { ThreadApproval } from '@/lib/api/thread-approvals';
 import { activityLabel } from '@/lib/chat/activity';
 import type { RoomMembershipNotice, RoomMessage } from '@/lib/chat/room-state';
@@ -53,17 +59,17 @@ import {
   isMembershipNotice,
   isNotice,
 } from '@/lib/chat/room-state';
-import { useLingeringActivity } from '@/lib/chat/use-lingering-activity';
 import { typingLabel } from '@/lib/chat/typing';
+import { useLingeringActivity } from '@/lib/chat/use-lingering-activity';
 import {
   type OriginApproval,
   latestApprovalByOrigin,
 } from '@/lib/collab/approval-status';
-import { useThreadApprovals } from '@/lib/collab/use-thread-approvals';
 import {
   type RoomConnection,
   useCollabRoom,
 } from '@/lib/collab/use-collab-room';
+import { useThreadApprovals } from '@/lib/collab/use-thread-approvals';
 import {
   ApprovalCard,
   OriginStatusButton,
@@ -74,11 +80,6 @@ import { ApprovalRequestDialog } from './approval-request-dialog';
 import { CollabInput } from './collab-input';
 import { ParticipantsSheet } from './participants-sheet';
 import { PresenceAvatars } from './presence-avatars';
-import {
-  ThreadDocumentsButton,
-  ThreadDocumentsPanel,
-  ThreadDocumentsProvider,
-} from '@/components/thread-documents';
 
 const CONNECTION_LABEL: Record<RoomConnection, string> = {
   connecting: '연결 중…',
@@ -204,7 +205,10 @@ function RoomBlocked({ title, detail }: { title: string; detail: string }) {
 /** 방 제목만 얻으려고 목록을 다시 부른다 — 단건 조회 경로가 아직 없어서다(#14·#16). */
 function useThreadTitle(threadId: string): string {
   const [title, setTitle] = useState('협업 채널');
+  // 한도(429)로 못 읽었으면 풀린 뒤 다시 읽는다(이슈 #442).
+  const rateLimitRecovery = useRateLimitRecovery();
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 한도가 풀릴 때(눈금)도 다시 읽는다
   useEffect(() => {
     let alive = true;
     fetchCollabThreads()
@@ -217,7 +221,7 @@ function useThreadTitle(threadId: string): string {
     return () => {
       alive = false;
     };
-  }, [threadId]);
+  }, [threadId, rateLimitRecovery]);
 
   return title;
 }
@@ -226,6 +230,7 @@ export function CollabRoom({ threadId }: { threadId: string }) {
   const {
     state,
     connection,
+    historyFailed,
     send,
     cancel,
     cancellableTurnId,
@@ -394,9 +399,15 @@ export function CollabRoom({ threadId }: { threadId: string }) {
               ref={containerRef}
               className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-4"
             >
-              {state.messages.length === 0 && (
+              {state.messages.length === 0 && !historyFailed && (
                 <p className="text-sm text-muted-foreground">
                   아직 메시지가 없습니다.
+                </p>
+              )}
+              {state.messages.length === 0 && historyFailed && (
+                <p className="text-sm text-muted-foreground">
+                  대화를 불러오지 못했어요. 비어 있는 방이 아닙니다. 잠시 뒤
+                  자동으로 다시 불러옵니다.
                 </p>
               )}
               {state.messages.map((entry) =>
