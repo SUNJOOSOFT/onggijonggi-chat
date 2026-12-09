@@ -87,7 +87,13 @@ const PurePreviewMessage = ({
             )}
 
             {message.content && mode === 'view' && (
-              <div className="flex flex-row gap-2 items-start">
+              <div
+                className={cn(
+                  'flex flex-row gap-2 items-start',
+                  // 근거 패널을 펼치면 이 칸이 넓어진다 — 사용자 말풍선은 늘 오른쪽에 붙어 있게 한다(이슈 #443).
+                  message.role === 'user' && 'justify-end',
+                )}
+              >
                 {message.role === 'user' && (
                   <Tooltip>
                     <TooltipTrigger asChild>
