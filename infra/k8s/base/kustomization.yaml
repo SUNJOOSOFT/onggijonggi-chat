@@ -1,5 +1,7 @@
 # 기본 구성 — compose의 프로파일 없는 서비스들이다. 단독으로 적용하지 않고 overlays/ 를 통해 쓴다.
 # 설정 파일은 infra/config/ 를 그대로 읽는다(복사본을 두지 않는다). 그래서 적용은 scripts/apply 로 한다.
+# 예외: litellm-config(모델 프리셋)는 .env 의 LITELLM_CONFIG_FILE 이 가리키는 파일로 scripts/apply 가 직접 만든다(compose 와 같게).
+# 목록으로는 고를 수 없어서 여기에 두지 않는다.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
@@ -16,8 +18,6 @@ configMapGenerator:
     files: [../../config/init-db.sql]
   - name: keycloak-realm
     files: [../../config/realm-app.json]
-  - name: litellm-config
-    files: [../../config/litellm_config.yaml]
   - name: bff-workspace
     files: [../../config/workspace-setup.yml, ../../config/workspace-setup.default.yml]
   - name: bff-members

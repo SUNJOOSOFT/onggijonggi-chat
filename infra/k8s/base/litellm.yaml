@@ -28,6 +28,15 @@ spec:
           resources:
             requests: {memory: 512Mi}
             limits: {memory: 2Gi}
+          # Ollama·vLLM 주소는 비어 있으면 호스트 PC 기본값을 쓴다(compose 의 ${VAR:-기본값}과 같다). 쉘로 채운 뒤 이미지의 기본 진입점(/app/docker-entrypoint.sh)을 그대로 부른다.
+          command:
+            - /bin/sh
+            - -c
+            - |
+              export OLLAMA_API_BASE="${OLLAMA_API_BASE:-http://host.docker.internal:11434/v1}"
+              export VLLM_API_BASE="${VLLM_API_BASE:-http://host.docker.internal:8000/v1}"
+              exec /app/docker-entrypoint.sh "$@"
+            - litellm
           args: ["--config", "/app/config.yaml", "--port", "4000", "--num_workers", "1"]
           ports: [{containerPort: 4000}]
           env:
@@ -35,7 +44,14 @@ spec:
             - {name: POSTGRES_PASSWORD, valueFrom: {secretKeyRef: {name: ogjg-env, key: POSTGRES_PASSWORD}}}
             - {name: LITELLM_MASTER_KEY, valueFrom: {secretKeyRef: {name: ogjg-env, key: LITELLM_MASTER_KEY}}}
             - {name: LITELLM_SALT_KEY, valueFrom: {secretKeyRef: {name: ogjg-env, key: LITELLM_SALT_KEY}}}
-            - {name: LLM_API_KEY, valueFrom: {secretKeyRef: {name: ogjg-env, key: LLM_API_KEY}}}
+            # 프리셋(config/litellm_config*.yaml)이 os.environ/... 으로 읽는 값들의 합집합이다(compose 와 같다). 지금 쓰는 프리셋이 읽는 것만 쓰이고,
+            # .env 에 없는 키는 optional 이라 빈 채로 둔다.
+            - {name: LLM_API_KEY, valueFrom: {secretKeyRef: {name: ogjg-env, key: LLM_API_KEY, optional: true}}}
+            - {name: GEMINI_API_KEY, valueFrom: {secretKeyRef: {name: ogjg-env, key: GEMINI_API_KEY, optional: true}}}
+            - {name: ANTHROPIC_API_KEY, valueFrom: {secretKeyRef: {name: ogjg-env, key: ANTHROPIC_API_KEY, optional: true}}}
+            - {name: OPENAI_API_KEY, valueFrom: {secretKeyRef: {name: ogjg-env, key: OPENAI_API_KEY, optional: true}}}
+            - {name: OLLAMA_API_BASE, valueFrom: {secretKeyRef: {name: ogjg-env, key: OLLAMA_API_BASE, optional: true}}}
+            - {name: VLLM_API_BASE, valueFrom: {secretKeyRef: {name: ogjg-env, key: VLLM_API_BASE, optional: true}}}
             - {name: STORE_MODEL_IN_DB, value: "False"}
             - {name: DATABASE_URL, value: "postgresql://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@postgres:5432/litellm"}
           volumeMounts:

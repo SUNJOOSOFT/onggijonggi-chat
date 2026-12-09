@@ -51,7 +51,32 @@ if [ "$overlay" = local-full ] && grep -q '^SEARXNG_SECRET=$' "$envFile"; then
     echo "[주의] .env 의 SEARXNG_SECRET 이 비어 있어 searxng 가 기동하지 못한다. 임의 문자열을 넣는다(예: openssl rand -hex 32)." >&2
 fi
 
+# 모델 프리셋(LiteLLM 설정). compose 가 .env 의 LITELLM_CONFIG_FILE 이 가리키는 파일을 그대로 마운트하는 것과 같게, 그 파일로 ConfigMap 을 만든다.
+# 경로는 compose 처럼 infra/ 기준이고, 없으면 기본 프리셋이다. kustomize 의 파일 목록으로는 .env 의 값을 따를 수 없어 여기서 만든다.
+infraDir=$(dirname -- "$k8sDir")
+litellmCfg=$(grep -E '^LITELLM_CONFIG_FILE=' "$envFile" | tail -1 | cut -d= -f2- | tr -d '\r' | sed -e "s/^[\"']//" -e "s/[\"']\$//")
+[ -n "$litellmCfg" ] || litellmCfg=./config/litellm_config.yaml
+case "$litellmCfg" in
+    /*|[A-Za-z]:*) litellmPath=$litellmCfg ;;
+    *) litellmPath="$infraDir/$litellmCfg" ;;
+esac
+if [ ! -f "$litellmPath" ]; then
+    echo "[중단] .env 의 LITELLM_CONFIG_FILE 이 가리키는 파일이 없다: $litellmPath" >&2
+    exit 1
+fi
+echo "[모델 프리셋] $litellmCfg"
+kubectl create namespace ogjg --dry-run=client -o yaml | kubectl apply -f -
+before=$(kubectl -n ogjg get configmap litellm-config -o jsonpath='{.metadata.resourceVersion}' 2>/dev/null || true)
+kubectl -n ogjg create configmap litellm-config --from-file=litellm_config.yaml="$litellmPath" --dry-run=client -o yaml | kubectl apply -f -
+after=$(kubectl -n ogjg get configmap litellm-config -o jsonpath='{.metadata.resourceVersion}')
+
 kubectl kustomize --load-restrictor LoadRestrictionsNone "$k8sDir/overlays/$overlay" | kubectl apply -f -
+
+# 프리셋이 바뀌었으면 litellm 이 새 설정을 읽게 다시 띄운다(ConfigMap 이 바뀌어도 파드는 저절로 다시 뜨지 않는다).
+if [ -n "$before" ] && [ "$before" != "$after" ] && kubectl -n ogjg get deployment litellm >/dev/null 2>&1; then
+    echo "[모델 프리셋] 바뀌어서 litellm 을 다시 띄운다"
+    kubectl -n ogjg rollout restart deployment/litellm
+fi
 
 echo "[대기] 서비스가 준비되기를 기다린다 (처음엔 수 분 걸린다)"
 for kind in deployment statefulset; do

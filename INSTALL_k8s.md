@@ -74,6 +74,10 @@ sh infra/k8s/scripts/apply.sh local-full   # + searxng·casbin·elasticsearch·e
 
 `kubectl apply -k`를 **직접 쓰지 않는다.** 설정 파일(`infra/config/`)과 `infra/.env`를 복사 없이 그대로 읽으려고 kustomize의 폴더 밖 읽기 제한을 끄는데, 스크립트가 그 옵션을 붙인다.
 
+**모델 프리셋도 compose와 같다.** `.env`의 `LITELLM_CONFIG_FILE`(경로는 `infra/` 기준, 비우면 기본 프리셋)이 가리키는 파일을 스크립트가 읽어 LiteLLM 설정으로 올린다. 직접 만든 프리셋도 된다. 프리셋이 읽는 키·주소(`LLM_API_KEY`·`GEMINI_API_KEY`·`ANTHROPIC_API_KEY`·`OPENAI_API_KEY`·`OLLAMA_API_BASE`·`VLLM_API_BASE`)는 `.env`에서 그대로 받고, Ollama·vLLM 주소가 비어 있으면 호스트 PC(`host.docker.internal`)를 쓴다. 프리셋을 바꾸고 `apply`를 다시 하면 litellm만 다시 뜬다.
+
+**빈 client secret은 무작위 값으로 채워 기동한다.** `.env`의 `KEYCLOAK_CLIENT_SECRET`·`KEYCLOAK_BFF_CLIENT_SECRET`이 비어 있으면 compose처럼 Keycloak이 무작위 값으로 채운 뒤 뜬다(#326). 이 경우 `kubectl -n ogjg logs deploy/keycloak`에 `[경고] … 무작위 값으로 채웠다`가 찍히며, 관리 콘솔에서 secret을 재발급해 `.env`에 넣어야 로그인·관리 조회가 된다.
+
 상태는 이렇게 본다.
 
 ```bash
