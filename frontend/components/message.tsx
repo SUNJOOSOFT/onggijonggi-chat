@@ -131,7 +131,7 @@ const PurePreviewMessage = ({
             )}
 
             {message.role === 'user' && citations && (
-              <CitationsPanel state={citations} />
+              <CitationsPanel state={citations} align="end" />
             )}
 
             {/* 재전송 중엔 숨긴다 — 다시 실패하면 onError가 failed를 재설정한다. 문구를

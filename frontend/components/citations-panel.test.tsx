@@ -299,6 +299,29 @@ describe('CitationsPanel', () => {
   });
 
   describe('방 문서 근거 읽기 쉽게 하기(이슈 #443)', () => {
+    it('align="end"면 패널과 버튼 줄이 오른쪽에 붙는다 — 목록을 펼쳐 칸이 넓어져도 버튼이 말풍선 아래에서 왼쪽으로 움직이지 않는다', () => {
+      render(
+        <CitationsPanel
+          align="end"
+          state={{ status: 'success', citations: [doc(), web()] }}
+        />,
+      );
+      const toggles = screen.getAllByRole('button');
+      expect(toggles[0].closest('.relative')?.className).toContain('self-end');
+      expect(toggles[0].parentElement?.className).toContain('justify-end');
+    });
+    it('기본은 왼쪽 정렬이다 — 협업방의 AI 답변 아래는 그대로 둔다', () => {
+      render(
+        <CitationsPanel
+          state={{ status: 'success', citations: [doc(), web()] }}
+        />,
+      );
+      const toggles = screen.getAllByRole('button');
+      expect(toggles[0].closest('.relative')?.className).not.toContain(
+        'self-end',
+      );
+      expect(toggles[0].parentElement?.className).not.toContain('justify-end');
+    });
     it('패널은 relative라, 링크 뒤의 숨김 글자(sr-only)가 페이지 스크롤 높이를 늘리지 않는다', () => {
       render(
         <CitationsPanel

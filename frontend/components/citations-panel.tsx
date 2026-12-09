@@ -87,7 +87,14 @@ export interface CitationsState {
 
 /** status에 따라 검색 중 안내, 실패 안내, 또는 접이식 근거 목록을 렌더링한다. 근거가 0건이고
  * 소프트 필터링도 없으면 빈 패널로 화면을 차지하지 않도록 아무것도 표시하지 않는다. */
-export function CitationsPanel({ state }: { state: CitationsState }) {
+export function CitationsPanel({
+  state,
+  align = 'start',
+}: {
+  state: CitationsState;
+  /** end면 패널과 버튼 줄을 오른쪽에 붙인다 — 사용자 말풍선 아래에서 목록을 펼쳐도 버튼이 말풍선을 따라 움직이지 않게 한다(이슈 #443). */
+  align?: 'start' | 'end';
+}) {
   const [documentsExpanded, setDocumentsExpanded] = useState(false);
   const [webExpanded, setWebExpanded] = useState(false);
   const documentsListId = useId();
@@ -126,9 +133,13 @@ export function CitationsPanel({ state }: { state: CitationsState }) {
   return (
     // relative: 링크 뒤의 화면 읽기용 숨김 글자(sr-only, position:absolute)가 이 패널 안에 갇히게 한다. 기준 요소가 없으면 대화창 바깥 기준으로
     // 놓여 페이지 전체의 스크롤 높이를 늘리고, 브라우저 창 오른쪽에 스크롤바가 생긴다(이슈 #443).
-    <div className="relative text-xs w-fit max-w-full">
+    <div
+      className={`relative text-xs w-fit max-w-full ${align === 'end' ? 'self-end' : ''}`}
+    >
       {(documents.length > 0 || web.length > 0) && (
-        <div className="flex flex-wrap items-center">
+        <div
+          className={`flex flex-wrap items-center ${align === 'end' ? 'justify-end' : ''}`}
+        >
           {documents.length > 0 && (
             <PanelToggle
               expanded={documentsExpanded}
