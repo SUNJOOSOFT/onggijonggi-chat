@@ -124,7 +124,9 @@ export function CitationsPanel({ state }: { state: CitationsState }) {
   const queries = webQueries(web);
 
   return (
-    <div className="text-xs w-fit max-w-full">
+    // relative: 링크 뒤의 화면 읽기용 숨김 글자(sr-only, position:absolute)가 이 패널 안에 갇히게 한다. 기준 요소가 없으면 대화창 바깥 기준으로
+    // 놓여 페이지 전체의 스크롤 높이를 늘리고, 브라우저 창 오른쪽에 스크롤바가 생긴다(이슈 #443).
+    <div className="relative text-xs w-fit max-w-full">
       {(documents.length > 0 || web.length > 0) && (
         <div className="flex flex-wrap items-center">
           {documents.length > 0 && (

@@ -299,6 +299,29 @@ describe('CitationsPanel', () => {
   });
 
   describe('방 문서 근거 읽기 쉽게 하기(이슈 #443)', () => {
+    it('패널은 relative라, 링크 뒤의 숨김 글자(sr-only)가 페이지 스크롤 높이를 늘리지 않는다', () => {
+      render(
+        <CitationsPanel
+          state={{
+            status: 'success',
+            citations: [
+              {
+                kind: 'WEB',
+                docId: null,
+                title: 'Spring Guides',
+                snippet: '',
+                score: 0,
+                url: 'https://spring.io/guides',
+              },
+            ],
+          }}
+        />,
+      );
+      fireEvent.click(screen.getByRole('button'));
+      const hidden = screen.getByText(/새 탭에서 열림/);
+      expect(hidden.className).toContain('sr-only');
+      expect(hidden.closest('.relative')).toBeTruthy();
+    });
     const doc = (overrides: Partial<Citation> = {}): Citation => ({
       docId: 'doc-1',
       title: '취업규칙.docx',
