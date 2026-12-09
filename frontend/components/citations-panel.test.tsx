@@ -152,9 +152,7 @@ describe('CitationsPanel', () => {
       );
 
       expect(screen.getAllByRole('button')).toHaveLength(1);
-      expect(screen.getByRole('button').textContent).toContain(
-        '🌐 웹 출처 (1건)',
-      );
+      expect(screen.getByRole('button').textContent).toContain('웹 출처 (1건)');
       expect(screen.queryByText(/근거 검색됨/)).toBeNull();
     });
 
@@ -171,8 +169,8 @@ describe('CitationsPanel', () => {
 
       const buttons = screen.getAllByRole('button');
       expect(buttons.map((button) => button.textContent)).toEqual([
-        expect.stringContaining('📚 근거 검색됨 (1건)'),
-        expect.stringContaining('🌐 웹 출처 (2건)'),
+        expect.stringContaining('근거 검색됨 (1건)'),
+        expect.stringContaining('웹 출처 (2건)'),
       ]);
 
       fireEvent.click(buttons[1]);
@@ -185,7 +183,10 @@ describe('CitationsPanel', () => {
       expect(link.getAttribute('target')).toBe('_blank');
       expect(link.getAttribute('rel')).toBe('noopener noreferrer');
       expect(link.getAttribute('title')).toBe('https://www.spring.io/guides');
-      expect(screen.getByText(/spring\.io$/)).toBeTruthy();
+      // 도메인은 제목과 다른 줄에 둔다(이슈 #443).
+      const host = screen.getByText('spring.io');
+      expect(host.hasAttribute('data-source-host')).toBe(true);
+      expect(link.parentElement?.contains(host)).toBe(false);
       expect(screen.getAllByText('읽음')).toHaveLength(1);
       expect(screen.getByText('수상한 링크').closest('a')).toBeNull();
       expect(screen.queryByText('규정.pdf')).toBeNull();
@@ -203,7 +204,7 @@ describe('CitationsPanel', () => {
       );
 
       expect(screen.getByText(/근거를 찾지 못했습니다/)).toBeTruthy();
-      expect(screen.getByRole('button').textContent).toContain('🌐 웹 출처');
+      expect(screen.getByRole('button').textContent).toContain('웹 출처');
     });
 
     it('ignores citation kinds it does not know', () => {
@@ -254,8 +255,10 @@ describe('CitationsPanel', () => {
       const hostLink = screen.getByRole('link', {
         name: /^b\.com\s*\(새 탭에서 열림\)$/,
       });
-      // 제목 자리에 도메인을 썼으면 " · 도메인"을 또 붙이지 않는다.
-      expect(hostLink.parentElement?.textContent).not.toContain('· b.com');
+      // 제목 자리에 도메인을 썼으면 도메인 줄을 또 두지 않는다.
+      expect(
+        hostLink.closest('li')?.querySelector('[data-source-host]'),
+      ).toBeNull();
     });
 
     it('keeps the domain when the title only looks like it', () => {
@@ -274,7 +277,9 @@ describe('CitationsPanel', () => {
       fireEvent.click(screen.getByRole('button'));
 
       // "www." 뒤가 같으면 같은 도메인이고, "www" 뒤에 점이 없으면 다른 이름이다.
-      expect(screen.getAllByText(/· b\.com$/)).toHaveLength(1);
+      expect(
+        window.document.querySelectorAll('[data-source-host]'),
+      ).toHaveLength(1);
     });
 
     it('points aria-controls at the list only while it is open', () => {
@@ -290,6 +295,173 @@ describe('CitationsPanel', () => {
       expect(screen.getByText('읽음').getAttribute('title')).toBe(
         'AI가 이 페이지 본문을 읽었습니다',
       );
+    });
+  });
+
+  describe('방 문서 근거 읽기 쉽게 하기(이슈 #443)', () => {
+    const doc = (overrides: Partial<Citation> = {}): Citation => ({
+      docId: 'doc-1',
+      title: '취업규칙.docx',
+      snippet: '연차는 사흘 전에 신청한다.',
+      score: 0.66,
+      loc: 'para=7',
+      ...overrides,
+    });
+    const web = (overrides: Partial<Citation> = {}): Citation => ({
+      kind: 'WEB',
+      docId: null,
+      title: 'Spring Guides',
+      snippet: '요약',
+      score: 0,
+      url: 'https://spring.io/guides',
+      query: null,
+      read: false,
+      ...overrides,
+    });
+
+    it('위치와 관련도에 이름표를 붙인다', () => {
+      render(
+        <CitationsPanel state={{ status: 'success', citations: [doc()] }} />,
+      );
+      fireEvent.click(screen.getByRole('button'));
+
+      expect(screen.getByText('7번째 문단 · 관련도 66%')).toBeTruthy();
+    });
+
+    it('위치가 없으면 관련도만 보인다', () => {
+      render(
+        <CitationsPanel
+          state={{ status: 'success', citations: [doc({ loc: null })] }}
+        />,
+      );
+      fireEvent.click(screen.getByRole('button'));
+
+      expect(screen.getByText('관련도 66%')).toBeTruthy();
+    });
+
+    it('발췌의 마크다운 기호를 걷어 낸다', () => {
+      render(
+        <CitationsPanel
+          state={{
+            status: 'success',
+            citations: [
+              doc({ snippet: '## 제3조 (연차)\n**사흘 전**에 신청한다.' }),
+            ],
+          }}
+        />,
+      );
+      fireEvent.click(screen.getByRole('button'));
+
+      expect(screen.queryByText(/##/)).toBeNull();
+      expect(screen.getByText(/제3조 \(연차\)/).textContent).toBe(
+        '제3조 (연차)\n사흘 전에 신청한다.',
+      );
+    });
+
+    it('긴 발췌는 접어 두고 "더 보기"로 펼친다', () => {
+      render(
+        <CitationsPanel
+          state={{
+            status: 'success',
+            citations: [doc({ snippet: '긴 본문 '.repeat(60) })],
+          }}
+        />,
+      );
+      fireEvent.click(screen.getByRole('button'));
+
+      const more = screen.getByRole('button', { name: '더 보기' });
+      expect(more.getAttribute('aria-expanded')).toBe('false');
+      expect(document.querySelector('.line-clamp-3')).toBeTruthy();
+
+      fireEvent.click(more);
+
+      expect(
+        screen
+          .getByRole('button', { name: '접기' })
+          .getAttribute('aria-expanded'),
+      ).toBe('true');
+      expect(document.querySelector('.line-clamp-3')).toBeNull();
+    });
+
+    it('짧은 발췌에는 "더 보기"가 없다', () => {
+      render(
+        <CitationsPanel state={{ status: 'success', citations: [doc()] }} />,
+      );
+      fireEvent.click(screen.getByRole('button'));
+
+      expect(screen.queryByRole('button', { name: '더 보기' })).toBeNull();
+    });
+
+    it('두 목록을 함께 펼치면 구역 이름으로 나뉜다', () => {
+      render(
+        <CitationsPanel
+          state={{ status: 'success', citations: [doc(), web()] }}
+        />,
+      );
+      for (const button of screen.getAllByRole('button')) {
+        fireEvent.click(button);
+      }
+
+      expect(screen.getByText('방 문서 근거')).toBeTruthy();
+      expect(screen.getByText('웹 출처')).toBeTruthy();
+    });
+
+    it('읽음 배지는 눈 아이콘과 함께 보이고 읽지 않은 출처에는 없다', () => {
+      render(
+        <CitationsPanel
+          state={{
+            status: 'success',
+            citations: [
+              web({ read: true }),
+              web({ title: '다른 글', url: 'https://b.com/x' }),
+            ],
+          }}
+        />,
+      );
+      fireEvent.click(screen.getByRole('button'));
+
+      const badge = screen.getByText('읽음');
+      expect(badge.querySelector('svg')).toBeTruthy();
+      expect(screen.getAllByText('읽음')).toHaveLength(1);
+    });
+
+    it('웹 출처 도메인은 제목 아래 줄에 따로 보인다', () => {
+      render(
+        <CitationsPanel
+          state={{
+            status: 'success',
+            citations: [web({ title: '아주 긴 제목 '.repeat(8) })],
+          }}
+        />,
+      );
+      fireEvent.click(screen.getByRole('button'));
+
+      const host = screen.getByText('spring.io');
+      expect(host.tagName).toBe('DIV');
+      expect(host.hasAttribute('data-source-host')).toBe(true);
+    });
+
+    it('목록은 길어지면 안에서 스크롤한다', () => {
+      const many = Array.from({ length: 20 }, (_, i) =>
+        web({ title: `출처 ${i}`, url: `https://s${i}.com/` }),
+      );
+      render(<CitationsPanel state={{ status: 'success', citations: many }} />);
+      fireEvent.click(screen.getByRole('button'));
+
+      expect(document.querySelector('ul.overflow-y-auto')).toBeTruthy();
+      expect(document.querySelectorAll('li')).toHaveLength(20);
+    });
+
+    it('아이콘은 스크린리더가 읽지 않고, 접힌 상태의 화살표는 돌아가지 않는다', () => {
+      render(
+        <CitationsPanel state={{ status: 'success', citations: [doc()] }} />,
+      );
+      const toggle = screen.getByRole('button');
+
+      expect(toggle.textContent).toBe('근거 검색됨 (1건)');
+      expect(toggle.querySelector('.rotate-180')).toBeNull();
+      fireEvent.click(toggle);
+      expect(toggle.querySelector('.rotate-180')).toBeTruthy();
     });
   });
 

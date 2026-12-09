@@ -27,11 +27,20 @@ import {
   citationKey,
   citationKind,
   hostOf,
+  plainSnippet,
   safeWebUrl,
 } from '@/lib/chat/citations';
 import { readableUrl, withoutDisguising } from '@/lib/chat/visible-text';
 import type { ChatAnswerFrame } from '@/lib/transport/frames';
-import { ChevronDownIcon, InfoIcon, LoaderIcon, LockIcon } from './icons';
+import {
+  ChevronDownIcon,
+  EyeIcon,
+  FileIcon,
+  GlobeIcon,
+  InfoIcon,
+  LoaderIcon,
+  LockIcon,
+} from './icons';
 
 /** groundingNotice 값을 사람이 읽는 안내 문구로 바꾼다. */
 function groundingNoticeText(
@@ -123,9 +132,9 @@ export function CitationsPanel({ state }: { state: CitationsState }) {
               expanded={documentsExpanded}
               onToggle={() => setDocumentsExpanded((prev) => !prev)}
               controls={documentsListId}
+              icon={<FileIcon size={12} />}
             >
-              <span aria-hidden="true">📚</span> 근거 검색됨 ({documents.length}
-              건)
+              근거 검색됨 ({documents.length}건)
             </PanelToggle>
           )}
           {web.length > 0 && (
@@ -133,8 +142,9 @@ export function CitationsPanel({ state }: { state: CitationsState }) {
               expanded={webExpanded}
               onToggle={() => setWebExpanded((prev) => !prev)}
               controls={webListId}
+              icon={<GlobeIcon size={12} />}
             >
-              <span aria-hidden="true">🌐</span> 웹 출처 ({web.length}건)
+              웹 출처 ({web.length}건)
             </PanelToggle>
           )}
         </div>
@@ -142,7 +152,7 @@ export function CitationsPanel({ state }: { state: CitationsState }) {
 
       <AnimatePresence initial={false}>
         {documentsExpanded && documents.length > 0 && (
-          <motion.ul
+          <motion.div
             id={documentsListId}
             initial={{ height: 0, opacity: 0 }}
             animate={{ height: 'auto', opacity: 1 }}
@@ -150,27 +160,34 @@ export function CitationsPanel({ state }: { state: CitationsState }) {
             transition={{ duration: 0.15 }}
             className="flex flex-col gap-2 px-2 pb-2 max-w-md overflow-hidden"
           >
-            {documents.map((citation, index) => {
-              const loc = formatLoc(citation.loc);
-              return (
-                <li
-                  key={citationKey(citation) ?? `document-${index}`}
-                  className="rounded-md border bg-muted/40 p-2 text-muted-foreground"
-                >
-                  <div className="font-medium text-foreground">
-                    {citation.title}
-                    {loc && (
-                      <span className="text-muted-foreground"> · {loc}</span>
-                    )}{' '}
-                    <span className="text-muted-foreground">
-                      ({Math.round(citation.score * 100)}%)
-                    </span>
-                  </div>
-                  <div>{citation.snippet}</div>
-                </li>
-              );
-            })}
-          </motion.ul>
+            <p className={SECTION_HEADING}>방 문서 근거</p>
+            <div className="min-w-0">
+              <ul className={`${LIST_SCROLL} flex min-w-0 flex-col gap-2`}>
+                {documents.map((citation, index) => {
+                  const loc = formatLoc(citation.loc);
+                  // 위치와 관련도에는 이름표를 붙인다 — "(66%)"만으로는 무엇인지 알 수 없다(이슈 #443).
+                  const meta = [
+                    loc,
+                    `관련도 ${Math.round(citation.score * 100)}%`,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ');
+                  return (
+                    <li
+                      key={citationKey(citation) ?? `document-${index}`}
+                      className="min-w-0 rounded-md border border-l-2 border-l-sky-500/70 bg-muted/40 p-2 text-muted-foreground [overflow-wrap:anywhere]"
+                    >
+                      <div className="font-medium text-foreground">
+                        {citation.title}
+                      </div>
+                      <div className="text-[11px]">{meta}</div>
+                      <Snippet text={plainSnippet(citation.snippet)} />
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          </motion.div>
         )}
       </AnimatePresence>
 
@@ -184,12 +201,13 @@ export function CitationsPanel({ state }: { state: CitationsState }) {
             transition={{ duration: 0.15 }}
             className="flex flex-col gap-2 px-2 pb-2 max-w-md overflow-hidden"
           >
+            <p className={SECTION_HEADING}>웹 출처</p>
             {queries.length > 0 && (
               <div className="text-muted-foreground [overflow-wrap:anywhere]">
                 검색어: {queries.map((query) => `“${query}”`).join(', ')}
               </div>
             )}
-            <ul className="flex min-w-0 flex-col gap-2">
+            <ul className={`${LIST_SCROLL} flex min-w-0 flex-col gap-2`}>
               {web.map((citation, index) => (
                 <WebSourceItem
                   key={citationKey(citation) ?? `web-${index}`}
@@ -218,16 +236,57 @@ export function CitationsPanel({ state }: { state: CitationsState }) {
   );
 }
 
-/** 근거 목록 하나를 접고 펴는 버튼. */
+/** 펼친 목록 위의 구역 이름. 방 문서 근거와 웹 출처를 함께 펼쳐도 어디서 바뀌는지 알 수 있게 한다(이슈 #443). */
+const SECTION_HEADING =
+  'text-[11px] font-semibold tracking-wide text-muted-foreground';
+
+/** 목록이 길어도(웹 출처는 최대 20건) 화면을 다 차지하지 않게 안에서 스크롤한다. */
+const LIST_SCROLL = 'max-h-80 overflow-y-auto';
+
+/** 발췌를 이만큼(글자 수)을 넘거나 줄이 이만큼 넘으면 3줄까지만 보이고 "더 보기"를 둔다. 줄 수는 화면 폭에 따라 달라 글자 수로 가늠한다. */
+const SNIPPET_LONG_CHARS = 140;
+const SNIPPET_LONG_LINES = 3;
+
+/** 방 문서 발췌. 길면 3줄까지만 보이고 "더 보기"로 펼친다 — 청크 본문 전체가 한 항목으로 화면 절반을 차지하지 않게 한다. */
+function Snippet({ text }: { text: string }) {
+  const [expanded, setExpanded] = useState(false);
+  if (text === '') return null;
+  const long =
+    text.length > SNIPPET_LONG_CHARS ||
+    text.split('\n').length > SNIPPET_LONG_LINES;
+  return (
+    <div>
+      <div
+        className={`whitespace-pre-line ${long && !expanded ? 'line-clamp-3' : ''}`}
+      >
+        {text}
+      </div>
+      {long && (
+        <button
+          type="button"
+          onClick={() => setExpanded((prev) => !prev)}
+          aria-expanded={expanded}
+          className="mt-0.5 rounded px-0.5 text-[11px] underline underline-offset-2 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          {expanded ? '접기' : '더 보기'}
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** 근거 목록 하나를 접고 펴는 버튼. 누름 영역은 최소 높이를 두고, 키보드 포커스는 링으로 보인다. */
 function PanelToggle({
   expanded,
   onToggle,
   controls,
+  icon,
   children,
 }: {
   expanded: boolean;
   onToggle: () => void;
   controls: string;
+  icon: ReactNode;
   children: ReactNode;
 }) {
   return (
@@ -237,10 +296,16 @@ function PanelToggle({
       aria-expanded={expanded}
       // 접힌 동안엔 목록이 화면에 없다 — 없는 id를 가리키지 않게 펼쳤을 때만 잇는다.
       aria-controls={expanded ? controls : undefined}
-      className="flex items-center gap-1 text-muted-foreground hover:text-foreground px-2 py-1"
+      className="flex min-h-8 items-center gap-1 rounded-md px-2 py-1 text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
     >
+      <span aria-hidden="true" className="flex">
+        {icon}
+      </span>
       {children}
-      <span className={expanded ? 'rotate-180' : ''}>
+      <span
+        aria-hidden="true"
+        className={`transition-transform duration-150 ${expanded ? 'rotate-180' : ''}`}
+      >
         <ChevronDownIcon size={12} />
       </span>
     </button>
@@ -248,10 +313,12 @@ function PanelToggle({
 }
 
 /**
- * 웹 출처 한 건 — 제목(http·https면 새 탭 링크)·도메인·읽음 표시·요약. 제목·요약은 웹 페이지가 정한 글자라
+ * 웹 출처 한 건 — 제목(http·https면 새 탭 링크)·읽음 표시, 그 아래 줄에 도메인, 요약. 제목·요약은 웹 페이지가 정한 글자라
  * 방향 바꾸기 문자를 빼고, 공백 없는 긴 주소도 줄을 바꾼다. 도메인은 퓨니코드(xn--) 그대로 둔다 — 비슷하게 생긴
- * 다른 글자로 꾸민 도메인이 진짜처럼 보이지 않게. 링크에 마우스를 올리면 실제 주소가 보인다. 제목이 없어 도메인을
- * 제목으로 쓴 경우엔 도메인을 한 번만 보인다. 링크는 터치 화면에서도 알아보게 늘 옅은 밑줄을 긋는다.
+ * 다른 글자로 꾸민 도메인이 진짜처럼 보이지 않게. 도메인은 제목과 다른 줄에 둬서 긴 제목의 일부로 읽히지 않게 한다(이슈 #443).
+ * 링크에 마우스를 올리면 실제 주소가 보인다. 제목이 없어 도메인을 제목으로 쓴 경우엔 도메인을 한 번만 보인다.
+ * 링크는 터치 화면에서도 알아보게 늘 옅은 밑줄을 긋는다.
+ * "읽음"은 AI가 이 페이지 본문을 직접 읽었다는 표시라, 검색 결과만 본 출처와 구분되게 색을 입히고 눈 아이콘을 붙인다.
  */
 function WebSourceItem({ citation }: { citation: Citation }) {
   const href = safeWebUrl(citation.url);
@@ -260,7 +327,7 @@ function WebSourceItem({ citation }: { citation: Citation }) {
     citation.title || host || readableUrl(citation.url ?? ''),
   );
   return (
-    <li className="min-w-0 rounded-md border bg-muted/40 p-2 text-muted-foreground [overflow-wrap:anywhere]">
+    <li className="min-w-0 rounded-md border border-l-2 border-l-emerald-500/70 bg-muted/40 p-2 text-muted-foreground [overflow-wrap:anywhere]">
       <div className="font-medium text-foreground">
         {href ? (
           <a
@@ -276,24 +343,27 @@ function WebSourceItem({ citation }: { citation: Citation }) {
         ) : (
           title
         )}
-        {host && !sameHost(title, host) && (
-          <span className="text-muted-foreground"> · {host}</span>
-        )}
         {citation.read && (
           <span
             title="AI가 이 페이지 본문을 읽었습니다"
-            className="ml-1.5 rounded border px-1 text-[10px] text-muted-foreground"
+            className="ml-1.5 inline-flex items-center gap-0.5 rounded border border-emerald-600/50 bg-emerald-500/10 px-1.5 py-0.5 align-middle text-xs font-normal text-emerald-800 dark:border-emerald-400/50 dark:text-emerald-200"
           >
+            <EyeIcon size={11} />
             읽음
           </span>
         )}
       </div>
+      {host && !sameHost(title, host) && (
+        <div data-source-host className="text-[11px]">
+          {host}
+        </div>
+      )}
       {citation.snippet && <div>{withoutDisguising(citation.snippet)}</div>}
     </li>
   );
 }
 
-/** 제목이 곧 도메인인지(www. 제외, 대소문자 무시) — 같으면 " · 도메인"을 덧붙이지 않는다. */
+/** 제목이 곧 도메인인지(www. 제외, 대소문자 무시) — 같으면 도메인 줄을 따로 두지 않는다. */
 function sameHost(title: string, host: string): boolean {
   return (
     title
