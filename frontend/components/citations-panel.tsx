@@ -354,7 +354,10 @@ function WebSourceItem({ citation }: { citation: Citation }) {
         )}
       </div>
       {host && !sameHost(title, host) && (
-        <div data-source-host className="text-[11px]">
+        <div
+          data-source-host
+          className="my-0.5 text-xs font-medium text-emerald-700 dark:text-emerald-300"
+        >
           {host}
         </div>
       )}
