@@ -68,6 +68,15 @@ class ModelOutputFilterTest {
 	void jsonInsideACodeFenceOrWithoutArgumentsIsNotDetected() {
 		assertThat(ModelOutputFilter.isUnexecutedToolCall("예시입니다:\n```json\n" + CALL + "\n```\n끝")).isFalse();
 		assertThat(ModelOutputFilter.isUnexecutedToolCall("{\"name\": \"홍길동\", \"age\": 3}")).isFalse();
+		// 인라인 코드, 다른 키가 붙은 데이터, 도구 이름 꼴이 아닌 이름은 호출문이 아니다.
+		assertThat(ModelOutputFilter.isUnexecutedToolCall("이렇게 씁니다: `" + CALL + "` 끝")).isFalse();
+		assertThat(ModelOutputFilter.isUnexecutedToolCall(
+				"{\"name\": \"cfg\", \"arguments\": {\"a\": 1}, \"version\": 2}")).isFalse();
+		assertThat(ModelOutputFilter.isUnexecutedToolCall("{\"name\": \"홍 길동\", \"arguments\": {\"a\": 1}}")).isFalse();
+		// 문자열 안의 중괄호는 짝을 세지 않는다.
+		assertThat(ModelOutputFilter.isUnexecutedToolCall("{\"name\": \"t\", \"arguments\": {\"q\": \"}{\"}}")).isTrue();
+		// 닫히지 않고 잘린 호출문은 호출문으로 본다.
+		assertThat(ModelOutputFilter.isUnexecutedToolCall("확인합니다 {\"name\": \"t\", \"arguments\": {\"q\": \"서")).isTrue();
 	}
 
 	@Test

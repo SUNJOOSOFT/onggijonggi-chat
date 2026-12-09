@@ -1,6 +1,9 @@
 package com.onggijonggi.api.chat;
 
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * Class Name : ModelOutputFilter.java
@@ -24,9 +27,10 @@ final class ModelOutputFilter {
 	private static final String NAME_KEY = "\"name\"";
 	/** 도구 호출문의 시작({"name": "…", "arguments": {). 설명 글과 섞여 본문 어디에 있어도 찾는다. */
 	private static final Pattern CALL_START = Pattern
-			.compile("\\{\\s*\"name\"\\s*:\\s*\"[^\"\\r\\n]{1,80}\"\\s*,\\s*\"arguments\"\\s*:\\s*\\{");
-	/** 코드 펜스 구간. 닫히지 않은 펜스는 끝까지다. 예시로 보여 주는 JSON은 호출문으로 보지 않는다. */
-	private static final Pattern FENCE = Pattern.compile("```[\\s\\S]*?(?:```|$)");
+			.compile("\\{\\s*\"name\"\\s*:\\s*\"[\\w.:-]{1,64}\"\\s*,\\s*\"arguments\"\\s*:\\s*\\{");
+	/** 코드 펜스·인라인 코드 구간. 닫히지 않은 펜스는 끝까지다. 예시로 보여 주는 JSON은 호출문으로 보지 않는다. */
+	private static final Pattern CODE = Pattern.compile("```[\\s\\S]*?(?:```|$)|`[^`\\r\\n]*`");
+	private static final JsonMapper JSON = JsonMapper.builder().build();
 
 	private ModelOutputFilter() {
 	}
@@ -62,7 +66,45 @@ final class ModelOutputFilter {
 
 	/** 본문에 실행되지 않은 도구 호출문이 들어 있다(코드 펜스 안은 제외). 설명 글이 앞뒤에 붙어도 해당한다. */
 	static boolean isUnexecutedToolCall(String text) {
-		return text != null && CALL_START.matcher(FENCE.matcher(text).replaceAll(" ")).find();
+		if (text == null) return false;
+		String plain = CODE.matcher(text).replaceAll(" ");
+		Matcher start = CALL_START.matcher(plain);
+		while (start.find()) {
+			String object = balancedObject(plain, start.start());
+			if (object == null) return true; // 닫히지 않고 잘렸다 — 호출문이 끊긴 것으로 본다
+			if (isCallObject(object)) return true;
+		}
+		return false;
+	}
+
+	/** 키가 정확히 name·arguments뿐이고 arguments가 객체다. 다른 키가 붙은 JSON(데이터 예시)은 호출문이 아니다. */
+	private static boolean isCallObject(String object) {
+		try {
+			JsonNode node = JSON.readTree(object);
+			return node.size() == 2 && node.has("name") && node.has("arguments") && node.get("arguments").isObject();
+		} catch (RuntimeException notJson) {
+			return false;
+		}
+	}
+
+	/** from의 {에서 짝이 맞는 }까지(문자열 안의 괄호는 세지 않는다). 닫히지 않았으면 null. */
+	private static String balancedObject(String text, int from) {
+		int depth = 0;
+		boolean inString = false;
+		for (int i = from; i < text.length(); i++) {
+			char c = text.charAt(i);
+			if (inString) {
+				if (c == '\\') i++;
+				else if (c == '"') inString = false;
+			} else if (c == '"') {
+				inString = true;
+			} else if (c == '{') {
+				depth++;
+			} else if (c == '}' && --depth == 0) {
+				return text.substring(from, i + 1);
+			}
+		}
+		return null;
 	}
 
 	/**
