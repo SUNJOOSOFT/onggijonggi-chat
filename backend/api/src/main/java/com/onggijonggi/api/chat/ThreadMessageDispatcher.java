@@ -767,16 +767,12 @@ public class ThreadMessageDispatcher {
 		// 턴 제한은 LLM 호출 앞 단계(문맥 조회·문서 목록)까지 덮는다 — 연결이 끊겨도 턴이 끝나지 않으므로(이슈 #413)
 		// 앞 단계가 멈추면 이 방의 다음 턴과 상태 정리가 영영 막힌다. 예전엔 방이 비면 세대를 닫아 끊겼다.
 		Disposable subscription = withTotalDeadline(activeTurn.turn.context()
-				.flatMap(context -> promptMessages(activeTurn.turn, context))
+				.flatMap(context -> promptMessages(activeTurn.turn, context, activeTurn.webGuard))
 				.flatMap(messages -> withDocumentTool(activeTurn, messages))
 				.flatMapMany(prompt -> {
 					if (abandoned(activeTurn)) {
 						return Flux.<String>never();
 					}
-					// 사용자가 직접 쓴 글귀는 웹 검색어에 들어가도 유출이 아니다 — 검사에서 뺀다(이슈 #445).
-					activeTurn.webGuard.userTexts(prompt.messages().stream()
-							.filter(message -> !"assistant".equalsIgnoreCase(message.role()) && !"system".equalsIgnoreCase(message.role()))
-							.map(ChatMessage::content).toList());
 					return Flux.defer(() -> llmChatStreamService.streamChat(
 							new ChatStreamRequest(activeTurn.turn.threadId(), modelIdFor(activeTurn.turn),
 									prompt.messages(), activeTurn.turn.timeZone(), prompt.documentTool(),
@@ -847,7 +843,7 @@ public class ThreadMessageDispatcher {
 	* 문맥 메시지에 붙은 첨부를 읽어 프롬프트를 만든다. 첨부를 못 읽으면 첨부 없이 계속한다 — 문맥 조회
 	* 실패를 빈 문맥으로 넘기는 것(fetchContextOnlyBlocking)과 같은 결이다.
 	*/
-	private Mono<List<ChatMessage>> promptMessages(PendingTurn turn, List<Msg> context) {
+	private Mono<List<ChatMessage>> promptMessages(PendingTurn turn, List<Msg> context, WebLeakGuard webGuard) {
 		List<UUID> msgIds = context.stream().map(Msg::getId).toList();
 		return Mono.fromCallable(() -> msgPersistenceService.filesByMessageBlocking(msgIds))
 				.subscribeOn(Schedulers.boundedElastic())
@@ -855,7 +851,38 @@ public class ThreadMessageDispatcher {
 					log.error("문맥 첨부 조회 실패 threadId={} traceId={}", turn.threadId(), turn.traceId(), e);
 					return Mono.just(Map.of());
 				})
+				.doOnNext(files -> guardPromptTexts(webGuard, context, files, turn))
 				.map(files -> buildPromptMessages(context, files, turn));
+	}
+
+	/**
+	* 웹 가드(이슈 #445)에 이 프롬프트의 글을 둘로 나눠 넘긴다. 사용자가 직접 입력한 글은 웹 검색어에 들어가도
+	* 유출이 아니라 검사에서 뺀다. 첨부 파일 텍스트는 프롬프트에서 사용자 메시지 본문에 붙지만 사용자가 쓴 글이
+	* 아니라 사내 문서 내용이다 — 근거로 올려 문서 청크와 똑같이 검사한다. 메시지 본문(Msg.getContent)에는
+	* 첨부가 섞이지 않으므로 입력한 글만 그대로 가져올 수 있다.
+	*/
+	private static void guardPromptTexts(WebLeakGuard webGuard, List<Msg> context, Map<UUID, List<MsgFile>> files,
+			PendingTurn turn) {
+		List<String> typed = new ArrayList<>(context.size() + 1);
+		boolean humanInContext = false;
+		for (Msg msg : context) {
+			if (msg.getAthKind() == AthKind.HUMAN) {
+				typed.add(msg.getContent());
+			}
+			attachmentEvidence(webGuard, files.get(msg.getId()));
+			humanInContext |= msg.getId().equals(turn.humanMsgId());
+		}
+		typed.add(turn.prompt());
+		if (!humanInContext) {
+			attachmentEvidence(webGuard, turn.files());
+		}
+		webGuard.userTexts(typed);
+	}
+
+	private static void attachmentEvidence(WebLeakGuard webGuard, List<MsgFile> files) {
+		if (files != null) {
+			files.forEach(file -> webGuard.addEvidence(file.getFileText()));
+		}
 	}
 
 	/** 모델에 보낼 메시지와 이 턴의 방 문서 검색 도구(검색할 문서가 없으면 null). */

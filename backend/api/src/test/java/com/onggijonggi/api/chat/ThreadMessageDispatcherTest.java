@@ -1055,6 +1055,52 @@ class ThreadMessageDispatcherTest {
 				.containsExactly(List.of(new MsgFileView(currentFile.getId(), "규정.pdf"))));
 	}
 
+	/**
+	 * 첨부 파일 텍스트는 프롬프트에서 사용자 메시지 본문에 붙지만 사내 문서 내용이다 — 사용자가 입력한 글로 쳐서 검사에서
+	 * 빼면 안 된다(이슈 #445). 같은 문장이라도 사용자가 직접 입력한 것이면 통과한다.
+	 */
+	@Test
+	void anAttachedFilesTextIsGuardedButTheUsersOwnTypingIsNot() {
+		String sentence = "연차는 사흘 전에 신청해야 하며 미신청 시 결근 처리한다";
+		MsgFile file = new MsgFile(UUID.randomUUID(), UUID.randomUUID(), "규정.pdf", sentence + ".");
+		TestRoom room = new TestRoom();
+		List<String> results = new CopyOnWriteArrayList<>();
+		LlmChatStreamService llm = mock(LlmChatStreamService.class);
+		when(llm.streamChat(any())).thenAnswer(invocation -> {
+			ChatStreamRequest sent = invocation.getArgument(0);
+			ToolCallback web = sent.toolExecutions().wrap(new ToolCallback[] { fakeTool("webSearch") })[0];
+			results.add(web.call("{\"query\":\"" + sentence + "\"}"));
+			return Flux.just("답");
+		});
+		MsgPersistenceService msgPersistenceService = mock(MsgPersistenceService.class);
+		when(msgPersistenceService.persistHumanMessageAndFetchContextBlocking(any(), anyLong(), eq(room.threadId),
+				eq(room.userId), any(), any(), anyInt())).thenReturn(List.of());
+		when(msgPersistenceService.createPendingAgentMessageBlocking(any(), anyLong(), eq(room.threadId)))
+				.thenReturn(Msg.pendingAgent(UUID.randomUUID(), room.threadId, 1));
+		ThreadMessageDispatcher dispatcher = dispatcher(room.registry, llm, msgPersistenceService);
+
+		dispatcher.dispatch(new ChatMessageCommand(room.threadId, ThrKind.COLLAB, room.userId,
+				room.participant.subject(), room.participant.displayName(), "@AI 첨부를 요약해줘", List.of(file), null,
+				null, null, null, room.connectionId, "trace", null));
+		awaitDone(room);
+		assertThat(results).singleElement().asString().contains("웹으로 보내지 않았다");
+
+		results.clear();
+		TestRoom typingRoom = new TestRoom();
+		when(msgPersistenceService.persistHumanMessageAndFetchContextBlocking(any(), anyLong(), eq(typingRoom.threadId),
+				eq(typingRoom.userId), any(), any(), anyInt())).thenReturn(List.of());
+		when(msgPersistenceService.createPendingAgentMessageBlocking(any(), anyLong(), eq(typingRoom.threadId)))
+				.thenReturn(Msg.pendingAgent(UUID.randomUUID(), typingRoom.threadId, 1));
+		ThreadMessageDispatcher typingDispatcher = dispatcher(typingRoom.registry, llm, msgPersistenceService);
+
+		typingDispatcher.dispatch(new ChatMessageCommand(typingRoom.threadId, ThrKind.COLLAB, typingRoom.userId,
+				typingRoom.participant.subject(), typingRoom.participant.displayName(),
+				"@AI 이 문장을 웹에서 확인해줘: " + sentence, List.of(file), null, null, null, null,
+				typingRoom.connectionId, "trace", null));
+		awaitDone(typingRoom);
+		assertThat(results).singleElement().isEqualTo("결과");
+	}
+
 	/** 1:1은 이번 메시지가 이미 저장돼 문맥에 들어 있다 — 그쪽에서 첨부가 붙으므로 두 번 싣지 않는다. */
 	@Test
 	void directTurnDoesNotRepeatTheCurrentAttachmentInThePrompt() {
