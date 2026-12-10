@@ -461,6 +461,17 @@ function ChatSession({
     [id, allFailedMessages, sendTurn],
   );
 
+  // 보내지 않고 그냥 지운다 — 내용은 어디에도 남지 않는다(서버가 받은 적 없는 메시지).
+  const handleDiscardFailedMessage = useCallback(
+    (messageId: string) => {
+      setDraftFailedMessages((previous) =>
+        previous.filter((entry) => entry.id !== messageId),
+      );
+      useChatSessionsStore.getState().clearMessageFailed(id, messageId);
+    },
+    [id],
+  );
+
   // 입력창이 완성한 발화 하나를 받아 보낸다. 새 세션은 서버 에코 뒤에만 만든다.
   const handleSend = useCallback(
     (content: string, attachments: MessageAttachment[]) => {
@@ -542,6 +553,7 @@ function ChatSession({
               terminalStatusByMessageId={terminalStatusByMessageId}
               failedMessageIds={failedMessageIds}
               onResendFailedMessage={handleResendFailedMessage}
+              onDiscardFailedMessage={handleDiscardFailedMessage}
               onAppendTurn={sendTurn}
               activityLabel={
                 activity ? activityLabel(activity.kind, activity.target) : null
