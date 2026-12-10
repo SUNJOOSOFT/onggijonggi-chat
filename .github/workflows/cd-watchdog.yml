@@ -1,0 +1,117 @@
+name: CD Watchdog
+
+# CD가 끝나지 않고 오래 멈춰 있으면 메인테이너를 멘션한 이슈로 알린다(이슈 #374).
+# 승인 대기(waiting)나 러너 대기(queued)는 실패가 아니라 Actions 메일이 오지 않고, CD 안의 잡도 같이 멈춰 있어
+# cd.yml 안에서는 알릴 수 없다 — 그래서 바깥에서 정해진 시간마다 CD run 목록을 살핀다.
+# (10/7 CD #12는 승인 대기로 약 5일, 10/13 CD #27은 러너가 사라져 queued로 약 하루 멈췄다.)
+# schedule은 기본 브랜치(dev)에 있는 이 파일로만 돈다. 바로 확인하려면 Actions 탭에서 Run workflow로 돌린다.
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+    inputs:
+      waiting_minutes:
+        description: "승인 대기를 몇 분 넘으면 알릴지 (비우면 기본값)"
+        required: false
+      queued_minutes:
+        description: "러너 대기(queued)를 몇 분 넘으면 알릴지 (비우면 기본값)"
+        required: false
+
+permissions:
+  actions: read
+  issues: write
+
+# 앞 실행이 끝나기 전에 다음 실행이 겹쳐 같은 run을 두 번 알리지 않게 한다.
+concurrency:
+  group: cd-watchdog
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 오래 멈춘 CD run 알리기
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          # 멘션 대상은 cd.yml의 notify-failure 잡과 같은 규칙을 쓴다.
+          MENTION: ${{ vars.CD_ALERT_MENTION || (github.repository == 'SUNJOOSOFT/onggijonggi-chat' && '@bsjSunjoo' || format('@{0}', github.repository_owner)) }}
+          # 기준 시간(분): Run workflow 입력 → 저장소 변수 → 기본값 순서로 정한다.
+          # 승인은 사람이 하므로 넉넉히 6시간, 러너 대기는 보통 몇 초라 1시간이면 이상으로 본다.
+          WAITING_MINUTES: ${{ inputs.waiting_minutes || vars.CD_WAITING_ALERT_MINUTES || '360' }}
+          QUEUED_MINUTES: ${{ inputs.queued_minutes || vars.CD_QUEUED_ALERT_MINUTES || '60' }}
+        run: |
+          set -euo pipefail
+          now=$(date -u +%s)
+          lines=()
+          markers=()
+          runs=$(gh run list --workflow cd.yml --limit 30 \
+            --json databaseId,number,status,startedAt,headSha,url,attempt \
+            --jq '.[] | [.databaseId, .number, .status, .startedAt, .headSha, .url, .attempt] | @tsv')
+
+          # 최근 CD run 중 끝나지 않은 것을 본다. run 자체가 waiting·queued이면 run 시작 시각부터,
+          # 진행 중(in_progress)인 run이면 그 안에서 승인·러너를 기다리는 잡의 생성 시각부터 잰다.
+          while IFS=$'\t' read -r id number status started sha url attempt; do
+            case "$status" in
+              waiting|queued)
+                kind=$status
+                since=$started
+                ;;
+              in_progress)
+                job=$(gh api "repos/$GH_REPO/actions/runs/$id/attempts/$attempt/jobs" \
+                  --jq '[.jobs[] | select(.status == "waiting" or .status == "queued")] | sort_by(.created_at) | .[0] // empty | "\(.status) \(.created_at)"')
+                if [ -z "$job" ]; then continue; fi
+                kind=${job%% *}
+                since=${job#* }
+                ;;
+              *)
+                continue
+                ;;
+            esac
+            age=$(( (now - $(date -u -d "$since" +%s)) / 60 ))
+            if [ "$kind" = waiting ]; then
+              limit=$WAITING_MINUTES
+              label="승인 대기"
+            else
+              limit=$QUEUED_MINUTES
+              label="러너 대기(queued)"
+            fi
+            if [ "$age" -lt "$limit" ]; then continue; fi
+            # 실행 번호를 코드 표시로 감싼다 — 그냥 "#7"이라 쓰면 GitHub이 같은 번호의 이슈·PR로 링크를 건다.
+            lines+=("- ${label}: \`CD #${number}\` (커밋 ${sha:0:7}, ${attempt}번째 시도) $((age / 60))시간 $((age % 60))분째 — ${url}")
+            # 같은 run·시도를 30분마다 다시 알리지 않도록 이슈에 보이지 않는 표식을 남긴다.
+            markers+=("<!-- cd-watchdog:${id}:${attempt} -->")
+          done <<< "$runs"
+
+          if [ ${#lines[@]} -eq 0 ]; then
+            echo "오래 멈춘 CD run이 없습니다."
+            exit 0
+          fi
+
+          title="[CD 지연] dev 서버 배포가 오래 멈춰 있습니다"
+          number=$(TITLE="$title" gh issue list --state open --search "in:title CD 지연" --json number,title \
+            --jq '[.[] | select(.title == env.TITLE)][0].number // empty')
+          existing=""
+          if [ -n "$number" ]; then
+            existing=$(gh issue view "$number" --json body,comments --jq '([.body] + [.comments[].body]) | join("\n")')
+          fi
+
+          new=""
+          for i in "${!lines[@]}"; do
+            if grep -qF -- "${markers[$i]}" <<< "$existing"; then continue; fi
+            new+="${lines[$i]}"$'\n'"${markers[$i]}"$'\n'
+          done
+          if [ -z "$new" ]; then
+            echo "이미 알린 run뿐입니다."
+            exit 0
+          fi
+
+          message=$(printf '%s CD가 오래 멈춰 있습니다.\n\n%s\n- 승인 대기: run 화면의 Review deployments에서 승인하거나 run을 취소하십시오.\n- 러너 대기: Settings > Actions > Runners에서 dev-server 러너가 Online인지 확인하십시오.\n' \
+            "$MENTION" "$new")
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --body "$message"
+            echo "열린 지연 이슈 #$number에 댓글을 달았습니다."
+          else
+            gh issue create --title "$title" \
+              --body "$(printf '%s\n\n원인을 해결한 뒤 이 이슈를 닫으십시오. 열려 있는 동안 새로 멈춘 CD는 이 이슈에 댓글로 쌓입니다.\n' "$message")"
+          fi
