@@ -127,7 +127,7 @@ public class ThreadDocumentRevision {
 		String detail = error.path("message").asString("");
 		return new Rejected(switch (code) {
 			case "EDIT_NOT_FOUND" -> "원래 문장을 문서에서 찾지 못했습니다(" + detail + "). searchThreadDocuments로 원문을 확인해 "
-					+ "한 문단 안의 문장을 그대로 옮겨 다시 부르세요.";
+					+ "문서에 있는 그대로 옮겨 다시 부르세요. 바꾸는 글은 한 문단 안에 있어야 하니, 여러 문단을 고칠 때는 문단마다 수정 하나씩 나누어 한 번에 넘기세요.";
 			case "EDIT_AMBIGUOUS" -> "원래 문장이 문서에 여러 번 나옵니다(" + detail + "). 한 곳만 가리키도록 앞뒤 글을 더 넣어 다시 부르세요.";
 			case "UNPROCESSABLE_DOCUMENT" -> "원본을 docx로 읽을 수 없어 고치지 못했습니다.";
 			default -> "수정 요청 형식이 맞지 않습니다(" + detail + ").";

@@ -111,7 +111,7 @@ class ThreadDocumentRevisionTest {
 				.revise(room, actor, "취업규칙.docx", edits);
 
 		// 실패는 모두 같은 문장으로 시작한다 — 모델이 거절을 성공으로 읽지 않게.
-		assertThat(missing).startsWith(ThreadDocumentRevision.FAILED).contains("찾지 못했습니다").contains("edit 1").contains(ThreadDocumentTool.NAME);
+		assertThat(missing).startsWith(ThreadDocumentRevision.FAILED).contains("찾지 못했습니다").contains("edit 1").contains(ThreadDocumentTool.NAME).contains("한 문단 안에 있어야");
 		assertThat(ambiguous).startsWith(ThreadDocumentRevision.FAILED).contains("여러 번");
 		verify(documents, never()).upload(any(), any(), any(), any(), any());
 	}
