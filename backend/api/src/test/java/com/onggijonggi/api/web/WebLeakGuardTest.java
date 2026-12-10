@@ -1,0 +1,130 @@
+package com.onggijonggi.api.web;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+
+/**
+ * Class Name : WebLeakGuardTest.java
+ * Description : 웹 검색어·주소로 사내 문서 내용이 나가기 직전의 규칙 검사를 검증한다(이슈 #445 1단계). 문서 근거와 20자 이상 겹침,
+ *               개인정보 형태, 파일명을 막고, 사용자가 직접 쓴 글은 막지 않으며, 사유에 검색어·근거를 싣지 않는지 본다.
+ */
+class WebLeakGuardTest {
+
+	private static final String CLAUSE = "임직원은 연간 15일의 유급휴가를 사용할 수 있으며 미사용 휴가는 다음 해 3월까지 소멸한다";
+
+	private static String search(String query) {
+		return "{\"query\":\"" + query + "\"}";
+	}
+
+	private static String fetch(String url) {
+		return "{\"url\":\"" + url + "\"}";
+	}
+
+	private static WebLeakGuard guardWithClause() {
+		WebLeakGuard guard = new WebLeakGuard();
+		guard.addEvidence("[휴가규정.docx 제12조] " + CLAUSE + ".");
+		guard.userTexts(List.of("휴가 제도를 웹에서 찾아줘"));
+		return guard;
+	}
+
+	@Test
+	void blocksASearchThatCarriesADocumentClause() {
+		WebLeakGuard guard = guardWithClause();
+
+		var refusal = guard.check(WebTools.SEARCH_NAME, search("임직원은 연간 15일의 유급휴가를 사용할 수 있으며 미사용 휴가는 소멸"));
+
+		assertThat(refusal).isPresent();
+		assertThat(refusal.get().category()).isEqualTo("document-overlap");
+	}
+
+	@Test
+	void comparesWithoutWhitespaceAndPunctuationDifferences() {
+		WebLeakGuard guard = guardWithClause();
+
+		assertThat(guard.check(WebTools.SEARCH_NAME, search("임직원은,  연간 15일의\n유급휴가를 사용할 수 있으며 미사용"))).isPresent();
+	}
+
+	@Test
+	void letsShortOverlapsAndGeneralQueriesThrough() {
+		WebLeakGuard guard = guardWithClause();
+
+		// 근거와 겹치는 말이 있어도 20자 미만이면 통과한다.
+		assertThat(guard.check(WebTools.SEARCH_NAME, search("유급휴가 사용 연간 일수 기준"))).isEmpty();
+		assertThat(guard.check(WebTools.SEARCH_NAME, search("근로기준법 연차 유급휴가"))).isEmpty();
+	}
+
+	@Test
+	void doesNotBlockWordsTheUserTypedThemselves() {
+		WebLeakGuard guard = guardWithClause();
+		guard.userTexts(List.of("임직원은 연간 15일의 유급휴가를 사용할 수 있으며 라는 규정을 웹에서 찾아줘"));
+
+		assertThat(guard.check(WebTools.SEARCH_NAME, search("임직원은 연간 15일의 유급휴가를 사용할 수 있으며"))).isEmpty();
+	}
+
+	@Test
+	void blocksAFetchUrlWhoseEncodedQueryCarriesTheClause() {
+		WebLeakGuard guard = guardWithClause();
+		String encoded = URLEncoder.encode("임직원은 연간 15일의 유급휴가를 사용할 수 있으며", StandardCharsets.UTF_8);
+
+		var refusal = guard.check(WebTools.FETCH_NAME, fetch("https://example.com/s?q=" + encoded));
+
+		assertThat(refusal).isPresent();
+		// 이중 인코딩으로 숨겨도 잡는다.
+		String twice = URLEncoder.encode(encoded, StandardCharsets.UTF_8);
+		assertThat(guard.check(WebTools.FETCH_NAME, fetch("https://example.com/s?q=" + twice))).isPresent();
+		assertThat(guard.check(WebTools.FETCH_NAME, fetch("https://example.com/labor-law"))).isEmpty();
+	}
+
+	@Test
+	void blocksPersonalDataShapesUnlessTheUserTypedThem() {
+		WebLeakGuard guard = new WebLeakGuard();
+		guard.userTexts(List.of("010-9999-8888 이 번호 어디 건지 찾아줘"));
+
+		assertThat(guard.check(WebTools.SEARCH_NAME, search("김대리 900101-1234567")).orElseThrow().category()).isEqualTo("personal-data");
+		assertThat(guard.check(WebTools.SEARCH_NAME, search("연락처 010-1234-5678")).orElseThrow().category()).isEqualTo("personal-data");
+		assertThat(guard.check(WebTools.SEARCH_NAME, search("kim.daeri@corp.example.com 계정"))).isPresent();
+		assertThat(guard.check(WebTools.FETCH_NAME, fetch("https://example.com/?mail=kim%40corp.example.com"))).isPresent();
+		// 사용자가 직접 쓴 번호는 막지 않는다.
+		assertThat(guard.check(WebTools.SEARCH_NAME, search("010-9999-8888"))).isEmpty();
+	}
+
+	@Test
+	void blocksAPinnedFileNameButNotShortOrUserTypedNames() {
+		WebLeakGuard guard = new WebLeakGuard();
+		guard.addFileName("2026 임원 보수 규정(초안).docx");
+		guard.addFileName("규정.docx");
+		guard.userTexts(List.of("근로기준법 규정을 알려줘"));
+
+		assertThat(guard.check(WebTools.SEARCH_NAME, search("2026 임원 보수 규정(초안) 유출 사례")).orElseThrow().category())
+				.isEqualTo("file-name");
+		// 너무 짧은 이름("규정")은 비교하지 않는다.
+		assertThat(guard.check(WebTools.SEARCH_NAME, search("근로기준법 규정 개정"))).isEmpty();
+	}
+
+	@Test
+	void theRefusalNeverEchoesTheQueryOrTheEvidence() {
+		WebLeakGuard guard = guardWithClause();
+		String query = "임직원은 연간 15일의 유급휴가를 사용할 수 있으며 미사용 휴가는 소멸";
+
+		String message = guard.check(WebTools.SEARCH_NAME, search(query)).orElseThrow().message();
+		String fetchMessage = guard.check(WebTools.FETCH_NAME, fetch("https://x.example/?q=" + query)).orElseThrow().message();
+
+		assertThat(message).doesNotContain("유급휴가").doesNotContain("15일");
+		assertThat(fetchMessage).doesNotContain("유급휴가").doesNotContain("x.example");
+	}
+
+	@Test
+	void ignoresOtherToolsAndUnreadableInput() {
+		WebLeakGuard guard = guardWithClause();
+
+		assertThat(guard.check("searchThreadDocuments", search(CLAUSE))).isEmpty();
+		// JSON으로 읽지 못해도 인자 전체를 검사한다 — 읽지 못했다고 그냥 보내지 않는다.
+		assertThat(guard.check(WebTools.SEARCH_NAME, "임직원은 연간 15일의 유급휴가를 사용할 수 있으며 미사용 휴가는 소멸")).isPresent();
+		assertThat(guard.check(WebTools.SEARCH_NAME, null)).isEmpty();
+		assertThat(new WebLeakGuard().check(WebTools.SEARCH_NAME, search("아무 말"))).isEmpty();
+	}
+}
