@@ -59,3 +59,14 @@ jobs:
           # depends_on인 서비스는 함께 빌드되지 않고 up -d도 이미지가 이미 있으면 다시 빌드하지 않으므로, 빌드하는 서비스는 모두 이름을 적는다.
           docker compose build bff nextjs etl elasticsearch document-worker
           docker compose up -d
+
+      # 배포마다 build가 남기는 안 쓰는 이미지·빌드 캐시가 쌓여 디스크를 채운다(이슈 #391, 10/13 CD 실패).
+      # 이름 없는(dangling) 이미지와 7일 넘은 빌드 캐시만 지운다 — 실행 중인 컨테이너의 이미지와 볼륨(DB 등)은 건드리지
+      # 않는다. 앞 단계가 성공했을 때만 돌고, 정리가 실패해도 배포 결과는 바꾸지 않는다. 앞뒤 df는 줄어든 양을 로그에 남긴다.
+      - name: 안 쓰는 이미지·오래된 빌드 캐시 정리
+        continue-on-error: true
+        run: |
+          docker system df
+          docker image prune -f
+          docker builder prune -f --filter until=168h
+          docker system df
