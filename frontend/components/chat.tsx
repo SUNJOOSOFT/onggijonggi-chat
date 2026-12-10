@@ -35,6 +35,7 @@ import {
   fetchThreadMessages,
 } from '@/lib/api/thread-history';
 import { activityLabel } from '@/lib/chat/activity';
+import { placeFailedMessages } from '@/lib/chat/failed-placement';
 import { useLingeringActivity } from '@/lib/chat/use-lingering-activity';
 import type { RenderedMessage } from '@/lib/chat/rendered-message';
 import {
@@ -197,7 +198,7 @@ function ChatSession({
   );
   // 서버에 아직 없는 draft에는 세션을 만들지 않되, 미전송 본문은 화면에서 재전송할 수 있게 보존한다.
   const [draftFailedMessages, setDraftFailedMessages] = useState<
-    Array<{ id: string; content: string }>
+    Array<{ id: string; content: string; afterSeq?: number }>
   >([]);
   const allFailedMessages = useMemo(
     () => [...failedMessages, ...draftFailedMessages],
@@ -212,25 +213,26 @@ function ChatSession({
   // 없어 msgId를 못 받으므로, roomMessages와 절대 안 겹치는 로컬 전용 id를 그대로 쓴다.
   // 재조정(reconciliation)이 없으니 예전 낙관적 렌더링이 만들던 중복 버그(#232)와는
   // 다르다 — 이 항목은 재전송해 성공하면 그 즉시 지워질 뿐, 나중에 다른 것으로 바뀌지 않는다.
+  // 실패 항목은 보낸 자리(afterSeq)에 끼운다 — 맨 아래에 고정하면 그 뒤에 보낸 메시지·답변이
+  // 위로 쌓여 순서가 어긋나고 사용자 말풍선이 두 개 붙어 보인다.
   const renderedMessages = useMemo<RenderedMessage[]>(
-    () => [
-      ...roomMessages.map(
-        (message): RenderedMessage => ({
-          id: message.id,
-          role: message.from === null ? 'assistant' : 'user',
-          content: message.content,
-          attachments: message.attachments,
-        }),
+    () =>
+      placeFailedMessages(roomMessages, allFailedMessages).map(
+        (entry): RenderedMessage =>
+          entry.kind === 'message'
+            ? {
+                id: entry.message.id,
+                role: entry.message.from === null ? 'assistant' : 'user',
+                content: entry.message.content,
+                attachments: entry.message.attachments,
+              }
+            : {
+                id: entry.failed.id,
+                role: 'user',
+                content: entry.failed.content,
+                attachments: [],
+              },
       ),
-      ...allFailedMessages.map(
-        (failed): RenderedMessage => ({
-          id: failed.id,
-          role: 'user' as const,
-          content: failed.content,
-          attachments: [],
-        }),
-      ),
-    ],
     [roomMessages, allFailedMessages],
   );
 
@@ -352,6 +354,9 @@ function ChatSession({
   // 새 대화의 첫 발화를 보냈지만 서버 에코를 아직 못 받아 로컬 세션을 만들지 않은 상태.
   const sessionPendingRef = useRef(false);
   const sessionTitleRef = useRef('');
+  // sendTurn이 실패 시점의 마지막 서버 메시지를 알려고 쓴다 — 의존성에 넣으면 메시지가 올 때마다 sendTurn이 바뀐다.
+  const roomMessagesRef = useRef(roomMessages);
+  roomMessagesRef.current = roomMessages;
 
   const sendTurn = useCallback(
     (
@@ -370,13 +375,15 @@ function ChatSession({
         // 전용 id를 만들어 "미전송" 메시지로 이력에 남긴다(이슈 #226). 재전송은
         // handleResendFailedMessage가 이 content로 sendTurn을 다시 부르는 것뿐이다.
         const failedId = `local-${generateUUID()}`;
+        // 보낸 자리를 기억한다 — 이후 메시지가 와도 이 항목은 여기에 남는다.
+        const afterSeq = roomMessagesRef.current.at(-1)?.seq ?? 0;
         const store = useChatSessionsStore.getState();
         if (store.sessions.some((session) => session.id === id)) {
-          store.markMessageFailed(id, failedId, content);
+          store.markMessageFailed(id, failedId, content, afterSeq);
         } else {
           setDraftFailedMessages((previous) => [
             ...previous,
-            { id: failedId, content },
+            { id: failedId, content, afterSeq },
           ]);
         }
         toast.error('연결이 끊겨 있어 메시지를 보내지 못했습니다.');
