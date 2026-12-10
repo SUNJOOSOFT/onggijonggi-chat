@@ -1,19 +1,19 @@
+import * as api from '@/lib/api/thread-documents';
 // @vitest-environment jsdom
 import {
+  act,
   cleanup,
   fireEvent,
   render,
   screen,
   waitFor,
-  act,
 } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   ThreadDocumentsButton,
-  ThreadDocumentsProvider,
   ThreadDocumentsPanel,
+  ThreadDocumentsProvider,
 } from './thread-documents';
-import * as api from '@/lib/api/thread-documents';
 
 vi.mock('@/lib/api/thread-documents', () => ({
   listThreadDocuments: vi.fn(),
@@ -803,5 +803,48 @@ describe('넓은 화면 오른쪽 패널', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('파일이 많을 때의 배치', () => {
+  const many: api.ThreadDocument[] = Array.from({ length: 12 }, (_, index) => ({
+    ...doc,
+    id: `d${index}`,
+    fileName: `규정_v${index + 1}.docx`,
+  }));
+
+  it('파일 목록만 따로 스크롤되고 업로드 영역과 출력 구역은 그 밖에 있다', async () => {
+    vi.mocked(api.listThreadDocuments).mockResolvedValue({
+      ...listing,
+      documents: many,
+    });
+    render(room('room'));
+    open();
+    await screen.findByText('규정_v12.docx');
+
+    const files = screen.getByText('규정_v1.docx').closest('ul');
+    expect(files?.className).toContain('overflow-y-auto');
+    expect(files?.className).toContain('max-h-');
+    // 업로드 영역과 출력 구역은 스크롤하는 목록 안이 아니다.
+    expect(files?.contains(screen.getByLabelText('등록할 방 문서'))).toBe(
+      false,
+    );
+    expect(files?.contains(screen.getByText('출력 0'))).toBe(false);
+    // 바깥 패널 전체는 스크롤하지 않는다(목록과 출력·첨부 구역이 각자 스크롤한다).
+    expect(
+      screen.getByLabelText('등록할 방 문서').closest('.overflow-y-auto'),
+    ).toBeNull();
+  });
+
+  it('문서가 없으면 목록에 최소 높이를 주지 않는다', async () => {
+    vi.mocked(api.listThreadDocuments).mockResolvedValue({
+      ...listing,
+      documents: [],
+    });
+    const { container } = render(room('room'));
+    open();
+    await screen.findByText('등록된 문서가 없습니다.');
+    const empty = container.ownerDocument.querySelector('ul.overflow-y-auto');
+    expect(empty?.className).not.toContain('min-h-24');
   });
 });

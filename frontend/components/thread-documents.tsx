@@ -372,7 +372,7 @@ export function ThreadDocumentsProvider({
       사용해주세요.
     </p>
   ) : (
-    <div className="flex flex-col gap-3 text-sm">
+    <div className="flex min-h-0 flex-1 flex-col gap-3 text-sm">
       {errors.map(({ key, message }) => (
         <p key={key} role="alert" className="text-destructive">
           {message}
@@ -450,7 +450,14 @@ export function ThreadDocumentsProvider({
         </p>
       )}
       {/* 처리 상태가 바뀌면 화면 낭독기가 알린다. 같은 내용의 폴링은 DOM이 바뀌지 않아 다시 읽지 않는다. */}
-      <ul className="space-y-2" aria-live="polite">
+      {/* 파일이 많아도 업로드 영역은 위에 그대로 있고, 목록만 이 안에서 스크롤한다. 3~4개가 보이는 높이까지만 늘고, 화면이 낮으면 먼저 줄어든다. */}
+      <ul
+        className={cn(
+          'max-h-80 space-y-2 overflow-y-auto overscroll-contain pr-1',
+          total > 0 && 'min-h-24',
+        )}
+        aria-live="polite"
+      >
         {listing?.documents.map((doc) => (
           <li
             key={doc.id}
@@ -555,153 +562,160 @@ export function ThreadDocumentsProvider({
           </li>
         ))}
       </ul>
-      {listing && outputs && (
-        <section aria-labelledby="thread-outputs" className="space-y-2">
-          <h3
-            id="thread-outputs"
-            className="pt-2 text-xs font-semibold text-muted-foreground"
-          >
-            출력 {outputs.length}
-          </h3>
-          {outputs.length === 0 && (
-            <p className="py-2 text-center text-muted-foreground">
-              AI가 만든 문서가 없습니다.
-            </p>
-          )}
-          <ul className="space-y-2" aria-live="polite">
-            {outputs.map((output) => (
-              <li
-                key={output.id}
-                className="flex items-start gap-2 rounded-lg border p-3"
-              >
-                <FileDown className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-                <div className="min-w-0 flex-1">
-                  <p
-                    id={`thread-output-${output.id}`}
-                    className="truncate font-medium"
-                    title={output.fileName}
-                  >
-                    {output.fileName}
-                  </p>
-                  <p className="mt-1 text-xs text-muted-foreground">
-                    {[
-                      output.fileKind,
-                      `${Math.ceil(output.fileSize / 1024)}KB`,
-                      senderNames?.get(output.authorSubject) ?? null,
-                      new Date(output.createdAt).toLocaleString('ko-KR', {
-                        dateStyle: 'short',
-                        timeStyle: 'short',
-                      }),
-                    ]
-                      .filter(Boolean)
-                      .join(' · ')}
-                  </p>
-                </div>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  className="size-8 shrink-0 text-muted-foreground"
-                  aria-label="출력 내려받기"
-                  title="내려받기"
-                  aria-describedby={`thread-output-${output.id}`}
-                  disabled={busy}
-                  onClick={() =>
-                    void download(output.fileName, () =>
-                      downloadThreadOutput(threadId, output.id),
-                    )
-                  }
+      {/* 출력·첨부는 남는 공간에서 따로 스크롤한다 — 목록이 길어도 같은 자리에서 바로 보인다. */}
+      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto">
+        {listing && outputs && (
+          <section aria-labelledby="thread-outputs" className="space-y-2">
+            <h3
+              id="thread-outputs"
+              className="pt-2 text-xs font-semibold text-muted-foreground"
+            >
+              출력 {outputs.length}
+            </h3>
+            {outputs.length === 0 && (
+              <p className="py-2 text-center text-muted-foreground">
+                AI가 만든 문서가 없습니다.
+              </p>
+            )}
+            <ul className="space-y-2" aria-live="polite">
+              {outputs.map((output) => (
+                <li
+                  key={output.id}
+                  className="flex items-start gap-2 rounded-lg border p-3"
                 >
-                  <FileDown className="size-4" />
-                </Button>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
-      {listing && listing.attachments.length > 0 && (
-        <section aria-labelledby="thread-attachments" className="space-y-2">
-          <h3
-            id="thread-attachments"
-            className="pt-2 text-xs font-semibold text-muted-foreground"
-          >
-            채팅 첨부 {listing.attachments.length}
-          </h3>
-          <ul className="space-y-2" aria-live="polite">
-            {listing.attachments.map((attachment) => (
-              <li
-                key={attachment.id}
-                className="flex items-start gap-2 rounded-lg border p-3"
-              >
-                <Paperclip className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-                <div className="min-w-0 flex-1">
-                  <p
-                    id={`thread-attachment-${attachment.id}`}
-                    className="truncate font-medium"
-                    title={attachment.fileName}
+                  <FileDown className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+                  <div className="min-w-0 flex-1">
+                    <p
+                      id={`thread-output-${output.id}`}
+                      className="truncate font-medium"
+                      title={output.fileName}
+                    >
+                      {output.fileName}
+                    </p>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      {[
+                        output.fileKind,
+                        `${Math.ceil(output.fileSize / 1024)}KB`,
+                        senderNames?.get(output.authorSubject) ?? null,
+                        new Date(output.createdAt).toLocaleString('ko-KR', {
+                          dateStyle: 'short',
+                          timeStyle: 'short',
+                        }),
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </p>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="size-8 shrink-0 text-muted-foreground"
+                    aria-label="출력 내려받기"
+                    title="내려받기"
+                    aria-describedby={`thread-output-${output.id}`}
+                    disabled={busy}
+                    onClick={() =>
+                      void download(output.fileName, () =>
+                        downloadThreadOutput(threadId, output.id),
+                      )
+                    }
                   >
-                    {attachment.fileName}
-                  </p>
-                  <p className="mt-1 text-xs text-muted-foreground">
-                    {[
-                      attachment.size === null
-                        ? null
-                        : `${Math.ceil(attachment.size / 1024)}KB`,
-                      attachment.own
-                        ? '내가 보냄'
-                        : (senderNames?.get(attachment.senderSubject) ?? null),
-                      attachment.registered ? '방 문서로 등록됨' : null,
-                      attachment.canReadOriginal ? null : '원본 없음',
-                    ]
-                      .filter(Boolean)
-                      .join(' · ')}
-                  </p>
-                </div>
-                {(attachment.canReadOriginal || attachment.canRegister) && (
-                  <DropdownMenu modal={false}>
-                    <DropdownMenuTrigger asChild>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon"
-                        className="size-8 shrink-0 text-muted-foreground"
-                        aria-label="첨부 작업"
-                        aria-describedby={`thread-attachment-${attachment.id}`}
-                      >
-                        <MoreHorizontal className="size-4" />
-                      </Button>
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="end">
-                      <DropdownMenuItem
-                        disabled={busy || !attachment.canReadOriginal}
-                        onSelect={() =>
-                          void download(attachment.fileName, () =>
-                            downloadThreadAttachment(threadId, attachment.id),
-                          )
-                        }
-                      >
-                        원본 내려받기
-                      </DropdownMenuItem>
-                      {attachment.canRegister && (
+                    <FileDown className="size-4" />
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+        {listing && listing.attachments.length > 0 && (
+          <section aria-labelledby="thread-attachments" className="space-y-2">
+            <h3
+              id="thread-attachments"
+              className="pt-2 text-xs font-semibold text-muted-foreground"
+            >
+              채팅 첨부 {listing.attachments.length}
+            </h3>
+            <ul className="space-y-2" aria-live="polite">
+              {listing.attachments.map((attachment) => (
+                <li
+                  key={attachment.id}
+                  className="flex items-start gap-2 rounded-lg border p-3"
+                >
+                  <Paperclip className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+                  <div className="min-w-0 flex-1">
+                    <p
+                      id={`thread-attachment-${attachment.id}`}
+                      className="truncate font-medium"
+                      title={attachment.fileName}
+                    >
+                      {attachment.fileName}
+                    </p>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      {[
+                        attachment.size === null
+                          ? null
+                          : `${Math.ceil(attachment.size / 1024)}KB`,
+                        attachment.own
+                          ? '내가 보냄'
+                          : (senderNames?.get(attachment.senderSubject) ??
+                            null),
+                        attachment.registered ? '방 문서로 등록됨' : null,
+                        attachment.canReadOriginal ? null : '원본 없음',
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </p>
+                  </div>
+                  {(attachment.canReadOriginal || attachment.canRegister) && (
+                    <DropdownMenu modal={false}>
+                      <DropdownMenuTrigger asChild>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          className="size-8 shrink-0 text-muted-foreground"
+                          aria-label="첨부 작업"
+                          aria-describedby={`thread-attachment-${attachment.id}`}
+                        >
+                          <MoreHorizontal className="size-4" />
+                        </Button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end">
                         <DropdownMenuItem
-                          disabled={busy}
+                          disabled={busy || !attachment.canReadOriginal}
                           onSelect={() =>
-                            void mutate(() =>
-                              registerThreadAttachment(threadId, attachment.id),
+                            void download(attachment.fileName, () =>
+                              downloadThreadAttachment(threadId, attachment.id),
                             )
                           }
                         >
-                          방 문서로 등록
+                          원본 내려받기
                         </DropdownMenuItem>
-                      )}
-                    </DropdownMenuContent>
-                  </DropdownMenu>
-                )}
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
+                        {attachment.canRegister && (
+                          <DropdownMenuItem
+                            disabled={busy}
+                            onSelect={() =>
+                              void mutate(() =>
+                                registerThreadAttachment(
+                                  threadId,
+                                  attachment.id,
+                                ),
+                              )
+                            }
+                          >
+                            방 문서로 등록
+                          </DropdownMenuItem>
+                        )}
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+      </div>
     </div>
   );
 
@@ -818,7 +832,7 @@ export function ThreadDocumentsButton({ className }: { className?: string }) {
           </div>
           <SheetDescription>{guide}</SheetDescription>
         </SheetHeader>
-        <div className="-mx-6 min-h-0 flex-1 overflow-y-auto px-6 pb-2">
+        <div className="-mx-6 flex min-h-0 flex-1 flex-col px-6 pb-2">
           {body}
         </div>
       </SheetContent>
@@ -854,9 +868,7 @@ export function ThreadDocumentsPanel() {
         <Refresh />
       </div>
       <p className="text-xs text-muted-foreground">{guide}</p>
-      <div className="-mx-4 min-h-0 flex-1 overflow-y-auto px-4 pb-2">
-        {body}
-      </div>
+      <div className="-mx-4 flex min-h-0 flex-1 flex-col px-4 pb-2">{body}</div>
     </aside>
   );
 }
