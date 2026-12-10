@@ -830,10 +830,6 @@ describe('파일이 많을 때의 배치', () => {
       false,
     );
     expect(files?.contains(screen.getByText('출력 0'))).toBe(false);
-    // 바깥 패널 전체는 스크롤하지 않는다(목록과 출력·첨부 구역이 각자 스크롤한다).
-    expect(
-      screen.getByLabelText('등록할 방 문서').closest('.overflow-y-auto'),
-    ).toBeNull();
   });
 
   it('문서가 없으면 목록에 최소 높이를 주지 않는다', async () => {
@@ -850,15 +846,28 @@ describe('파일이 많을 때의 배치', () => {
 });
 
 describe('출력·첨부 구역 제목', () => {
-  it('스크롤해도 제목이 구역 위에 붙어 있게 한다', async () => {
+  it('제목은 스크롤 밖에 두고 제목 아래 목록만 스크롤한다', async () => {
     vi.mocked(api.listThreadDocuments).mockResolvedValue({
       ...listing,
       documents: [],
     });
+    vi.mocked(api.listThreadOutputs).mockResolvedValue(
+      Array.from({ length: 6 }, (_, index) => ({
+        id: `o${index}`,
+        fileName: `보고서${index}.docx`,
+        fileKind: 'DOCX',
+        fileSize: 2048,
+        authorSubject: 'sub-kim',
+        createdAt: '2026-10-19T01:00:00Z',
+      })),
+    );
     render(room('room'));
     open();
-    const heading = await screen.findByText('출력 0');
-    expect(heading.className).toContain('sticky');
-    expect(heading.className).toContain('bg-background');
+    const heading = await screen.findByText('출력 6');
+    const list = screen.getByText('보고서0.docx').closest('ul');
+    expect(list?.className).toContain('overflow-y-auto');
+    // 제목은 스크롤하는 목록 안이 아니고, 제목 줄에 스크롤바가 걸리지 않는다.
+    expect(list?.contains(heading)).toBe(false);
+    expect(heading.className).toContain('shrink-0');
   });
 });

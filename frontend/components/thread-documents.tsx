@@ -562,13 +562,16 @@ export function ThreadDocumentsProvider({
           </li>
         ))}
       </ul>
-      {/* 출력·첨부는 남는 공간에서 따로 스크롤한다 — 목록이 길어도 같은 자리에서 바로 보인다. */}
-      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto">
+      {/* 출력·첨부는 남는 공간을 나눠 쓰고, 제목은 고정한 채 제목 아래 목록만 스크롤한다. 창이 아주 낮아 최소 높이도 안 나오면 패널 전체가 스크롤된다. */}
+      <div className="flex min-h-32 flex-1 flex-col gap-3">
         {listing && outputs && (
-          <section aria-labelledby="thread-outputs" className="space-y-2">
+          <section
+            aria-labelledby="thread-outputs"
+            className="flex min-h-0 flex-col gap-2"
+          >
             <h3
               id="thread-outputs"
-              className="sticky top-0 z-10 bg-background pt-2 pb-1 text-xs font-semibold text-muted-foreground"
+              className="shrink-0 pt-2 text-xs font-semibold text-muted-foreground"
             >
               출력 {outputs.length}
             </h3>
@@ -577,7 +580,10 @@ export function ThreadDocumentsProvider({
                 AI가 만든 문서가 없습니다.
               </p>
             )}
-            <ul className="space-y-2" aria-live="polite">
+            <ul
+              className="min-h-0 space-y-2 overflow-y-auto overscroll-contain pr-1"
+              aria-live="polite"
+            >
               {outputs.map((output) => (
                 <li
                   key={output.id}
@@ -629,14 +635,20 @@ export function ThreadDocumentsProvider({
           </section>
         )}
         {listing && listing.attachments.length > 0 && (
-          <section aria-labelledby="thread-attachments" className="space-y-2">
+          <section
+            aria-labelledby="thread-attachments"
+            className="flex min-h-0 flex-col gap-2"
+          >
             <h3
               id="thread-attachments"
-              className="sticky top-0 z-10 bg-background pt-2 pb-1 text-xs font-semibold text-muted-foreground"
+              className="shrink-0 pt-2 text-xs font-semibold text-muted-foreground"
             >
               채팅 첨부 {listing.attachments.length}
             </h3>
-            <ul className="space-y-2" aria-live="polite">
+            <ul
+              className="min-h-0 space-y-2 overflow-y-auto overscroll-contain pr-1"
+              aria-live="polite"
+            >
               {listing.attachments.map((attachment) => (
                 <li
                   key={attachment.id}
@@ -832,7 +844,7 @@ export function ThreadDocumentsButton({ className }: { className?: string }) {
           </div>
           <SheetDescription>{guide}</SheetDescription>
         </SheetHeader>
-        <div className="-mx-6 flex min-h-0 flex-1 flex-col px-6 pb-2">
+        <div className="-mx-6 flex min-h-0 flex-1 flex-col overflow-y-auto px-6 pb-2">
           {body}
         </div>
       </SheetContent>
@@ -868,7 +880,9 @@ export function ThreadDocumentsPanel() {
         <Refresh />
       </div>
       <p className="text-xs text-muted-foreground">{guide}</p>
-      <div className="-mx-4 flex min-h-0 flex-1 flex-col px-4 pb-2">{body}</div>
+      <div className="-mx-4 flex min-h-0 flex-1 flex-col overflow-y-auto px-4 pb-2">
+        {body}
+      </div>
     </aside>
   );
 }
