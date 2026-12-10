@@ -32,6 +32,46 @@ jobs:
             echo "has_migration=false" >> "$GITHUB_OUTPUT"
           fi
 
+  # check·deploy 중 하나라도 실패하면 메인테이너를 멘션한 이슈로 알린다(이슈 #374).
+  # GitHub Actions 메일은 run을 일으킨 사람에게만 가서, 남이 일으킨 CD가 실패하면 메인테이너가 몰랐다.
+  # 멘션은 받는 사람의 일반 알림(메일 포함)으로 가므로 Actions 알림 설정과 관계없이 도착한다.
+  # self-hosted 러너가 망가져도 알림은 나가야 하므로 GitHub 호스티드 러너에서 돈다.
+  # 이미 열린 실패 이슈가 있으면 새로 만들지 않고 댓글을 단다 — 고친 뒤 이슈를 닫으면 다음 실패부터 새 이슈가 열린다.
+  # CI가 실패해 check가 건너뛰어진 경우는 CD 실패가 아니므로 알리지 않는다.
+  notify-failure:
+    needs: [check, deploy]
+    if: failure()
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: 실패 알림 이슈 만들기(열린 이슈가 있으면 댓글)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          # 저장소 변수 CD_ALERT_MENTION(예: "@a @b")이 있으면 그것을 쓴다. 없으면 이 저장소에선 메인테이너,
+          # 포크에선 포크 주인을 멘션한다 — 포크에서 테스트할 때 원 저장소 메인테이너에게 알림이 가지 않게 한다.
+          MENTION: ${{ vars.CD_ALERT_MENTION || (github.repository == 'SUNJOOSOFT/onggijonggi-chat' && '@bsjSunjoo' || format('@{0}', github.repository_owner)) }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          ACTOR: ${{ github.event.workflow_run.actor.login }}
+          CHECK_RESULT: ${{ needs.check.result }}
+          DEPLOY_RESULT: ${{ needs.deploy.result }}
+        run: |
+          set -euo pipefail
+          title="[CD 실패] dev 서버 배포가 실패했습니다"
+          message=$(printf '%s CD가 실패했습니다.\n\n- run: %s\n- 커밋: %s\n- 일으킨 사람: %s\n- 결과: check=%s, deploy=%s\n' \
+            "$MENTION" "$RUN_URL" "$HEAD_SHA" "$ACTOR" "$CHECK_RESULT" "$DEPLOY_RESULT")
+          number=$(TITLE="$title" gh issue list --state open --search "in:title CD 실패" --json number,title \
+            --jq '[.[] | select(.title == env.TITLE)][0].number // empty')
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --body "$message"
+            echo "열린 실패 이슈 #$number에 댓글을 달았습니다."
+          else
+            gh issue create --title "$title" \
+              --body "$(printf '%s\n\n원인을 고친 뒤 이 이슈를 닫으십시오. 열려 있는 동안 이어지는 CD 실패는 이 이슈에 댓글로 쌓입니다.\n' "$message")"
+          fi
+
   deploy:
     needs: check
     concurrency:
