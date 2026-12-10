@@ -126,7 +126,8 @@ public class ThreadMessageDispatcher {
 	static final int MAX_REVISION_FAILURES = 3;
 	/** 실패 상한에 닿은 뒤의 호출에 돌려주는 문장. 실패(FAILED)로 시작해 모델이 만들었다고 답하지 않게 한다. */
 	static final String REVISION_GAVE_UP = ThreadDocumentRevision.FAILED + "이번 답변에서 개정본 만들기가 여러 번 실패해 더 부르지 않습니다. "
-			+ "도구를 다시 부르지 말고, 사용자에게 개정본을 만들지 못했다고 알린 뒤 바꿀 문장을 문서에서 확인해 다시 요청해 달라고 하세요.";
+			+ "도구를 다시 부르지 마세요. 사용자에게는 개정본을 만들지 못했다는 사실과, 바꿀 문장을 문서에서 확인해 다시 요청해 달라는 말만 쉬운 말로 알리세요. "
+			+ "도구 이름·오류 코드 같은 내부 용어는 쓰지 말고, 실패 원인을 짐작해 말하지 마세요.";
 	static final String ALREADY_REVISED = "개정본은 한 답변에 하나만 등록합니다 — 이번 호출로는 아무 파일도 등록하지 않았습니다. "
 			+ "사용자에게는 앞서 등록한 개정본만 알리세요. 앞서 등록한 결과: ";
 

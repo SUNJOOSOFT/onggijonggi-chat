@@ -1346,7 +1346,8 @@ class ThreadMessageDispatcherTest {
 		verify(revision, times(ThreadMessageDispatcher.MAX_REVISION_FAILURES)).revise(eq(room.threadId), any(), eq("규정.docx"), eq(edits));
 		assertThat(toolResults).containsExactly(failed, failed, failed,
 				ThreadMessageDispatcher.REVISION_GAVE_UP, ThreadMessageDispatcher.REVISION_GAVE_UP);
-		assertThat(ThreadMessageDispatcher.REVISION_GAVE_UP).startsWith(ThreadDocumentRevision.FAILED);
+		assertThat(ThreadMessageDispatcher.REVISION_GAVE_UP).startsWith(ThreadDocumentRevision.FAILED)
+				.contains("내부 용어는 쓰지 말고").contains("짐작해 말하지 마세요");
 	}
 
 	/** 새 문서 만들기 도구는 고정 문서가 없는 방에서도 붙고, 이 턴의 방·요청자·턴 id로 ThreadDocumentCreation에 넘긴다(#415). */
