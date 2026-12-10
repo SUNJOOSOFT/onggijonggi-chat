@@ -854,7 +854,7 @@ export function ThreadDocumentsPanel() {
         <Refresh />
       </div>
       <p className="text-xs text-muted-foreground">{guide}</p>
-      <div className="-mx-4 min-h-0 flex-1 overflow-y-auto px-4 pb-2">
+      <div className="-mx-4 min-h-0 flex-1 overflow-y-auto scrollbar-slim px-4 pb-2">
         {body}
       </div>
     </aside>

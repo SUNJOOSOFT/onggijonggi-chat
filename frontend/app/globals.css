@@ -170,3 +170,23 @@
 .cm-lineNumbers .cm-activeLineGutter {
     @apply rounded-l-sm !important;
 }
+/* 항상 보이는 스크롤바를 가늘게(5px). 대화 영역의 .scrollbar-hover 와 폭을 맞춘다. */
+.scrollbar-slim::-webkit-scrollbar {
+    width: 5px;
+}
+.scrollbar-slim::-webkit-scrollbar-track {
+    background: transparent;
+}
+.scrollbar-slim::-webkit-scrollbar-thumb {
+    background: hsl(var(--muted-foreground) / 0.4);
+    border-radius: 9999px;
+}
+.scrollbar-slim::-webkit-scrollbar-thumb:hover {
+    background: hsl(var(--muted-foreground) / 0.6);
+}
+/* ::-webkit-scrollbar 를 지원하지 않는 Firefox 만 표준 속성을 쓴다. */
+@supports not selector(::-webkit-scrollbar) {
+    .scrollbar-slim {
+        scrollbar-width: thin;
+    }
+}

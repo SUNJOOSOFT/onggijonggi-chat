@@ -508,15 +508,15 @@ function ChatSession({
         0,
       )}
     >
-      <div className="flex flex-col min-w-0 h-dvh bg-background">
-        <ChatHeader
-          availableModels={availableModels}
-          selectedModelId={modelId}
-          onModelChange={handleModelChange}
-          showDocuments={!isInaccessible}
-        />
+      <div className="flex h-dvh min-w-0 bg-background">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+          <ChatHeader
+            availableModels={availableModels}
+            selectedModelId={modelId}
+            onModelChange={handleModelChange}
+            showDocuments={!isInaccessible}
+          />
 
-        <div className="flex min-h-0 flex-1">
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
             {/* 같은 code는 한 건뿐이라(room-state의 upsertNotice) key가 겹치지 않는다. */}
             {room.state.notices.map((notice) => (
@@ -556,8 +556,8 @@ function ChatSession({
               />
             </form>
           </div>
-          {!isInaccessible && <ThreadDocumentsPanel />}
         </div>
+        {!isInaccessible && <ThreadDocumentsPanel />}
       </div>
     </ThreadDocumentsProvider>
   );
