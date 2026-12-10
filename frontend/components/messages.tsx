@@ -59,7 +59,9 @@ function PureMessages({
   return (
     <div
       ref={messagesContainerRef}
-      className="flex flex-col min-w-0 gap-6 flex-1 overflow-y-scroll pt-4"
+      onMouseEnter={(e) => (e.currentTarget.dataset.hover = 'true')}
+      onMouseLeave={(e) => (e.currentTarget.dataset.hover = 'false')}
+      className="flex flex-col min-w-0 gap-6 flex-1 overflow-y-scroll scrollbar-hover pt-4"
     >
       <div
         role="status"
