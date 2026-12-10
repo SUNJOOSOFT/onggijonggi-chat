@@ -23,7 +23,7 @@
 
     /* 평소엔 스크롤바를 숨기고(자리는 유지해 레이아웃이 흔들리지 않게), 마우스를 올리면 보인다. */
     .scrollbar-hover::-webkit-scrollbar {
-        width: 6px;
+        width: 5px;
     }
     .scrollbar-hover::-webkit-scrollbar-track {
         background: transparent;
