@@ -848,3 +848,17 @@ describe('파일이 많을 때의 배치', () => {
     expect(empty?.className).not.toContain('min-h-24');
   });
 });
+
+describe('출력·첨부 구역 제목', () => {
+  it('스크롤해도 제목이 구역 위에 붙어 있게 한다', async () => {
+    vi.mocked(api.listThreadDocuments).mockResolvedValue({
+      ...listing,
+      documents: [],
+    });
+    render(room('room'));
+    open();
+    const heading = await screen.findByText('출력 0');
+    expect(heading.className).toContain('sticky');
+    expect(heading.className).toContain('bg-background');
+  });
+});

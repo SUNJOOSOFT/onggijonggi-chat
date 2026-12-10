@@ -568,7 +568,7 @@ export function ThreadDocumentsProvider({
           <section aria-labelledby="thread-outputs" className="space-y-2">
             <h3
               id="thread-outputs"
-              className="pt-2 text-xs font-semibold text-muted-foreground"
+              className="sticky top-0 z-10 bg-background pt-2 pb-1 text-xs font-semibold text-muted-foreground"
             >
               출력 {outputs.length}
             </h3>
@@ -632,7 +632,7 @@ export function ThreadDocumentsProvider({
           <section aria-labelledby="thread-attachments" className="space-y-2">
             <h3
               id="thread-attachments"
-              className="pt-2 text-xs font-semibold text-muted-foreground"
+              className="sticky top-0 z-10 bg-background pt-2 pb-1 text-xs font-semibold text-muted-foreground"
             >
               채팅 첨부 {listing.attachments.length}
             </h3>
