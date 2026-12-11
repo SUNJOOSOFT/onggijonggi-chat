@@ -91,7 +91,14 @@ describe('useCollabRoom — 최초 연결 따라잡기(#208)', () => {
     mocks.fetchCollabMessages.mockReturnValueOnce(history.promise);
 
     renderHook(() => useCollabRoom(THREAD));
-    expect(mocks.fetchCollabMessages).toHaveBeenNthCalledWith(1, THREAD);
+    expect(mocks.fetchCollabMessages).toHaveBeenNthCalledWith(
+      1,
+      THREAD,
+      undefined,
+      {
+        limit: 50,
+      },
+    );
 
     history.resolve([item('m1', 5)]);
     await waitFor(() => {
@@ -159,6 +166,9 @@ describe('useCollabRoom — 최초 연결 따라잡기(#208)', () => {
       2,
       THREAD,
       undefined,
+      {
+        limit: 50,
+      },
     );
   });
 
@@ -214,7 +224,14 @@ describe('useCollabRoom — 최초 연결 따라잡기(#208)', () => {
     await waitFor(() => {
       expect(mocks.fetchCollabMessages).toHaveBeenCalledTimes(3);
     });
-    expect(mocks.fetchCollabMessages).toHaveBeenNthCalledWith(3, 'thread-b');
+    expect(mocks.fetchCollabMessages).toHaveBeenNthCalledWith(
+      3,
+      'thread-b',
+      undefined,
+      {
+        limit: 50,
+      },
+    );
 
     mocks.fetchCollabMessages.mockResolvedValueOnce([]); // 방 B 최초 따라잡기
     act(() => {

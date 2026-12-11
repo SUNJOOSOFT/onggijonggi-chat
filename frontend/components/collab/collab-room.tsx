@@ -39,6 +39,7 @@ import { CollapsibleAnswer } from '@/components/collapsible-answer';
 import { Markdown } from '@/components/markdown';
 import { ActivityLine } from '@/components/message';
 import { NoticeBanner } from '@/components/notice-banner';
+import { OlderHistoryBar } from '@/components/older-history-bar';
 import { SidebarToggle } from '@/components/sidebar-toggle';
 import { TerminalStatusNote } from '@/components/terminal-status-note';
 import { useScrollToBottom } from '@/components/use-scroll-to-bottom';
@@ -240,6 +241,8 @@ export function CollabRoom({ threadId }: { threadId: string }) {
     approvalsRevision,
     typing,
     setTyping,
+    loadOlder,
+    loadingOlder,
   } = useCollabRoom(threadId);
   const [requestingMessageId, setRequestingMessageId] = useState<string | null>(
     null,
@@ -397,8 +400,15 @@ export function CollabRoom({ threadId }: { threadId: string }) {
 
             <div
               ref={containerRef}
-              className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-4"
+              className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-4 [overflow-anchor:none]"
             >
+              <OlderHistoryBar
+                containerRef={containerRef}
+                firstEntryId={state.messages[0]?.id ?? null}
+                hasMore={state.hasMoreHistory}
+                loading={loadingOlder}
+                onLoad={loadOlder}
+              />
               {state.messages.length === 0 && (
                 <p className="text-sm text-muted-foreground">
                   아직 메시지가 없습니다.

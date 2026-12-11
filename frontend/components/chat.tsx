@@ -29,6 +29,7 @@ import {
   ThreadDocumentsProvider,
   ThreadDocumentsPanel,
 } from '@/components/thread-documents';
+import type { HistoryPaging } from '@/lib/api/config';
 import { friendlyMessageForCode } from '@/lib/api/errors';
 import {
   type ThreadMessageItem,
@@ -140,10 +141,12 @@ function ChatSession({
     async (
       threadId: string,
       afterSeq?: number,
+      paging?: HistoryPaging,
     ): Promise<ThreadMessageItem[]> => {
       const { status, messages } = await fetchThreadMessages(
         threadId,
         afterSeq,
+        paging,
       );
       if (status === 404 || status === 403) {
         if (isNewDraft) return [];
@@ -539,6 +542,11 @@ function ChatSession({
               activityLabel={
                 activity ? activityLabel(activity.kind, activity.target) : null
               }
+              olderHistory={{
+                hasMore: room.state.hasMoreHistory,
+                loading: room.loadingOlder,
+                onLoad: room.loadOlder,
+              }}
             />
 
             {isInaccessible && (

@@ -12,6 +12,8 @@ import {
   type RoomState,
   applyFrame,
   applyHistory,
+  applyHistoryPage,
+  applyOlderHistory,
   catchUpCursor,
   clearActivity,
   clearRoomError,
@@ -1599,5 +1601,96 @@ describe('#413 답변 이어 받기', () => {
     expect(oldScreen).toBe('더');
     expect(oldScreen).not.toContain('지금까지지금까지');
     expect(content(fold(frames))).toBe('지금까지더');
+  });
+});
+
+describe('이력 나눠 받기(이슈 #480)', () => {
+  const row = (
+    id: string,
+    seq: number,
+    overrides: Partial<ThreadMessageItem> = {},
+  ): ThreadMessageItem => ({
+    id,
+    seq,
+    athKind: 'HUMAN',
+    status: 'COMPLETE',
+    content: `내용 ${id}`,
+    authorSubject: 'sujin',
+    authorDisplayName: 'sujin 님',
+    createdAt: '2026-09-10T01:00:00Z',
+    completedAt: '2026-09-10T01:00:00Z',
+    attachments: [],
+    ...overrides,
+  });
+
+  it('요청한 건수를 꽉 채워 받았으면 더 있다고 기록하고, 가장 작은 seq를 커서로 남긴다', () => {
+    const state = applyHistoryPage(
+      initialRoomState,
+      [row('c', 7), row('d', 8)],
+      2,
+    );
+    expect(state.hasMoreHistory).toBe(true);
+    expect(state.oldestSeq).toBe(7);
+    expect(state.lastSeq).toBe(8);
+  });
+
+  it('건수를 못 채웠으면 더 없다고 본다', () => {
+    const state = applyHistoryPage(initialRoomState, [row('a', 0)], 50);
+    expect(state.hasMoreHistory).toBe(false);
+    expect(state.oldestSeq).toBe(0);
+  });
+
+  it('그리지 않는 줄만 온 분도 커서는 지나간다 — 화면 줄 수가 아니라 서버가 준 행 수로 센다', () => {
+    const state = applyHistoryPage(
+      initialRoomState,
+      [
+        row('s1', 3, { athKind: 'SYSTEM', content: '' }),
+        row('p1', 4, { athKind: 'AGENT', status: 'PENDING', content: '' }),
+      ],
+      2,
+    );
+    expect(state.messages).toEqual([]);
+    expect(state.oldestSeq).toBe(3);
+    expect(state.hasMoreHistory).toBe(true);
+  });
+
+  it('이전 분은 흐름 앞에 시간순으로 끼운다', () => {
+    const first = applyHistoryPage(
+      initialRoomState,
+      [row('c', 7), row('d', 8)],
+      2,
+    );
+    const next = applyOlderHistory(first, [row('a', 5), row('b', 6)], 2);
+    expect(chats(next).map((m) => m.id)).toEqual(['a', 'b', 'c', 'd']);
+    expect(next.oldestSeq).toBe(5);
+    expect(next.hasMoreHistory).toBe(true);
+  });
+
+  it('이전 분이 건수보다 적으면 처음에 닿은 것이다', () => {
+    const first = applyHistoryPage(initialRoomState, [row('c', 7)], 1);
+    const next = applyOlderHistory(first, [row('a', 5)], 2);
+    expect(next.hasMoreHistory).toBe(false);
+  });
+
+  it('이전 분은 따라잡기 커서와 만드는 중인 답변을 건드리지 않는다', () => {
+    const first = applyHistoryPage(
+      initialRoomState,
+      [row('c', 7), row('d', 8)],
+      2,
+    );
+    const next = applyOlderHistory(
+      first,
+      [row('p', 2, { athKind: 'AGENT', status: 'PENDING', content: '' })],
+      2,
+    );
+    expect(next.lastSeq).toBe(first.lastSeq);
+    expect(next.pendingAnswers).toEqual(first.pendingAnswers);
+    expect(catchUpCursor(next)).toBe(catchUpCursor(first));
+  });
+
+  it('이미 흐름에 있는 줄은 다시 끼우지 않는다', () => {
+    const first = applyHistoryPage(initialRoomState, [row('c', 7)], 1);
+    const next = applyOlderHistory(first, [row('c', 7), row('b', 6)], 2);
+    expect(chats(next).map((m) => m.id)).toEqual(['b', 'c']);
   });
 });
