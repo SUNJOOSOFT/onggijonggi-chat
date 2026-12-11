@@ -467,6 +467,51 @@ class ThreadMessageDispatcherTest {
 		assertThat(((ErrorFrame) room.frames.get(2)).code()).isEqualTo("MODEL_UNAVAILABLE");
 	}
 
+	/** 도구를 실행하지 못하고 호출문만 답한 턴은 정상 답변으로 저장하지 않고 실패로 끝낸다(이슈 #441). */
+	@Test
+	void aToolCallOnlyAnswerEndsAsFailedWithToolCallNotExecuted() {
+		TestRoom room = new TestRoom();
+		LlmChatStreamService llm = mock(LlmChatStreamService.class);
+		when(llm.streamChat(any())).thenReturn(
+				Flux.just("leton\n", "{\"name\": \"webSearch\", ", "\"arguments\": {\"query\": \"x\"}}"));
+		ThreadMessageDispatcher dispatcher = dispatcher(room.registry, llm);
+
+		dispatcher.dispatch(command(room, "@AI hello"));
+
+		awaitFrameCount(room.frames, 3);
+		assertThat(room.frames).hasSize(3);
+		assertThat(room.frames.get(1)).isInstanceOfSatisfying(ChatAnswerFrame.class, failed -> {
+			assertThat(failed.status()).isEqualTo(ChatAnswerStatus.FAILED);
+			assertThat(failed.content()).isEmpty();
+		});
+		assertThat(((ErrorFrame) room.frames.get(2)).code()).isEqualTo("AI_TOOL_CALL_NOT_EXECUTED");
+	}
+
+	/** 이미 저장된 오염된 답변(호출문뿐인 것)은 다음 답변의 문맥에서 빠진다(이슈 #441). */
+	@Test
+	void pollutedAssistantHistoryIsLeftOutOfThePrompt() {
+		TestRoom room = new TestRoom();
+		Msg humanHistory = Msg.human(UUID.randomUUID(), room.threadId, 0, UUID.randomUUID(), "이전 질문");
+		Msg agentHistory = Msg.pendingAgent(UUID.randomUUID(), room.threadId, 1);
+		agentHistory.complete("leton\n{\"name\": \"webSearch\", \"arguments\": {\"query\": \"x\"}}");
+		Msg pending = Msg.pendingAgent(UUID.randomUUID(), room.threadId, 2);
+		LlmChatStreamService llm = mock(LlmChatStreamService.class);
+		when(llm.streamChat(any())).thenReturn(Flux.just("답변"));
+		MsgPersistenceService msgPersistenceService = mock(MsgPersistenceService.class);
+		when(msgPersistenceService.persistHumanMessageAndFetchContextBlocking(any(), anyLong(), eq(room.threadId), eq(room.userId),
+				eq("@AI 이어서"), anyList(), anyInt())).thenReturn(List.of(humanHistory, agentHistory));
+		when(msgPersistenceService.createPendingAgentMessageBlocking(any(), anyLong(), eq(room.threadId))).thenReturn(pending);
+		ThreadMessageDispatcher dispatcher = dispatcher(room.registry, llm, msgPersistenceService);
+
+		dispatcher.dispatch(command(room, "@AI 이어서"));
+
+		ArgumentCaptor<ChatStreamRequest> request = ArgumentCaptor.forClass(ChatStreamRequest.class);
+		verify(llm, timeout(1000)).streamChat(request.capture());
+		assertThat(request.getValue().messages()).containsExactly(
+				new ChatMessage("user", "이전 질문"),
+				new ChatMessage("user", "이어서"));
+	}
+
 	/**
 	* 끝 프레임을 낸 뒤 다음 턴으로 넘어가기 전에 들어온 연결·1:1 재전송은 그 끝 프레임을 받는다 — 방에 붙고 구독을 걸기 전에
 	* 나간 방송은 받는 사람이 없어 버려진다(이슈 #413).
