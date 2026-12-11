@@ -256,7 +256,10 @@ export function CollabRoom({ threadId }: { threadId: string }) {
   });
   const [containerRef, endRef, scroll] = useScrollToBottom<HTMLDivElement>();
   const away = scroll?.away ?? false;
-  const newCount = useNewCountWhileAway(away, state.messages.length);
+  const newCount = useNewCountWhileAway(
+    away,
+    useMemo(() => state.messages.map((entry) => entry.id), [state.messages]),
+  );
   // 도구가 연달아 돌 때 그 사이 빈틈에 표시가 깜박이지 않게 지울 때만 잠깐 남긴다(이슈 #397).
   const activity = useLingeringActivity(state.activity);
   const title = useThreadTitle(threadId);

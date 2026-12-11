@@ -6,7 +6,7 @@
 import type { RenderedMessage } from '@/lib/chat/rendered-message';
 import type { TerminalStatus } from '@/lib/chat/room-state';
 import equal from 'fast-deep-equal';
-import { memo, useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { CitationsState } from './citations-panel';
 import { ActivityLine, PreviewMessage, ThinkingMessage } from './message';
@@ -46,7 +46,10 @@ function PureMessages({
   const [messagesContainerRef, messagesEndRef, scroll] =
     useScrollToBottom<HTMLDivElement>();
   const away = scroll?.away ?? false;
-  const newCount = useNewCountWhileAway(away, messages.length);
+  const newCount = useNewCountWhileAway(
+    away,
+    useMemo(() => messages.map((message) => message.id), [messages]),
+  );
 
   // 스크린리더가 스트리밍 중 문자 단위로 바뀌는 DOM을 그대로 읽으면 끼어들어 못 알아듣는다
   // — 응답 생성 시작·완료 두 시점에만 상태 텍스트를 갱신한다.

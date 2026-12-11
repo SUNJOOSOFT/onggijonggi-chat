@@ -35,11 +35,24 @@ export function ScrollToBottomButton({
   );
 }
 
-/** 위로 올라가 있는 동안 늘어난 개수. 맨 아래에 있을 때의 개수를 기준으로 센다. */
-export function useNewCountWhileAway(away: boolean, count: number): number {
-  const seen = useRef(count);
+/**
+ * 위로 올라가 있는 동안 맨 끝에 새로 붙은 줄의 개수. 맨 아래에 있을 때의 마지막 줄을 기준으로, 그 뒤에 쌓인 것만 센다.
+ *
+ * 줄 수의 증가분이 아니라 끝을 기준으로 세는 이유: 위로 올려 이전 대화를 이어 받으면(이슈 #480) 줄 수는 늘지만 그것은
+ * 새 메시지가 아니라 앞에 붙은 과거다.
+ */
+export function useNewCountWhileAway(
+  away: boolean,
+  ids: readonly string[],
+): number {
+  const seenLastId = useRef<string | null>(ids.at(-1) ?? null);
   useEffect(() => {
-    if (!away) seen.current = count;
-  }, [away, count]);
-  return away ? Math.max(0, count - seen.current) : 0;
+    if (!away) seenLastId.current = ids.at(-1) ?? null;
+  }, [away, ids]);
+  if (!away) return 0;
+  const seen = seenLastId.current;
+  // 기준 줄이 없었다면(빈 방) 지금 있는 줄이 모두 새것이다. 기준 줄이 사라졌다면(드문 경우) 셀 수 없어 0이다.
+  if (seen === null) return ids.length;
+  const index = ids.lastIndexOf(seen);
+  return index === -1 ? 0 : ids.length - 1 - index;
 }
