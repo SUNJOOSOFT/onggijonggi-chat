@@ -83,7 +83,7 @@ class WsFrameGoldenTest {
 				"검토가 필요한 내용이 감지되었습니다.", "trace-1"));
 		samples.put("error", new ErrorFrame(THREAD_ID, "FORBIDDEN", "권한이 없습니다.", "trace-1"));
 		samples.put("participant.changed", new ParticipantChangedFrame(THREAD_ID, ParticipantChangeAction.INVITED,
-				"kc-2", "이한결", MSG_ID, 43L));
+				"kc-2", "이한결", MSG_ID, 43L, CREATED_AT));
 		samples.put("chat.queued", new ChatQueuedFrame(THREAD_ID, TURN_ID, ChatQueuedStatus.QUEUED));
 		samples.put("pong", new PongFrame());
 		samples.put("chat.typing", new ChatTypingFrame(THREAD_ID, participant.subject(), participant.displayName(),
@@ -91,7 +91,7 @@ class WsFrameGoldenTest {
 		samples.put("room.subscribed", new RoomSubscribedFrame(THREAD_ID));
 		samples.put("approval.changed", new ApprovalChangedFrame(THREAD_ID, APPROVAL_ID,
 				ApprovalNotice.Event.REQUESTED, participant.subject(), participant.displayName(), "kc-2", "이한결",
-				MSG_ID, 44L, ORIGIN_MSG_ID, null));
+				MSG_ID, 44L, ORIGIN_MSG_ID, null, CREATED_AT));
 		samples.put("chat.activity", new ChatActivityFrame(THREAD_ID, MSG_ID, TURN_ID, "WEB_SEARCH", "서울 날씨", true,
 				Agent.FIN));
 		return samples;

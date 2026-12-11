@@ -99,6 +99,7 @@ function MembershipRow({ notice }: { notice: RoomMembershipNotice }) {
     >
       {notice.participant.displayName}님이{' '}
       {notice.event === 'join' ? '입장했습니다' : '퇴장했습니다'}
+      <MessageTime iso={notice.createdAt ?? null} />
     </p>
   );
 }
@@ -401,38 +402,37 @@ export function CollabRoom({ threadId }: { threadId: string }) {
                   아직 메시지가 없습니다.
                 </p>
               )}
-              {state.messages.map((entry, index) =>
-                isMembershipNotice(entry) ? (
-                  <MembershipRow key={entry.id} notice={entry} />
-                ) : isApprovalNotice(entry) ? (
-                  <ApprovalCard
-                    key={entry.id}
-                    notice={entry}
-                    origin={
-                      entry.originMsgId === null
-                        ? null
-                        : (originById.get(entry.originMsgId) ?? null)
-                    }
-                    decidable={
-                      entry.event === 'requested'
-                        ? (decidable.find(
-                            (approval) => approval.id === entry.approvalId,
-                          ) ?? null)
-                        : null
-                    }
-                    onReview={(approval, rejecting) =>
-                      setReviewing({ approval, rejecting })
-                    }
-                  />
-                ) : (
-                  <Fragment key={entry.id}>
-                    {/* 날짜가 바뀌는 지점에만 구분선이 들어간다(이슈 #417). */}
-                    {(() => {
-                      const label = dateLabelBefore(state.messages, index);
-                      return label === null ? null : (
-                        <DateDivider label={label} />
-                      );
-                    })()}
+              {state.messages.map((entry, index) => (
+                <Fragment key={entry.id}>
+                  {/* 날짜가 바뀌는 지점에만 구분선이 들어간다(이슈 #417). */}
+                  {(() => {
+                    const label = dateLabelBefore(state.messages, index);
+                    return label === null ? null : (
+                      <DateDivider label={label} />
+                    );
+                  })()}
+                  {isMembershipNotice(entry) ? (
+                    <MembershipRow notice={entry} />
+                  ) : isApprovalNotice(entry) ? (
+                    <ApprovalCard
+                      notice={entry}
+                      origin={
+                        entry.originMsgId === null
+                          ? null
+                          : (originById.get(entry.originMsgId) ?? null)
+                      }
+                      decidable={
+                        entry.event === 'requested'
+                          ? (decidable.find(
+                              (approval) => approval.id === entry.approvalId,
+                            ) ?? null)
+                          : null
+                      }
+                      onReview={(approval, rejecting) =>
+                        setReviewing({ approval, rejecting })
+                      }
+                    />
+                  ) : (
                     <MessageRow
                       message={entry}
                       approval={approvalByOrigin.get(entry.id) ?? null}
@@ -443,9 +443,9 @@ export function CollabRoom({ threadId }: { threadId: string }) {
                           : null
                       }
                     />
-                  </Fragment>
-                ),
-              )}
+                  )}
+                </Fragment>
+              ))}
               {/* 답변 말풍선이 생기기 전에 도구가 돌면 AI 자리를 만들어 문구를 보인다(이슈 #397). "생각 중"(THINKING)은
                * 그리지 않는다 — 협업방은 질문한 화면에도 첫 글자 전 자리 표시가 없어 지금 동작을 따른다(이슈 #413 결정 9). */}
               {activity &&

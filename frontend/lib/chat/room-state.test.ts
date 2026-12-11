@@ -273,12 +273,14 @@ describe('applyFrame - 입퇴장 줄', () => {
     ]);
     expect(state.messages[1]).toEqual({
       id: 'j',
+      createdAt: null,
       seq: 2,
       event: 'join',
       participant: person('minho'),
     });
     expect(state.messages[3]).toEqual({
       id: 'l',
+      createdAt: null,
       seq: 4,
       event: 'leave',
       participant: person('minho'),
@@ -337,6 +339,7 @@ describe('applyFrame - approval.changed', () => {
     expect(state.messages.map((entry) => entry.id)).toEqual(['a', 'r', 'c']);
     expect(state.messages[1]).toEqual({
       id: 'r',
+      createdAt: null,
       seq: 2,
       approvalId: 'apv-1',
       event: 'requested',
@@ -979,6 +982,7 @@ describe('applyHistory - 방 진입 시 과거 대화(#190)', () => {
     expect(state.messages.map((entry) => entry.id)).toEqual(['a', 'j', 'b']);
     expect(state.messages[1]).toEqual({
       id: 'j',
+      createdAt: '2026-09-10T01:00:00Z',
       seq: 1,
       event: 'join',
       participant: person('minho'),
@@ -1016,6 +1020,7 @@ describe('applyHistory - 방 진입 시 과거 대화(#190)', () => {
     expect(state.messages.map((entry) => entry.id)).toEqual(['a', 'r', 'b']);
     expect(state.messages[1]).toEqual({
       id: 'r',
+      createdAt: '2026-09-10T01:00:00Z',
       seq: 1,
       approvalId: 'apv-1',
       event: 'requested',
@@ -1674,5 +1679,46 @@ describe('생성 시각(이슈 #417)', () => {
     ]);
     expect(chats(state)).toHaveLength(1);
     expect(chats(state)[0].createdAt).toBe('2026-10-16T05:42:00Z');
+  });
+});
+
+describe('입퇴장·승인 줄의 시각(이슈 #417)', () => {
+  const STORED = '2026-10-16T05:41:07Z';
+
+  it('프레임이 싣은 시각을 줄에 담는다', () => {
+    const state = fold([
+      { ...membershipChanged('INVITED', 'minho', 'j', 1), createdAt: STORED },
+      { ...approvalChanged('REQUESTED', 'r', 2), createdAt: STORED },
+    ] as WsFrame[]);
+    expect(state.messages.map((entry) => entry.createdAt)).toEqual([
+      STORED,
+      STORED,
+    ]);
+  });
+
+  it('이력을 불러오면 이미 있는 줄의 시각을 저장값으로 맞춘다', () => {
+    const live = fold([
+      { ...membershipChanged('INVITED', 'minho', 'j', 1), createdAt: null },
+    ] as WsFrame[]);
+    const aligned = applyHistory(live, [
+      {
+        id: 'j',
+        seq: 1,
+        athKind: 'SYSTEM',
+        status: 'COMPLETE',
+        content: '',
+        authorSubject: null,
+        authorDisplayName: null,
+        createdAt: STORED,
+        completedAt: STORED,
+        attachments: [],
+        membership: {
+          event: 'JOINED',
+          subject: 'minho',
+          displayName: 'minho 님',
+        },
+      },
+    ]);
+    expect(aligned.messages[0].createdAt).toBe(STORED);
   });
 });

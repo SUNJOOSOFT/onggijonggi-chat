@@ -7,7 +7,7 @@
  *********************************************************/
 
 import { dayDividerLabel, formatClockTime } from '@/lib/chat/message-time';
-import { type RoomEntry, isNotice } from '@/lib/chat/room-state';
+import type { RoomEntry } from '@/lib/chat/room-state';
 
 /** 이름 옆에 작고 옅게 붙는 보낸 시각. */
 export function MessageTime({
@@ -37,20 +37,21 @@ export function DateDivider({ label }: { label: string }) {
   );
 }
 
-/** entries[index] 앞에 넣을 날짜 구분선 문구. 앞쪽에서 시각을 아는 가장 가까운 메시지와 날짜를 비교한다. */
+/** entries[index] 앞에 넣을 날짜 구분선 문구. 앞쪽에서 시각을 아는 가장 가까운 항목(메시지·입퇴장·승인 줄)과 날짜를 비교한다. */
 export function dateLabelBefore(
   entries: RoomEntry[],
   index: number,
 ): string | null {
   const current = entries[index];
-  if (current === undefined || isNotice(current)) return null;
+  if (current === undefined) return null;
   let previous: string | null = null;
   for (let at = index - 1; at >= 0; at--) {
     const entry = entries[at];
-    if (entry !== undefined && !isNotice(entry) && entry.createdAt !== null) {
-      previous = entry.createdAt;
+    const candidate = entry?.createdAt ?? null;
+    if (candidate !== null) {
+      previous = candidate;
       break;
     }
   }
-  return dayDividerLabel(previous, current.createdAt);
+  return dayDividerLabel(previous, current.createdAt ?? null);
 }

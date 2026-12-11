@@ -140,6 +140,7 @@ const participantChangedFrameSchema = z.object({
     .number()
     .nullish()
     .transform((value) => value ?? null),
+  createdAt: z.string().nullable().optional(),
 });
 
 /** 승인 요청의 생성·처리(이슈 #407). event를 좁히지 않는 이유는 participant.changed의 action과 같다. */
@@ -170,6 +171,7 @@ const approvalChangedFrameSchema = z.object({
     .string()
     .nullish()
     .transform((value) => value ?? null),
+  createdAt: z.string().nullable().optional(),
 });
 
 /** 시작 전 @AI 턴의 대기·취소(이슈 #160). */

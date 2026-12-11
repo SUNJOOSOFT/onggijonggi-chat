@@ -401,7 +401,8 @@ public class ThreadParticipantService {
 				.map(displayName -> displayName.orElse(subject))
 				.doOnNext(displayName -> roomSessionRegistry.notifyIfListening(threadId,
 						new ParticipantChangedFrame(threadId, action, subject, displayName,
-								notice == null ? null : notice.getId(), notice == null ? null : notice.getSeq())))
+								notice == null ? null : notice.getId(), notice == null ? null : notice.getSeq(),
+								notice == null ? null : notice.getCreatedAt())))
 				.onErrorResume(error -> {
 					log.error("참여자 변경 통지 실패 threadId={} action={}", threadId, action, error);
 					return Mono.empty();

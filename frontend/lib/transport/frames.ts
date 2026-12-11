@@ -219,6 +219,8 @@ export interface ParticipantChangedFrame {
   msgId: string | null;
   /** 그 줄의 seq. msgId와 함께 채워진다. */
   seq: number | null;
+  /** 그 줄이 저장된 시각(ISO-8601, 이슈 #417). 이력(MsgItem.createdAt)과 같다. 옛 서버는 보내지 않는다. */
+  createdAt?: string | null;
 }
 
 /**
@@ -248,6 +250,8 @@ export interface ApprovalChangedFrame {
   originMsgId: string | null;
   /** 반려 사유(이슈 #416). 반려가 아니거나 사유를 적지 않았으면 null이다. */
   reason: string | null;
+  /** 승인 줄이 저장된 시각(ISO-8601, 이슈 #417). 줄을 남기지 못했거나 옛 서버면 보내지 않는다. */
+  createdAt?: string | null;
 }
 
 /**

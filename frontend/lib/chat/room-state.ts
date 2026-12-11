@@ -137,6 +137,8 @@ export interface RoomMembershipNotice {
   seq: number;
   event: 'join' | 'leave';
   participant: PresenceParticipant;
+  /** 줄이 저장된 시각(ISO-8601, 이슈 #417). 모르면 null·생략. */
+  createdAt?: string | null;
 }
 
 /**
@@ -157,6 +159,8 @@ export interface RoomApprovalNotice {
   originMsgId: string | null;
   /** 반려 사유(이슈 #416). 반려가 아니거나 사유를 적지 않았으면 null이다. */
   reason: string | null;
+  /** 줄이 저장된 시각(ISO-8601, 이슈 #417). 모르면 null·생략. */
+  createdAt?: string | null;
 }
 
 export type RoomNotice = RoomMembershipNotice | RoomApprovalNotice;
@@ -512,7 +516,6 @@ function alignCreatedAt(
   const stored = new Map(items.map((item) => [item.id, item.createdAt]));
   let changed = false;
   const messages = state.messages.map((entry) => {
-    if (isNotice(entry)) return entry;
     const createdAt = stored.get(entry.id);
     if (!createdAt || createdAt === entry.createdAt) return entry;
     changed = true;
@@ -592,6 +595,7 @@ function toRoomEntry(item: ThreadMessageItem): RoomEntry {
       },
       originMsgId: item.approval.originMsgId ?? null,
       reason: item.approval.reason ?? null,
+      createdAt: item.createdAt ?? null,
     };
   }
   if (item.membership == null) return toRoomMessage(item);
@@ -603,6 +607,7 @@ function toRoomEntry(item: ThreadMessageItem): RoomEntry {
       subject: item.membership.subject,
       displayName: item.membership.displayName,
     },
+    createdAt: item.createdAt ?? null,
   };
 }
 
@@ -921,6 +926,7 @@ export function applyFrame(state: RoomState, frame: WsFrame): RoomState {
           subject: frame.subject,
           displayName: frame.displayName,
         },
+        createdAt: frame.createdAt ?? null,
       });
 
     // AI 턴 대기·시작 전 취소(이슈 #160). 이 화면은 아직 "대기 중"을 그리지 않는다 — 1:1을 이
@@ -962,6 +968,7 @@ export function applyFrame(state: RoomState, frame: WsFrame): RoomState {
         },
         originMsgId: frame.originMsgId,
         reason: frame.reason,
+        createdAt: frame.createdAt ?? null,
       });
     }
 
