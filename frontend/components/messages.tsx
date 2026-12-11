@@ -6,11 +6,15 @@
 import type { RenderedMessage } from '@/lib/chat/rendered-message';
 import type { TerminalStatus } from '@/lib/chat/room-state';
 import equal from 'fast-deep-equal';
-import { memo, useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { CitationsState } from './citations-panel';
 import { ActivityLine, PreviewMessage, ThinkingMessage } from './message';
 import { Overview } from './overview';
+import {
+  ScrollToBottomButton,
+  useNewCountWhileAway,
+} from './scroll-to-bottom-button';
 import { useScrollToBottom } from './use-scroll-to-bottom';
 
 interface MessagesProps {
@@ -39,8 +43,13 @@ function PureMessages({
   onAppendTurn,
   activityLabel = null,
 }: MessagesProps) {
-  const [messagesContainerRef, messagesEndRef] =
+  const [messagesContainerRef, messagesEndRef, scroll] =
     useScrollToBottom<HTMLDivElement>();
+  const away = scroll?.away ?? false;
+  const newCount = useNewCountWhileAway(
+    away,
+    useMemo(() => messages.map((message) => message.id), [messages]),
+  );
 
   // 스크린리더가 스트리밍 중 문자 단위로 바뀌는 DOM을 그대로 읽으면 끼어들어 못 알아듣는다
   // — 응답 생성 시작·완료 두 시점에만 상태 텍스트를 갱신한다.
@@ -59,7 +68,13 @@ function PureMessages({
   return (
     <div
       ref={messagesContainerRef}
-      className="flex flex-col min-w-0 gap-6 flex-1 overflow-y-scroll pt-4"
+      onMouseEnter={(e) => {
+        e.currentTarget.dataset.hover = 'true';
+      }}
+      onMouseLeave={(e) => {
+        e.currentTarget.dataset.hover = 'false';
+      }}
+      className="flex flex-col min-w-0 gap-6 flex-1 overflow-y-scroll scrollbar-hover pt-4"
     >
       <div
         role="status"
@@ -109,6 +124,12 @@ function PureMessages({
         messages[messages.length - 1].role === 'assistant' && (
           <ActivityLine label={activityLabel} />
         )}
+
+      <ScrollToBottomButton
+        visible={away}
+        newCount={newCount}
+        onClick={() => scroll?.jump()}
+      />
 
       <div
         ref={messagesEndRef}
