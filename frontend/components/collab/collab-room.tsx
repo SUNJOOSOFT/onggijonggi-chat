@@ -40,6 +40,10 @@ import { ActivityLine } from '@/components/message';
 import { NoticeBanner } from '@/components/notice-banner';
 import { SidebarToggle } from '@/components/sidebar-toggle';
 import { TerminalStatusNote } from '@/components/terminal-status-note';
+import {
+  ScrollToBottomButton,
+  useNewCountWhileAway,
+} from '@/components/scroll-to-bottom-button';
 import { useScrollToBottom } from '@/components/use-scroll-to-bottom';
 import { Button } from '@/components/ui/button';
 import { fetchCollabThreads } from '@/lib/api/collab';
@@ -250,7 +254,9 @@ export function CollabRoom({ threadId }: { threadId: string }) {
     participantsRevision,
     onOpenRequest: (approval) => setReviewing({ approval, rejecting: false }),
   });
-  const [containerRef, endRef] = useScrollToBottom<HTMLDivElement>();
+  const [containerRef, endRef, scroll] = useScrollToBottom<HTMLDivElement>();
+  const away = scroll?.away ?? false;
+  const newCount = useNewCountWhileAway(away, state.messages.length);
   // 도구가 연달아 돌 때 그 사이 빈틈에 표시가 깜박이지 않게 지울 때만 잠깐 남긴다(이슈 #397).
   const activity = useLingeringActivity(state.activity);
   const title = useThreadTitle(threadId);
@@ -459,6 +465,11 @@ export function CollabRoom({ threadId }: { threadId: string }) {
                     />
                   </div>
                 )}
+              <ScrollToBottomButton
+                visible={away}
+                newCount={newCount}
+                onClick={() => scroll?.jump()}
+              />
               <div ref={endRef} className="min-h-6 shrink-0" />
             </div>
 
