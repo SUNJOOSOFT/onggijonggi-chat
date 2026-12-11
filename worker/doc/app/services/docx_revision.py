@@ -2,6 +2,7 @@
 
 문단 스타일·번호·표·머리글은 건드리지 않고, 바꿀 문장이 걸친 run의 글자만 고친다(바꾼 글은 시작 run의 서식을 따른다).
 바꿀 문장은 문서 전체에서 정확히 한 곳(한 문단 안)에 있어야 한다 — 없거나 여러 곳이면 엉뚱한 곳을 고치지 않게 실패한다.
+한 문단 안에서 못 찾으면 여러 문단에 걸쳐 정확히 한 곳에 있는지 보고, 실제로 바뀌는 부분(before·after에서 앞뒤 같은 글을 뺀 것)이 한 문단 안이면 그 부분만 고친다(이슈 #438).
 공백(줄바꿈·연속 공백)은 비교할 때만 하나로 본다. 검색 조각처럼 공백이 정리된 글을 그대로 넘겨도 찾게 하기 위해서다.
 """
 
@@ -60,7 +61,7 @@ def _replace_once(paragraphs: list[Paragraph], edit: DocumentEdit, number: int) 
             found.append((index, start))
             start = normalized.find(target, start + 1)
     if not found:
-        raise WorkerError(422, "EDIT_NOT_FOUND", f"edit {number}: before text was not found in a single paragraph")
+        return _replace_across_paragraphs(paragraphs, edit, number)
     if len(found) > 1:
         raise WorkerError(422, "EDIT_AMBIGUOUS", f"edit {number}: before text appears {len(found)} times")
 
@@ -70,6 +71,58 @@ def _replace_once(paragraphs: list[Paragraph], edit: DocumentEdit, number: int) 
     _, positions = _normalize(original)
     _replace_range(paragraph, positions[start], positions[start + len(target) - 1] + 1, edit.after)
     return index, original
+
+def _replace_across_paragraphs(paragraphs: list[Paragraph], edit: DocumentEdit, number: int) -> tuple[int, str]:
+    """before가 한 문단 안에 없을 때: 여러 문단에 걸쳐 정확히 한 곳에 있고, 실제로 바뀌는 부분이 한 문단 안이면 그 부분만 바꾼다.
+
+    모델은 검색 조각을 옮기다가 조 제목이나 다음 문단까지 before에 넣는 일이 잦다. 그 글 전체는 앞뒤 맥락으로만 쓰고(어디인지 찾는 용도),
+    before와 after의 앞쪽·뒤쪽 같은 부분을 빼고 남는 글을 바꾼다. 남는 글이 여러 문단에 걸치면 어느 글을 어떻게 나눌지 알 수 없어 거절한다.
+    """
+    target, _ = _normalize(edit.before)
+    new_text, _ = _normalize(edit.after)
+    texts: list[tuple[int, str, list[int]]] = []  # (문단 번호, 공백을 줄인 글, 글자별 원래 위치)
+    for index, paragraph in enumerate(paragraphs):
+        normalized, positions = _normalize(_text(paragraph))
+        if normalized:
+            texts.append((index, normalized, positions))
+    joined = " ".join(text for _, text, _ in texts)
+
+    found: list[int] = []
+    start = joined.find(target)
+    while start != -1:
+        found.append(start)
+        start = joined.find(target, start + 1)
+    if not found:
+        raise WorkerError(422, "EDIT_NOT_FOUND", f"edit {number}: before text was not found in a single paragraph")
+    if len(found) > 1:
+        raise WorkerError(422, "EDIT_AMBIGUOUS", f"edit {number}: before text appears {len(found)} times")
+
+    # 앞쪽·뒤쪽에서 같은 글자를 뺀다. 바꿀 글이 비면(끼워 넣기·같은 글) 한 글자를 되돌려 자리를 잡는다.
+    limit = min(len(target), len(new_text))
+    prefix = 0
+    while prefix < limit and target[prefix] == new_text[prefix]:
+        prefix += 1
+    suffix = 0
+    while suffix < limit - prefix and target[-1 - suffix] == new_text[-1 - suffix]:
+        suffix += 1
+    if prefix + suffix >= len(target):
+        if suffix:
+            suffix -= 1
+        else:
+            prefix -= 1
+    region_start = found[0] + prefix
+    region_end = found[0] + len(target) - suffix
+    replacement = new_text[prefix:len(new_text) - suffix]
+
+    offset = 0
+    for index, normalized, positions in texts:
+        if offset <= region_start and region_end <= offset + len(normalized):
+            paragraph = paragraphs[index]
+            original = _text(paragraph)
+            _replace_range(paragraph, positions[region_start - offset], positions[region_end - offset - 1] + 1, replacement)
+            return index, original
+        offset += len(normalized) + 1
+    raise WorkerError(422, "EDIT_NOT_FOUND", f"edit {number}: the changed text spans several paragraphs; send one edit per paragraph")
 
 
 def _replace_range(paragraph: Paragraph, start: int, end: int, replacement: str) -> None:

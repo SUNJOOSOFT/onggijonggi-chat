@@ -122,6 +122,12 @@ public class ThreadMessageDispatcher {
 	/** 방 문서 검색 도구가 근거를 찾지 못했을 때 모델에 돌려주는 문장. 웹을 쓸지는 모델이 판단한다(이슈 #368). */
 	static final String NO_EVIDENCE_RESULT = "이 방에 고정된 문서에서 관련된 근거를 찾지 못했습니다. 문서에 있는 내용처럼 추측하지 마세요.";
 	/** 이 턴에서 이미 개정본을 등록한 뒤 다시 부르면 돌려주는 문장의 앞부분. 뒤에 앞서 등록한 결과 문장을 붙인다. */
+	/** 한 답변에서 개정본 만들기가 이만큼 실패하면 더 부르지 않는다(이슈 #438). 거절이 이어지면 턴 제한까지 도는 일이 있었다. */
+	static final int MAX_REVISION_FAILURES = 3;
+	/** 실패 상한에 닿은 뒤의 호출에 돌려주는 문장. 실패(FAILED)로 시작해 모델이 만들었다고 답하지 않게 한다. */
+	static final String REVISION_GAVE_UP = ThreadDocumentRevision.FAILED + "이번 답변에서 개정본 만들기가 여러 번 실패해 더 부르지 않습니다. "
+			+ "도구를 다시 부르지 마세요. 사용자에게는 개정본을 만들지 못했다는 사실과, 바꿀 문장을 문서에서 확인해 다시 요청해 달라는 말만 쉬운 말로 알리세요. "
+			+ "도구 이름·오류 코드 같은 내부 용어는 쓰지 말고, 실패 원인을 짐작해 말하지 마세요.";
 	static final String ALREADY_REVISED = "개정본은 한 답변에 하나만 등록합니다 — 이번 호출로는 아무 파일도 등록하지 않았습니다. "
 			+ "사용자에게는 앞서 등록한 개정본만 알리세요. 앞서 등록한 결과: ";
 
@@ -940,9 +946,14 @@ public class ThreadMessageDispatcher {
 				log.info("이 턴에서 이미 개정본을 등록해 다시 만들지 않는다 threadId={} traceId={}", turn.threadId(), turn.traceId());
 				return ALREADY_REVISED + activeTurn.revisionResult;
 			}
+			if (activeTurn.revisionFailures >= MAX_REVISION_FAILURES) {
+				log.warn("이 턴에서 개정본 만들기가 {}번 실패해 더 부르지 않는다 threadId={} traceId={}", activeTurn.revisionFailures, turn.threadId(), turn.traceId());
+				return REVISION_GAVE_UP;
+			}
 			log.info("개정본 만들기 threadId={} traceId={} edits={}", turn.threadId(), turn.traceId(), edits == null ? 0 : edits.size());
 			String result = documentRevision.revise(turn.threadId(), actorOf(turn), fileName, edits);
-			if (!result.startsWith(ThreadDocumentRevision.FAILED)) activeTurn.revisionResult = result;
+			if (result.startsWith(ThreadDocumentRevision.FAILED)) activeTurn.revisionFailures++;
+			else activeTurn.revisionResult = result;
 			return result;
 		}
 	}
@@ -1524,6 +1535,9 @@ public class ThreadMessageDispatcher {
 
 		/** 이 턴에서 등록에 성공한 개정본 만들기의 결과 문장. 없으면 아직 등록하지 않았다. */
 		private String revisionResult;
+
+		/** 이 턴에서 실패한 개정본 만들기 횟수. revisionLock 안에서만 읽고 쓴다. */
+		private int revisionFailures;
 
 		/**
 		* PENDING 행 생성 결과(성공 시 msgId, 실패 시 empty)를 캐시해 여러 번 구독해도 한 번만
