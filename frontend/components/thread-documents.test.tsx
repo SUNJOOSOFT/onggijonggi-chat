@@ -1,19 +1,19 @@
+import * as api from '@/lib/api/thread-documents';
 // @vitest-environment jsdom
 import {
+  act,
   cleanup,
   fireEvent,
   render,
   screen,
   waitFor,
-  act,
 } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   ThreadDocumentsButton,
-  ThreadDocumentsProvider,
   ThreadDocumentsPanel,
+  ThreadDocumentsProvider,
 } from './thread-documents';
-import * as api from '@/lib/api/thread-documents';
 
 vi.mock('@/lib/api/thread-documents', () => ({
   listThreadDocuments: vi.fn(),
@@ -803,5 +803,71 @@ describe('넓은 화면 오른쪽 패널', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('파일이 많을 때의 배치', () => {
+  const many: api.ThreadDocument[] = Array.from({ length: 12 }, (_, index) => ({
+    ...doc,
+    id: `d${index}`,
+    fileName: `규정_v${index + 1}.docx`,
+  }));
+
+  it('파일 목록만 따로 스크롤되고 업로드 영역과 출력 구역은 그 밖에 있다', async () => {
+    vi.mocked(api.listThreadDocuments).mockResolvedValue({
+      ...listing,
+      documents: many,
+    });
+    render(room('room'));
+    open();
+    await screen.findByText('규정_v12.docx');
+
+    const files = screen.getByText('규정_v1.docx').closest('ul');
+    expect(files?.className).toContain('overflow-y-auto');
+    expect(files?.className).toContain('max-h-');
+    // 업로드 영역과 출력 구역은 스크롤하는 목록 안이 아니다.
+    expect(files?.contains(screen.getByLabelText('등록할 방 문서'))).toBe(
+      false,
+    );
+    expect(files?.contains(screen.getByText('출력 0'))).toBe(false);
+  });
+
+  it('문서가 없으면 목록에 최소 높이를 주지 않는다', async () => {
+    vi.mocked(api.listThreadDocuments).mockResolvedValue({
+      ...listing,
+      documents: [],
+    });
+    const { container } = render(room('room'));
+    open();
+    await screen.findByText('등록된 문서가 없습니다.');
+    const empty = container.ownerDocument.querySelector('ul.overflow-y-auto');
+    expect(empty?.className).not.toContain('min-h-24');
+  });
+});
+
+describe('출력·첨부 구역 제목', () => {
+  it('제목은 스크롤 밖에 두고 제목 아래 목록만 스크롤한다', async () => {
+    vi.mocked(api.listThreadDocuments).mockResolvedValue({
+      ...listing,
+      documents: [],
+    });
+    vi.mocked(api.listThreadOutputs).mockResolvedValue(
+      Array.from({ length: 6 }, (_, index) => ({
+        id: `o${index}`,
+        fileName: `보고서${index}.docx`,
+        fileKind: 'DOCX',
+        fileSize: 2048,
+        authorSubject: 'sub-kim',
+        createdAt: '2026-10-19T01:00:00Z',
+      })),
+    );
+    render(room('room'));
+    open();
+    const heading = await screen.findByText('출력 6');
+    const list = screen.getByText('보고서0.docx').closest('ul');
+    expect(list?.className).toContain('overflow-y-auto');
+    // 제목은 스크롤하는 목록 안이 아니고, 제목 줄에 스크롤바가 걸리지 않는다.
+    expect(list?.contains(heading)).toBe(false);
+    expect(heading.className).toContain('shrink-0');
   });
 });
