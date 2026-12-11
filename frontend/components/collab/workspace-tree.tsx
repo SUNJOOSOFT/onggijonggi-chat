@@ -37,12 +37,12 @@ export interface WorkspaceTreeNode {
 
 /** 예시 화면처럼 폴더마다 색을 달리한다. 의미는 없고 눈으로 가르기 쉽게 하는 것뿐이다. */
 const FOLDER_COLORS = [
-  'text-blue-400',
-  'text-yellow-400',
-  'text-green-400',
-  'text-cyan-400',
-  'text-purple-400',
-  'text-orange-400',
+  'text-blue-600 dark:text-blue-400',
+  'text-yellow-600 dark:text-yellow-400',
+  'text-green-600 dark:text-green-400',
+  'text-cyan-600 dark:text-cyan-400',
+  'text-purple-600 dark:text-purple-400',
+  'text-orange-600 dark:text-orange-400',
 ];
 
 /**
