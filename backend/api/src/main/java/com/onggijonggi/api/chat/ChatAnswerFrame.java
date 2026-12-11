@@ -1,6 +1,7 @@
 package com.onggijonggi.api.chat;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 
@@ -39,6 +40,9 @@ import java.util.UUID;
  *               채워진다(이슈 #357) — `@AI`로 답했거나 DIRECT(1:1)면 null이다. citations와 달리
  *               이 값은 메시지에 저장돼 재접속 후에도 복원된다.
  *
+ *               createdAt은 이 답변 메시지의 생성 시각(PENDING 행을 만든 때)이다(이슈 #417). 같은 턴의 프레임은 모두 같은 값을
+ *               달고 오고, 이력(MsgItem)의 createdAt과 짝이다. 알 수 없는 프레임(재전송 메아리 등)은 null이다.
+ *
  *               offset·content·mine은 이슈 #413(AI 턴이 연결과 떨어져 끝까지 감)에서 더했다. 모두 없을 수 있다(null).
  *               - offset: streaming 조각의 delta가 답변의 몇 번째 글자(UTF-16 단위 — Java String.length와 JS
  *                 string.length가 같다)부터인지. 화면은 이미 가진 범위를 버린다 — 중간에 들어온 화면이 받은 지금까지
@@ -66,14 +70,24 @@ public record ChatAnswerFrame(
 		Integer offset,
 		String content,
 		Boolean mine,
-		@JsonIgnore String requesterSubject) implements WsFrame {
+		@JsonIgnore String requesterSubject,
+		Instant createdAt) implements WsFrame {
+
+	/** 생성 시각을 싣지 않는 프레임. */
+	public ChatAnswerFrame(UUID threadId, UUID msgId, UUID turnId, String model, long seq, String delta,
+			List<Citation> citations, boolean restrictedResultsOmitted, ChatAnswerStatus status,
+			GroundingNotice groundingNotice, Agent agent, Integer offset, String content, Boolean mine,
+			String requesterSubject) {
+		this(threadId, msgId, turnId, model, seq, delta, citations, restrictedResultsOmitted, status, groundingNotice,
+				agent, offset, content, mine, requesterSubject, null);
+	}
 
 	/** 위치·전체 내용·요청자를 싣지 않는 프레임(거부·대기 취소·재전송 메아리 등). */
 	public ChatAnswerFrame(UUID threadId, UUID msgId, UUID turnId, String model, long seq, String delta,
 			List<Citation> citations, boolean restrictedResultsOmitted, ChatAnswerStatus status,
 			GroundingNotice groundingNotice, Agent agent) {
 		this(threadId, msgId, turnId, model, seq, delta, citations, restrictedResultsOmitted, status, groundingNotice,
-				agent, null, null, null, null);
+				agent, null, null, null, null, null);
 	}
 
 	/** 받는 사람이 요청자인지 채운 복사본. 요청자를 모르는 프레임은 그대로 둔다. */
@@ -82,6 +96,6 @@ public record ChatAnswerFrame(
 			return this;
 		}
 		return new ChatAnswerFrame(threadId, msgId, turnId, model, seq, delta, citations, restrictedResultsOmitted,
-				status, groundingNotice, agent, offset, content, requesterSubject.equals(subject), requesterSubject);
+				status, groundingNotice, agent, offset, content, requesterSubject.equals(subject), requesterSubject, createdAt);
 	}
 }

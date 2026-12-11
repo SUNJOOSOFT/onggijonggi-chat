@@ -415,7 +415,7 @@ public class ThreadWebSocketHandler implements WebSocketHandler {
 
 	private static ChatMessageCommand.ReservedTurn toReservedTurn(DirectChatTurnService.StoredTurn stored) {
 		return new ChatMessageCommand.ReservedTurn(stored.humanMessageId(), stored.humanSeq(),
-				stored.agentMessageId(), stored.agentSeq());
+				stored.agentMessageId(), stored.agentSeq(), stored.humanCreatedAt(), stored.agentCreatedAt());
 	}
 
 	private static ErrorFrame idempotencyConflict(UUID threadId, String traceId) {
@@ -442,7 +442,7 @@ public class ThreadWebSocketHandler implements WebSocketHandler {
 			roomSessionRegistry.broadcastIfCurrent(threadId, roomGeneration,
 					new ChatMessageFrame(threadId, stored.humanMessageId(), inbound.clientMsgId(), inbound.turnId(),
 							stored.humanSeq(), actor.subject(), actor.displayName(), inbound.content(),
-							files.stream().map(MsgFileView::from).toList()));
+							files.stream().map(MsgFileView::from).toList(), stored.humanCreatedAt()));
 		} catch (RuntimeException ignored) {
 			// echo 재방송 실패는 무시한다 — 낙관적 렌더링이 이미 화면에 있어 치명적이지 않다.
 		}

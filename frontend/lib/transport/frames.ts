@@ -65,6 +65,9 @@ export interface ChatAnswerFrame {
   content?: string | null;
   /** 받는 사람이 이 턴을 요청한 사람인지(이슈 #413). 돌아온 요청자에게 중지 버튼을 띄운다. 모르면 null이다. */
   mine?: boolean | null;
+  /** 이 답변 메시지의 생성 시각(ISO-8601, 이슈 #417). 같은 턴의 프레임은 모두 같은 값을 달고, 이력(MsgItem.createdAt)과 같은
+   * 시각이다. 1:1·재전송 메아리처럼 서버가 모르는 프레임과 옛 서버는 보내지 않는다. */
+  createdAt?: string | null;
 }
 
 /**
@@ -99,6 +102,9 @@ export interface ChatMessageFrame {
   content: string;
   /** 이 발화에 실린 첨부. 없으면 빈 배열이다. 첨부가 있으면 content가 비어 있을 수 있다. */
   attachments: MessageAttachment[];
+  /** 이 발화의 생성 시각(ISO-8601, 이슈 #417). 이력(MsgItem.createdAt)과 짝이다. 저장 행을 만드는 시각과 수 밀리초~수 초 어긋날
+   * 수 있고, 1:1이나 옛 서버는 보내지 않는다. */
+  createdAt?: string | null;
 }
 
 /**
@@ -213,6 +219,8 @@ export interface ParticipantChangedFrame {
   msgId: string | null;
   /** 그 줄의 seq. msgId와 함께 채워진다. */
   seq: number | null;
+  /** 그 줄이 저장된 시각(ISO-8601, 이슈 #417). 이력(MsgItem.createdAt)과 같다. 옛 서버는 보내지 않는다. */
+  createdAt?: string | null;
 }
 
 /**
@@ -242,6 +250,8 @@ export interface ApprovalChangedFrame {
   originMsgId: string | null;
   /** 반려 사유(이슈 #416). 반려가 아니거나 사유를 적지 않았으면 null이다. */
   reason: string | null;
+  /** 승인 줄이 저장된 시각(ISO-8601, 이슈 #417). 줄을 남기지 못했거나 옛 서버면 보내지 않는다. */
+  createdAt?: string | null;
 }
 
 /**

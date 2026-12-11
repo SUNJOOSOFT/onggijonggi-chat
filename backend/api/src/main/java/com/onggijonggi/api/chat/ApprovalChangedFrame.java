@@ -1,5 +1,6 @@
 package com.onggijonggi.api.chat;
 
+import java.time.Instant;
 import java.util.UUID;
 
 /**
@@ -19,8 +20,17 @@ import java.util.UUID;
  * @param targetDisplayName 지정된 사람의 표시 이름. 찾지 못하면 subject다
  * @param originMsgId 승인을 요청한 원글(msg)의 id
  * @param reason 반려 사유. 반려가 아니거나 사유를 적지 않았으면 null이다
+ * @param createdAt 승인 줄(msgId)이 저장된 시각(이슈 #417). 줄을 남기지 못했으면 null이다
  */
 public record ApprovalChangedFrame(UUID threadId, UUID approvalId, ApprovalNotice.Event event,
 		String requesterSubject, String requesterDisplayName, String targetSubject, String targetDisplayName,
-		UUID msgId, Long seq, UUID originMsgId, String reason) implements WsFrame {
+		UUID msgId, Long seq, UUID originMsgId, String reason, Instant createdAt) implements WsFrame {
+
+	/** 시각을 모르는 프레임(이슈 #417 이전 호출부·테스트). */
+	public ApprovalChangedFrame(UUID threadId, UUID approvalId, ApprovalNotice.Event event, String requesterSubject,
+			String requesterDisplayName, String targetSubject, String targetDisplayName, UUID msgId, Long seq,
+			UUID originMsgId, String reason) {
+		this(threadId, approvalId, event, requesterSubject, requesterDisplayName, targetSubject, targetDisplayName,
+				msgId, seq, originMsgId, reason, null);
+	}
 }

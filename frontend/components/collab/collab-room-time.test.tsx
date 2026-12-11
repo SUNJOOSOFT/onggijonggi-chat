@@ -1,0 +1,133 @@
+// @vitest-environment jsdom
+
+/********************************************************
+ 파일명 : collab-room-time.test.tsx (components/collab)
+ 설 명 : 협업방 메시지에 보낸 시각이 붙고, 날짜가 바뀌는 지점에만 날짜 구분선이 들어가는지(이슈 #417)를 본다. 시각은 보는
+ 사람의 시간대로 표시되어 값 자체는 시간대에 따라 달라지므로, 형식과 개수만 확인한다. 변환 규칙은 message-time.test.ts가 본다.
+ *********************************************************/
+
+import { cleanup, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { fetchThreadParticipants } from '@/lib/api/collab';
+import { listThreadApprovals } from '@/lib/api/thread-approvals';
+import { type RoomMessage, initialRoomState } from '@/lib/chat/room-state';
+import { useCollabRoom } from '@/lib/collab/use-collab-room';
+import { CollabRoom } from './collab-room';
+
+vi.mock('sonner', () => ({
+  toast: Object.assign(vi.fn(), { success: vi.fn() }),
+}));
+vi.mock('@/lib/collab/use-collab-room', () => ({ useCollabRoom: vi.fn() }));
+vi.mock('@/lib/api/collab', () => ({
+  fetchCollabThreads: vi.fn().mockResolvedValue([]),
+  fetchThreadParticipants: vi.fn(),
+}));
+vi.mock('@/lib/api/thread-approvals', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/api/thread-approvals')>()),
+  listThreadApprovals: vi.fn(),
+}));
+vi.mock('@/components/sidebar-toggle', () => ({ SidebarToggle: () => null }));
+vi.mock('@/components/theme-toggle', () => ({ ThemeToggle: () => null }));
+vi.mock('@/components/thread-documents', () => ({
+  ThreadDocumentsProvider: ({ children }: { children: React.ReactNode }) =>
+    children,
+  ThreadDocumentsButton: () => null,
+  ThreadDocumentsPanel: () => null,
+}));
+vi.mock('./participants-sheet', () => ({ ParticipantsSheet: () => null }));
+vi.mock('./collab-input', () => ({ CollabInput: () => null }));
+vi.mock('@/components/use-scroll-to-bottom', () => ({
+  useScrollToBottom: () => [{ current: null }, { current: null }],
+}));
+
+const useRoom = vi.mocked(useCollabRoom);
+
+function said(
+  id: string,
+  seq: number,
+  content: string,
+  createdAt: string | null,
+): RoomMessage {
+  return {
+    id,
+    seq,
+    from: { subject: 'sujin', displayName: '수진' },
+    content,
+    streaming: false,
+    terminalStatus: null,
+    turnId: null,
+    mine: false,
+    citations: [],
+    restrictedResultsOmitted: false,
+    groundingNotice: null,
+    agent: null,
+    attachments: [],
+    createdAt,
+  };
+}
+
+function room(messages: RoomMessage[]) {
+  return {
+    state: { ...initialRoomState, messages },
+    connection: 'open' as const,
+    send: vi.fn(),
+    cancel: vi.fn(),
+    cancellableTurnId: null,
+    dismissError: vi.fn(),
+    dismissNotice: vi.fn(),
+    participantsRevision: 0,
+    approvalsRevision: 0,
+    typing: [],
+    setTyping: vi.fn(),
+  };
+}
+
+beforeEach(() => {
+  vi.mocked(listThreadApprovals).mockResolvedValue([]);
+  vi.mocked(fetchThreadParticipants).mockResolvedValue([]);
+});
+
+afterEach(cleanup);
+
+const CLOCK = /^(오전|오후) \d{1,2}:\d{2}$/;
+const DAY = /^\d{4}년 \d{1,2}월 \d{1,2}일 .요일$/;
+
+describe('CollabRoom — 보낸 시각과 날짜 구분선(이슈 #417)', () => {
+  it('메시지마다 보낸 시각을 보이고, 첫 시각 앞에 날짜 구분선을 한 번 넣는다', () => {
+    useRoom.mockReturnValue(
+      room([
+        said('m1', 1, '첫 말', '2026-10-16T05:41:07Z'),
+        said('m2', 2, '이어진 말', '2026-10-16T05:55:00Z'),
+      ]),
+    );
+
+    render(<CollabRoom threadId="room-1" />);
+
+    expect(screen.getAllByText(CLOCK)).toHaveLength(2);
+    expect(screen.getAllByText(DAY)).toHaveLength(1);
+  });
+
+  it('날짜가 바뀌면 그 메시지 앞에 구분선을 더 넣는다', () => {
+    useRoom.mockReturnValue(
+      room([
+        said('m1', 1, '어제 말', '2026-10-14T05:41:07Z'),
+        said('m2', 2, '이틀 뒤 말', '2026-10-16T05:41:07Z'),
+      ]),
+    );
+
+    render(<CollabRoom threadId="room-1" />);
+
+    expect(screen.getAllByText(DAY)).toHaveLength(2);
+  });
+
+  it('시각을 모르는 메시지에는 시각도 구분선도 그리지 않는다', () => {
+    useRoom.mockReturnValue(room([said('m1', 1, '시각 없는 말', null)]));
+
+    render(<CollabRoom threadId="room-1" />);
+
+    expect(screen.getByText('시각 없는 말')).toBeTruthy();
+    expect(screen.queryAllByText(CLOCK)).toHaveLength(0);
+    expect(screen.queryAllByText(DAY)).toHaveLength(0);
+  });
+});

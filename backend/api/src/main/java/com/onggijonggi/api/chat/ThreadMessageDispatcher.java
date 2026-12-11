@@ -13,6 +13,7 @@ import com.onggijonggi.common.chat.domain.ThrKind;
 import com.openai.errors.OpenAIServiceException;
 import jakarta.annotation.PreDestroy;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
@@ -310,7 +311,9 @@ public class ThreadMessageDispatcher {
 		try {
 			roomSessionRegistry.broadcastToRoom(command.threadId(),
 					new ChatMessageFrame(command.threadId(), msgId, command.clientMsgId(), command.turnId(), seq,
-							command.fromSubject(), command.fromDisplayName(), command.content(), command.fileViews()));
+							command.fromSubject(), command.fromDisplayName(), command.content(), command.fileViews(),
+							// 1:1은 이미 저장된 행의 시각을, 협업방은 방송하는 지금을 싣는다(이슈 #417).
+							direct ? reserved.humanCreatedAt() : Instant.now()));
 		} catch (RuntimeException ignored) {
 			closeRoom(state, Closing.FAILURE);
 			return;
@@ -523,7 +526,7 @@ public class ThreadMessageDispatcher {
 		if (activeTurn.hasNonBlankOutput.get()) {
 			frames.add(new ChatAnswerFrame(threadId, activeTurn.msgId, turn.turnId(), modelIdFor(turn), activeTurn.seq, "",
 					List.of(), false, ChatAnswerStatus.STREAMING, activeTurn.groundingNotice, turn.agent(), null,
-					activeTurn.content.toString(), subject.equals(turn.fromSubject()), null));
+					activeTurn.content.toString(), subject.equals(turn.fromSubject()), null, activeTurn.startedAt));
 		}
 		ToolActivity activity = activeTurn.currentActivity.get();
 		if (activity != null) {
@@ -667,7 +670,7 @@ public class ThreadMessageDispatcher {
 			List<Citation> citations) {
 		return new ChatAnswerFrame(activeTurn.turn.threadId(), activeTurn.msgId, activeTurn.turn.turnId(),
 				modelIdFor(activeTurn.turn), activeTurn.seq, "", citations, false, status, activeTurn.groundingNotice,
-				activeTurn.turn.agent(), null, content, null, activeTurn.turn.fromSubject());
+				activeTurn.turn.agent(), null, content, null, activeTurn.turn.fromSubject(), activeTurn.startedAt);
 	}
 
 	/**
@@ -1098,7 +1101,7 @@ public class ThreadMessageDispatcher {
 					new ChatAnswerFrame(activeTurn.turn.threadId(), activeTurn.msgId, activeTurn.turn.turnId(),
 							modelIdFor(activeTurn.turn), activeTurn.seq, delta, List.of(), false,
 							ChatAnswerStatus.STREAMING, activeTurn.groundingNotice, activeTurn.turn.agent(), offset, null,
-							null, activeTurn.turn.fromSubject()));
+							null, activeTurn.turn.fromSubject(), activeTurn.startedAt));
 		} catch (RuntimeException error) {
 			throw new RoomBroadcastFailureException(error);
 		}
@@ -1498,6 +1501,9 @@ public class ThreadMessageDispatcher {
 
 		private final AtomicBoolean terminalClaimed = new AtomicBoolean();
 
+		/** 이 답변의 PENDING 행을 만드는 때. 프레임이 화면에 생성 시각으로 싣는다(이슈 #417). 1:1은 이미 저장된 행의 시각이다. */
+		private final Instant startedAt;
+
 		private final Deque<Chunk> leadingWhitespace = new ArrayDeque<>();
 
 		/** 지금 실행 중인 도구(이슈 #413 결정 7) — 들어온 화면에 진행 표시를 바로 보내려고 하나만 기억한다. 도구 실행
@@ -1600,6 +1606,7 @@ public class ThreadMessageDispatcher {
 		ActiveTurn(PendingTurn turn, SeqBlock seqBlock) {
 			this.turn = turn;
 			this.terminalPersisted = turn.terminalPersisted();
+			this.startedAt = turn.reservedTurn() != null ? turn.reservedTurn().agentCreatedAt() : Instant.now();
 			this.toolExecutions = new TurnToolExecutions(turn.threadId(), turn.traceId(),
 					List.of(new ActivityBroadcaster()));
 			if (turn.reservedTurn() != null) {

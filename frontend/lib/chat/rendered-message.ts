@@ -19,4 +19,6 @@ export interface RenderedMessage {
   content: string;
   /** 사람 메시지에 실린 첨부. AI 답변은 빈 배열이다. */
   attachments: MessageAttachment[];
+  /** 서버가 저장한 생성 시각(ISO-8601). 모르면(전송 실패한 로컬 메시지 등) null·생략(이슈 #417). */
+  createdAt?: string | null;
 }

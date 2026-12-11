@@ -20,6 +20,7 @@ import {
   type OriginApprovalStatus,
   statusOf,
 } from '@/lib/collab/approval-status';
+import { MessageTime } from './message-time';
 
 /** 대화 흐름 항목(메시지·입퇴장 줄·승인 줄)의 DOM id. 원글로 이동할 때 쓴다. */
 export function entryAnchorId(id: string): string {
@@ -124,6 +125,7 @@ export function ApprovalCard({
         className="px-3 py-1 text-center text-xs text-muted-foreground"
       >
         {sentenceOf(notice)}
+        <MessageTime iso={notice.createdAt ?? null} />
       </p>
     );
   }
@@ -152,7 +154,10 @@ export function ApprovalCard({
       )}
       <div className="flex flex-wrap items-center gap-2">
         <StatusChip status={status} />
-        <span className="min-w-0 flex-1">{sentenceOf(notice)}</span>
+        <span className="min-w-0 flex-1">
+          {sentenceOf(notice)}
+          <MessageTime iso={notice.createdAt ?? null} />
+        </span>
       </div>
       {notice.event === 'rejected' && notice.reason !== null && (
         <p className="rounded-md bg-destructive/10 px-2 py-1">

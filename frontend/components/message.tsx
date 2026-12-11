@@ -16,6 +16,7 @@ import { memo, useState } from 'react';
 import { cn } from '@/lib/utils';
 import { MessageAttachments } from './attachments';
 import { CitationsPanel, type CitationsState } from './citations-panel';
+import { MessageTime } from './collab/message-time';
 import { LoaderIcon, PencilEditIcon, SparklesIcon } from './icons';
 import { Markdown } from './markdown';
 import { MessageActions } from './message-actions';
@@ -115,6 +116,13 @@ const PurePreviewMessage = ({
                   <Markdown>{message.content}</Markdown>
                 </div>
               </div>
+            )}
+
+            {message.content && mode === 'view' && (
+              <MessageTime
+                iso={message.createdAt ?? null}
+                className={message.role === 'user' ? 'self-end' : ''}
+              />
             )}
 
             {/* 중단 — 본문이 있으면 위에서 이미 그린 말풍선에 덧붙고, 본문이 없으면(위 블록은 message.content를
