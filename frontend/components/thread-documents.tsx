@@ -384,7 +384,7 @@ export function ThreadDocumentsProvider({
       {listing?.canUpload && (
         <label
           className={cn(
-            'flex cursor-pointer flex-col items-center gap-1 rounded-lg border border-dashed p-4 text-center text-muted-foreground transition-colors hover:bg-muted/50 focus-within:ring-2 focus-within:ring-ring',
+            'flex cursor-pointer flex-col items-center gap-1 rounded-lg border border-dashed p-4 text-center text-muted-foreground transition-colors hover:bg-muted/50 [&:has(:focus-visible)]:ring-2 [&:has(:focus-visible)]:ring-ring',
             dragging && 'border-primary bg-muted/50',
             busy && 'pointer-events-none opacity-60',
           )}
@@ -818,7 +818,7 @@ export function ThreadDocumentsButton({ className }: { className?: string }) {
           </div>
           <SheetDescription>{guide}</SheetDescription>
         </SheetHeader>
-        <div className="-mx-6 min-h-0 flex-1 overflow-y-auto px-6 pb-2">
+        <div className="-mx-6 min-h-0 flex-1 overflow-y-auto px-6 pt-1 pb-2">
           {body}
         </div>
       </SheetContent>
@@ -854,7 +854,7 @@ export function ThreadDocumentsPanel() {
         <Refresh />
       </div>
       <p className="text-xs text-muted-foreground">{guide}</p>
-      <div className="-mx-4 min-h-0 flex-1 overflow-y-auto px-4 pb-2">
+      <div className="-mx-4 min-h-0 flex-1 overflow-y-auto scrollbar-slim px-4 pt-1 pb-2">
         {body}
       </div>
     </aside>
