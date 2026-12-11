@@ -46,3 +46,25 @@ export function hostOf(url: string | null | undefined): string | null {
     return null;
   }
 }
+
+/**
+ * 방 문서 발췌(청크 본문)에서 마크다운 기호를 걷어 읽기 좋은 글로 만든다(이슈 #443). 제목 표시(`## 제3조`)·굵게·
+ * 인라인 코드·링크 문법·인용·목록 표시를 지우고, 목록은 "• "로 바꾼다. 본문 글자는 바꾸지 않고, 3줄 넘게 이어진 빈 줄은 줄인다.
+ */
+export function plainSnippet(snippet: string): string {
+  return snippet
+    .split('\n')
+    .map((line) =>
+      line
+        .replace(/^\s{0,3}#{1,6}\s+/, '')
+        .replace(/^\s{0,3}>\s?/, '')
+        .replace(/^\s*[-*+]\s+/, '• ')
+        .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+        .replace(/(\*\*|__)(.+?)\1/g, '$2')
+        .replace(/`([^`]+)`/g, '$1')
+        .trimEnd(),
+    )
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}

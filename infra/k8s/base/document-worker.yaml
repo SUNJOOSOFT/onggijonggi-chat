@@ -1,0 +1,50 @@
+apiVersion: v1
+kind: Service
+metadata: {name: document-worker}
+spec:
+  selector: {app: document-worker}
+  ports: [{port: 8100}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: document-worker}
+spec:
+  replicas: 1
+  # 단일 인스턴스 전제 — 롤링 업데이트는 새 파드를 먼저 띄워 메모리가 순간 두 배가 되므로 쓰지 않는다.
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: document-worker}}
+  template:
+    metadata: {labels: {app: document-worker}}
+    spec:
+      initContainers:
+        - name: wait-filer
+          image: postgres:16-alpine
+          imagePullPolicy: IfNotPresent
+          command: ["sh", "-c", "until nc -z seaweedfs-filer 8888; do sleep 2; done"]
+      containers:
+        - name: worker
+          image: ogjg-worker-doc:local
+          imagePullPolicy: Never
+          resources:
+            requests: {memory: 64Mi}
+            limits: {memory: 256Mi}
+          ports: [{containerPort: 8100}]
+          securityContext: {readOnlyRootFilesystem: true}
+          env:
+            - {name: APP_ENV, value: production}
+            - {name: INTERNAL_API_KEY, valueFrom: {secretKeyRef: {name: ogjg-env, key: DOCUMENT_WORKER_INTERNAL_API_KEY}}}
+            - {name: SEAWEED_FILER_URL, value: "http://seaweedfs-filer:8888"}
+            - {name: SEAWEED_ROOT_PREFIX, valueFrom: {secretKeyRef: {name: ogjg-env, key: DOCUMENT_WORKER_SEAWEED_ROOT_PREFIX}}}
+            - {name: MAX_REQUEST_BYTES, valueFrom: {secretKeyRef: {name: ogjg-env, key: DOCUMENT_WORKER_MAX_REQUEST_BYTES}}}
+            - {name: MAX_OUTPUT_BYTES, valueFrom: {secretKeyRef: {name: ogjg-env, key: DOCUMENT_WORKER_MAX_OUTPUT_BYTES}}}
+            - {name: MAX_OPERATIONS, valueFrom: {secretKeyRef: {name: ogjg-env, key: DOCUMENT_WORKER_MAX_OPERATIONS}}}
+            - {name: RENDER_TIMEOUT_SECONDS, valueFrom: {secretKeyRef: {name: ogjg-env, key: DOCUMENT_WORKER_RENDER_TIMEOUT_SECONDS}}}
+            - {name: LOG_LEVEL, valueFrom: {secretKeyRef: {name: ogjg-env, key: DOCUMENT_WORKER_LOG_LEVEL}}}
+          volumeMounts: [{name: tmp, mountPath: /tmp}]
+          readinessProbe:
+            httpGet: {path: /health/live, port: 8100}
+            periodSeconds: 10
+            timeoutSeconds: 3
+      volumes:
+        - name: tmp
+          emptyDir: {medium: Memory}
