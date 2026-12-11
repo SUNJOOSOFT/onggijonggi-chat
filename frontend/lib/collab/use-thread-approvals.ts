@@ -24,6 +24,8 @@ export interface ThreadApprovals {
   decidable: ThreadApproval[];
   /** subject의 표시 이름. 명단에 없으면 subject다. */
   nameOf: (subject: string) => string;
+  /** 나의 subject. 명단을 읽기 전에는 null이다. */
+  self: string | null;
   /** 목록을 다시 읽는다. 내가 요청하거나 처리한 직후 호출한다. */
   reload: () => void;
 }
@@ -133,5 +135,5 @@ export function useThreadApprovals(
   );
   const reload = useCallback(() => setReloadTick((tick) => tick + 1), []);
 
-  return { approvals, decidable, nameOf, reload };
+  return { approvals, decidable, nameOf, self, reload };
 }

@@ -36,6 +36,7 @@ vi.mock('@/lib/api/thread-approvals', async (importOriginal) => ({
 }));
 // 승인 연결 말고는 이 테스트의 관심이 아닌 구성요소다.
 vi.mock('@/components/sidebar-toggle', () => ({ SidebarToggle: () => null }));
+vi.mock('@/components/theme-toggle', () => ({ ThemeToggle: () => null }));
 vi.mock('@/components/thread-documents', () => ({
   ThreadDocumentsProvider: ({ children }: { children: React.ReactNode }) =>
     children,
