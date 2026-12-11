@@ -111,6 +111,13 @@ public class ThreadMessageDispatcher {
 	* 경우가 잦아(이슈 #368, 같은 질문 40회 중 호출 20회·쓴 척 13회), "요청했을 때만"이 아니라 요청받았을 때 할 일을
 	* 의무형으로 쓰고 도구 이름·피할 표현·예시를 준다(같은 조건 60회 중 호출 60회·쓴 척 0회, 요청 없는 질문은 웹 0회).
 	*/
+	/**
+	* 대화 이력에는 답이 달리지 않은 예전 사용자 요청이 섞일 수 있다 — 턴이 실패하거나 끊기면 그 사람 메시지만 남고 짝 답변은 문맥에서
+	* 빠진다(이슈 #482). 모델이 그것까지 한꺼번에 처리하지 않도록, 마지막 사용자 메시지 바로 앞에서 답할 대상을 못 박는다.
+	*/
+	static final String LAST_MESSAGE_ONLY_RULE = "대화 이력에는 답변이 달리지 않은 예전 사용자 요청이 섞여 있을 수 있습니다. 답할 대상은 마지막 사용자 메시지 하나입니다. "
+			+ "이전 요청을 다시 처리하거나 한꺼번에 답하지 마세요. 마지막 메시지가 이전 내용을 직접 가리킬 때만 이력을 참고하세요.";
+
 	static final String FOUND_WEB_RULE = "사용자가 이번 대화에서 웹 검색을 요청했다면, 위 문서 근거가 있더라도 먼저 webSearch 도구를 호출해 결과를 확인한 뒤 답하세요. "
 			+ "웹 검색을 요청하지 않았다면 웹을 쓰지 말고 웹 검색을 먼저 제안하지도 마세요. "
 			+ "이번 답변에서 webSearch 도구의 결과를 받지 않았다면 \"웹 검색 결과\", \"웹에서 찾은\" 같은 표현을 쓰지 말고 웹 검색을 하지 못했다고 말하세요. "
@@ -1046,6 +1053,7 @@ public class ThreadMessageDispatcher {
 			messages.add(new ChatMessage("system", turn.agent().systemPrompt()));
 		}
 		boolean humanInContext = false;
+		int historyLines = 0;
 		for (Msg msg : context) {
 			// 입퇴장 줄(MembershipNotice)은 본문이 없고 대화도 아니라 모델에 넘기지 않는다.
 			if (msg.getAthKind() == AthKind.SYSTEM && msg.getPylJson() != null) {
@@ -1054,7 +1062,12 @@ public class ThreadMessageDispatcher {
 			String role = msg.getAthKind() == AthKind.HUMAN ? "user"
 					: msg.getAthKind() == AthKind.SYSTEM ? "system" : "assistant";
 			messages.add(new ChatMessage(role, MsgFileService.withFiles(msg.getContent(), files.get(msg.getId()))));
+			historyLines++;
 			humanInContext |= msg.getId().equals(turn.humanMsgId());
+		}
+		// 이력이 없으면(첫 발화) 섞일 예전 요청도 없다.
+		if (historyLines > 1 || (historyLines == 1 && !humanInContext)) {
+			messages.add(new ChatMessage("system", LAST_MESSAGE_ONLY_RULE));
 		}
 		messages.add(new ChatMessage("user",
 				humanInContext ? turn.prompt() : MsgFileService.withFiles(turn.prompt(), turn.files())));
