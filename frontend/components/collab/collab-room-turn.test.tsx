@@ -33,6 +33,7 @@ vi.mock('@/lib/api/thread-approvals', async (importOriginal) => ({
   listThreadApprovals: vi.fn(),
 }));
 vi.mock('@/components/sidebar-toggle', () => ({ SidebarToggle: () => null }));
+vi.mock('@/components/theme-toggle', () => ({ ThemeToggle: () => null }));
 vi.mock('@/components/thread-documents', () => ({
   ThreadDocumentsProvider: ({ children }: { children: React.ReactNode }) =>
     children,
