@@ -35,6 +35,7 @@ import { useEffect, useMemo, useState } from 'react';
 
 import { MessageAttachments } from '@/components/attachments';
 import { CitationsPanel } from '@/components/citations-panel';
+import { CollapsibleAnswer } from '@/components/collapsible-answer';
 import { Markdown } from '@/components/markdown';
 import { ActivityLine } from '@/components/message';
 import { NoticeBanner } from '@/components/notice-banner';
@@ -144,7 +145,11 @@ function MessageRow({
       </span>
       {isAi ? (
         <>
-          {message.content !== '' && <Markdown>{message.content}</Markdown>}
+          {message.content !== '' && (
+            <CollapsibleAnswer streaming={message.streaming}>
+              <Markdown>{message.content}</Markdown>
+            </CollapsibleAnswer>
+          )}
           {(message.citations.length > 0 ||
             message.restrictedResultsOmitted ||
             message.groundingNotice !== null) && (

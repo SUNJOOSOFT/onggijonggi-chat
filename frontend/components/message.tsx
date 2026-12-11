@@ -16,6 +16,7 @@ import { memo, useState } from 'react';
 import { cn } from '@/lib/utils';
 import { MessageAttachments } from './attachments';
 import { CitationsPanel, type CitationsState } from './citations-panel';
+import { CollapsibleAnswer } from './collapsible-answer';
 import { LoaderIcon, PencilEditIcon, SparklesIcon } from './icons';
 import { Markdown } from './markdown';
 import { MessageActions } from './message-actions';
@@ -112,7 +113,13 @@ const PurePreviewMessage = ({
                       message.role === 'user',
                   })}
                 >
-                  <Markdown>{message.content}</Markdown>
+                  {message.role === 'assistant' ? (
+                    <CollapsibleAnswer streaming={isLoading && isLastMessage}>
+                      <Markdown>{message.content}</Markdown>
+                    </CollapsibleAnswer>
+                  ) : (
+                    <Markdown>{message.content}</Markdown>
+                  )}
                 </div>
               </div>
             )}
