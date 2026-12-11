@@ -1,0 +1,12 @@
+# local + 선택 구성 전부. compose의 COMPOSE_PROFILES=searxng,casbin,elasticsearch 에 해당한다.
+# 일부만 쓰려면 이 폴더를 복사해 components 에서 필요한 줄만 남긴다.
+# searxng 는 .env 의 SEARXNG_SECRET 이 비어 있으면 기동하지 않는다.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: ogjg
+resources:
+  - ../local
+components:
+  - ../../components/searxng
+  - ../../components/casbin
+  - ../../components/elasticsearch

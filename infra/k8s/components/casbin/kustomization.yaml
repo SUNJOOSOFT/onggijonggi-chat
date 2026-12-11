@@ -1,0 +1,20 @@
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+  - casbin.yaml
+patches:
+  # bff를 casbin 프로필로 전환한다(compose의 SPRING_PROFILE=prod,casbin). 기본 매니페스트의 valueFrom을 지우고 값으로 바꾼다.
+  - target: {kind: Deployment, name: bff}
+    patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata: {name: bff}
+      spec:
+        template:
+          spec:
+            containers:
+              - name: bff
+                env:
+                  - name: SPRING_PROFILES_ACTIVE
+                    valueFrom: null
+                    value: "prod,casbin"
