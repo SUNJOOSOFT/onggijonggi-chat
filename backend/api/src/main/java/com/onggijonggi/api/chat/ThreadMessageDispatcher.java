@@ -3,6 +3,7 @@ package com.onggijonggi.api.chat;
 import com.onggijonggi.api.auth.CurrentActor;
 import com.onggijonggi.api.rag.SearchResult;
 import com.onggijonggi.api.rag.ThreadDocumentSearch;
+import com.onggijonggi.api.web.WebLeakGuard;
 import com.onggijonggi.api.web.WebSources;
 import com.onggijonggi.api.web.WebTools;
 import com.onggijonggi.common.chat.domain.AthKind;
@@ -766,7 +767,7 @@ public class ThreadMessageDispatcher {
 		// 턴 제한은 LLM 호출 앞 단계(문맥 조회·문서 목록)까지 덮는다 — 연결이 끊겨도 턴이 끝나지 않으므로(이슈 #413)
 		// 앞 단계가 멈추면 이 방의 다음 턴과 상태 정리가 영영 막힌다. 예전엔 방이 비면 세대를 닫아 끊겼다.
 		Disposable subscription = withTotalDeadline(activeTurn.turn.context()
-				.flatMap(context -> promptMessages(activeTurn.turn, context))
+				.flatMap(context -> promptMessages(activeTurn.turn, context, activeTurn.webGuard))
 				.flatMap(messages -> withDocumentTool(activeTurn, messages))
 				.flatMapMany(prompt -> {
 					if (abandoned(activeTurn)) {
@@ -842,7 +843,7 @@ public class ThreadMessageDispatcher {
 	* 문맥 메시지에 붙은 첨부를 읽어 프롬프트를 만든다. 첨부를 못 읽으면 첨부 없이 계속한다 — 문맥 조회
 	* 실패를 빈 문맥으로 넘기는 것(fetchContextOnlyBlocking)과 같은 결이다.
 	*/
-	private Mono<List<ChatMessage>> promptMessages(PendingTurn turn, List<Msg> context) {
+	private Mono<List<ChatMessage>> promptMessages(PendingTurn turn, List<Msg> context, WebLeakGuard webGuard) {
 		List<UUID> msgIds = context.stream().map(Msg::getId).toList();
 		return Mono.fromCallable(() -> msgPersistenceService.filesByMessageBlocking(msgIds))
 				.subscribeOn(Schedulers.boundedElastic())
@@ -850,7 +851,38 @@ public class ThreadMessageDispatcher {
 					log.error("문맥 첨부 조회 실패 threadId={} traceId={}", turn.threadId(), turn.traceId(), e);
 					return Mono.just(Map.of());
 				})
+				.doOnNext(files -> guardPromptTexts(webGuard, context, files, turn))
 				.map(files -> buildPromptMessages(context, files, turn));
+	}
+
+	/**
+	* 웹 가드(이슈 #445)에 이 프롬프트의 글을 둘로 나눠 넘긴다. 사용자가 직접 입력한 글은 웹 검색어에 들어가도
+	* 유출이 아니라 검사에서 뺀다. 첨부 파일 텍스트는 프롬프트에서 사용자 메시지 본문에 붙지만 사용자가 쓴 글이
+	* 아니라 사내 문서 내용이다 — 근거로 올려 문서 청크와 똑같이 검사한다. 메시지 본문(Msg.getContent)에는
+	* 첨부가 섞이지 않으므로 입력한 글만 그대로 가져올 수 있다.
+	*/
+	private static void guardPromptTexts(WebLeakGuard webGuard, List<Msg> context, Map<UUID, List<MsgFile>> files,
+			PendingTurn turn) {
+		List<String> typed = new ArrayList<>(context.size() + 1);
+		boolean humanInContext = false;
+		for (Msg msg : context) {
+			if (msg.getAthKind() == AthKind.HUMAN) {
+				typed.add(msg.getContent());
+			}
+			attachmentEvidence(webGuard, files.get(msg.getId()));
+			humanInContext |= msg.getId().equals(turn.humanMsgId());
+		}
+		typed.add(turn.prompt());
+		if (!humanInContext) {
+			attachmentEvidence(webGuard, turn.files());
+		}
+		webGuard.userTexts(typed);
+	}
+
+	private static void attachmentEvidence(WebLeakGuard webGuard, List<MsgFile> files) {
+		if (files != null) {
+			files.forEach(file -> webGuard.addEvidence(file.getFileText()));
+		}
 	}
 
 	/** 모델에 보낼 메시지와 이 턴의 방 문서 검색 도구(검색할 문서가 없으면 null). */
@@ -866,6 +898,11 @@ public class ThreadMessageDispatcher {
 	private Mono<TurnPrompt> withDocumentTool(ActiveTurn activeTurn, List<ChatMessage> messages) {
 		PendingTurn turn = activeTurn.turn;
 		return threadDocumentSearch.searchableDocuments(turn.threadId(), actorOf(turn))
+				.doOnNext(documents -> documents.forEach(document -> {
+					// 프롬프트에 처음부터 실리는 파일명·요약도 사내 내용이라, 웹 검색어·주소로 나가지 않게 검사기에 넣는다(이슈 #445).
+					activeTurn.webGuard.addFileName(document.fileName());
+					activeTurn.webGuard.addEvidence(document.summary());
+				}))
 				.map(documents -> documents.isEmpty()
 						? new TurnPrompt(messages, null)
 						: new TurnPrompt(withSystem(messages, documentsPrompt(documents)),
@@ -910,6 +947,7 @@ public class ThreadMessageDispatcher {
 				result.chunks().stream().map(this::toCitation).filter(citation -> seen.add(citation.chunkId()))
 						.forEach(citations::add);
 				activeTurn.citations = List.copyOf(citations);
+				result.chunks().forEach(chunk -> activeTurn.webGuard.addEvidence(chunk.content()));
 				activeTurn.groundingNotice = null;
 				return groundingPrompt(result, webEnabled);
 			}
@@ -1515,6 +1553,9 @@ public class ThreadMessageDispatcher {
 		 * 턴마다 새로 만들어 다른 턴과 섞이지 않는다. */
 		private final WebSources webSources = new WebSources();
 
+		/** 이 턴의 웹 도구 유출 검사(이슈 #445). 방 문서 근거가 생길 때마다 채우고, 웹 도구 호출 직전에 TurnToolExecutions가 쓴다. */
+		private final WebLeakGuard webGuard = new WebLeakGuard();
+
 		/** 이 턴에서 방 문서 근거를 찾지 못했을 때 STREAMING·DONE 프레임에 함께 실을 안내(이슈 #353). 문서 목록 조회 실패면
 		 * LLM 호출 전에, 검색 도구가 근거를 못 찾으면 그 호출 뒤에 정해져 이후 프레임부터 실린다. citations와 같이 volatile이다. */
 		private volatile GroundingNotice groundingNotice;
@@ -1601,7 +1642,7 @@ public class ThreadMessageDispatcher {
 			this.turn = turn;
 			this.terminalPersisted = turn.terminalPersisted();
 			this.toolExecutions = new TurnToolExecutions(turn.threadId(), turn.traceId(),
-					List.of(new ActivityBroadcaster()));
+					List.of(new ActivityBroadcaster()), webGuard);
 			if (turn.reservedTurn() != null) {
 				// DIRECT — PENDING AGENT는 DirectChatTurnService가 이미 만들어뒀다(이슈 #162).
 				// 새로 만들지 않고 그 msgId·seq를 그대로 쓴다.

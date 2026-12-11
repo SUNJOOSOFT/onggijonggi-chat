@@ -1055,6 +1055,52 @@ class ThreadMessageDispatcherTest {
 				.containsExactly(List.of(new MsgFileView(currentFile.getId(), "규정.pdf"))));
 	}
 
+	/**
+	 * 첨부 파일 텍스트는 프롬프트에서 사용자 메시지 본문에 붙지만 사내 문서 내용이다 — 사용자가 입력한 글로 쳐서 검사에서
+	 * 빼면 안 된다(이슈 #445). 같은 문장이라도 사용자가 직접 입력한 것이면 통과한다.
+	 */
+	@Test
+	void anAttachedFilesTextIsGuardedButTheUsersOwnTypingIsNot() {
+		String sentence = "연차는 사흘 전에 신청해야 하며 미신청 시 결근 처리한다";
+		MsgFile file = new MsgFile(UUID.randomUUID(), UUID.randomUUID(), "규정.pdf", sentence + ".");
+		TestRoom room = new TestRoom();
+		List<String> results = new CopyOnWriteArrayList<>();
+		LlmChatStreamService llm = mock(LlmChatStreamService.class);
+		when(llm.streamChat(any())).thenAnswer(invocation -> {
+			ChatStreamRequest sent = invocation.getArgument(0);
+			ToolCallback web = sent.toolExecutions().wrap(new ToolCallback[] { fakeTool("webSearch") })[0];
+			results.add(web.call("{\"query\":\"" + sentence + "\"}"));
+			return Flux.just("답");
+		});
+		MsgPersistenceService msgPersistenceService = mock(MsgPersistenceService.class);
+		when(msgPersistenceService.persistHumanMessageAndFetchContextBlocking(any(), anyLong(), eq(room.threadId),
+				eq(room.userId), any(), any(), anyInt())).thenReturn(List.of());
+		when(msgPersistenceService.createPendingAgentMessageBlocking(any(), anyLong(), eq(room.threadId)))
+				.thenReturn(Msg.pendingAgent(UUID.randomUUID(), room.threadId, 1));
+		ThreadMessageDispatcher dispatcher = dispatcher(room.registry, llm, msgPersistenceService);
+
+		dispatcher.dispatch(new ChatMessageCommand(room.threadId, ThrKind.COLLAB, room.userId,
+				room.participant.subject(), room.participant.displayName(), "@AI 첨부를 요약해줘", List.of(file), null,
+				null, null, null, room.connectionId, "trace", null));
+		awaitDone(room);
+		assertThat(results).singleElement().asString().contains("웹으로 보내지 않았다");
+
+		results.clear();
+		TestRoom typingRoom = new TestRoom();
+		when(msgPersistenceService.persistHumanMessageAndFetchContextBlocking(any(), anyLong(), eq(typingRoom.threadId),
+				eq(typingRoom.userId), any(), any(), anyInt())).thenReturn(List.of());
+		when(msgPersistenceService.createPendingAgentMessageBlocking(any(), anyLong(), eq(typingRoom.threadId)))
+				.thenReturn(Msg.pendingAgent(UUID.randomUUID(), typingRoom.threadId, 1));
+		ThreadMessageDispatcher typingDispatcher = dispatcher(typingRoom.registry, llm, msgPersistenceService);
+
+		typingDispatcher.dispatch(new ChatMessageCommand(typingRoom.threadId, ThrKind.COLLAB, typingRoom.userId,
+				typingRoom.participant.subject(), typingRoom.participant.displayName(),
+				"@AI 이 문장을 웹에서 확인해줘: " + sentence, List.of(file), null, null, null, null,
+				typingRoom.connectionId, "trace", null));
+		awaitDone(typingRoom);
+		assertThat(results).singleElement().isEqualTo("결과");
+	}
+
 	/** 1:1은 이번 메시지가 이미 저장돼 문맥에 들어 있다 — 그쪽에서 첨부가 붙으므로 두 번 싣지 않는다. */
 	@Test
 	void directTurnDoesNotRepeatTheCurrentAttachmentInThePrompt() {
@@ -1164,6 +1210,78 @@ class ThreadMessageDispatcherTest {
 
 		assertThat(toolTurn(false, List.of("최저임금"), List.of(Mono.just(found))).onlyToolResult()).as("웹이 꺼진 배포에서는 웹을 말하지 않는다")
 				.contains("문서 근거를 우선").doesNotContain("웹");
+	}
+
+	/**
+	 * 웹 검색어가 그 턴에 모델이 받은 방 문서 근거를 그대로 싣고 있으면 막고, 막은 검색어는 방의 진행 표시에도 나가지 않는다(이슈 #445).
+	 * 근거는 모델이 문서를 검색할 때 들어오고, 통과한 검색만 진행 표시에 나간다.
+	 */
+	@Test
+	void aWebSearchCarryingTheTurnsDocumentEvidenceIsBlockedAndNeverShownAsProgress() {
+		String clause = "임직원은 연간 15일의 유급휴가를 사용할 수 있으며 미사용 휴가는 다음 해 3월까지 소멸한다";
+		SearchResult found = new SearchResult(SearchResult.Status.FOUND, null, "q", false, List.of(new SearchResult.Chunk("doc:1:0",
+				UUID.randomUUID(), "휴가규정.docx", 1, 0, "page=1", clause + ".", 0.9, null)));
+		TestRoom room = new TestRoom();
+		List<String> results = new CopyOnWriteArrayList<>();
+		LlmChatStreamService llm = mock(LlmChatStreamService.class);
+		when(llm.streamChat(any())).thenAnswer(invocation -> {
+			ChatStreamRequest sent = invocation.getArgument(0);
+			sent.documentTool().searchThreadDocuments("휴가");
+			ToolCallback web = sent.toolExecutions().wrap(new ToolCallback[] { fakeTool("webSearch") })[0];
+			results.add(web.call("{\"query\":\"" + clause + "\"}"));
+			results.add(web.call("{\"query\":\"근로기준법 연차\"}"));
+			return Flux.just("답");
+		});
+		MsgPersistenceService msgPersistenceService = mock(MsgPersistenceService.class);
+		when(msgPersistenceService.createPendingAgentMessageBlocking(any(), anyLong(), eq(room.threadId)))
+				.thenReturn(Msg.pendingAgent(UUID.randomUUID(), room.threadId, 1));
+		ThreadDocumentSearch documents = mock(ThreadDocumentSearch.class);
+		when(documents.searchableDocuments(eq(room.threadId), any())).thenReturn(Mono.just(List.of(SearchableDocument.untagged("휴가규정.docx"))));
+		when(documents.search(eq(room.threadId), any(), any(), any(), any())).thenReturn(Mono.just(found));
+		ThreadMessageDispatcher dispatcher = new ThreadMessageDispatcher(room.registry, llm, msgPersistenceService, documents,
+				new ObjectMapper(), "test-model", Duration.ofSeconds(120), 20, 20, VirtualTimeScheduler.create(), true, null);
+
+		dispatcher.dispatch(command(room, "@AI 휴가 제도를 웹에서도 찾아줘"));
+
+		awaitDone(room);
+		awaitIdle(room.registry, room.threadId);
+		assertThat(results.get(0)).contains("웹으로 보내지 않았다").doesNotContain("유급휴가");
+		assertThat(results.get(1)).isEqualTo("결과");
+		assertThat(room.frames).filteredOn(ChatActivityFrame.class::isInstance).map(ChatActivityFrame.class::cast)
+				.extracting(ChatActivityFrame::target, ChatActivityFrame::active)
+				.containsExactly(tuple("근로기준법 연차", true), tuple("근로기준법 연차", false));
+	}
+
+	/** 문서를 검색하기 전이라도 프롬프트에 처음부터 실린 고정 문서의 요약·파일명은 웹 검색어로 나가지 않는다(이슈 #445). */
+	@Test
+	void thePinnedDocumentsSummaryAndFileNameAreProtectedFromTheFirstTool() {
+		String summary = "임원 보수는 기본급의 두 배를 넘지 않으며 성과급은 이사회가 분기마다 따로 정한다";
+		TestRoom room = new TestRoom();
+		List<String> results = new CopyOnWriteArrayList<>();
+		LlmChatStreamService llm = mock(LlmChatStreamService.class);
+		when(llm.streamChat(any())).thenAnswer(invocation -> {
+			ChatStreamRequest sent = invocation.getArgument(0);
+			ToolCallback web = sent.toolExecutions().wrap(new ToolCallback[] { fakeTool("webSearch") })[0];
+			results.add(web.call("{\"query\":\"" + summary + "\"}"));
+			results.add(web.call("{\"query\":\"2026 임원 보수 규정 초안 유출 사례\"}"));
+			results.add(web.call("{\"query\":\"임원 보수 일반 현황\"}"));
+			return Flux.just("답");
+		});
+		MsgPersistenceService msgPersistenceService = mock(MsgPersistenceService.class);
+		when(msgPersistenceService.createPendingAgentMessageBlocking(any(), anyLong(), eq(room.threadId)))
+				.thenReturn(Msg.pendingAgent(UUID.randomUUID(), room.threadId, 1));
+		ThreadDocumentSearch documents = mock(ThreadDocumentSearch.class);
+		when(documents.searchableDocuments(eq(room.threadId), any())).thenReturn(Mono.just(List.of(
+				new SearchableDocument("2026 임원 보수 규정(초안).docx", "인사", List.of("보수"), summary))));
+		ThreadMessageDispatcher dispatcher = new ThreadMessageDispatcher(room.registry, llm, msgPersistenceService, documents,
+				new ObjectMapper(), "test-model", Duration.ofSeconds(120), 20, 20, VirtualTimeScheduler.create(), true, null);
+
+		dispatcher.dispatch(command(room, "@AI 임원 보수 동향을 웹에서 찾아줘"));
+
+		awaitDone(room);
+		assertThat(results.get(0)).contains("웹으로 보내지 않았다");
+		assertThat(results.get(1)).contains("웹으로 보내지 않았다");
+		assertThat(results.get(2)).isEqualTo("결과");
 	}
 
 	/** 근거가 없으면 찾지 못했다는 사실만 돌려준다 — 웹을 쓸지는 모델이 판단한다(이슈 #368). */
