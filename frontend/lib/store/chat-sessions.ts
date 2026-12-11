@@ -28,6 +28,8 @@ export interface ServerChatSession {
 export interface FailedMessage {
   id: string;
   content: string;
+  /** 실패한 시점에 화면에 있던 마지막 서버 메시지의 seq(없었으면 0). 보낸 자리에 그대로 보이게 하는 자리표다. 옛 항목엔 없다. */
+  afterSeq?: number;
 }
 
 export interface ChatSession {
@@ -79,7 +81,12 @@ interface ChatSessionsState {
   applyFirstMessageTitle: (id: string, content: string) => void;
   clearCurrentSession: () => void;
   setSessions: (serverSessions: ServerChatSession[]) => void;
-  markMessageFailed: (sessionId: string, messageId: string, content: string) => void;
+  markMessageFailed: (
+    sessionId: string,
+    messageId: string,
+    content: string,
+    afterSeq?: number,
+  ) => void;
   clearMessageFailed: (sessionId: string, messageId: string) => void;
   renameSession: (id: string, title: string) => void;
 }
@@ -224,7 +231,7 @@ export const useChatSessionsStore = create<ChatSessionsState>()(
       // 재로그인 강제·연결 끊김 등으로 못 보낸 메시지를 내용째로 "전송 실패"로 남긴다
       // (중복 추가 방지, 이슈 #226). 서버가 받은 적이 없어 이력 어디에도 사본이 없으므로
       // 여기 남긴 내용이 유일한 사본이다.
-      markMessageFailed: (sessionId, messageId, content) =>
+      markMessageFailed: (sessionId, messageId, content, afterSeq) =>
         set((state) => ({
           sessions: state.sessions.map((session) => {
             if (session.id !== sessionId) return session;
@@ -234,7 +241,10 @@ export const useChatSessionsStore = create<ChatSessionsState>()(
               ? session
               : {
                   ...session,
-                  failedMessages: [...failedMessages, { id: messageId, content }],
+                  failedMessages: [
+                    ...failedMessages,
+                    { id: messageId, content, afterSeq },
+                  ],
                 };
           }),
         })),

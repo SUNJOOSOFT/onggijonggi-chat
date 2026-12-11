@@ -46,10 +46,12 @@ vi.mock('./messages', () => ({
     messages,
     failedMessageIds,
     onResendFailedMessage,
+    onDiscardFailedMessage,
   }: {
     messages: Array<{ id: string; content: string }>;
     failedMessageIds: string[];
     onResendFailedMessage: (id: string) => void;
+    onDiscardFailedMessage: (id: string) => void;
   }) => (
     <div>
       {messages.map((message) => (
@@ -61,6 +63,14 @@ vi.mock('./messages', () => ({
               onClick={() => onResendFailedMessage(message.id)}
             >
               재전송
+            </button>
+          )}
+          {failedMessageIds.includes(message.id) && (
+            <button
+              type="button"
+              onClick={() => onDiscardFailedMessage(message.id)}
+            >
+              삭제
             </button>
           )}
         </div>
@@ -99,6 +109,52 @@ describe('새 대화 첫 전송', () => {
     );
     expect(screen.queryByText('재전송')).toBeNull();
     expect(useChatSessionsStore.getState().sessions).toHaveLength(0);
+  });
+
+  it('실패한 메시지는 삭제할 수 있다', () => {
+    mocks.send.mockReturnValue(null);
+    render(<Chat {...props} />);
+    fireEvent.click(screen.getByText('전송'));
+    expect(screen.getByText('보존할 첫 질문')).toBeTruthy();
+    fireEvent.click(screen.getByText('삭제'));
+    expect(screen.queryByText('보존할 첫 질문')).toBeNull();
+    expect(mocks.send).toHaveBeenCalledTimes(1);
+  });
+
+  it('실패한 메시지는 이후 메시지가 와도 보낸 자리에 남는다', () => {
+    mocks.messages = [
+      {
+        id: 's1',
+        seq: 1,
+        from: 'owner',
+        content: '앞선 질문',
+        turnId: 't0',
+        streaming: false,
+        terminalStatus: null,
+        attachments: [],
+      },
+    ];
+    mocks.send.mockReturnValue(null);
+    const view = render(<Chat {...props} />);
+    fireEvent.click(screen.getByText('전송'));
+    mocks.messages = [
+      ...mocks.messages,
+      {
+        id: 's2',
+        seq: 2,
+        from: 'owner',
+        content: '나중 질문',
+        turnId: 't1',
+        streaming: false,
+        terminalStatus: null,
+        attachments: [],
+      },
+    ];
+    view.rerender(<Chat {...props} />);
+    const texts = screen.getAllByText(/질문/).map((node) => node.textContent);
+    expect(texts[0]).toContain('앞선 질문');
+    expect(texts[1]).toContain('보존할 첫 질문');
+    expect(texts[2]).toContain('나중 질문');
   });
 
   it('첫 발화의 서버 에코가 도착한 뒤에만 세션을 만든다', () => {
