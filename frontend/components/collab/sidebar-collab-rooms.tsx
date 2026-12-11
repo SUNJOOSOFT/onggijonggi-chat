@@ -1,0 +1,126 @@
+'use client';
+
+/********************************************************
+ 파일명 : sidebar-collab-rooms.tsx (components/collab)
+ 설 명 : 왼쪽 사이드바에 협업방 목록을 워크스페이스 트리로 붙인다. 방을 옮길 때마다 "협업 채널" 화면으로
+ 돌아가 트리에서 다시 찾지 않아도 되게 하려는 것이다. 보기·이동만 하고, 방 만들기는 "협업 채널" 화면에서 한다.
+ 지금 보는 방은 강조한다. 목록은 화면을 옮길 때마다 다시 불러 새로 만든 방이 보이게 하고, 못 불러오면
+ 아무것도 그리지 않는다(협업 채널 링크는 그대로 있다).
+ *********************************************************/
+
+import { ChevronDown, ChevronRight, Folder, MessageCircle } from 'lucide-react';
+import Link from 'next/link';
+import { usePathname } from 'next/navigation';
+import { useEffect, useState } from 'react';
+
+import {
+  SidebarMenu,
+  SidebarMenuButton,
+  SidebarMenuItem,
+  useSidebar,
+} from '@/components/ui/sidebar';
+import {
+  type CollabThreadSummary,
+  type Workspace,
+  fetchCollabThreads,
+  fetchWorkspaces,
+} from '@/lib/api/collab';
+
+import { type WorkspaceTreeNode, buildWorkspaceTree } from './workspace-tree';
+
+export function SidebarCollabRooms() {
+  const pathname = usePathname();
+  const { setOpenMobile } = useSidebar();
+  const [threads, setThreads] = useState<CollabThreadSummary[]>([]);
+  const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
+  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 화면을 옮길 때마다 다시 불러 새 방이 보이게 한다.
+  useEffect(() => {
+    let alive = true;
+    Promise.all([fetchCollabThreads(), fetchWorkspaces()])
+      .then(([threadList, workspaceList]) => {
+        if (!alive) return;
+        setThreads(threadList);
+        setWorkspaces(workspaceList);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [pathname]);
+
+  if (threads.length === 0 || workspaces.length === 0) return null;
+  const { roots, unplaced } = buildWorkspaceTree(workspaces, threads);
+
+  function toggle(id: string) {
+    setCollapsed((previous) => {
+      const next = new Set(previous);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  function room(thread: CollabThreadSummary) {
+    return (
+      <SidebarMenuItem key={thread.id}>
+        <SidebarMenuButton
+          asChild
+          isActive={pathname === `/collab/${thread.id}`}
+          size="sm"
+        >
+          <Link
+            href={`/collab/${thread.id}`}
+            onClick={() => setOpenMobile(false)}
+            title={`참여자 ${thread.participants.join(', ')}`}
+          >
+            <MessageCircle className="size-4 shrink-0 text-muted-foreground" />
+            <span className="truncate">{thread.title}</span>
+          </Link>
+        </SidebarMenuButton>
+      </SidebarMenuItem>
+    );
+  }
+
+  function node(item: WorkspaceTreeNode): React.ReactNode {
+    // ROOT는 고객사 이름이라 폴더로 그리지 않고 그 아래만 이어 그린다.
+    if (item.workspace.kind === 'ROOT') {
+      return [...item.threads.map(room), ...item.children.map(node)];
+    }
+    const id = item.workspace.id;
+    const open = !collapsed.has(id);
+    return (
+      <SidebarMenuItem key={id}>
+        <SidebarMenuButton
+          aria-expanded={open}
+          onClick={() => toggle(id)}
+          size="sm"
+          type="button"
+        >
+          {open ? (
+            <ChevronDown className="size-4 shrink-0 text-muted-foreground" />
+          ) : (
+            <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
+          )}
+          <Folder className="size-4 shrink-0 text-muted-foreground" />
+          <span className="truncate">{item.workspace.name}</span>
+        </SidebarMenuButton>
+        {/* 방 아이콘이 폴더 아이콘과 같은 세로줄에, 안내선이 펼침 화살표 아래에 오게 들여쓴다. */}
+        {open && (
+          <SidebarMenu className="ml-4 w-auto border-l pl-[7px]">
+            {item.threads.map(room)}
+            {item.children.map(node)}
+          </SidebarMenu>
+        )}
+      </SidebarMenuItem>
+    );
+  }
+
+  return (
+    <SidebarMenu className="mt-1">
+      {roots.map(node)}
+      {unplaced.map(room)}
+    </SidebarMenu>
+  );
+}
