@@ -1,0 +1,40 @@
+# 방 문서 인제스천 ETL 워커. 등록된 방 문서를 추출·청킹·임베딩해 Elasticsearch에 적재한다. 포트를 열지 않는다.
+# 스키마는 bff의 Flyway가 만들므로 bff가 뜬 뒤에 시작한다. EMBEDDING_URL이 비면 작업을 가져가지 않는다.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: etl}
+spec:
+  replicas: 1
+  # 단일 인스턴스 전제 — 롤링 업데이트는 새 파드를 먼저 띄워 메모리가 순간 두 배가 되므로 쓰지 않는다.
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: etl}}
+  template:
+    metadata: {labels: {app: etl}}
+    spec:
+      terminationGracePeriodSeconds: 20
+      initContainers:
+        - name: wait-deps
+          image: postgres:16-alpine
+          imagePullPolicy: IfNotPresent
+          command: ["sh", "-c", "until nc -z bff 8090 && nc -z elasticsearch 9200 && nc -z document-worker 8100; do sleep 3; done"]
+      containers:
+        - name: etl
+          image: ogjg-chat/etl:local
+          imagePullPolicy: Never
+          resources:
+            requests: {memory: 384Mi}
+            limits: {memory: 768Mi}
+          env:
+            - {name: POSTGRES_USER, valueFrom: {secretKeyRef: {name: ogjg-env, key: POSTGRES_USER}}}
+            - {name: POSTGRES_DB, valueFrom: {secretKeyRef: {name: ogjg-env, key: POSTGRES_DB}}}
+            - {name: SPRING_DATASOURCE_URL, value: "jdbc:postgresql://postgres:5432/$(POSTGRES_DB)"}
+            - {name: SPRING_DATASOURCE_USERNAME, value: "$(POSTGRES_USER)"}
+            - {name: SPRING_DATASOURCE_PASSWORD, valueFrom: {secretKeyRef: {name: ogjg-env, key: POSTGRES_PASSWORD}}}
+            - {name: APP_ETL_WORKER_URL, value: "http://document-worker:8100"}
+            - {name: APP_ETL_WORKER_API_KEY, valueFrom: {secretKeyRef: {name: ogjg-env, key: DOCUMENT_WORKER_INTERNAL_API_KEY}}}
+            - {name: APP_ETL_ELASTICSEARCH_URL, value: "http://elasticsearch:9200"}
+            - {name: APP_ETL_EMBEDDING_URL, valueFrom: {secretKeyRef: {name: ogjg-env, key: EMBEDDING_URL}}}
+            - {name: APP_ETL_EMBEDDING_MODEL, valueFrom: {secretKeyRef: {name: ogjg-env, key: EMBEDDING_MODEL}}}
+            - {name: APP_ETL_TAGGING_URL, valueFrom: {secretKeyRef: {name: ogjg-env, key: TAGGING_URL}}}
+            - {name: APP_ETL_TAGGING_MODEL, valueFrom: {secretKeyRef: {name: ogjg-env, key: TAGGING_MODEL}}}
+            - {name: APP_ETL_TAGGING_CATEGORIES, valueFrom: {secretKeyRef: {name: ogjg-env, key: TAGGING_CATEGORIES}}}
