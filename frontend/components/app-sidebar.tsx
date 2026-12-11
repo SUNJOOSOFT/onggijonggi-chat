@@ -7,10 +7,11 @@
  *********************************************************/
 
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
+import { SidebarCollabRooms } from '@/components/collab/sidebar-collab-rooms';
 import {
   CrossSmallIcon,
   PencilEditIcon,
@@ -67,6 +68,8 @@ export function AppSidebar({
   const hydrated = useChatSessionsHydrated();
 
   const sessions = useChatSessionsStore((state) => state.sessions);
+  // 협업방(/collab/…)을 보는 동안에는 마지막으로 열었던 1:1 대화를 강조하지 않는다.
+  const inCollab = usePathname().startsWith('/collab');
   const currentSessionId = useChatSessionsStore(
     (state) => state.currentSessionId,
   );
@@ -230,6 +233,7 @@ export function AppSidebar({
                   </Link>
                 </SidebarMenuButton>
               </SidebarMenuItem>
+              <SidebarCollabRooms />
               {permissionsEnabled && (
                 <SidebarMenuItem>
                   <SidebarMenuButton asChild>
@@ -293,9 +297,11 @@ export function AppSidebar({
                   <SidebarMenuItem key={session.id}>
                     <SidebarMenuButton
                       asChild
-                      isActive={session.id === currentSessionId}
+                      isActive={!inCollab && session.id === currentSessionId}
                       aria-current={
-                        session.id === currentSessionId ? 'page' : undefined
+                        !inCollab && session.id === currentSessionId
+                          ? 'page'
+                          : undefined
                       }
                       onClick={() => setOpenMobile(false)}
                     >
