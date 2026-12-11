@@ -149,7 +149,8 @@ class ThreadMessageDispatcherTest {
 		ArgumentCaptor<ChatStreamRequest> request = ArgumentCaptor.forClass(ChatStreamRequest.class);
 		verify(llm, timeout(1000)).streamChat(request.capture());
 		assertThat(request.getValue().messages()).extracting(ChatMessage::content)
-				.containsExactly("위험할 수 있는 발화가 감지되었습니다.", "요약해줘");
+				.containsExactly("위험할 수 있는 발화가 감지되었습니다.", ThreadMessageDispatcher.LAST_MESSAGE_ONLY_RULE,
+						"요약해줘");
 	}
 
 	/**
@@ -1019,7 +1020,33 @@ class ThreadMessageDispatcherTest {
 		assertThat(request.getValue().messages()).containsExactly(
 				new ChatMessage("user", "이전 질문"),
 				new ChatMessage("assistant", "이전 답변"),
+				new ChatMessage("system", ThreadMessageDispatcher.LAST_MESSAGE_ONLY_RULE),
 				new ChatMessage("user", "이어서"));
+	}
+
+	/** 이력이 있으면 답할 대상을 마지막 사용자 메시지로 못 박는 지시가 그 바로 앞에 붙는다(이슈 #482). */
+	@Test
+	void tellsTheModelToAnswerOnlyTheLastUserMessageWhenHistoryExists() {
+		TestRoom room = new TestRoom();
+		// 앞선 요청에 답이 달리지 않았다 — 사람 메시지만 연달아 남은 이력.
+		Msg unanswered = Msg.human(UUID.randomUUID(), room.threadId, 0, UUID.randomUUID(), "예전 요청");
+		Msg pending = Msg.pendingAgent(UUID.randomUUID(), room.threadId, 2);
+		LlmChatStreamService llm = mock(LlmChatStreamService.class);
+		when(llm.streamChat(any())).thenReturn(Flux.just("답변"));
+		MsgPersistenceService msgPersistenceService = mock(MsgPersistenceService.class);
+		when(msgPersistenceService.persistHumanMessageAndFetchContextBlocking(any(), anyLong(), eq(room.threadId),
+				eq(room.userId), eq("@AI 테스트"), anyList(), anyInt())).thenReturn(List.of(unanswered));
+		when(msgPersistenceService.createPendingAgentMessageBlocking(any(), anyLong(), eq(room.threadId))).thenReturn(pending);
+		ThreadMessageDispatcher dispatcher = dispatcher(room.registry, llm, msgPersistenceService);
+
+		dispatcher.dispatch(command(room, "@AI 테스트"));
+
+		ArgumentCaptor<ChatStreamRequest> request = ArgumentCaptor.forClass(ChatStreamRequest.class);
+		verify(llm, timeout(1000)).streamChat(request.capture());
+		assertThat(request.getValue().messages()).containsExactly(
+				new ChatMessage("user", "예전 요청"),
+				new ChatMessage("system", ThreadMessageDispatcher.LAST_MESSAGE_ONLY_RULE),
+				new ChatMessage("user", "테스트"));
 	}
 
 	/** 협업방은 문맥을 이번 메시지 저장 전에 읽는다 — 이번 첨부는 발화에서, 이전 첨부는 문맥에서 붙는다. */
@@ -1049,6 +1076,7 @@ class ThreadMessageDispatcherTest {
 		verify(llm, timeout(1000)).streamChat(request.capture());
 		assertThat(request.getValue().messages()).containsExactly(
 				new ChatMessage("user", MsgFileService.withFiles("이 표 봐줘", List.of(earlierFile))),
+				new ChatMessage("system", ThreadMessageDispatcher.LAST_MESSAGE_ONLY_RULE),
 				new ChatMessage("user", MsgFileService.withFiles("요약해줘", List.of(currentFile))));
 		eventually(() -> assertThat(room.frames).filteredOn(ChatMessageFrame.class::isInstance)
 				.extracting(frame -> ((ChatMessageFrame) frame).attachments())
