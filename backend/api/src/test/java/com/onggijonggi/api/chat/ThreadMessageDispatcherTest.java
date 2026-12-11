@@ -65,7 +65,7 @@ import static org.mockito.Mockito.when;
 class ThreadMessageDispatcherTest {
 
 	/** 프레임 비교에서 무시하는 값 — id·seq는 전용 테스트가, 조각 위치·요청자·받는 사람별 mine은 #413 전용 테스트가 본다. */
-	private static final String[] IGNORED_FRAME_FIELDS = {"msgId", "seq", "offset", "requesterSubject", "mine"};
+	private static final String[] IGNORED_FRAME_FIELDS = {"msgId", "seq", "offset", "requesterSubject", "mine", "createdAt"};
 
 	/** 워커가 직렬로 꺼내므로 방송 순서와 seq 순서가 같다 — #190이 지키려는 계약의 본체다. */
 	@Test
@@ -293,6 +293,27 @@ class ThreadMessageDispatcherTest {
 		verify(llm, times(0)).streamChat(any());
 	}
 
+	/** 방에 보이는 시각의 기준(이슈 #417): 사람 발화와 그 답변의 모든 프레임이 생성 시각을 달고, 한 답변의 프레임은 같은 값을 단다. */
+	@Test
+	void humanAndAnswerFramesCarryTheirCreationTime() {
+		TestRoom room = new TestRoom();
+		LlmChatStreamService llm = mock(LlmChatStreamService.class);
+		when(llm.streamChat(any())).thenReturn(Flux.just("답"));
+		ThreadMessageDispatcher dispatcher = dispatcher(room.registry, llm);
+		java.time.Instant before = java.time.Instant.now();
+
+		dispatcher.dispatch(command(room, "@AI 안녕"));
+
+		awaitFrameCount(room.frames, 3);
+		ChatMessageFrame human = (ChatMessageFrame) room.frames.get(0);
+		assertThat(human.createdAt()).isNotNull().isAfterOrEqualTo(before);
+		List<ChatAnswerFrame> answers = room.frames.stream().filter(ChatAnswerFrame.class::isInstance)
+				.map(ChatAnswerFrame.class::cast).toList();
+		assertThat(answers).isNotEmpty();
+		assertThat(answers).extracting(ChatAnswerFrame::createdAt).doesNotContainNull().containsOnly(answers.get(0).createdAt());
+		assertThat(answers.get(0).createdAt()).isAfterOrEqualTo(human.createdAt());
+	}
+
 	@Test
 	void startsMentionedTurnsInFifoOrderAfterBroadcastingTheOriginalMessages() {
 		TestRoom room = new TestRoom();
@@ -457,7 +478,7 @@ class ThreadMessageDispatcherTest {
 
 		awaitFrameCount(room.frames, 3);
 		assertThat(room.frames).hasSize(3);
-		assertThat(room.frames.get(0)).usingRecursiveComparison().ignoringFields("msgId", "seq")
+		assertThat(room.frames.get(0)).usingRecursiveComparison().ignoringFields("msgId", "seq", "createdAt")
 				.isEqualTo(message(room, "@AI hello"));
 		assertThat(room.frames.get(1)).isInstanceOfSatisfying(ChatAnswerFrame.class, failed -> {
 			assertThat(failed.status()).isEqualTo(ChatAnswerStatus.FAILED);

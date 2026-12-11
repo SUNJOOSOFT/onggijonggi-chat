@@ -55,6 +55,7 @@ class WsFrameGoldenTest {
 	private static final UUID TURN_ID = UUID.fromString("44444444-4444-4444-8444-444444444444");
 
 	private static final UUID FILE_ID = UUID.fromString("55555555-5555-4555-8555-555555555555");
+	private static final java.time.Instant CREATED_AT = java.time.Instant.parse("2026-10-16T05:41:07Z");
 	private static final UUID APPROVAL_ID = UUID.fromString("66666666-6666-4666-8666-666666666666");
 	private static final UUID ORIGIN_MSG_ID = UUID.fromString("77777777-7777-4777-8777-777777777777");
 
@@ -69,10 +70,10 @@ class WsFrameGoldenTest {
 						Citation.web("https://example.com/a", "웹 제목", "웹 요약", "검색어", true)), false,
 				// offset·mine은 이슈 #413 — 이 조각이 답변의 12번째 글자부터이고, 받는 사람이 요청자다. content(전체 내용)는
 				// 끝 프레임·들어올 때 프레임에만 실려 조각에서는 null이다. 요청자 subject는 직렬화하지 않아 샘플에서 비운다.
-				ChatAnswerStatus.STREAMING, GroundingNotice.NO_EVIDENCE, Agent.FIN, 12, null, true, null));
+				ChatAnswerStatus.STREAMING, GroundingNotice.NO_EVIDENCE, Agent.FIN, 12, null, true, null, CREATED_AT));
 		samples.put("chat.message", new ChatMessageFrame(THREAD_ID, MSG_ID, CLIENT_MSG_ID, TURN_ID, 3L,
 				participant.subject(), participant.displayName(), "@AI 요약해줘",
-				List.of(new MsgFileView(FILE_ID, "보고서.pdf"))));
+				List.of(new MsgFileView(FILE_ID, "보고서.pdf")), CREATED_AT));
 		samples.put("presence.join", new PresenceJoinFrame(THREAD_ID, participant.subject(),
 				participant.displayName()));
 		samples.put("presence.leave", new PresenceLeaveFrame(THREAD_ID, participant.subject(),

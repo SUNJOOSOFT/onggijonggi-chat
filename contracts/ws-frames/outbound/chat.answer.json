@@ -35,5 +35,6 @@
   "agent" : "fin",
   "offset" : 12,
   "content" : null,
-  "mine" : true
+  "mine" : true,
+  "createdAt" : "2026-10-16T05:41:07Z"
 }

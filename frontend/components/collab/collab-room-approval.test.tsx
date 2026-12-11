@@ -66,6 +66,7 @@ const message = {
   groundingNotice: null,
   agent: null,
   attachments: [],
+  createdAt: null,
 };
 
 const pendingForMe: ThreadApproval = {

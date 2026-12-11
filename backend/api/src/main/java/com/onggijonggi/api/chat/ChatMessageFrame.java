@@ -1,5 +1,6 @@
 package com.onggijonggi.api.chat;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 
@@ -32,7 +33,15 @@ import java.util.UUID;
  * @param from 작성자의 Keycloak subject
  * @param fromDisplayName 작성자의 표시 이름
  * @param attachments 이 발화에 실린 첨부. 없으면 빈 배열이다. 이력(MsgItem)의 같은 필드와 짝이다
+ * @param createdAt 메시지 생성 시각. 이력(MsgItem)의 createdAt과 짝이다. 화면이 보낸 시각을 보이는 데 쓴다(이슈 #417).
+ *               협업방은 방송하는 시각이라 저장 행을 만드는 시각과 수 밀리초~수 초 어긋날 수 있다. 알 수 없으면(재전송 메아리) null
  */
 public record ChatMessageFrame(UUID threadId, UUID msgId, String clientMsgId, UUID turnId, long seq, String from,
-		String fromDisplayName, String content, List<MsgFileView> attachments) implements WsFrame {
+		String fromDisplayName, String content, List<MsgFileView> attachments, Instant createdAt) implements WsFrame {
+
+	/** 생성 시각을 싣지 않는 프레임. */
+	public ChatMessageFrame(UUID threadId, UUID msgId, String clientMsgId, UUID turnId, long seq, String from,
+			String fromDisplayName, String content, List<MsgFileView> attachments) {
+		this(threadId, msgId, clientMsgId, turnId, seq, from, fromDisplayName, content, attachments, null);
+	}
 }

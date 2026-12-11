@@ -31,7 +31,7 @@
  넘겨주지 않아(#4) 서버 장애와 구분되지 않으므로, 그쪽은 단정하지 않는 문구로 안내한다.
  *********************************************************/
 
-import { useEffect, useMemo, useState } from 'react';
+import { Fragment, useEffect, useMemo, useState } from 'react';
 
 import { MessageAttachments } from '@/components/attachments';
 import { CitationsPanel } from '@/components/citations-panel';
@@ -72,6 +72,7 @@ import {
 import { ApprovalDialog } from './approval-dialog';
 import { ApprovalRequestDialog } from './approval-request-dialog';
 import { CollabInput } from './collab-input';
+import { DateDivider, MessageTime, dateLabelBefore } from './message-time';
 import { ParticipantsSheet } from './participants-sheet';
 import { PresenceAvatars } from './presence-avatars';
 import {
@@ -141,6 +142,7 @@ function MessageRow({
         title={message.from?.subject}
       >
         {isAi ? agentLabel(message.agent) : message.from?.displayName}
+        <MessageTime iso={message.createdAt} />
       </span>
       {isAi ? (
         <>
@@ -399,7 +401,7 @@ export function CollabRoom({ threadId }: { threadId: string }) {
                   아직 메시지가 없습니다.
                 </p>
               )}
-              {state.messages.map((entry) =>
+              {state.messages.map((entry, index) =>
                 isMembershipNotice(entry) ? (
                   <MembershipRow key={entry.id} notice={entry} />
                 ) : isApprovalNotice(entry) ? (
@@ -423,17 +425,25 @@ export function CollabRoom({ threadId }: { threadId: string }) {
                     }
                   />
                 ) : (
-                  <MessageRow
-                    key={entry.id}
-                    message={entry}
-                    approval={approvalByOrigin.get(entry.id) ?? null}
-                    onRequestApproval={setRequestingMessageId}
-                    activity={
-                      activity?.msgId === entry.id
-                        ? activityLabel(activity.kind, activity.target)
-                        : null
-                    }
-                  />
+                  <Fragment key={entry.id}>
+                    {/* 날짜가 바뀌는 지점에만 구분선이 들어간다(이슈 #417). */}
+                    {(() => {
+                      const label = dateLabelBefore(state.messages, index);
+                      return label === null ? null : (
+                        <DateDivider label={label} />
+                      );
+                    })()}
+                    <MessageRow
+                      message={entry}
+                      approval={approvalByOrigin.get(entry.id) ?? null}
+                      onRequestApproval={setRequestingMessageId}
+                      activity={
+                        activity?.msgId === entry.id
+                          ? activityLabel(activity.kind, activity.target)
+                          : null
+                      }
+                    />
+                  </Fragment>
                 ),
               )}
               {/* 답변 말풍선이 생기기 전에 도구가 돌면 AI 자리를 만들어 문구를 보인다(이슈 #397). "생각 중"(THINKING)은

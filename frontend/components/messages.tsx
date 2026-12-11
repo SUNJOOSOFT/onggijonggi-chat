@@ -3,13 +3,15 @@
  설 명 : 메시지 목록 스크롤 영역. 대화가 없으면 Overview를, 있으면 메시지들을, 응답 대기 중이면 ThinkingMessage를 렌더링한다.
  *********************************************************/
 
+import { dayDividerLabel } from '@/lib/chat/message-time';
 import type { RenderedMessage } from '@/lib/chat/rendered-message';
 import type { TerminalStatus } from '@/lib/chat/room-state';
 import equal from 'fast-deep-equal';
-import { memo, useEffect, useRef, useState } from 'react';
+import { Fragment, memo, useEffect, useRef, useState } from 'react';
 
 import type { CitationsState } from './citations-panel';
 import { ActivityLine, PreviewMessage, ThinkingMessage } from './message';
+import { DateDivider } from './collab/message-time';
 import { Overview } from './overview';
 import { useScrollToBottom } from './use-scroll-to-bottom';
 
@@ -25,6 +27,24 @@ interface MessagesProps {
   onAppendTurn: (content: string) => void;
   /** AI가 지금 실행 중인 도구의 문구(이슈 #397). 없으면 null. */
   activityLabel?: string | null;
+}
+
+/** 앞쪽에서 시각을 아는 가장 가까운 메시지와 날짜가 다르면 날짜 구분선을 그린다(이슈 #417). */
+function DividerBefore({
+  messages,
+  index,
+}: { messages: Array<RenderedMessage>; index: number }) {
+  const current = messages[index]?.createdAt ?? null;
+  let previous: string | null = null;
+  for (let at = index - 1; at >= 0; at--) {
+    const candidate = messages[at]?.createdAt ?? null;
+    if (candidate !== null) {
+      previous = candidate;
+      break;
+    }
+  }
+  const label = dayDividerLabel(previous, current);
+  return label === null ? null : <DateDivider label={label} />;
 }
 
 /** 마지막 메시지가 user이고 아직 로딩 중이면 ThinkingMessage로 대기 상태를 보여준다. */
@@ -73,29 +93,31 @@ function PureMessages({
       {messages.length === 0 && <Overview />}
 
       {messages.map((message, index) => (
-        <PreviewMessage
-          key={message.id}
-          chatId={chatId}
-          message={message}
-          isLoading={isLoading && messages.length - 1 === index}
-          isLastMessage={messages.length - 1 === index}
-          citations={citationsByMessageId[message.id]}
-          terminalStatus={terminalStatusByMessageId[message.id]}
-          failed={
-            index === messages.length - 1 &&
-            failedMessageIds.includes(message.id)
-          }
-          onResend={() => onResendFailedMessage(message.id)}
-          onAppendTurn={onAppendTurn}
-          regenerateContent={
-            message.role === 'assistant'
-              ? messages
-                  .slice(0, index)
-                  .reverse()
-                  .find((candidate) => candidate.role === 'user')?.content
-              : undefined
-          }
-        />
+        <Fragment key={message.id}>
+          <DividerBefore messages={messages} index={index} />
+          <PreviewMessage
+            chatId={chatId}
+            message={message}
+            isLoading={isLoading && messages.length - 1 === index}
+            isLastMessage={messages.length - 1 === index}
+            citations={citationsByMessageId[message.id]}
+            terminalStatus={terminalStatusByMessageId[message.id]}
+            failed={
+              index === messages.length - 1 &&
+              failedMessageIds.includes(message.id)
+            }
+            onResend={() => onResendFailedMessage(message.id)}
+            onAppendTurn={onAppendTurn}
+            regenerateContent={
+              message.role === 'assistant'
+                ? messages
+                    .slice(0, index)
+                    .reverse()
+                    .find((candidate) => candidate.role === 'user')?.content
+                : undefined
+            }
+          />
+        </Fragment>
       ))}
 
       {/* 답변이 아직 없으면 "생각 중" 자리에, 흐르는 답변이 있으면 그 아래에 도구 실행 중 문구를 보인다(이슈 #397). */}

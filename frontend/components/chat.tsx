@@ -220,6 +220,7 @@ function ChatSession({
           role: message.from === null ? 'assistant' : 'user',
           content: message.content,
           attachments: message.attachments,
+          createdAt: message.createdAt,
         }),
       ),
       ...allFailedMessages.map(

@@ -63,6 +63,8 @@ const chatAnswerFrameSchema = z.object({
   offset: z.number().nullable().optional(),
   content: z.string().nullable().optional(),
   mine: z.boolean().nullable().optional(),
+  // 이슈 #417 — 옛 서버·1:1은 보내지 않거나 null이다.
+  createdAt: z.string().nullable().optional(),
 });
 
 const chatMessageFrameSchema = z.object({
@@ -76,6 +78,7 @@ const chatMessageFrameSchema = z.object({
   fromDisplayName: z.string(),
   content: z.string(),
   attachments: z.array(z.object({ id: z.string(), fileName: z.string() })),
+  createdAt: z.string().nullable().optional(),
 });
 
 /** 사람 하나를 가리키는 값(이슈 #130). presence 계열이 공유한다. */

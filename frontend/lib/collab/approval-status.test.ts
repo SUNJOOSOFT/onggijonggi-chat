@@ -89,6 +89,7 @@ describe('latestApprovalByOrigin', () => {
       groundingNotice: null,
       agent: null,
       attachments: [],
+      createdAt: null,
     };
     expect(latestApprovalByOrigin([message]).size).toBe(0);
   });

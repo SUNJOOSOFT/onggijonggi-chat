@@ -101,6 +101,11 @@ export interface RoomMessage {
   /** 사람 메시지에 실린 첨부. 이름만 든다. AI 답변은 언제나 빈 배열이다. */
   attachments: MessageAttachment[];
   /**
+   * 서버가 저장한 생성 시각(ISO-8601, 이슈 #417). 이력은 늘 가지고 있고, 실시간 프레임은 1:1·옛 서버에서는 싣지 않아 null일 수
+   * 있다. 한 번 얻은 시각은 null로 되돌리지 않고, 이력으로 다시 받으면 저장값으로 맞춘다.
+   */
+  createdAt: string | null;
+  /**
    * 앞에 빈틈이 있어 아직 붙이지 못한 조각(이슈 #413). 방에 들어올 때 받는 지금까지 내용과 방 프레임은 서로 다른 길로
    * 와 순서가 섞인다 — 지금까지 내용보다 뒤 조각이 먼저 오면 버리지 않고 들고 있다가 앞이 채워지면 붙인다. 버리면 그 뒤
    * 조각도 모두 빈틈 뒤라 끝 프레임까지 글자가 멈춘다. 흐르는 AI 답변에만 있다.
@@ -318,6 +323,7 @@ function appendMessage(
   streaming: boolean,
   turnId: string | null,
   attachments: MessageAttachment[] = [],
+  createdAt: string | null = null,
 ): RoomState {
   return {
     ...state,
@@ -337,6 +343,7 @@ function appendMessage(
         groundingNotice: null,
         agent: null,
         attachments,
+        createdAt,
       },
     ],
     // 실시간으로 받은 것도 커서를 밀어준다 — 끊겼을 때 어디서부터 따라잡을지가 이 값이다.
@@ -455,7 +462,7 @@ export function applyHistory(
   state: RoomState,
   items: ThreadMessageItem[],
 ): RoomState {
-  const settled = settleStreamingAnswers(state, items);
+  const settled = alignCreatedAt(settleStreamingAnswers(state, items), items);
   const known = new Set(settled.messages.map((entry) => entry.id));
   const restored: RoomEntry[] = items
     .filter((item) => !known.has(item.id))
@@ -492,6 +499,26 @@ export function applyHistory(
     lastSeq,
     pendingAnswers,
   };
+}
+
+/**
+ * 이미 화면에 있는 메시지의 생성 시각을 이력의 저장값으로 맞춘다(이슈 #417). 실시간 프레임의 시각은 저장 행을 만드는 때와
+ * 수 밀리초~수 초 어긋날 수 있어, 같은 메시지가 보는 시점에 따라 다른 분으로 보이지 않게 저장값을 따른다.
+ */
+function alignCreatedAt(
+  state: RoomState,
+  items: ThreadMessageItem[],
+): RoomState {
+  const stored = new Map(items.map((item) => [item.id, item.createdAt]));
+  let changed = false;
+  const messages = state.messages.map((entry) => {
+    if (isNotice(entry)) return entry;
+    const createdAt = stored.get(entry.id);
+    if (!createdAt || createdAt === entry.createdAt) return entry;
+    changed = true;
+    return { ...entry, createdAt };
+  });
+  return changed ? { ...state, messages } : state;
 }
 
 /**
@@ -602,6 +629,7 @@ function toRoomMessage(item: ThreadMessageItem): RoomMessage {
     groundingNotice: null,
     agent: item.agent ?? null,
     attachments: item.attachments,
+    createdAt: item.createdAt ?? null,
   };
 }
 
@@ -745,6 +773,7 @@ function extendAnswer(
     | 'groundingNotice'
     | 'agent'
     | 'mine'
+    | 'createdAt'
   >,
 ): RoomState {
   const messages = [...state.messages];
@@ -795,6 +824,8 @@ function extendAnswer(
     // 역할별 에이전트도 한 턴에 한 번만 정해지고 사라지지 않는다(이슈 #357) — groundingNotice와
     // 같은 이유다.
     agent: target.agent ?? frame.agent,
+    // 처음 얻은 생성 시각을 지킨다 — 이후 프레임이 시각 없이 와도 지워지지 않는다(이슈 #417).
+    createdAt: target.createdAt ?? frame.createdAt ?? null,
   };
   return { ...state, messages };
 }
@@ -827,6 +858,7 @@ function insertAnswer(state: RoomState, frame: ChatAnswerFrame): RoomState {
     groundingNotice: null,
     agent: null,
     attachments: [],
+    createdAt: frame.createdAt ?? null,
   };
   const inserted: RoomState = {
     ...state,
@@ -970,6 +1002,7 @@ export function applyFrame(state: RoomState, frame: WsFrame): RoomState {
         false,
         null,
         frame.attachments,
+        frame.createdAt ?? null,
       );
 
     case 'chat.answer': {

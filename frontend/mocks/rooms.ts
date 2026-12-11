@@ -242,6 +242,7 @@ export function answerFrame(
     offset: position.offset ?? null,
     content: position.content ?? null,
     mine: null,
+    createdAt: new Date().toISOString(),
   };
 }
 

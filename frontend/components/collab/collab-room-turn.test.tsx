@@ -66,6 +66,7 @@ function aiAnswer(
     groundingNotice: null,
     agent: null,
     attachments: [],
+    createdAt: null,
   };
 }
 

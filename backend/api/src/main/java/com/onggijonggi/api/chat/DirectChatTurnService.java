@@ -182,12 +182,13 @@ public class DirectChatTurnService {
 		long agentSeq = humanSeq + 1;
 		UUID humanMsgId = UUID.randomUUID();
 		UUID agentMsgId = UUID.randomUUID();
-		msgRepository.save(Msg.human(humanMsgId, thread.getId(), humanSeq, owner.getId(), content));
+		Msg human = msgRepository.save(Msg.human(humanMsgId, thread.getId(), humanSeq, owner.getId(), content));
 		msgFileService.attachBlocking(userId, humanMsgId, fileIds);
-		msgRepository.save(Msg.pendingAgent(agentMsgId, thread.getId(), agentSeq));
+		Msg agent = msgRepository.save(Msg.pendingAgent(agentMsgId, thread.getId(), agentSeq));
 		msgIdmKeyRepository.save(new MsgIdmKey(userId, idempotencyKey, content, thread.getId(), humanMsgId, humanSeq,
 				agentMsgId, agentSeq));
-		return new StoredTurn(humanMsgId, humanSeq, agentMsgId, thread.getId(), agentSeq, false, MsgStatus.PENDING);
+		return new StoredTurn(humanMsgId, humanSeq, agentMsgId, thread.getId(), agentSeq, false, MsgStatus.PENDING,
+				human.getCreatedAt(), agent.getCreatedAt());
 	}
 
 	private static ResponseStatusException notFound() {
@@ -206,9 +207,17 @@ public class DirectChatTurnService {
 	* replay가 true면 이 결과는 새로 저장된 게 아니라 기존 idempotency key가 가리키던 값이다
 	* (이슈 #233) — 호출부가 agentStatus로 그 AGENT 턴이 이미 끝났는지(COMPLETE·FAILED·
 	* CANCELLED·DENIED) 아직 PENDING인지 보고 재접속 응답을 분기한다.
+	* humanCreatedAt·agentCreatedAt은 두 행이 저장된 시각이다(이슈 #417) — 화면이 보낸 시각을 보이는 데 쓴다. 이미 저장돼 있던 결과(replay)는
+	* 행을 다시 읽지 않아 모른다(null).
 	*/
 	public record StoredTurn(UUID humanMessageId, long humanSeq, UUID agentMessageId, UUID threadId, long agentSeq,
-			boolean replay, MsgStatus agentStatus) {
+			boolean replay, MsgStatus agentStatus, Instant humanCreatedAt, Instant agentCreatedAt) {
+
+		/** 저장 시각을 모르는 결과(replay). */
+		public StoredTurn(UUID humanMessageId, long humanSeq, UUID agentMessageId, UUID threadId, long agentSeq,
+				boolean replay, MsgStatus agentStatus) {
+			this(humanMessageId, humanSeq, agentMessageId, threadId, agentSeq, replay, agentStatus, null, null);
+		}
 	}
 
 }

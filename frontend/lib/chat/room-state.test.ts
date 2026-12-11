@@ -1,4 +1,3 @@
-import { describe, expect, it } from 'vitest';
 import type { Citation } from '@/lib/api/chat';
 import type { ThreadMessageItem } from '@/lib/api/thread-history';
 import type {
@@ -7,6 +6,7 @@ import type {
   PresenceParticipant,
   WsFrame,
 } from '@/lib/transport/frames';
+import { describe, expect, it } from 'vitest';
 import {
   type RoomMessage,
   type RoomState,
@@ -18,8 +18,8 @@ import {
   dismissNotice,
   historyCursor,
   initialRoomState,
-  isForbidden,
   isApprovalNotice,
+  isForbidden,
   isMembershipNotice,
   isNotice,
 } from './room-state';
@@ -419,8 +419,19 @@ describe('applyFrame - chat.message', () => {
         groundingNotice: null,
         agent: null,
         attachments: [],
+        createdAt: null,
       },
     ]);
+  });
+
+  it('프레임이 실은 생성 시각을 남긴다(이슈 #417)', () => {
+    const frame = {
+      ...say('sujin', '안녕하세요', 'msg-t'),
+      createdAt: '2026-10-16T05:41:07Z',
+    } as WsFrame;
+    expect(fold([frame]).messages[0]).toMatchObject({
+      createdAt: '2026-10-16T05:41:07Z',
+    });
   });
 });
 
@@ -1599,5 +1610,69 @@ describe('#413 답변 이어 받기', () => {
     expect(oldScreen).toBe('더');
     expect(oldScreen).not.toContain('지금까지지금까지');
     expect(content(fold(frames))).toBe('지금까지더');
+  });
+});
+
+describe('생성 시각(이슈 #417)', () => {
+  const withTime = (frame: WsFrame, createdAt: string | null): WsFrame =>
+    ({ ...frame, createdAt }) as WsFrame;
+
+  it('AI 답변은 첫 프레임의 시각을 지키고 이후 프레임이 시각 없이 와도 지우지 않는다', () => {
+    const state = fold([
+      withTime(answer('제12조에 ', 'streaming'), '2026-10-16T05:41:07Z'),
+      withTime(answer('따르면', 'streaming'), null),
+      answer(' 그렇습니다', 'done'),
+    ]);
+    expect(chats(state)).toHaveLength(1);
+    expect(chats(state)[0].createdAt).toBe('2026-10-16T05:41:07Z');
+  });
+
+  it('시각 없이 시작한 답변은 뒤에 온 프레임의 시각을 받는다', () => {
+    const state = fold([
+      answer('제12조에 ', 'streaming'),
+      withTime(answer('따르면', 'streaming'), '2026-10-16T05:41:09Z'),
+    ]);
+    expect(chats(state)[0].createdAt).toBe('2026-10-16T05:41:09Z');
+  });
+
+  it('이력은 저장된 시각을 싣는다', () => {
+    const state = applyHistory(initialRoomState, [
+      {
+        id: 'a',
+        seq: 1,
+        athKind: 'HUMAN',
+        status: 'COMPLETE',
+        content: '안녕',
+        authorSubject: 'sujin',
+        authorDisplayName: 'sujin 님',
+        createdAt: '2026-10-16T05:41:07Z',
+        completedAt: '2026-10-16T05:41:07Z',
+        attachments: [],
+      },
+    ]);
+    expect(chats(state)[0].createdAt).toBe('2026-10-16T05:41:07Z');
+  });
+
+  it('이미 실시간으로 받은 메시지는 이력이 오면 저장된 시각으로 맞춘다', () => {
+    // 실시간 프레임의 시각은 저장 행을 만드는 때와 어긋날 수 있다 — 같은 메시지가 다른 분으로 보이면 안 된다.
+    const live = fold([
+      withTime(say('sujin', '안녕', 'msg-same'), '2026-10-16T05:41:59Z'),
+    ]);
+    const state = applyHistory(live, [
+      {
+        id: 'msg-same',
+        seq: 1,
+        athKind: 'HUMAN',
+        status: 'COMPLETE',
+        content: '안녕',
+        authorSubject: 'sujin',
+        authorDisplayName: 'sujin 님',
+        createdAt: '2026-10-16T05:42:00Z',
+        completedAt: '2026-10-16T05:42:00Z',
+        attachments: [],
+      },
+    ]);
+    expect(chats(state)).toHaveLength(1);
+    expect(chats(state)[0].createdAt).toBe('2026-10-16T05:42:00Z');
   });
 });

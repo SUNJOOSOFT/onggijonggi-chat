@@ -2,6 +2,7 @@ package com.onggijonggi.api.chat;
 
 import com.onggijonggi.common.chat.domain.MsgFile;
 import com.onggijonggi.common.chat.domain.ThrKind;
+import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 
@@ -42,7 +43,13 @@ record ChatMessageCommand(UUID threadId, ThrKind kind, UUID from, String fromSub
 		return files.stream().map(MsgFileView::from).toList();
 	}
 
-	/** bootstrap 또는 기존 DIRECT 이어쓰기가 이미 예약한 HUMAN·AGENT 자리(이슈 #162). */
-	record ReservedTurn(UUID humanMsgId, long humanSeq, UUID agentMsgId, long agentSeq) {
+	/** bootstrap 또는 기존 DIRECT 이어쓰기가 이미 예약한 HUMAN·AGENT 자리(이슈 #162). createdAt은 두 행이 저장된 시각이다(이슈 #417). */
+	record ReservedTurn(UUID humanMsgId, long humanSeq, UUID agentMsgId, long agentSeq, Instant humanCreatedAt,
+			Instant agentCreatedAt) {
+
+		/** 저장 시각을 모르는 예약(이슈 #417). 화면에 시각 없이 흐른다. */
+		ReservedTurn(UUID humanMsgId, long humanSeq, UUID agentMsgId, long agentSeq) {
+			this(humanMsgId, humanSeq, agentMsgId, agentSeq, null, null);
+		}
 	}
 }
