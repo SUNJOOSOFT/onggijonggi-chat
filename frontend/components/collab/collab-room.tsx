@@ -392,7 +392,13 @@ export function CollabRoom({ threadId }: { threadId: string }) {
 
             <div
               ref={containerRef}
-              className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-4"
+              onMouseEnter={(e) => {
+                e.currentTarget.dataset.hover = 'true';
+              }}
+              onMouseLeave={(e) => {
+                e.currentTarget.dataset.hover = 'false';
+              }}
+              className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-scroll scrollbar-hover px-4 pt-4"
             >
               {state.messages.length === 0 && (
                 <p className="text-sm text-muted-foreground">

@@ -33,7 +33,14 @@ export function useScrollToBottom<T extends HTMLElement>(): [
         isAtBottomRef.current = distanceFromBottom <= BOTTOM_THRESHOLD_PX;
       };
 
-      const observer = new MutationObserver(() => {
+      const observer = new MutationObserver((mutations) => {
+        // 스크롤바 hover 표시용 data-hover 토글은 내용 변화가 아니다 — 이걸로 바닥 스크롤이 일어나면 마우스를 뺄 때 화면이 튄다.
+        const onlyHoverToggle = mutations.every(
+          (mutation) =>
+            mutation.type === 'attributes' &&
+            mutation.attributeName === 'data-hover',
+        );
+        if (onlyHoverToggle) return;
         if (isAtBottomRef.current) {
           end.scrollIntoView({ behavior: 'instant', block: 'end' });
         }
