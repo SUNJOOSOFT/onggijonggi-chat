@@ -17,6 +17,8 @@ import org.junit.jupiter.api.Test;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
+import org.springframework.ai.chat.messages.SystemMessage;
+import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.messages.ToolResponseMessage;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
@@ -75,6 +77,25 @@ class LlmChatStreamServiceTest {
 				.findFirst().orElseThrow();
 		assertThat(callback.call("{}", new ToolContext(options.getToolContext())))
 				.contains("2026-10-07T02:00:00-04:00[America/New_York] WEDNESDAY");
+	}
+
+	/**
+	 * 도구를 부르지 않아도 모델이 오늘 날짜를 알도록 system 지시에 사용자 시간대 기준 오늘 날짜가 실린다(이슈 #444). 같은 순간이라도
+	 * 시간대에 따라 날짜가 다르므로 UTC 15시 이후(서울은 다음 날)로 요청해 시간대가 반영되는지 본다.
+	 */
+	@Test
+	void putsTodaysDateInTheSystemInstructionInTheSendersTimeZone() {
+		CurrentTimeTool tool = new CurrentTimeTool(Clock.fixed(Instant.parse("2026-12-31T16:00:00Z"), ZoneOffset.UTC),
+				ZoneId.of("UTC"));
+		LlmChatStreamService service = new LlmChatStreamService(ChatClient.builder(model), tool, mock(WebTools.class));
+
+		service.streamChat(new ChatStreamRequest(UUID.randomUUID(), "test-model",
+				List.of(new ChatMessage("user", "올해 최저임금 얼마야")), "Asia/Seoul")).blockLast();
+
+		Message first = received.get().getInstructions().get(0);
+		assertThat(first).isInstanceOf(SystemMessage.class);
+		assertThat(first.getText()).contains("2027-01-01(금요일)").contains("Asia/Seoul").contains("올해");
+		assertThat(received.get().getInstructions()).last().isInstanceOf(UserMessage.class);
 	}
 
 	/** 요청에 방 문서 검색 도구가 있으면 모델에 싣고, 모델이 부르면 그 검색어로 턴의 검색을 실행한다. 없으면 싣지 않는다. */
