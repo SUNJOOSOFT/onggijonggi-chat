@@ -8,6 +8,8 @@
 
 import { getSession, signIn } from 'next-auth/react';
 
+import { notifyRateLimited } from './rate-limit';
+
 interface AuthFetchDeps {
   fetch: typeof fetch;
   getSession: typeof getSession;
@@ -98,6 +100,11 @@ export async function authFetchWithRetry(
         retryAfterMs(response.headers.get('Retry-After'), rateLimitRetries),
       );
       continue;
+    }
+
+    // 재시도까지 해도 429다 — 화면이 빈 데이터를 그리기 전에 한도 안내와 회복 신호를 낼 수 있게 알린다(이슈 #442).
+    if (response.status === 429) {
+      notifyRateLimited(response.headers.get('Retry-After'));
     }
 
     return response;

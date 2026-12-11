@@ -10,11 +10,12 @@
  나온 버그라, 여기서 닫는다.
  *********************************************************/
 
-import { act, renderHook, waitFor } from '@testing-library/react';
-import { StrictMode } from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { notifyRateLimited, resetRateLimitForTest } from '@/lib/api/rate-limit';
 import type { ThreadMessageItem } from '@/lib/api/thread-history';
 import type { RoomListener } from '@/lib/api/ws-rooms';
+import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
+import { StrictMode } from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { useCollabRoom } from './use-collab-room';
 
 const THREAD = 'thread-1';
@@ -160,6 +161,29 @@ describe('useCollabRoom — 최초 연결 따라잡기(#208)', () => {
       THREAD,
       undefined,
     );
+  });
+
+  it('진입 이력을 못 읽으면 historyFailed로 표시하고, 요청 한도가 풀리면 다시 읽어 회복한다(이슈 #442)', async () => {
+    // 앞선 테스트가 마운트해 둔 훅(이력 실패 상태인 것)도 한도 신호를 듣는다 — 이 테스트의 응답을 가로채지 않게 치우고 비운다.
+    cleanup();
+    mocks.fetchCollabMessages.mockReset();
+    mocks.fetchCollabMessages
+      .mockRejectedValueOnce(new Error('429'))
+      .mockResolvedValueOnce([item('m1', 1)]);
+
+    const { result } = renderHook(() => useCollabRoom(THREAD));
+    await waitFor(() => expect(result.current.historyFailed).toBe(true));
+    expect(result.current.state.messages).toHaveLength(0);
+
+    act(() => {
+      notifyRateLimited('0');
+    });
+
+    await waitFor(() => expect(result.current.historyFailed).toBe(false), {
+      timeout: 3000,
+    });
+    expect(result.current.state.messages).toHaveLength(1);
+    resetRateLimitForTest();
   });
 
   it('최초 따라잡기 이후의 재연결은 기존 재연결 따라잡기로 그대로 동작하고, 최초 따라잡기가 중복 발동하지 않는다', async () => {

@@ -82,6 +82,7 @@ function room(messages: RoomMessage[], activity: RoomActivity | null = null) {
     approvalsRevision: 0,
     typing: [],
     setTyping: vi.fn(),
+    historyFailed: false,
   };
 }
 

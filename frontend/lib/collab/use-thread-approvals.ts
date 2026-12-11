@@ -12,11 +12,16 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
 import { fetchThreadParticipants } from '@/lib/api/collab';
+import { useRateLimitRecovery } from '@/lib/api/rate-limit';
 import {
   type ThreadApproval,
   listThreadApprovals,
 } from '@/lib/api/thread-approvals';
 import { approvalToasts } from './approval-diff';
+
+/** 조회가 실패했을 때 다시 읽는 횟수와 첫 대기(ms). 대기는 두 배씩 늘어난다(3s, 6s, 12s). */
+const MAX_RETRIES = 3;
+const RETRY_BASE_MS = 3000;
 
 export interface ThreadApprovals {
   approvals: ThreadApproval[];
@@ -72,32 +77,61 @@ export function useThreadApprovals(
     setSelf(null);
   }, [threadId]);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: participantsRevision은 재조회 신호다
+  // 참여자 명단·승인 목록을 못 읽으면(한도 429 등) 잠시 뒤 다시 읽는다(이슈 #442). 한도가 풀리는 순간에도 한 번 더 읽는다.
+  const rateLimitRecovery = useRateLimitRecovery();
+  const [participantsRetry, setParticipantsRetry] = useState(0);
+  const [approvalsRetry, setApprovalsRetry] = useState(0);
+  const participantsFailures = useRef(0);
+  const approvalsFailures = useRef(0);
+  /** 이 방에 들어온 시각. 첫 조회가 실패해 뒤늦게 성공하면, 이 시각 이후 만든 대기 요청은 알린다. */
+  const enteredAtRef = useRef(Date.now());
+  // biome-ignore lint/correctness/useExhaustiveDependencies: threadId가 바뀔 때만 다시 센다
+  useEffect(() => {
+    enteredAtRef.current = Date.now();
+    participantsFailures.current = 0;
+    approvalsFailures.current = 0;
+  }, [threadId]);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: participantsRevision·participantsRetry·rateLimitRecovery는 재조회 신호다
   useEffect(() => {
     let alive = true;
+    let retry: ReturnType<typeof setTimeout> | undefined;
     fetchThreadParticipants(threadId)
       .then((participants) => {
         if (!alive) return;
+        participantsFailures.current = 0;
         setNames(new Map(participants.map((p) => [p.subject, p.displayName])));
         setSelf(participants.find((p) => p.self)?.subject ?? null);
       })
-      // 이름은 부가 정보다 — 못 얻으면 subject로 보인다.
-      .catch(() => undefined);
+      // 이름은 부가 정보지만, 못 읽으면 요청자가 UUID로 보이고 처리 결과 토스트가 안 뜬다 — 다시 읽는다.
+      .catch(() => {
+        if (!alive || participantsFailures.current >= MAX_RETRIES) return;
+        const wait = RETRY_BASE_MS * 2 ** participantsFailures.current;
+        participantsFailures.current += 1;
+        retry = setTimeout(
+          () => setParticipantsRetry((tick) => tick + 1),
+          wait,
+        );
+      });
     return () => {
       alive = false;
+      if (retry) clearTimeout(retry);
     };
-  }, [threadId, participantsRevision]);
+  }, [threadId, participantsRevision, participantsRetry, rateLimitRecovery]);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: revision·reloadTick·open은 재조회 신호다
+  // biome-ignore lint/correctness/useExhaustiveDependencies: revision·reloadTick·open·approvalsRetry·rateLimitRecovery는 재조회 신호다
   useEffect(() => {
     if (!open) return;
     const controller = new AbortController();
+    let retry: ReturnType<typeof setTimeout> | undefined;
     listThreadApprovals(threadId, controller.signal)
       .then((next) => {
+        approvalsFailures.current = 0;
         const toasts = approvalToasts(
           previousRef.current,
           next,
           selfRef.current,
+          enteredAtRef.current,
         );
         previousRef.current = next;
         setApprovals(next);
@@ -122,10 +156,22 @@ export function useThreadApprovals(
           }
         }
       })
-      // 목록을 못 읽어도 방을 못 쓸 이유는 없다 — 다음 신호에서 다시 읽는다.
-      .catch(() => undefined);
-    return () => controller.abort();
-  }, [threadId, revision, reloadTick, open]);
+      // 목록을 못 읽어도 방을 못 쓸 이유는 없다 — 잠시 뒤, 그리고 다음 신호에서 다시 읽는다.
+      .catch(() => {
+        if (
+          controller.signal.aborted ||
+          approvalsFailures.current >= MAX_RETRIES
+        )
+          return;
+        const wait = RETRY_BASE_MS * 2 ** approvalsFailures.current;
+        approvalsFailures.current += 1;
+        retry = setTimeout(() => setApprovalsRetry((tick) => tick + 1), wait);
+      });
+    return () => {
+      controller.abort();
+      if (retry) clearTimeout(retry);
+    };
+  }, [threadId, revision, reloadTick, open, approvalsRetry, rateLimitRecovery]);
 
   const decidable = useMemo(
     () => approvals.filter((approval) => approval.canDecide),

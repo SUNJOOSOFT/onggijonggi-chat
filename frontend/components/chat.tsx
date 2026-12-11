@@ -536,6 +536,7 @@ function ChatSession({
               failedMessageIds={failedMessageIds}
               onResendFailedMessage={handleResendFailedMessage}
               onAppendTurn={sendTurn}
+              historyFailed={room.historyFailed && !isInaccessible}
               activityLabel={
                 activity ? activityLabel(activity.kind, activity.target) : null
               }

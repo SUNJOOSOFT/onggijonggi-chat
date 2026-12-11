@@ -25,6 +25,8 @@ interface MessagesProps {
   onAppendTurn: (content: string) => void;
   /** AI가 지금 실행 중인 도구의 문구(이슈 #397). 없으면 null. */
   activityLabel?: string | null;
+  /** 진입 이력 조회가 실패해 화면이 비어 있는 상태(이슈 #442). 환영 문구 대신 불러오지 못했다고 알린다. */
+  historyFailed?: boolean;
 }
 
 /** 마지막 메시지가 user이고 아직 로딩 중이면 ThinkingMessage로 대기 상태를 보여준다. */
@@ -38,6 +40,7 @@ function PureMessages({
   onResendFailedMessage,
   onAppendTurn,
   activityLabel = null,
+  historyFailed = false,
 }: MessagesProps) {
   const [messagesContainerRef, messagesEndRef] =
     useScrollToBottom<HTMLDivElement>();
@@ -70,7 +73,13 @@ function PureMessages({
         {statusMessage}
       </div>
 
-      {messages.length === 0 && <Overview />}
+      {messages.length === 0 && !historyFailed && <Overview />}
+      {messages.length === 0 && historyFailed && (
+        <p className="mx-auto max-w-3xl px-4 text-sm text-muted-foreground">
+          대화를 불러오지 못했어요. 비어 있는 대화가 아닙니다. 잠시 뒤 자동으로
+          다시 불러옵니다.
+        </p>
+      )}
 
       {messages.map((message, index) => (
         <PreviewMessage
@@ -121,6 +130,7 @@ function PureMessages({
 export const Messages = memo(PureMessages, (prevProps, nextProps) => {
   if (prevProps.isLoading !== nextProps.isLoading) return false;
   if (prevProps.activityLabel !== nextProps.activityLabel) return false;
+  if (prevProps.historyFailed !== nextProps.historyFailed) return false;
   if (prevProps.isLoading && nextProps.isLoading) return false;
   if (prevProps.messages.length !== nextProps.messages.length) return false;
   if (!equal(prevProps.messages, nextProps.messages)) return false;
