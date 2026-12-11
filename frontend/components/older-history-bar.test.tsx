@@ -24,10 +24,16 @@ function bar(props: Partial<Parameters<typeof OlderHistoryBar>[0]> = {}) {
 }
 
 describe('OlderHistoryBar', () => {
-  it('이어 받을 것이 없고 받아 본 적도 없으면 아무것도 그리지 않는다', () => {
-    const { element } = bar({ hasMore: false });
+  it('이력이 하나도 없으면 아무것도 그리지 않는다', () => {
+    const { element } = bar({ hasMore: false, firstEntryId: null });
     const { container } = render(element);
     expect(container.textContent).toBe('');
+  });
+
+  it('짧은 방도 더 받을 것이 없으면 "대화의 처음입니다"를 보인다', () => {
+    const { element } = bar({ hasMore: false });
+    render(element);
+    expect(screen.getByText('대화의 처음입니다')).toBeTruthy();
   });
 
   it('더 받을 것이 있으면 버튼을 보이고, 누르면 이어 받는다', () => {

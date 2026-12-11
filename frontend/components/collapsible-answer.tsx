@@ -7,6 +7,7 @@
  끝난 뒤에 높이를 재서 기준을 넘으면 접는다. 사용자가 펼친 답변은 그대로 둔다.
  *********************************************************/
 
+import { ChevronDown, ChevronUp } from 'lucide-react';
 import { type ReactNode, useLayoutEffect, useRef, useState } from 'react';
 
 /** 접었을 때 보이는 높이(20rem). */
@@ -68,9 +69,14 @@ export function CollapsibleAnswer({
         <button
           type="button"
           aria-expanded={!collapsed}
-          className="self-start text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+          className="inline-flex items-center gap-1 self-start rounded-md border border-border bg-background px-2.5 py-1 text-sm font-medium text-foreground shadow-sm hover:bg-muted"
           onClick={() => setExpanded((value) => !value)}
         >
+          {collapsed ? (
+            <ChevronDown className="size-4" aria-hidden="true" />
+          ) : (
+            <ChevronUp className="size-4" aria-hidden="true" />
+          )}
           {collapsed ? '더 보기' : '접기'}
         </button>
       )}

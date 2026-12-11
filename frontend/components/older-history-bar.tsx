@@ -6,7 +6,7 @@
  - 맨 위가 보이면 자동으로 이어 받고, 같은 일을 하는 "이전 대화 불러오기" 버튼도 둔다(자동이 놓쳤을 때·실패 뒤 다시 시도).
  - 위에 붙여도 보던 자리가 밀리지 않게 스크롤 위치를 바로잡는다. 브라우저의 스크롤 앵커링은 끈다 — 브라우저마다 달라서,
    우리가 계산한 보정과 겹치면 두 번 밀린다(목록 컨테이너에 `[overflow-anchor:none]`을 준다).
- - 처음까지 다 받으면 "대화의 처음입니다"를 보인다. 이어 받은 적이 없는 짧은 방에서는 아무것도 그리지 않는다.
+ - 처음까지 다 받았으면(짧은 방은 처음부터) "대화의 처음입니다"를 보인다. 이력이 하나도 없는 방에서는 아무것도 그리지 않는다.
  *********************************************************/
 
 import {
@@ -15,7 +15,6 @@ import {
   useEffect,
   useLayoutEffect,
   useRef,
-  useState,
 } from 'react';
 
 /** 맨 위에 닿기 전에 미리 받기 시작하는 거리. */
@@ -39,7 +38,6 @@ export function OlderHistoryBar({
   const barRef = useRef<HTMLDivElement>(null);
   /** 이어 받기 직전의 높이·위치. 붙은 뒤 늘어난 높이만큼 내려 보던 자리를 지킨다. */
   const anchorRef = useRef<{ height: number; top: number } | null>(null);
-  const [loadedBefore, setLoadedBefore] = useState(false);
 
   const load = useCallback(() => {
     const container = containerRef.current;
@@ -49,7 +47,6 @@ export function OlderHistoryBar({
         top: container.scrollTop,
       };
     }
-    setLoadedBefore(true);
     onLoad();
   }, [containerRef, onLoad]);
 
@@ -87,11 +84,12 @@ export function OlderHistoryBar({
     return () => observer.disconnect();
   }, [hasMore, loading, load, containerRef]);
 
-  if (!hasMore && !loadedBefore) return null;
+  // 이력이 하나도 없는 방(맨 앞 줄이 없음)에는 "처음"이라고 알릴 것이 없다.
+  if (!hasMore && firstEntryId === null) return null;
   return (
     <div
       ref={barRef}
-      className="flex shrink-0 justify-center py-2 text-xs text-muted-foreground"
+      className="flex shrink-0 justify-center py-2 text-sm text-muted-foreground"
     >
       {hasMore ? (
         <button
