@@ -170,3 +170,126 @@
 .cm-lineNumbers .cm-activeLineGutter {
     @apply rounded-l-sm !important;
 }
+/* 코드 블록 문법 강조 색(이슈 #484). highlight.js 테마를 들이지 않고 필요한 토큰만 정의한다 —
+   테마 CSS는 코드 블록 배경까지 덮어써 code-block.tsx의 기존 배경과 맞지 않는다. 라이트는 흰 배경, 다크는 어두운 배경 기준이다. */
+.hljs-comment,
+.hljs-quote {
+    color: #6a737d;
+    font-style: italic;
+}
+
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-literal,
+.hljs-doctag,
+.hljs-meta .hljs-keyword {
+    color: #d73a49;
+}
+
+.hljs-string,
+.hljs-regexp,
+.hljs-addition,
+.hljs-meta .hljs-string {
+    color: #0a7a3d;
+}
+
+.hljs-number,
+.hljs-symbol,
+.hljs-bullet {
+    color: #005cc5;
+}
+
+.hljs-title,
+.hljs-title.function_,
+.hljs-section {
+    color: #6f42c1;
+}
+
+.hljs-built_in,
+.hljs-type,
+.hljs-title.class_,
+.hljs-class .hljs-title {
+    color: #b45309;
+}
+
+.hljs-attr,
+.hljs-attribute,
+.hljs-variable,
+.hljs-template-variable,
+.hljs-property {
+    color: #005cc5;
+}
+
+.hljs-tag,
+.hljs-name,
+.hljs-selector-id,
+.hljs-selector-class {
+    color: #22863a;
+}
+
+.hljs-deletion {
+    color: #b31d28;
+}
+
+.hljs-emphasis {
+    font-style: italic;
+}
+
+.hljs-strong {
+    font-weight: 600;
+}
+
+.dark .hljs-comment,
+.dark .hljs-quote {
+    color: #8b949e;
+}
+
+.dark .hljs-keyword,
+.dark .hljs-selector-tag,
+.dark .hljs-literal,
+.dark .hljs-doctag,
+.dark .hljs-meta .hljs-keyword {
+    color: #ff7b72;
+}
+
+.dark .hljs-string,
+.dark .hljs-regexp,
+.dark .hljs-addition,
+.dark .hljs-meta .hljs-string {
+    color: #7ee787;
+}
+
+.dark .hljs-number,
+.dark .hljs-symbol,
+.dark .hljs-bullet,
+.dark .hljs-attr,
+.dark .hljs-attribute,
+.dark .hljs-variable,
+.dark .hljs-template-variable,
+.dark .hljs-property {
+    color: #79c0ff;
+}
+
+.dark .hljs-title,
+.dark .hljs-title.function_,
+.dark .hljs-section {
+    color: #d2a8ff;
+}
+
+.dark .hljs-built_in,
+.dark .hljs-type,
+.dark .hljs-title.class_,
+.dark .hljs-class .hljs-title {
+    color: #ffa657;
+}
+
+.dark .hljs-tag,
+.dark .hljs-name,
+.dark .hljs-selector-id,
+.dark .hljs-selector-class {
+    color: #7ee787;
+}
+
+.dark .hljs-deletion {
+    color: #ffa198;
+}

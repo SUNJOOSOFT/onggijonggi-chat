@@ -7,6 +7,7 @@
 
 import { Component, type ReactNode, memo } from 'react';
 import ReactMarkdown, { type Components, type Options } from 'react-markdown';
+import rehypeHighlight from 'rehype-highlight';
 import rehypeKatex from 'rehype-katex';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
@@ -152,6 +153,10 @@ const remarkPlugins = [remarkGfm, remarkMath];
 // throwOnError: false → $...$ 짝이 통화 표기와 잘못 묶여도 그 부분만 에러로 표시하고 나머지는 계속 렌더링한다.
 const rehypePlugins: Options['rehypePlugins'] = [
   [rehypeKatex, { throwOnError: false, trust: false }],
+  // 문법 강조(이슈 #484). 펜스에 적힌 언어만 쓰고 추측하지 않는다(detect: false) — 틀리게 추측하면 오히려 읽기 어렵고
+  // 스트리밍 중 매번 감지하느라 무겁다. 모르는 언어도 오류 없이 단색으로 둔다(ignoreMissing).
+  // 이 플러그인은 코드 글자를 클래스 붙은 span으로 쪼갤 뿐 HTML을 파싱하지 않아 rehype-raw 금지 규칙과 부딪치지 않는다.
+  [rehypeHighlight, { detect: false, ignoreMissing: true }],
 ];
 
 /** throwOnError: false로도 못 거르는 KaTeX 렌더링 에러의 이중 안전망. 수식이 깨져도 메시지 전체가
