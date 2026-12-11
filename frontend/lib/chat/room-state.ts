@@ -234,6 +234,17 @@ export interface RoomState {
    * 저장하지 않으므로 재접속한 화면은 다음 알림부터 본다.
    */
   activity: RoomActivity | null;
+  /**
+   * 지금까지 이력으로 받은 가장 작은 seq(이슈 #480) — 위로 스크롤해 이전 분을 이어 받을 때의 커서다. 이력을 한 건도 못
+   * 받았으면 null이다. 화면에 그린 줄이 아니라 서버가 준 행 기준이라, 그리지 않는 줄(SYSTEM·빈 예약 행)만 있는 분도
+   * 지나쳐 간다.
+   */
+  oldestSeq: number | null;
+  /** 이 앞에 아직 받지 못한 이력이 더 있는지(이슈 #480). 요청한 건수를 꽉 채워 받았으면 있다고 본다. */
+  hasMoreHistory: boolean;
+}
+
+/** 실행 중인 도구 하나| null;
 }
 
 /** 실행 중인 도구 하나. 문구는 화면이 kind로 고른다(lib/chat/activity.ts). */
@@ -253,6 +264,8 @@ export const initialRoomState: RoomState = {
   lastSeq: null,
   pendingAnswers: {},
   activity: null,
+  oldestSeq: null,
+  hasMoreHistory: false,
 };
 
 /** 연결이 끊기면 진행 중 표시를 지운다 — 끊긴 동안 끝 알림을 놓칠 수 있다(이슈 #397). */
@@ -456,23 +469,7 @@ export function applyHistory(
   items: ThreadMessageItem[],
 ): RoomState {
   const settled = settleStreamingAnswers(state, items);
-  const known = new Set(settled.messages.map((entry) => entry.id));
-  const restored: RoomEntry[] = items
-    .filter((item) => !known.has(item.id))
-    .filter((item) => item.athKind !== 'SYSTEM' || isKnownSystemLine(item))
-    // 빈 본문은 아직 채워지지 않은 예약 행(PENDING)이라 그리지 않는다. 다만 중지·거부로 끝난
-    // 답변은 비는 것이 정상이고 그 사실 자체가 보여야 할 내용이라 예외로 남긴다 — 여기서
-    // 걸러 버리면 방을 다시 열었을 때 "중지됨"이 조용히 사라진다.
-    // 첨부만 보낸 사람 메시지도 본문이 비지만 보여야 할 내용이 있다.
-    .filter(
-      (item) =>
-        item.content !== '' ||
-        isKnownSystemLine(item) ||
-        terminalStatusOf(item.status) !== null ||
-        item.attachments.length > 0,
-    )
-    .sort((left, right) => left.seq - right.seq)
-    .map(toRoomEntry);
+  const restored = renderableEntries(items, settled);
 
   // 건너뛴 줄(SYSTEM·아직 빈 예약 행)도 커서는 지나쳐야 한다 — 그러지 않으면 다음 따라잡기가
   // 같은 것을 또 받아온다. 아직 빈 AI 답변 행은 따로 기억해 따라잡기 커서만 그 앞에서 멈춘다(catchUpCursor).
@@ -491,6 +488,79 @@ export function applyHistory(
     messages: insertBySeq(settled.messages, restored, settled.lastSeq),
     lastSeq,
     pendingAnswers,
+  };
+}
+
+/** 이력 행 중 화면에 그릴 것만 seq 순서로 고른다. 이미 흐름에 있는 msgId는 뺀다. */
+function renderableEntries(
+  items: ThreadMessageItem[],
+  state: RoomState,
+): RoomEntry[] {
+  const known = new Set(state.messages.map((entry) => entry.id));
+  return (
+    items
+      .filter((item) => !known.has(item.id))
+      .filter((item) => item.athKind !== 'SYSTEM' || isKnownSystemLine(item))
+      // 빈 본문은 아직 채워지지 않은 예약 행(PENDING)이라 그리지 않는다. 다만 중지·거부로 끝난
+      // 답변은 비는 것이 정상이고 그 사실 자체가 보여야 할 내용이라 예외로 남긴다 — 여기서
+      // 걸러 버리면 방을 다시 열었을 때 "중지됨"이 조용히 사라진다.
+      // 첨부만 보낸 사람 메시지도 본문이 비지만 보여야 할 내용이 있다.
+      .filter(
+        (item) =>
+          item.content !== '' ||
+          isKnownSystemLine(item) ||
+          terminalStatusOf(item.status) !== null ||
+          item.attachments.length > 0,
+      )
+      .sort((left, right) => left.seq - right.seq)
+      .map(toRoomEntry)
+  );
+}
+
+/** 이력 페이지의 가장 작은 seq를 기존 값과 합친다. */
+function mergeOldestSeq(current: number | null, items: ThreadMessageItem[]) {
+  return items.reduce<number | null>(
+    (oldest, item) => (oldest === null || item.seq < oldest ? item.seq : oldest),
+    current,
+  );
+}
+
+/**
+ * 방 진입 때 받은 "가장 최근 limit건"(이슈 #480)을 흐름에 합치고, 이어 받을 커서(oldestSeq)와 더 있는지를 기록한다.
+ * 합치는 일은 applyHistory와 같다. 더 있는지는 서버가 준 행 수로 가른다 — 그리지 않는 줄이 섞여 화면의 줄 수와 다를 수 있다.
+ */
+export function applyHistoryPage(
+  state: RoomState,
+  items: ThreadMessageItem[],
+  limit: number,
+): RoomState {
+  const merged = applyHistory(state, items);
+  return {
+    ...merged,
+    oldestSeq: mergeOldestSeq(merged.oldestSeq, items),
+    hasMoreHistory: items.length >= limit,
+  };
+}
+
+/**
+ * 위로 스크롤해 받은 이전 분(이슈 #480)을 흐름 앞에 끼운다. applyHistory를 쓰지 않는 이유는 그쪽이 따라잡기 커서(lastSeq)와
+ * 만드는 중인 답변(pendingAnswers)을 함께 갱신하기 때문이다 — 오래된 PENDING 행이 거기 섞이면 다음 재연결의 커서가
+ * 그 앞으로 되감겨 그 뒤를 전부 다시 받는다. 여기서는 줄만 끼우고 나머지 상태는 건드리지 않는다.
+ */
+export function applyOlderHistory(
+  state: RoomState,
+  items: ThreadMessageItem[],
+  limit: number,
+): RoomState {
+  const restored = renderableEntries(items, state);
+  return {
+    ...state,
+    messages:
+      restored.length === 0
+        ? state.messages
+        : insertBySeq(state.messages, restored, state.lastSeq),
+    oldestSeq: mergeOldestSeq(state.oldestSeq, items),
+    hasMoreHistory: items.length >= limit,
   };
 }
 

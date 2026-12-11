@@ -8,6 +8,8 @@ import com.onggijonggi.common.chat.persistence.MsgRepository;
 import com.onggijonggi.common.chat.persistence.ThrMbrRepository;
 import com.onggijonggi.common.user.AppUser;
 import com.onggijonggi.common.user.AppUserRepository;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -16,6 +18,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
@@ -40,6 +43,10 @@ public class ThreadMessageQueryService {
 	* 비어 있을 때 메시지가 많으면 Keycloak Admin API로 한꺼번에 몰려 나간다.
 	*/
 	private static final int DISPLAY_NAME_LOOKUP_CONCURRENCY = 8;
+
+	/** 이력을 나눠 받을 때(이슈 #480) limit를 생략하면 이만큼, 아무리 크게 불러도 이 이상은 주지 않는다. */
+	static final int DEFAULT_PAGE_LIMIT = 50;
+	static final int MAX_PAGE_LIMIT = 200;
 
 	private final MsgRepository msgRepository;
 	private final ThrMbrRepository thrMbrRepository;
@@ -67,18 +74,48 @@ public class ThreadMessageQueryService {
 	* 있는 연결에만 가고 다시 틀어주지 않으므로, 그 구멍을 메우는 경로가 이것뿐이다.
 	*/
 	public Flux<MsgItem> listMessagesForParticipant(UUID threadId, Long afterSeq, boolean participant) {
+		return listMessagesForParticipant(threadId, afterSeq, null, null, participant);
+	}
+
+	/**
+	* 이력을 나눠 받는 경로(이슈 #480). beforeSeq나 limit를 주면 "가장 최근 limit건"(beforeSeq가 있으면 그 seq보다 작은 것
+	* 중 가장 최근 limit건)을 시간순으로 돌려준다. 둘 다 생략하면 지금처럼 전부 돌려주므로 기존 호출은 그대로 동작한다.
+	*
+	* afterSeq(따라잡기)와는 함께 쓰지 않는다 — 방향이 반대라 한 요청에서 뜻이 겹치지 않는다. limit는 1~{@value #MAX_PAGE_LIMIT},
+	* beforeSeq는 0 이상이고 어긋나면 400이다. beforeSeq만 주면 limit는 {@value #DEFAULT_PAGE_LIMIT}이다.
+	*/
+	public Flux<MsgItem> listMessagesForParticipant(UUID threadId, Long afterSeq, Long beforeSeq, Integer limit,
+			boolean participant) {
 		if (!participant) {
 			return Flux.error(new ResponseStatusException(HttpStatus.NOT_FOUND));
 		}
-		if (afterSeq != null && afterSeq < 0) {
+		boolean paged = beforeSeq != null || limit != null;
+		if (afterSeq != null && (afterSeq < 0 || paged)) {
 			return Flux.error(new ResponseStatusException(HttpStatus.BAD_REQUEST));
 		}
-		return Mono.fromCallable(() -> afterSeq == null
-						? msgRepository.findByThrIdOrderBySeqAsc(threadId)
-						: msgRepository.findByThrIdAndSeqGreaterThanOrderBySeqAsc(threadId, afterSeq))
+		if ((beforeSeq != null && beforeSeq < 0)
+				|| (limit != null && (limit < 1 || limit > MAX_PAGE_LIMIT))) {
+			return Flux.error(new ResponseStatusException(HttpStatus.BAD_REQUEST));
+		}
+		return Mono.fromCallable(() -> paged
+						? latestPage(threadId, beforeSeq, limit == null ? DEFAULT_PAGE_LIMIT : limit)
+						: afterSeq == null
+								? msgRepository.findByThrIdOrderBySeqAsc(threadId)
+								: msgRepository.findByThrIdAndSeqGreaterThanOrderBySeqAsc(threadId, afterSeq))
 				.subscribeOn(Schedulers.boundedElastic())
 				.flatMap(this::withAuthorDisplayNames)
 				.flatMapMany(Flux::fromIterable);
+	}
+
+	/** 최근부터 거슬러 limit건을 읽고 시간순으로 뒤집는다. */
+	private List<Msg> latestPage(UUID threadId, Long beforeSeq, int limit) {
+		PageRequest page = PageRequest.of(0, limit);
+		List<Msg> newestFirst = beforeSeq == null
+				? msgRepository.findByThrIdOrderBySeqDesc(threadId, page)
+				: msgRepository.findByThrIdAndSeqLessThanOrderBySeqDesc(threadId, beforeSeq, page);
+		List<Msg> ascending = new ArrayList<>(newestFirst);
+		Collections.reverse(ascending);
+		return ascending;
 	}
 
 	/**

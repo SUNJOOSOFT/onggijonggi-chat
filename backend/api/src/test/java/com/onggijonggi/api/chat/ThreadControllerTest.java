@@ -123,4 +123,77 @@ class ThreadControllerTest {
 				.expectStatus().isNotFound();
 	}
 
+
+	/** seq 0~4 사람 메시지 다섯 건이 든 1:1 방을 만들고 주인의 subject로 읽을 수 있게 한다(이슈 #480). */
+	private UUID directThreadWithFiveMessages(String subject) {
+		UUID ownerId = userIdentityService.resolveOrProvision(subject).block();
+		UUID threadId = UUID.randomUUID();
+		thrRepository.save(Thr.direct(threadId, ownerId, "1:1 대화"));
+		ThrMbr owner = thrMbrRepository.save(new ThrMbr(threadId, ownerId, ThrMbrRole.OWNER, ownerId));
+		for (int seq = 0; seq < 5; seq++) {
+			msgRepository.save(Msg.human(UUID.randomUUID(), threadId, seq, owner.getId(), "메시지 " + seq));
+		}
+		return threadId;
+	}
+
+	private RestTestClient.ResponseSpec history(UUID threadId, String subject, String query) {
+		return restTestClient.get()
+				.uri("/api/threads/{threadId}/messages" + query, threadId)
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + TestJwtSupport.signedJwt(subject, List.of("USER")))
+				.exchange();
+	}
+
+	@Test
+	void returnsTheLatestPageInChronologicalOrder() {
+		UUID threadId = directThreadWithFiveMessages("thread-page-latest");
+
+		history(threadId, "thread-page-latest", "?limit=2")
+				.expectStatus().isOk()
+				.expectBody()
+				.jsonPath("$.length()").isEqualTo(2)
+				.jsonPath("$[0].seq").isEqualTo(3)
+				.jsonPath("$[1].seq").isEqualTo(4);
+	}
+
+	@Test
+	void returnsThePageBeforeTheGivenSeq() {
+		UUID threadId = directThreadWithFiveMessages("thread-page-before");
+
+		history(threadId, "thread-page-before", "?beforeSeq=3&limit=2")
+				.expectStatus().isOk()
+				.expectBody()
+				.jsonPath("$.length()").isEqualTo(2)
+				.jsonPath("$[0].seq").isEqualTo(1)
+				.jsonPath("$[1].seq").isEqualTo(2);
+
+		// limit를 생략하면 기본 건수이고, 남은 것이 그보다 적으면 있는 만큼만 온다.
+		history(threadId, "thread-page-before", "?beforeSeq=1")
+				.expectStatus().isOk()
+				.expectBody()
+				.jsonPath("$.length()").isEqualTo(1)
+				.jsonPath("$[0].seq").isEqualTo(0);
+	}
+
+	@Test
+	void returnsEverythingWhenNoPagingParameterIsGiven() {
+		UUID threadId = directThreadWithFiveMessages("thread-page-none");
+
+		history(threadId, "thread-page-none", "")
+				.expectStatus().isOk()
+				.expectBody()
+				.jsonPath("$.length()").isEqualTo(5)
+				.jsonPath("$[0].seq").isEqualTo(0)
+				.jsonPath("$[4].seq").isEqualTo(4);
+	}
+
+	@Test
+	void rejectsInvalidPagingParameters() {
+		UUID threadId = directThreadWithFiveMessages("thread-page-invalid");
+
+		for (String query : List.of("?limit=0", "?limit=201", "?beforeSeq=-1", "?afterSeq=1&limit=2",
+				"?afterSeq=1&beforeSeq=3")) {
+			history(threadId, "thread-page-invalid", query).expectStatus().isBadRequest();
+		}
+	}
+
 }

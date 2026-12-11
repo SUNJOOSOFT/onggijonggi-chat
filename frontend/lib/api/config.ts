@@ -38,14 +38,39 @@ export const MODELS_PATH = '/api/models';
 export const CHAT_SESSIONS_PATH = '/api/chat/sessions';
 export const THREADS_PATH = '/api/threads';
 
+/**
+ * 이력을 나눠 받을 때의 조건(이슈 #480). limit만 있으면 가장 최근 limit건, beforeSeq가 있으면 그 seq보다 작은 것 중 가장
+ * 최근 limit건이다. afterSeq(따라잡기)와는 함께 보내지 않는다 — 서버가 400으로 거절한다.
+ */
+export interface HistoryPaging {
+  beforeSeq?: number;
+  limit: number;
+}
+
+/** 이력 조회 쿼리 문자열. 조건이 없으면 빈 문자열이라 서버가 전부 돌려준다. */
+export function historyQuery(
+  afterSeq?: number,
+  paging?: HistoryPaging,
+): string {
+  const params = new URLSearchParams();
+  if (afterSeq !== undefined) params.set('afterSeq', String(afterSeq));
+  if (paging !== undefined) {
+    if (paging.beforeSeq !== undefined) {
+      params.set('beforeSeq', String(paging.beforeSeq));
+    }
+    params.set('limit', String(paging.limit));
+  }
+  const query = params.toString();
+  return query === '' ? '' : `?${query}`;
+}
+
 /** DIRECT·COLLAB 공용 이력 커서 경로(#159). */
 export const threadMessagesPath = (
   threadId: string,
   afterSeq?: number,
-): string => {
-  const base = `${THREADS_PATH}/${encodeURIComponent(threadId)}/messages`;
-  return afterSeq === undefined ? base : `${base}?afterSeq=${afterSeq}`;
-};
+  paging?: HistoryPaging,
+): string =>
+  `${THREADS_PATH}/${encodeURIComponent(threadId)}/messages${historyQuery(afterSeq, paging)}`;
 
 /** 협업 채널(방) 목록 조회 경로(이슈 #19). 목록 필터링은 서버 몫이라 프론트는 표시만 한다. */
 export const COLLAB_THREADS_PATH = '/api/collab/threads';
@@ -60,11 +85,10 @@ export const COLLAB_THREADS_PATH = '/api/collab/threads';
 export const collabThreadMessagesPath = (
   threadId: string,
   afterSeq?: number,
-): string => {
-  const base = `${COLLAB_THREADS_PATH}/${encodeURIComponent(threadId)}/messages`;
+  paging?: HistoryPaging,
+): string =>
   // afterSeq를 주면 그 뒤만 받는다 — 재접속해서 끊긴 동안의 것만 따라잡을 때 쓴다(이슈 #190).
-  return afterSeq === undefined ? base : `${base}?afterSeq=${afterSeq}`;
-};
+  `${COLLAB_THREADS_PATH}/${encodeURIComponent(threadId)}/messages${historyQuery(afterSeq, paging)}`;
 
 /** 볼 수 있는 워크스페이스 목록. 협업방을 만들 때 고르고 목록을 묶는 기준이다. 트리가 없는 배포에서는 빈 목록이다. */
 export const WORKSPACES_PATH = '/api/workspaces';

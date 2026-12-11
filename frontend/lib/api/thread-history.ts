@@ -6,7 +6,7 @@
 
 import type { MessageAttachment } from '@/lib/transport/frames';
 import type { Citation } from './chat';
-import { bffUrl, threadMessagesPath } from './config';
+import { type HistoryPaging, bffUrl, threadMessagesPath } from './config';
 import { authFetch } from './http';
 
 /**
@@ -64,9 +64,10 @@ export interface ThreadMessageItem {
 export async function fetchThreadMessages(
   threadId: string,
   afterSeq?: number,
+  paging?: HistoryPaging,
 ): Promise<{ status: number; messages: ThreadMessageItem[] }> {
   const response = await authFetch(
-    bffUrl(threadMessagesPath(threadId, afterSeq)),
+    bffUrl(threadMessagesPath(threadId, afterSeq, paging)),
   );
   if (!response.ok) return { status: response.status, messages: [] };
   return {
