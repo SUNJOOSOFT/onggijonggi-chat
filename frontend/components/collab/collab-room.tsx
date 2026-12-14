@@ -75,6 +75,11 @@ import { CollabInput } from './collab-input';
 import { ParticipantsSheet } from './participants-sheet';
 import { PresenceAvatars } from './presence-avatars';
 import {
+  type ReplyQuote,
+  ReplyQuoteLine,
+  resolveReplyQuote,
+} from './reply-quote';
+import {
   ThreadDocumentsButton,
   ThreadDocumentsPanel,
   ThreadDocumentsProvider,
@@ -115,6 +120,7 @@ function MessageRow({
   onRequestApproval,
   onAsk,
   asked = false,
+  quote,
   activity = null,
 }: {
   message: RoomMessage;
@@ -125,6 +131,8 @@ function MessageRow({
   onAsk?: (messageId: string) => void;
   /** 이 메시지에 AI가 답했는지(이슈 #486). true면 메시지 아래에 "AI 질의됨" 칩을 보인다. */
   asked?: boolean;
+  /** AI 답변이 응한 원 메시지의 한 줄 인용(이슈 #488). undefined면 보이지 않고, null이면 원문을 불러오지 않은 것이다. */
+  quote?: ReplyQuote | undefined;
   /** 이 답변의 턴이 지금 실행 중인 도구의 문구(이슈 #397). */
   activity?: string | null;
 }) {
@@ -152,6 +160,7 @@ function MessageRow({
       </span>
       {isAi ? (
         <>
+          {quote !== undefined && <ReplyQuoteLine quote={quote} />}
           {message.content !== '' && <Markdown>{message.content}</Markdown>}
           {(message.citations.length > 0 ||
             message.restrictedResultsOmitted ||
@@ -268,6 +277,13 @@ export function CollabRoom({ threadId }: { threadId: string }) {
       if (!isNotice(entry) && entry.askedMsgId) ids.add(entry.askedMsgId);
     }
     return ids;
+  }, [state.messages]);
+  const messageById = useMemo(() => {
+    const byId = new Map<string, RoomMessage>();
+    for (const entry of state.messages) {
+      if (!isNotice(entry)) byId.set(entry.id, entry);
+    }
+    return byId;
   }, [state.messages]);
   const askAboutMessage = useCallback(
     (messageId: string) => {
@@ -440,7 +456,7 @@ export function CollabRoom({ threadId }: { threadId: string }) {
                   아직 메시지가 없습니다.
                 </p>
               )}
-              {state.messages.map((entry) =>
+              {state.messages.map((entry, index) =>
                 isMembershipNotice(entry) ? (
                   <MembershipRow key={entry.id} notice={entry} />
                 ) : isApprovalNotice(entry) ? (
@@ -470,6 +486,11 @@ export function CollabRoom({ threadId }: { threadId: string }) {
                     approval={approvalByOrigin.get(entry.id) ?? null}
                     onRequestApproval={setRequestingMessageId}
                     asked={askedMessageIds.has(entry.id)}
+                    quote={resolveReplyQuote(
+                      entry,
+                      state.messages[index - 1]?.id ?? null,
+                      messageById,
+                    )}
                     onAsk={
                       connection === 'open' &&
                       !askedIds.has(entry.id) &&
