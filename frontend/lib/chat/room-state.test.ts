@@ -1603,7 +1603,7 @@ describe('#413 답변 이어 받기', () => {
   });
 });
 
-describe('askedMsgId — 이 답변이 나중에 물어서 생긴 것(이슈 #486)', () => {
+describe('askedMsgId — 이 답변이 응한 사람 메시지(이슈 #486)', () => {
   it('chat.answer의 askedMsgId를 답변 메시지에 남긴다', () => {
     const frame = {
       type: 'chat.answer' as const,

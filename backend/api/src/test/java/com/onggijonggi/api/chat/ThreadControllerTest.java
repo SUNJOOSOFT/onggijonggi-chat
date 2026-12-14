@@ -135,9 +135,9 @@ class ThreadControllerTest {
 				.jsonPath("$[?(@.content=='그냥 한 말')].askable").isEqualTo(true)
 				.jsonPath("$[?(@.content=='@AI 물어본 말')].askable").isEqualTo(false)
 				.jsonPath("$[?(@.content=='이미 물은 말')].askable").isEqualTo(false)
-				// 나중에 물어서 생긴 답변만 어느 메시지를 물었는지 알려 준다. 멘션을 붙여 보낸 메시지에 응한 답변은 null이다.
+				// 답변은 응한 사람 메시지를 알려 준다 — 나중에 물은 메시지든 멘션을 붙여 보낸 메시지든 같다.
 				.jsonPath("$[?(@.seq==3)].askedMsgId").isEqualTo(answered.toString())
-				.jsonPath("$[?(@.seq==4)].askedMsgId").isEqualTo((String) null);
+				.jsonPath("$[?(@.seq==4)].askedMsgId").isEqualTo(mentioned.toString());
 	}
 
 	@Test

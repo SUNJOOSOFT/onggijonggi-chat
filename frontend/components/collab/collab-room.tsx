@@ -123,7 +123,7 @@ function MessageRow({
   onRequestApproval: (messageId: string) => void;
   /** "AI에게 묻기"를 눌렀을 때. 생략하면 버튼을 보이지 않는다(이슈 #486). */
   onAsk?: (messageId: string) => void;
-  /** 이 메시지를 나중에 AI에게 물었는지(이슈 #486). true면 메시지 아래에 "AI에게 질의함"을 보인다. */
+  /** 이 메시지에 AI가 답했는지(이슈 #486). true면 메시지 아래에 "AI 질의됨" 칩을 보인다. */
   asked?: boolean;
   /** 이 답변의 턴이 지금 실행 중인 도구의 문구(이슈 #397). */
   activity?: string | null;
@@ -184,7 +184,9 @@ function MessageRow({
         />
       )}
       {asked && (
-        <span className="text-xs text-muted-foreground">✦ AI에게 질의함</span>
+        <span className="w-fit rounded-full bg-violet-100 px-2 py-0.5 text-xs font-medium text-violet-900 dark:bg-violet-500/20 dark:text-violet-200">
+          AI 질의됨
+        </span>
       )}
       {canAsk && (
         <Button
@@ -259,7 +261,7 @@ export function CollabRoom({ threadId }: { threadId: string }) {
   } = useCollabRoom(threadId);
   // 이 화면에서 "AI에게 묻기"를 눌러 보낸 메시지. 서버가 답변을 만들기까지 버튼을 감춰 연달아 누르는 것을 막는다 — 판정은 서버가 한다(이슈 #486).
   const [askedIds, setAskedIds] = useState<ReadonlySet<string>>(new Set());
-  // 서버가 알려 준 "나중에 물어서 생긴 답변"이 가리키는 메시지들 — 새로고침·다른 참여자 화면에서도 표식이 남는 근거다.
+  // 서버가 알려 준 "AI 답변이 응한 메시지"들 — 새로고침·다른 참여자 화면에서도 표식이 남는 근거다.
   const askedMessageIds = useMemo(() => {
     const ids = new Set<string>();
     for (const entry of state.messages) {

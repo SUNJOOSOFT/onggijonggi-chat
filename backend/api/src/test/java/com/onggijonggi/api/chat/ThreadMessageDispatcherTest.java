@@ -65,7 +65,7 @@ import static org.mockito.Mockito.when;
 class ThreadMessageDispatcherTest {
 
 	/** 프레임 비교에서 무시하는 값 — id·seq는 전용 테스트가, 조각 위치·요청자·받는 사람별 mine은 #413 전용 테스트가 본다. */
-	private static final String[] IGNORED_FRAME_FIELDS = {"msgId", "seq", "offset", "requesterSubject", "mine"};
+	private static final String[] IGNORED_FRAME_FIELDS = {"msgId", "seq", "offset", "requesterSubject", "mine", "askedMsgId"};
 
 	/** 워커가 직렬로 꺼내므로 방송 순서와 seq 순서가 같다 — #190이 지키려는 계약의 본체다. */
 	@Test
@@ -155,6 +155,22 @@ class ThreadMessageDispatcherTest {
 		Optional<ErrorFrame> second = dispatcher.dispatch(askCommand(room, "묻는 말", askedMsgId, UUID.randomUUID()));
 
 		assertThat(second).get().extracting(ErrorFrame::code).isEqualTo("ALREADY_ASKED");
+	}
+
+	/** 멘션을 붙여 보낸 메시지로 부른 턴의 답변도 그 메시지를 가리킨다 — 화면이 "AI 질의됨" 칩을 단다(이슈 #486). */
+	@Test
+	void answerFramesPointAtTheMentionedMessage() {
+		TestRoom room = new TestRoom();
+		LlmChatStreamService llm = mock(LlmChatStreamService.class);
+		when(llm.streamChat(any())).thenReturn(Flux.just("답"));
+		ThreadMessageDispatcher dispatcher = dispatcher(room.registry, llm);
+
+		dispatcher.dispatch(command(room, "@AI 물어본 말"));
+
+		awaitFrameCount(room.frames, 3);
+		UUID humanMsgId = ((ChatMessageFrame) room.frames.get(0)).msgId();
+		assertThat(room.frames).filteredOn(ChatAnswerFrame.class::isInstance)
+				.extracting(frame -> ((ChatAnswerFrame) frame).askedMsgId()).containsOnly(humanMsgId);
 	}
 
 	/** 멘션 없이 올린 협업방 메시지는 나중에 물을 수 있다고 알리고, 멘션을 붙여 올린 메시지는 알리지 않는다. */

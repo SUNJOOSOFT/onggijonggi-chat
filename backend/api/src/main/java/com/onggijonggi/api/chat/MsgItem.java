@@ -33,8 +33,8 @@ import tools.jackson.databind.ObjectMapper;
  *        msgId·seq와 짝이다
  * @param askable 협업방에서 내가 AI 멘션 없이 올린 사람 메시지이고 아직 AI에 묻지 않았으면 true(이슈 #486). 작성자 여부는 화면이
  *        authorSubject로 가린다. 실제 질의 때 서버가 다시 확인한다
- * @param askedMsgId 이 AI 답변이 "이미 올라온 메시지를 나중에 그대로 물어서" 생긴 것이면 그때 물은 사람 메시지의 id(이슈 #486).
- *        화면이 그 메시지에 "AI에게 질의함" 표식을 단다. 멘션을 붙여 올린 메시지에 응한 답변과 옛 행은 null이다
+ * @param askedMsgId AI 답변이 응한 사람 메시지의 id(이슈 #486). 화면이 그 메시지에 "AI 질의됨" 표식을 단다. 멘션을 붙여 보낸 메시지와
+ *        나중에 그대로 물은 메시지가 같다. 사람 메시지·옛 답변(응한 메시지가 저장되기 전)은 null이다
  */
 public record MsgItem(
 		UUID id,
