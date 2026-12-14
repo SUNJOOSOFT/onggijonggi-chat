@@ -248,6 +248,7 @@ export function answerFrame(
     offset: position.offset ?? null,
     content: position.content ?? null,
     mine: null,
+    askedMsgId: null,
   };
 }
 

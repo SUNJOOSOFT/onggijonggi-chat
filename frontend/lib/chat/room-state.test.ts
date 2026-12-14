@@ -1603,6 +1603,28 @@ describe('#413 답변 이어 받기', () => {
   });
 });
 
+describe('askedMsgId — 이 답변이 나중에 물어서 생긴 것(이슈 #486)', () => {
+  it('chat.answer의 askedMsgId를 답변 메시지에 남긴다', () => {
+    const frame = {
+      type: 'chat.answer' as const,
+      threadId: THREAD,
+      msgId: 'a1',
+      turnId: 't1',
+      model: 'm',
+      seq: 2,
+      delta: '답',
+      citations: [],
+      restrictedResultsOmitted: false,
+      status: 'streaming' as const,
+      groundingNotice: null,
+      agent: null,
+      askedMsgId: 'm1',
+    };
+    const state = applyFrame(initialRoomState, frame);
+    expect(chats(state)[0].askedMsgId).toBe('m1');
+  });
+});
+
 describe('askable — 나중에 그대로 AI에게 물을 수 있는 내 메시지(이슈 #486)', () => {
   it('chat.message가 askable을 실어 오면 메시지에 남기고, 없으면 false다', () => {
     const asked = { ...say('sujin', '이거 요약', 'm1', 1), askable: true };

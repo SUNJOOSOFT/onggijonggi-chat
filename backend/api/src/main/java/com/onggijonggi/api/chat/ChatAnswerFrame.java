@@ -66,14 +66,24 @@ public record ChatAnswerFrame(
 		Integer offset,
 		String content,
 		Boolean mine,
-		@JsonIgnore String requesterSubject) implements WsFrame {
+		@JsonIgnore String requesterSubject,
+		UUID askedMsgId) implements WsFrame {
+
+	/** askedMsgId를 싣지 않는 프레임. */
+	public ChatAnswerFrame(UUID threadId, UUID msgId, UUID turnId, String model, long seq, String delta,
+			List<Citation> citations, boolean restrictedResultsOmitted, ChatAnswerStatus status,
+			GroundingNotice groundingNotice, Agent agent, Integer offset, String content, Boolean mine,
+			String requesterSubject) {
+		this(threadId, msgId, turnId, model, seq, delta, citations, restrictedResultsOmitted, status, groundingNotice,
+				agent, offset, content, mine, requesterSubject, null);
+	}
 
 	/** 위치·전체 내용·요청자를 싣지 않는 프레임(거부·대기 취소·재전송 메아리 등). */
 	public ChatAnswerFrame(UUID threadId, UUID msgId, UUID turnId, String model, long seq, String delta,
 			List<Citation> citations, boolean restrictedResultsOmitted, ChatAnswerStatus status,
 			GroundingNotice groundingNotice, Agent agent) {
 		this(threadId, msgId, turnId, model, seq, delta, citations, restrictedResultsOmitted, status, groundingNotice,
-				agent, null, null, null, null);
+				agent, null, null, null, null, null);
 	}
 
 	/** 받는 사람이 요청자인지 채운 복사본. 요청자를 모르는 프레임은 그대로 둔다. */
@@ -82,6 +92,6 @@ public record ChatAnswerFrame(
 			return this;
 		}
 		return new ChatAnswerFrame(threadId, msgId, turnId, model, seq, delta, citations, restrictedResultsOmitted,
-				status, groundingNotice, agent, offset, content, requesterSubject.equals(subject), requesterSubject);
+				status, groundingNotice, agent, offset, content, requesterSubject.equals(subject), requesterSubject, askedMsgId);
 	}
 }

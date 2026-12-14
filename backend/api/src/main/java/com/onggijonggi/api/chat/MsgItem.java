@@ -33,6 +33,8 @@ import tools.jackson.databind.ObjectMapper;
  *        msgId·seq와 짝이다
  * @param askable 협업방에서 내가 AI 멘션 없이 올린 사람 메시지이고 아직 AI에 묻지 않았으면 true(이슈 #486). 작성자 여부는 화면이
  *        authorSubject로 가린다. 실제 질의 때 서버가 다시 확인한다
+ * @param askedMsgId 이 AI 답변이 "이미 올라온 메시지를 나중에 그대로 물어서" 생긴 것이면 그때 물은 사람 메시지의 id(이슈 #486).
+ *        화면이 그 메시지에 "AI에게 질의함" 표식을 단다. 멘션을 붙여 올린 메시지에 응한 답변과 옛 행은 null이다
  */
 public record MsgItem(
 		UUID id,
@@ -49,7 +51,8 @@ public record MsgItem(
 		Agent agent,
 		Membership membership,
 		Approval approval,
-		boolean askable
+		boolean askable,
+		UUID askedMsgId
 ) {
 
 	/**
@@ -73,12 +76,13 @@ public record MsgItem(
 
 	/** pyl_json은 종류마다 담는 것이 달라, AGENT만 에이전트 표시로·SYSTEM만 입퇴장 줄로 읽는다. */
 	static MsgItem from(Msg msg, String authorSubject, String authorDisplayName, List<MsgFileView> attachments,
-			Membership membership, Approval approval, boolean askable, ObjectMapper objectMapper) {
+			Membership membership, Approval approval, boolean askable, UUID askedMsgId,
+			ObjectMapper objectMapper) {
 		return new MsgItem(msg.getId(), msg.getSeq(), msg.getAthKind().name(), msg.getStatus().name(),
 				msg.getContent(), authorSubject, authorDisplayName, msg.getCreatedAt(), msg.getCompletedAt(),
 				attachments, Citation.fromSrcJson(objectMapper, msg.getSrcJson()),
 				msg.getAthKind() == AthKind.AGENT ? Agent.fromPylJson(objectMapper, msg.getPylJson()) : null,
-				membership, approval, askable);
+				membership, approval, askable, askedMsgId);
 	}
 
 }

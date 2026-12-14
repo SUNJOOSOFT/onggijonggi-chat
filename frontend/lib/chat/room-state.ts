@@ -102,6 +102,8 @@ export interface RoomMessage {
   attachments: MessageAttachment[];
   /** 이 사람 메시지를 지금 내가 그대로 AI에게 물을 수 있는지(이슈 #486). 협업방 화면이 버튼을 보일 근거다. 서버가 채운 값을 따른다. */
   askable?: boolean;
+  /** 이 AI 답변이 나중에 물어서 생긴 것이면 그때 물은 사람 메시지의 id(이슈 #486). 화면이 그 메시지에 "AI에게 질의함" 표식을 단다. */
+  askedMsgId?: string | null;
   /**
    * 앞에 빈틈이 있어 아직 붙이지 못한 조각(이슈 #413). 방에 들어올 때 받는 지금까지 내용과 방 프레임은 서로 다른 길로
    * 와 순서가 섞인다 — 지금까지 내용보다 뒤 조각이 먼저 오면 버리지 않고 들고 있다가 앞이 채워지면 붙인다. 버리면 그 뒤
@@ -607,6 +609,7 @@ function toRoomMessage(item: ThreadMessageItem): RoomMessage {
     agent: item.agent ?? null,
     attachments: item.attachments,
     askable: item.askable ?? false,
+    askedMsgId: item.askedMsgId ?? null,
   };
 }
 
@@ -832,6 +835,7 @@ function insertAnswer(state: RoomState, frame: ChatAnswerFrame): RoomState {
     groundingNotice: null,
     agent: null,
     attachments: [],
+    askedMsgId: frame.askedMsgId ?? null,
   };
   const inserted: RoomState = {
     ...state,

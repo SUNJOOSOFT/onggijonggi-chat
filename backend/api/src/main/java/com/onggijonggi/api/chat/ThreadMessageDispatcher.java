@@ -351,7 +351,7 @@ public class ThreadMessageDispatcher {
 		PendingTurn pendingTurn = new PendingTurn(command.threadId(), queued.prompt(),
 				msgId, command.files(), command.traceId(), command.from(), command.fromSubject(),
 				command.fromDisplayName(), TurnRef.of(command.turnId(), command.fromSubject()), command.model(),
-				command.timeZone(), context, direct ? reserved : null, queued.terminalPersisted(), queued.agent());
+				command.timeZone(), context, direct ? reserved : null, queued.terminalPersisted(), queued.agent(), ask ? command.askMsgId() : null);
 		ActiveTurn turnToStart = null;
 		boolean admitted = false;
 		// 등록 해제와 대기열 추가를 한 락 안에서 한다 — 사이가 벌어지면 그 틈에 온 취소가 어디서도
@@ -551,7 +551,7 @@ public class ThreadMessageDispatcher {
 		if (activeTurn.hasNonBlankOutput.get()) {
 			frames.add(new ChatAnswerFrame(threadId, activeTurn.msgId, turn.turnId(), modelIdFor(turn), activeTurn.seq, "",
 					List.of(), false, ChatAnswerStatus.STREAMING, activeTurn.groundingNotice, turn.agent(), null,
-					activeTurn.content.toString(), subject.equals(turn.fromSubject()), null));
+					activeTurn.content.toString(), subject.equals(turn.fromSubject()), null, turn.askedMsgId()));
 		}
 		ToolActivity activity = activeTurn.currentActivity.get();
 		if (activity != null) {
@@ -695,7 +695,8 @@ public class ThreadMessageDispatcher {
 			List<Citation> citations) {
 		return new ChatAnswerFrame(activeTurn.turn.threadId(), activeTurn.msgId, activeTurn.turn.turnId(),
 				modelIdFor(activeTurn.turn), activeTurn.seq, "", citations, false, status, activeTurn.groundingNotice,
-				activeTurn.turn.agent(), null, content, null, activeTurn.turn.fromSubject());
+				activeTurn.turn.agent(), null, content, null, activeTurn.turn.fromSubject(),
+				activeTurn.turn.askedMsgId());
 	}
 
 	/**
@@ -1126,7 +1127,7 @@ public class ThreadMessageDispatcher {
 					new ChatAnswerFrame(activeTurn.turn.threadId(), activeTurn.msgId, activeTurn.turn.turnId(),
 							modelIdFor(activeTurn.turn), activeTurn.seq, delta, List.of(), false,
 							ChatAnswerStatus.STREAMING, activeTurn.groundingNotice, activeTurn.turn.agent(), offset, null,
-							null, activeTurn.turn.fromSubject()));
+							null, activeTurn.turn.fromSubject(), activeTurn.turn.askedMsgId()));
 		} catch (RuntimeException error) {
 			throw new RoomBroadcastFailureException(error);
 		}
@@ -1509,7 +1510,7 @@ public class ThreadMessageDispatcher {
 	private record PendingTurn(UUID threadId, String prompt, UUID humanMsgId,
 			List<MsgFile> files, String traceId, UUID fromUserId, String fromSubject, String fromDisplayName,
 			TurnRef ref, String model, String timeZone, Mono<List<Msg>> context,
-			ChatMessageCommand.ReservedTurn reservedTurn, AtomicBoolean terminalPersisted, Agent agent) {
+			ChatMessageCommand.ReservedTurn reservedTurn, AtomicBoolean terminalPersisted, Agent agent, UUID askedMsgId) {
 
 		UUID turnId() {
 			return ref == null ? null : ref.turnId();

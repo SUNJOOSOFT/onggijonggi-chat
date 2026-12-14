@@ -120,7 +120,10 @@ class ThreadControllerTest {
 		msgRepository.save(Msg.human(askable, threadId, 0, owner.getId(), "그냥 한 말"));
 		msgRepository.save(Msg.human(mentioned, threadId, 1, owner.getId(), "@AI 물어본 말"));
 		msgRepository.save(Msg.human(answered, threadId, 2, owner.getId(), "이미 물은 말"));
-		msgRepository.save(Msg.pendingAgent(UUID.randomUUID(), threadId, 3, answered));
+		UUID answerToAsked = UUID.randomUUID();
+		msgRepository.save(Msg.pendingAgent(answerToAsked, threadId, 3, answered));
+		UUID answerToMentioned = UUID.randomUUID();
+		msgRepository.save(Msg.pendingAgent(answerToMentioned, threadId, 4, mentioned));
 
 		restTestClient.get()
 				.uri("/api/threads/{threadId}/messages", threadId)
@@ -131,7 +134,10 @@ class ThreadControllerTest {
 				.expectBody()
 				.jsonPath("$[?(@.content=='그냥 한 말')].askable").isEqualTo(true)
 				.jsonPath("$[?(@.content=='@AI 물어본 말')].askable").isEqualTo(false)
-				.jsonPath("$[?(@.content=='이미 물은 말')].askable").isEqualTo(false);
+				.jsonPath("$[?(@.content=='이미 물은 말')].askable").isEqualTo(false)
+				// 나중에 물어서 생긴 답변만 어느 메시지를 물었는지 알려 준다. 멘션을 붙여 보낸 메시지에 응한 답변은 null이다.
+				.jsonPath("$[?(@.seq==3)].askedMsgId").isEqualTo(answered.toString())
+				.jsonPath("$[?(@.seq==4)].askedMsgId").isEqualTo((String) null);
 	}
 
 	@Test

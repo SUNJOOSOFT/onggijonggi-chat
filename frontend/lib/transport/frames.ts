@@ -65,6 +65,9 @@ export interface ChatAnswerFrame {
   content?: string | null;
   /** 받는 사람이 이 턴을 요청한 사람인지(이슈 #413). 돌아온 요청자에게 중지 버튼을 띄운다. 모르면 null이다. */
   mine?: boolean | null;
+  /** 이 답변이 "이미 올라온 메시지를 나중에 그대로 물어서" 생긴 것이면 그때 물은 사람 메시지의 id(이슈 #486). 화면이 그 메시지에
+   * "AI에게 질의함" 표식을 단다. 멘션을 붙여 보낸 메시지에 응한 답변이나 옛 서버는 null·생략이다. */
+  askedMsgId?: string | null;
 }
 
 /**

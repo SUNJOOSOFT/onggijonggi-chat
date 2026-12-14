@@ -103,13 +103,15 @@ public class ThreadMessageQueryService {
 				.zipWith(Mono.fromCallable(() -> msgFileService.byMessageBlocking(
 						messages.stream().map(Msg::getId).toList())))
 				.zipWith(Mono.fromCallable(() -> askableMsgIds(messages)))
+				.zipWith(Mono.fromCallable(() -> askedByAnswer(messages)))
 				.subscribeOn(Schedulers.boundedElastic())
 				.flatMap(lookups -> {
-					Map<UUID, String> subjectByThrMbrId = lookups.getT1().getT1();
-					Map<UUID, List<MsgFile>> filesByMsgId = lookups.getT1().getT2();
+					Map<UUID, String> subjectByThrMbrId = lookups.getT1().getT1().getT1();
+					Map<UUID, List<MsgFile>> filesByMsgId = lookups.getT1().getT1().getT2();
 					Map<UUID, MembershipNotice> noticeByMsgId = membershipNotices(messages);
 					Map<UUID, ApprovalNotice> approvalByMsgId = approvalNotices(messages);
-					Set<UUID> askable = lookups.getT2();
+					Set<UUID> askable = lookups.getT1().getT2();
+					Map<UUID, UUID> askedByAnswer = lookups.getT2();
 					Set<String> subjects = new HashSet<>(subjectByThrMbrId.values());
 					noticeByMsgId.values().forEach(notice -> subjects.add(notice.subject()));
 					approvalByMsgId.values().forEach(notice -> {
@@ -131,6 +133,7 @@ public class ThreadMessageQueryService {
 											askable.contains(msg.getId())
 													&& requesterSubject != null
 													&& requesterSubject.equals(subjectOf(msg, subjectByThrMbrId)),
+											askedByAnswer.get(msg.getId()),
 											objectMapper))
 									.toList());
 				});
@@ -140,6 +143,35 @@ public class ThreadMessageQueryService {
 	* 나중에 AI에게 물을 수 있는 사람 메시지의 id(이슈 #486) — 멘션이 없고 응한 답변이 아직 없는 것. 멘션 없이 보낸 줄만 뒤진다.
 	* 단, 이 서비스는 방 종류를 모른다 — 1:1 방의 옛 행도 true가 될 수 있어, 화면은 협업방에서만 쓰고 서버는 질의 때 종류를 다시 확인한다.
 	*/
+	/**
+	* 이미 올라온 메시지를 나중에 물어서 생긴 AI 답변 → 그때 물은 사람 메시지(이슈 #486). 멘션을 붙여 올린 메시지에 응한 답변은 뺀다 —
+	* 그쪽은 처음부터 질의하려고 보낸 것이라 "나중에 질의함" 표식 대상이 아니다.
+	*/
+	private Map<UUID, UUID> askedByAnswer(List<Msg> messages) {
+		Map<UUID, UUID> repliedHumanByAnswer = new HashMap<>();
+		for (Msg msg : messages) {
+			if (msg.getAthKind() == AthKind.AGENT && msg.getRplMsgId() != null) {
+				repliedHumanByAnswer.put(msg.getId(), msg.getRplMsgId());
+			}
+		}
+		if (repliedHumanByAnswer.isEmpty()) {
+			return Map.of();
+		}
+		Set<UUID> askedLater = new HashSet<>();
+		for (Msg human : msgRepository.findAllById(new HashSet<>(repliedHumanByAnswer.values()))) {
+			if (!AiMentionParser.parse(human.getContent()).mentioned()) {
+				askedLater.add(human.getId());
+			}
+		}
+		Map<UUID, UUID> result = new HashMap<>();
+		repliedHumanByAnswer.forEach((answerId, humanId) -> {
+			if (askedLater.contains(humanId)) {
+				result.put(answerId, humanId);
+			}
+		});
+		return result;
+	}
+
 	private Set<UUID> askableMsgIds(List<Msg> messages) {
 		List<UUID> candidates = messages.stream()
 				.filter(msg -> msg.getAthKind() == AthKind.HUMAN && msg.getStatus() == MsgStatus.COMPLETE)

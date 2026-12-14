@@ -181,3 +181,25 @@ describe('CollabRoom — 이미 올린 메시지를 AI에게 묻기(이슈 #486)
     expect(screen.getByRole('button', { name: 'AI에게 묻기' })).toBeTruthy();
   });
 });
+
+describe('CollabRoom — "AI에게 질의함" 표식(이슈 #486)', () => {
+  it('나중에 물어서 생긴 답변이 가리키는 메시지에만 표식을 달고, 그 메시지의 묻기 버튼은 감춘다', () => {
+    const asked = { ...aiAnswer('m1', '물어본 말', null), askable: true };
+    const other = { ...aiAnswer('m2', '그냥 한 말', null), askable: true };
+    const answer = { ...aiAnswer('a1', '답', null), askedMsgId: 'm1' };
+    useRoom.mockReturnValue(
+      room([
+        { ...asked, from: { subject: 'me', displayName: '나' } },
+        { ...other, from: { subject: 'me', displayName: '나' } },
+        answer,
+      ]),
+    );
+
+    render(<CollabRoom threadId="room-1" />);
+
+    expect(screen.getAllByText('✦ AI에게 질의함')).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: 'AI에게 묻기' })).toHaveLength(
+      1,
+    );
+  });
+});

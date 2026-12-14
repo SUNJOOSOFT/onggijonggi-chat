@@ -133,6 +133,9 @@ class ThreadMessageDispatcherTest {
 				eq(room.threadId), eq(askedMsgId));
 		assertThat(room.frames).noneMatch(ChatMessageFrame.class::isInstance);
 		assertThat(room.frames).anyMatch(ChatAnswerFrame.class::isInstance);
+		// 답변 프레임이 어느 메시지를 물어서 생겼는지 싣는다 — 화면이 그 메시지에 표식을 단다.
+		assertThat(room.frames).filteredOn(ChatAnswerFrame.class::isInstance)
+				.extracting(frame -> ((ChatAnswerFrame) frame).askedMsgId()).containsOnly(askedMsgId);
 		verify(msgPersistenceService, never()).persistHumanMessageAndFetchContextBlocking(any(), anyLong(), any(),
 				any(), any(), any(), anyInt());
 	}
