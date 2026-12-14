@@ -15,7 +15,11 @@ import java.util.Optional;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 
-/** 이미 올린 메시지를 AI에게 물을 수 있는 조건(이슈 #486). */
+/**
+ * Class Name : MsgAskServiceTest.java
+ * Description : 이미 올린 메시지를 AI에게 물을 수 있는 조건을 검증한다(이슈 #486) — 이 방의 내가 쓴 메시지일 것, 멘션 없이
+ *               올렸을 것, 응한 답변이 아직 없을 것.
+ */
 class MsgAskServiceTest {
 
 	private final UUID threadId = UUID.randomUUID();
