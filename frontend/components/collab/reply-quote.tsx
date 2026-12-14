@@ -40,12 +40,16 @@ export function resolveReplyQuote(
 export function ReplyQuoteLine({ quote }: { quote: ReplyQuote }) {
   return (
     <p
-      className="truncate border-l-2 border-muted-foreground/40 pl-2 text-xs text-muted-foreground"
+      className="truncate rounded-r-md border-l-4 border-violet-400 bg-violet-50 px-2 py-1 text-xs text-violet-950 dark:border-violet-400/60 dark:bg-violet-500/10 dark:text-violet-100"
       data-testid="reply-quote"
     >
-      {quote === null
-        ? '↩ 이전 메시지에 대한 답'
-        : `↩ ${quote.author}: ${quote.text}`}
+      {quote === null ? (
+        '↩ 이전 메시지에 대한 답'
+      ) : (
+        <>
+          ↩ <span className="font-semibold">{quote.author}</span>: {quote.text}
+        </>
+      )}
     </p>
   );
 }
