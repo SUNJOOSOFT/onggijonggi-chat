@@ -35,9 +35,11 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import { MessageAttachments } from '@/components/attachments';
 import { CitationsPanel } from '@/components/citations-panel';
+import { CollapsibleAnswer } from '@/components/collapsible-answer';
 import { Markdown } from '@/components/markdown';
 import { ActivityLine } from '@/components/message';
 import { NoticeBanner } from '@/components/notice-banner';
+import { OlderHistoryBar } from '@/components/older-history-bar';
 import { SidebarToggle } from '@/components/sidebar-toggle';
 import { TerminalStatusNote } from '@/components/terminal-status-note';
 import { useScrollToBottom } from '@/components/use-scroll-to-bottom';
@@ -161,7 +163,11 @@ function MessageRow({
       {isAi ? (
         <>
           {quote !== undefined && <ReplyQuoteLine quote={quote} />}
-          {message.content !== '' && <Markdown>{message.content}</Markdown>}
+          {message.content !== '' && (
+            <CollapsibleAnswer streaming={message.streaming}>
+              <Markdown>{message.content}</Markdown>
+            </CollapsibleAnswer>
+          )}
           {(message.citations.length > 0 ||
             message.restrictedResultsOmitted ||
             message.groundingNotice !== null) && (
@@ -267,6 +273,8 @@ export function CollabRoom({ threadId }: { threadId: string }) {
     approvalsRevision,
     typing,
     setTyping,
+    loadOlder,
+    loadingOlder,
   } = useCollabRoom(threadId);
   // 이 화면에서 "AI에게 묻기"를 눌러 보낸 메시지. 서버가 답변을 만들기까지 버튼을 감춰 연달아 누르는 것을 막는다 — 판정은 서버가 한다(이슈 #486).
   const [askedIds, setAskedIds] = useState<ReadonlySet<string>>(new Set());
@@ -449,8 +457,15 @@ export function CollabRoom({ threadId }: { threadId: string }) {
 
             <div
               ref={containerRef}
-              className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-4"
+              className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-4 [overflow-anchor:none]"
             >
+              <OlderHistoryBar
+                containerRef={containerRef}
+                firstEntryId={state.messages[0]?.id ?? null}
+                hasMore={state.hasMoreHistory}
+                loading={loadingOlder}
+                onLoad={loadOlder}
+              />
               {state.messages.length === 0 && (
                 <p className="text-sm text-muted-foreground">
                   아직 메시지가 없습니다.

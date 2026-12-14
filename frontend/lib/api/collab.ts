@@ -10,6 +10,7 @@
 
 import {
   COLLAB_THREADS_PATH,
+  type HistoryPaging,
   WORKSPACES_PATH,
   bffUrl,
   collabThreadMessagesPath,
@@ -233,8 +234,11 @@ export async function revokeInvitation(
 export async function fetchCollabMessages(
   threadId: string,
   afterSeq?: number,
+  paging?: HistoryPaging,
 ): Promise<ThreadMessageItem[]> {
-  const res = await authFetch(bffUrl(collabThreadMessagesPath(threadId, afterSeq)));
+  const res = await authFetch(
+    bffUrl(collabThreadMessagesPath(threadId, afterSeq, paging)),
+  );
   if (!res.ok) {
     throw new Error(await res.text());
   }
