@@ -40,7 +40,7 @@ export function resolveReplyQuote(
 export function ReplyQuoteLine({ quote }: { quote: ReplyQuote }) {
   return (
     <p
-      className="truncate rounded-r-md border-l-4 border-violet-400 bg-violet-50 px-2 py-1 text-xs text-violet-950 dark:border-violet-400/60 dark:bg-violet-500/10 dark:text-violet-100"
+      className="mb-2 truncate rounded-r-md border-l-4 border-violet-400 bg-violet-50 px-2 py-1 text-xs text-violet-950 dark:border-violet-400/60 dark:bg-violet-500/10 dark:text-violet-100"
       data-testid="reply-quote"
     >
       {quote === null ? (
