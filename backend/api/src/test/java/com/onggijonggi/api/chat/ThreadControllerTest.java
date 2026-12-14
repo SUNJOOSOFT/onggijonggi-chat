@@ -108,6 +108,32 @@ class ThreadControllerTest {
 				.expectStatus().isOk();
 	}
 
+	/** 이슈 #486 — 내가 멘션 없이 올렸고 응한 답변이 없는 메시지에만 askable이 켜진다. */
+	@Test
+	void marksOnlyMyUnmentionedUnansweredMessagesAskable() {
+		UUID threadId = rooms.openRoom("thread-history-askable-owner");
+		ThrMbr owner = thrMbrRepository.findByThrIdAndStatus(threadId, com.onggijonggi.common.chat.domain.ThrMbrStatus.ACTIVE)
+				.get(0);
+		UUID askable = UUID.randomUUID();
+		UUID mentioned = UUID.randomUUID();
+		UUID answered = UUID.randomUUID();
+		msgRepository.save(Msg.human(askable, threadId, 0, owner.getId(), "그냥 한 말"));
+		msgRepository.save(Msg.human(mentioned, threadId, 1, owner.getId(), "@AI 물어본 말"));
+		msgRepository.save(Msg.human(answered, threadId, 2, owner.getId(), "이미 물은 말"));
+		msgRepository.save(Msg.pendingAgent(UUID.randomUUID(), threadId, 3, answered));
+
+		restTestClient.get()
+				.uri("/api/threads/{threadId}/messages", threadId)
+				.header(HttpHeaders.AUTHORIZATION,
+						"Bearer " + TestJwtSupport.signedJwt("thread-history-askable-owner", List.of("USER")))
+				.exchange()
+				.expectStatus().isOk()
+				.expectBody()
+				.jsonPath("$[?(@.content=='그냥 한 말')].askable").isEqualTo(true)
+				.jsonPath("$[?(@.content=='@AI 물어본 말')].askable").isEqualTo(false)
+				.jsonPath("$[?(@.content=='이미 물은 말')].askable").isEqualTo(false);
+	}
+
 	@Test
 	void rejectsMessageHistoryForNonParticipants() {
 		UUID ownerId = userIdentityService.resolveOrProvision("thread-history-private-owner").block();

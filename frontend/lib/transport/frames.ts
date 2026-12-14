@@ -99,6 +99,9 @@ export interface ChatMessageFrame {
   content: string;
   /** 이 발화에 실린 첨부. 없으면 빈 배열이다. 첨부가 있으면 content가 비어 있을 수 있다. */
   attachments: MessageAttachment[];
+  /** 받는 사람이 이 메시지를 나중에 그대로 AI에게 물을 수 있으면 true(이슈 #486) — 내가 AI 멘션 없이 협업방에 올린 메시지다. 서버가
+   * 받는 사람마다 채우므로 남의 메시지는 false다. 이 필드가 없던 옛 서버는 보내지 않아 optional이다. */
+  askable?: boolean;
 }
 
 /**
@@ -364,6 +367,20 @@ export interface ClientChatMessageFrame {
   timeZone?: string;
 }
 
+/**
+ * 이미 올린 내 메시지를 그대로 AI에게 묻는다(이슈 #486). 협업방 전용이다. 새 사람 메시지는 생기지 않고, 답변이 chat.answer로 온다.
+ * 서버가 작성자·멘션 없음·아직 묻지 않음을 확인해 어긋나면 error(MALFORMED_REQUEST·NOT_AUTHOR·HAS_MENTION·ALREADY_ASKED 등)를
+ * 돌려준다. turnId는 클라이언트가 만든 턴 식별자 — 취소와 답변 매칭에 쓴다.
+ */
+export interface ClientChatAskFrame {
+  type: 'chat.ask';
+  threadId: string;
+  msgId: string;
+  model?: string;
+  turnId?: string;
+  timeZone?: string;
+}
+
 /** 진행 중이거나 기다리는 @AI 턴을 멈춘다. 그 턴을 부른 발화의 turnId로 가리킨다. 서버는 이
  * 커넥션이 보낸 발화의 턴만 찾으므로, 멈출 턴이 없으면(이미 끝났거나 다른 커넥션의 턴) 아무 응답도
  * 오지 않는다. threadId는 커넥션이 여러 방을 나르므로(#161) 어느 방의 턴인지 가르는 값이다. */
@@ -401,6 +418,7 @@ export interface ClientChatTypingFrame {
 
 /** 서버 InboundFrame과 대응하는 전체 유니온. */
 export type ClientFrame =
+  | ClientChatAskFrame
   | ClientChatMessageFrame
   | ClientChatCancelFrame
   | ClientRoomSubscribeFrame

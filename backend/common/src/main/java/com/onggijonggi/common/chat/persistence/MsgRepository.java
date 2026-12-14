@@ -16,6 +16,13 @@ import org.springframework.data.jpa.repository.JpaRepository;
  */
 public interface MsgRepository extends JpaRepository<Msg, UUID> {
 
+	/** 이 사람 메시지에 응한 답변(AGENT)이 한 줄이라도 있는지(이슈 #486). 실패·중단된 답변도 센다. */
+	boolean existsByRplMsgId(UUID rplMsgId);
+
+	/** ids 가운데 응한 답변이 있는 사람 메시지의 id(이슈 #486). */
+	@org.springframework.data.jpa.repository.Query("select distinct m.rplMsgId from Msg m where m.rplMsgId in :ids")
+	List<UUID> findAnsweredMsgIds(@org.springframework.data.repository.query.Param("ids") java.util.Collection<UUID> ids);
+
 	List<Msg> findByThrIdOrderBySeqAsc(UUID thrId);
 
 	/**

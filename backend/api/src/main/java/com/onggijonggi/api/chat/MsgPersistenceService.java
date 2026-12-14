@@ -113,8 +113,8 @@ public class MsgPersistenceService {
 	}
 
 	@Transactional
-	public Msg createPendingAgentMessageBlocking(UUID msgId, long seq, UUID thrId) {
-		return msgRepository.save(Msg.pendingAgent(msgId, thrId, seq));
+	public Msg createPendingAgentMessageBlocking(UUID msgId, long seq, UUID thrId, UUID rplMsgId) {
+		return msgRepository.save(Msg.pendingAgent(msgId, thrId, seq, rplMsgId));
 	}
 
 	/** msgId 행이 이미 없거나(DB 문제로 저장이 안 됐던 경우) 다른 이유로 못 찾으면 조용히 넘어간다.

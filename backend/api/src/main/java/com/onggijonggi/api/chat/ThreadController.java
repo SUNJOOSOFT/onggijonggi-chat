@@ -42,9 +42,10 @@ public class ThreadController {
 		return currentActorProvider.currentActor()
 				.flatMap(actor -> threadMembershipService.isActiveParticipant(threadId, actor.userId())
 						.zipWith(threadMembershipService.canEnterWorkspace(threadId, actor.subject()),
-								(participant, inWorkspace) -> participant && inWorkspace))
-				.flatMapMany(participant -> threadMessageQueryService.listMessagesForParticipant(threadId, afterSeq,
-						participant));
+								(participant, inWorkspace) -> participant && inWorkspace)
+						.map(participant -> reactor.util.function.Tuples.of(participant, actor.subject())))
+				.flatMapMany(pair -> threadMessageQueryService.listMessagesForParticipant(threadId, afterSeq,
+						pair.getT1(), pair.getT2()));
 	}
 
 }

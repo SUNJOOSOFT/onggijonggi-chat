@@ -108,6 +108,13 @@ public class Msg {
 		return new Msg(id, thrId, seq, AthKind.AGENT, null, MsgStatus.PENDING, "");
 	}
 
+	/** 어느 사람 메시지에 응한 답변인지(이슈 #486)를 INSERT 때 함께 남긴다 — 완료된 행은 바꿀 수 없어 나중에 채울 수 없다. */
+	public static Msg pendingAgent(UUID id, UUID thrId, long seq, UUID rplMsgId) {
+		Msg msg = pendingAgent(id, thrId, seq);
+		msg.rplMsgId = rplMsgId;
+		return msg;
+	}
+
 	/** HTTP 1:1 응답은 스트림이 정상 완료된 뒤에만 COMPLETE AGENT 행으로 저장한다. */
 	public static Msg completedAgent(UUID id, UUID thrId, long seq, String content) {
 		return new Msg(id, thrId, seq, AthKind.AGENT, null, MsgStatus.COMPLETE, content);

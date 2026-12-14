@@ -345,10 +345,11 @@ public class CollabThreadController {
 	@GetMapping("/api/collab/threads/{threadId}/messages")
 	public Flux<MsgItem> listMessages(@PathVariable UUID threadId,
 			@RequestParam(name = "afterSeq", required = false) Long afterSeq) {
-		return actorUserIdIn(threadId)
-				.flatMap(userId -> threadMembershipService.isActiveCollabParticipant(threadId, userId))
-				.flatMapMany(participant -> threadMessageQueryService.listMessagesForParticipant(threadId, afterSeq,
-						participant));
+		return actorIn(threadId)
+				.flatMap(actor -> threadMembershipService.isActiveCollabParticipant(threadId, actor.userId())
+						.map(participant -> reactor.util.function.Tuples.of(participant, actor.subject())))
+				.flatMapMany(pair -> threadMessageQueryService.listMessagesForParticipant(threadId, afterSeq,
+						pair.getT1(), pair.getT2()));
 	}
 
 }

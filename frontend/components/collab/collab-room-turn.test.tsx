@@ -6,7 +6,7 @@
  들어와 받은 "생각 중"(THINKING)은 협업방에서 자리 표시를 만들지 않는지(이슈 #413 결정 9)를 본다. 방 훅과 REST는 목으로 대체한다.
  *********************************************************/
 
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { fetchThreadParticipants } from '@/lib/api/collab';
@@ -74,6 +74,7 @@ function room(messages: RoomMessage[], activity: RoomActivity | null = null) {
     state: { ...initialRoomState, messages, activity },
     connection: 'open' as const,
     send: vi.fn(),
+    ask: vi.fn(),
     cancel: vi.fn(),
     cancellableTurnId: null,
     dismissError: vi.fn(),
@@ -132,5 +133,51 @@ describe('CollabRoom — AI 답변의 끝 상태(이슈 #413)', () => {
     );
     render(<CollabRoom threadId="room-1" />);
     expect(screen.getByText(/웹 검색 중…/)).toBeTruthy();
+  });
+});
+
+describe('CollabRoom — 이미 올린 메시지를 AI에게 묻기(이슈 #486)', () => {
+  function myMessage(id: string, askable: boolean): RoomMessage {
+    return {
+      ...aiAnswer(id, '나중에 묻는 말', null),
+      from: { subject: 'me', displayName: '나' },
+      askable,
+    };
+  }
+
+  it('물을 수 있는 메시지에만 버튼이 보이고, 누르면 그 메시지를 묻는다', () => {
+    const current = room([myMessage('m1', true), myMessage('m2', false)]);
+    useRoom.mockReturnValue(current);
+    render(<CollabRoom threadId="room-1" />);
+
+    const buttons = screen.getAllByRole('button', { name: 'AI에게 묻기' });
+    expect(buttons).toHaveLength(1);
+
+    current.ask.mockReturnValue({ turnId: 't1' });
+    fireEvent.click(buttons[0]);
+
+    expect(current.ask).toHaveBeenCalledWith('m1');
+  });
+
+  it('누른 뒤에는 같은 메시지의 버튼을 감춰 연달아 누르지 못하게 한다', () => {
+    const current = room([myMessage('m1', true)]);
+    current.ask.mockReturnValue({ turnId: 't1' });
+    useRoom.mockReturnValue(current);
+    render(<CollabRoom threadId="room-1" />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'AI에게 묻기' }));
+
+    expect(screen.queryByRole('button', { name: 'AI에게 묻기' })).toBeNull();
+  });
+
+  it('보내지 못했으면(끊김) 버튼을 그대로 둔다', () => {
+    const current = room([myMessage('m1', true)]);
+    current.ask.mockReturnValue(null);
+    useRoom.mockReturnValue(current);
+    render(<CollabRoom threadId="room-1" />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'AI에게 묻기' }));
+
+    expect(screen.getByRole('button', { name: 'AI에게 묻기' })).toBeTruthy();
   });
 });

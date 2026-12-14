@@ -116,6 +116,11 @@ export interface Room {
     reuseClientMsgId?: string,
     attachmentIds?: string[],
   ) => { clientMsgId: string; turnId: string } | null;
+  /**
+   * 이미 올린 내 메시지를 그대로 AI에게 묻는다(이슈 #486). 협업방 전용이다. 새 메시지는 생기지 않고 답변만 온다. 끊겨 있으면 null.
+   * 물을 수 있는지는 서버가 정한다 — 어긋나면 error 프레임이 온다.
+   */
+  ask: (msgId: string, model?: string) => { turnId: string } | null;
   /** 이 화면(이 커넥션)에서 보낸 발화가 부른 @AI 턴을 멈춘다(이슈 #160). 실제로 멈췄는지는
    * chat.answer(done)나 chat.queued(cancelled)로 온다 — 이미 끝난 턴이면 아무것도 오지 않는다.
    * 끊겨 있으면 false. */
@@ -440,6 +445,25 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
     [sendFrame, threadId],
   );
 
+  const ask = useCallback(
+    (msgId: string, model?: string) => {
+      const turnId = generateUUID();
+      const sent = sendFrame({
+        type: 'chat.ask',
+        threadId,
+        msgId,
+        model,
+        turnId,
+        timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      });
+      if (!sent) return null;
+      // 이 턴의 답변에 중지 버튼을 다는 근거다(send와 같다).
+      myTurnIdsRef.current.add(turnId);
+      return { turnId };
+    },
+    [sendFrame, threadId],
+  );
+
   const setTyping = useCallback(
     (active: boolean) => {
       const last = typingSentRef.current;
@@ -500,6 +524,7 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
     state,
     connection,
     send,
+    ask,
     cancel,
     cancellableTurnId,
     dismissError,

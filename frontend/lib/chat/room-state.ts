@@ -100,6 +100,8 @@ export interface RoomMessage {
   agent: ChatAnswerFrame['agent'];
   /** 사람 메시지에 실린 첨부. 이름만 든다. AI 답변은 언제나 빈 배열이다. */
   attachments: MessageAttachment[];
+  /** 이 사람 메시지를 지금 내가 그대로 AI에게 물을 수 있는지(이슈 #486). 협업방 화면이 버튼을 보일 근거다. 서버가 채운 값을 따른다. */
+  askable?: boolean;
   /**
    * 앞에 빈틈이 있어 아직 붙이지 못한 조각(이슈 #413). 방에 들어올 때 받는 지금까지 내용과 방 프레임은 서로 다른 길로
    * 와 순서가 섞인다 — 지금까지 내용보다 뒤 조각이 먼저 오면 버리지 않고 들고 있다가 앞이 채워지면 붙인다. 버리면 그 뒤
@@ -318,6 +320,7 @@ function appendMessage(
   streaming: boolean,
   turnId: string | null,
   attachments: MessageAttachment[] = [],
+  askable = false,
 ): RoomState {
   return {
     ...state,
@@ -337,6 +340,7 @@ function appendMessage(
         groundingNotice: null,
         agent: null,
         attachments,
+        askable,
       },
     ],
     // 실시간으로 받은 것도 커서를 밀어준다 — 끊겼을 때 어디서부터 따라잡을지가 이 값이다.
@@ -602,6 +606,7 @@ function toRoomMessage(item: ThreadMessageItem): RoomMessage {
     groundingNotice: null,
     agent: item.agent ?? null,
     attachments: item.attachments,
+    askable: item.askable ?? false,
   };
 }
 
@@ -970,6 +975,7 @@ export function applyFrame(state: RoomState, frame: WsFrame): RoomState {
         false,
         null,
         frame.attachments,
+        frame.askable ?? false,
       );
 
     case 'chat.answer': {

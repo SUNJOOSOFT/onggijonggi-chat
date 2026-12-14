@@ -31,7 +31,7 @@
  넘겨주지 않아(#4) 서버 장애와 구분되지 않으므로, 그쪽은 단정하지 않는 문구로 안내한다.
  *********************************************************/
 
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import { MessageAttachments } from '@/components/attachments';
 import { CitationsPanel } from '@/components/citations-panel';
@@ -113,12 +113,15 @@ function MessageRow({
   message,
   approval,
   onRequestApproval,
+  onAsk,
   activity = null,
 }: {
   message: RoomMessage;
   /** 이 메시지에 대한 지금의 승인 상태. 승인 흐름에 없으면 null이다(이슈 #416). */
   approval: OriginApproval | null;
   onRequestApproval: (messageId: string) => void;
+  /** "AI에게 묻기"를 눌렀을 때. 생략하면 버튼을 보이지 않는다(이슈 #486). */
+  onAsk?: (messageId: string) => void;
   /** 이 답변의 턴이 지금 실행 중인 도구의 문구(이슈 #397). */
   activity?: string | null;
 }) {
@@ -129,6 +132,8 @@ function MessageRow({
     !message.streaming &&
     message.content !== '' &&
     (approval === null || approval.status === 'rejected');
+  // 내가 AI 멘션 없이 올렸고 아직 묻지 않은 메시지(서버가 askable로 알린다). 누르면 서버가 한 번 더 확인한다(이슈 #486).
+  const canAsk = onAsk !== undefined && message.askable === true && !isAi;
   return (
     <div
       id={entryAnchorId(message.id)}
@@ -174,6 +179,15 @@ function MessageRow({
           approverName={approval.notice.target.displayName}
           noticeId={approval.notice.id}
         />
+      )}
+      {canAsk && (
+        <Button
+          variant="ghost"
+          className="h-auto w-fit self-start px-1 py-0 text-xs text-muted-foreground opacity-0 transition-opacity focus-visible:opacity-100 group-hover:opacity-100"
+          onClick={() => onAsk?.(message.id)}
+        >
+          AI에게 묻기
+        </Button>
       )}
       {canRequestApproval && (
         <Button
@@ -227,6 +241,7 @@ export function CollabRoom({ threadId }: { threadId: string }) {
     state,
     connection,
     send,
+    ask,
     cancel,
     cancellableTurnId,
     dismissError,
@@ -236,6 +251,16 @@ export function CollabRoom({ threadId }: { threadId: string }) {
     typing,
     setTyping,
   } = useCollabRoom(threadId);
+  // 이 화면에서 "AI에게 묻기"를 눌러 보낸 메시지. 서버가 답변을 만들기까지 버튼을 감춰 연달아 누르는 것을 막는다 — 판정은 서버가 한다(이슈 #486).
+  const [askedIds, setAskedIds] = useState<ReadonlySet<string>>(new Set());
+  const askAboutMessage = useCallback(
+    (messageId: string) => {
+      if (ask(messageId) !== null) {
+        setAskedIds((previous) => new Set(previous).add(messageId));
+      }
+    },
+    [ask],
+  );
   const [requestingMessageId, setRequestingMessageId] = useState<string | null>(
     null,
   );
@@ -428,6 +453,11 @@ export function CollabRoom({ threadId }: { threadId: string }) {
                     message={entry}
                     approval={approvalByOrigin.get(entry.id) ?? null}
                     onRequestApproval={setRequestingMessageId}
+                    onAsk={
+                      connection === 'open' && !askedIds.has(entry.id)
+                        ? askAboutMessage
+                        : undefined
+                    }
                     activity={
                       activity?.msgId === entry.id
                         ? activityLabel(activity.kind, activity.target)

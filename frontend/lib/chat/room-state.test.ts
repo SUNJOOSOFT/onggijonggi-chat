@@ -419,6 +419,7 @@ describe('applyFrame - chat.message', () => {
         groundingNotice: null,
         agent: null,
         attachments: [],
+        askable: false,
       },
     ]);
   });
@@ -1599,5 +1600,40 @@ describe('#413 답변 이어 받기', () => {
     expect(oldScreen).toBe('더');
     expect(oldScreen).not.toContain('지금까지지금까지');
     expect(content(fold(frames))).toBe('지금까지더');
+  });
+});
+
+describe('askable — 나중에 그대로 AI에게 물을 수 있는 내 메시지(이슈 #486)', () => {
+  it('chat.message가 askable을 실어 오면 메시지에 남기고, 없으면 false다', () => {
+    const asked = { ...say('sujin', '이거 요약', 'm1', 1), askable: true };
+    const plain = say('sujin', '그냥 말', 'm2', 2);
+    const state = applyFrame(applyFrame(initialRoomState, asked), plain);
+    expect(chats(state).map((message) => message.askable)).toEqual([
+      true,
+      false,
+    ]);
+  });
+
+  it('이력의 askable을 복원하고, 옛 서버 응답(필드 없음)은 false로 본다', () => {
+    const human = (id: string, seq: number): ThreadMessageItem => ({
+      id,
+      seq,
+      athKind: 'HUMAN',
+      status: 'COMPLETE',
+      content: '말',
+      authorSubject: 'sujin',
+      authorDisplayName: 'sujin 님',
+      createdAt: '2026-09-10T01:00:00Z',
+      completedAt: '2026-09-10T01:00:00Z',
+      attachments: [],
+    });
+    const state = applyHistory(initialRoomState, [
+      { ...human('a', 1), askable: true },
+      human('b', 2),
+    ]);
+    expect(chats(state).map((message) => message.askable)).toEqual([
+      true,
+      false,
+    ]);
   });
 });
