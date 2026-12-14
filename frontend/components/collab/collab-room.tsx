@@ -70,6 +70,7 @@ import {
 import {
   ApprovalCard,
   OriginStatusButton,
+  jumpToEntry,
   entryAnchorId,
 } from './approval-card';
 import { ApprovalDialog } from './approval-dialog';
@@ -124,6 +125,7 @@ function MessageRow({
   onRequestApproval,
   onAsk,
   asked = false,
+  onJumpToAnswer,
   quote,
   onJumpToOriginal,
   seekingOriginal = false,
@@ -137,6 +139,8 @@ function MessageRow({
   onAsk?: (messageId: string) => void;
   /** 이 메시지에 AI가 답했는지(이슈 #486). true면 메시지 아래에 "AI 질의됨" 칩을 보인다. */
   asked?: boolean;
+  /** "AI 질의됨" 칩을 눌러 그 답변으로 이동한다(이슈 #488). 생략하면 칩은 눌러지지 않는다. */
+  onJumpToAnswer?: () => void;
   /** AI 답변이 응한 원 메시지의 한 줄 인용(이슈 #488). undefined면 보이지 않고, null이면 원문을 불러오지 않은 것이다. */
   quote?: ReplyQuote | undefined;
   /** 인용을 눌렀을 때 원 메시지로 이동한다(이슈 #488). */
@@ -217,9 +221,15 @@ function MessageRow({
         />
       )}
       {asked && (
-        <span className="w-fit rounded-full bg-violet-100 px-2 py-0.5 text-xs font-medium text-violet-900 dark:bg-violet-500/20 dark:text-violet-200">
+        <button
+          type="button"
+          className="w-fit rounded-full bg-violet-100 px-2 py-0.5 text-xs font-medium text-violet-900 transition-colors enabled:hover:bg-violet-200 dark:bg-violet-500/20 dark:text-violet-200 dark:enabled:hover:bg-violet-500/30"
+          title="AI 답변으로 이동"
+          disabled={onJumpToAnswer === undefined}
+          onClick={onJumpToAnswer}
+        >
           AI 질의됨
-        </span>
+        </button>
       )}
       {canAsk && (
         <Button
@@ -296,11 +306,13 @@ export function CollabRoom({ threadId }: { threadId: string }) {
   } = useCollabRoom(threadId);
   // 이 화면에서 "AI에게 묻기"를 눌러 보낸 메시지. 서버가 답변을 만들기까지 버튼을 감춰 연달아 누르는 것을 막는다 — 판정은 서버가 한다(이슈 #486).
   const [askedIds, setAskedIds] = useState<ReadonlySet<string>>(new Set());
-  // 서버가 알려 준 "AI 답변이 응한 메시지"들 — 새로고침·다른 참여자 화면에서도 표식이 남는 근거다.
+  // 서버가 알려 준 "AI 답변이 응한 메시지 → 그 답변" — 새로고침·다른 참여자 화면에서도 표식이 남는 근거이고, 칩을 누르면 그 답변으로 간다(이슈 #488).
   const askedMessageIds = useMemo(() => {
-    const ids = new Set<string>();
+    const ids = new Map<string, string>();
     for (const entry of state.messages) {
-      if (!isNotice(entry) && entry.askedMsgId) ids.add(entry.askedMsgId);
+      if (!isNotice(entry) && entry.askedMsgId) {
+        ids.set(entry.askedMsgId, entry.id);
+      }
     }
     return ids;
   }, [state.messages]);
@@ -536,6 +548,12 @@ export function CollabRoom({ threadId }: { threadId: string }) {
                     approval={approvalByOrigin.get(entry.id) ?? null}
                     onRequestApproval={setRequestingMessageId}
                     asked={askedMessageIds.has(entry.id)}
+                    onJumpToAnswer={
+                      askedMessageIds.has(entry.id)
+                        ? () =>
+                            jumpToEntry(askedMessageIds.get(entry.id) as string)
+                        : undefined
+                    }
                     onJumpToOriginal={jumpToOriginal}
                     seekingOriginal={
                       seekingId !== null && entry.askedMsgId === seekingId

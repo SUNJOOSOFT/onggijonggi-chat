@@ -382,3 +382,42 @@ describe('CollabRoom — 인용을 눌러 원 메시지로 이동(이슈 #488)',
     expect(first.loadOlder).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('CollabRoom — "AI 질의됨" 칩을 눌러 답변으로 이동(이슈 #488)', () => {
+  const human = (id: string, content: string): RoomMessage => ({
+    ...aiAnswer(id, content, null),
+    from: { subject: 'kim', displayName: '김' },
+  });
+  const answerTo = (id: string, askedMsgId: string): RoomMessage => ({
+    ...aiAnswer(id, '답', null),
+    askedMsgId,
+  });
+
+  it('칩을 누르면 그 메시지에 대한 답변을 강조한다', () => {
+    useRoom.mockReturnValue(
+      room([
+        human('m1', '첫 질문'),
+        human('m2', '그냥 한 말'),
+        answerTo('a1', 'm1'),
+        human('m3', '또 한 말'),
+        answerTo('a2', 'm3'),
+      ]),
+    );
+    render(<CollabRoom threadId="room-1" />);
+
+    const chips = screen.getAllByRole('button', { name: 'AI 질의됨' });
+    expect(chips).toHaveLength(2);
+    fireEvent.click(chips[0]);
+
+    expect(document.getElementById('entry-a1')?.className).toContain('ring-2');
+    expect(document.getElementById('entry-a2')?.className).not.toContain(
+      'ring-2',
+    );
+  });
+
+  it('질의되지 않은 메시지에는 칩이 없다', () => {
+    useRoom.mockReturnValue(room([human('m1', '말')]));
+    render(<CollabRoom threadId="room-1" />);
+    expect(screen.queryByRole('button', { name: 'AI 질의됨' })).toBeNull();
+  });
+});
