@@ -36,20 +36,38 @@ export function resolveReplyQuote(
   };
 }
 
-/** AI 답변 맨 위의 한 줄 인용. quote가 null이면 원문을 아직 불러오지 않은 것이다. */
-export function ReplyQuoteLine({ quote }: { quote: ReplyQuote }) {
+/**
+ * AI 답변 맨 위의 한 줄 인용. 누르면 원 메시지로 이동한다 — 아직 불러오지 않았으면 이전 대화를 불러오며 찾는다.
+ * quote가 null이면 원문을 아직 불러오지 않은 것이다.
+ */
+export function ReplyQuoteLine({
+  quote,
+  seeking = false,
+  onJump,
+}: {
+  quote: ReplyQuote;
+  /** 원 메시지를 찾는 중이면 true — 문구를 바꾸고 다시 누르지 못하게 한다. */
+  seeking?: boolean;
+  onJump?: () => void;
+}) {
   return (
-    <p
-      className="mb-2 truncate rounded-r-md border-l-4 border-violet-400 bg-violet-50 px-2 py-1 text-xs text-violet-950 dark:border-violet-400/60 dark:bg-violet-500/10 dark:text-violet-100"
+    <button
+      type="button"
+      className="mb-2 block w-full truncate rounded-r-md border-l-4 border-violet-400 bg-violet-50 px-2 py-1 text-left text-xs text-violet-950 transition-colors hover:bg-violet-100 disabled:cursor-wait disabled:hover:bg-violet-50 dark:border-violet-400/60 dark:bg-violet-500/10 dark:text-violet-100 dark:hover:bg-violet-500/20 dark:disabled:hover:bg-violet-500/10"
       data-testid="reply-quote"
+      title="원 메시지로 이동"
+      disabled={seeking || onJump === undefined}
+      onClick={onJump}
     >
-      {quote === null ? (
+      {seeking ? (
+        '↩ 원 메시지를 찾는 중…'
+      ) : quote === null ? (
         '↩ 이전 메시지에 대한 답'
       ) : (
         <>
           ↩ <span className="font-semibold">{quote.author}</span>: {quote.text}
         </>
       )}
-    </p>
+    </button>
   );
 }

@@ -7,6 +7,7 @@
  *********************************************************/
 
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { toast } from 'sonner';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { fetchThreadParticipants } from '@/lib/api/collab';
@@ -21,7 +22,7 @@ import { useCollabRoom } from '@/lib/collab/use-collab-room';
 import { CollabRoom } from './collab-room';
 
 vi.mock('sonner', () => ({
-  toast: Object.assign(vi.fn(), { success: vi.fn() }),
+  toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }),
 }));
 vi.mock('@/lib/collab/use-collab-room', () => ({ useCollabRoom: vi.fn() }));
 vi.mock('@/lib/api/collab', () => ({
@@ -69,9 +70,13 @@ function aiAnswer(
   };
 }
 
-function room(messages: RoomMessage[], activity: RoomActivity | null = null) {
+function room(
+  messages: RoomMessage[],
+  activity: RoomActivity | null = null,
+  history: Partial<typeof initialRoomState> = {},
+) {
   return {
-    state: { ...initialRoomState, messages, activity },
+    state: { ...initialRoomState, messages, activity, ...history },
     connection: 'open' as const,
     send: vi.fn(),
     ask: vi.fn(),
@@ -89,6 +94,7 @@ function room(messages: RoomMessage[], activity: RoomActivity | null = null) {
 }
 
 beforeEach(() => {
+  vi.mocked(toast.error).mockClear();
   vi.mocked(listThreadApprovals).mockResolvedValue([]);
   vi.mocked(fetchThreadParticipants).mockResolvedValue([]);
 });
@@ -273,5 +279,106 @@ describe('CollabRoom — 답변 위 원문 인용(이슈 #488)', () => {
     useRoom.mockReturnValue(room([human('m1', '말'), answerTo('a1', null)]));
     render(<CollabRoom threadId="room-1" />);
     expect(screen.queryByTestId('reply-quote')).toBeNull();
+  });
+});
+
+describe('CollabRoom — 인용을 눌러 원 메시지로 이동(이슈 #488)', () => {
+  const human = (id: string, content: string): RoomMessage => ({
+    ...aiAnswer(id, content, null),
+    from: { subject: 'kim', displayName: '김' },
+  });
+  const answerTo = (id: string, askedMsgId: string): RoomMessage => ({
+    ...aiAnswer(id, '답', null),
+    askedMsgId,
+  });
+  const messages = [
+    human('m1', '첫 질문'),
+    human('m2', '딴 이야기'),
+    answerTo('a1', 'm1'),
+  ];
+
+  it('불러온 원 메시지면 그 메시지를 강조한다', () => {
+    useRoom.mockReturnValue(room(messages));
+    render(<CollabRoom threadId="room-1" />);
+
+    fireEvent.click(screen.getByTestId('reply-quote'));
+
+    expect(document.getElementById('entry-m1')?.className).toContain('ring-2');
+  });
+
+  it('불러오지 않은 과거면 이전 대화를 불러온다', () => {
+    const current = room(
+      [human('m2', '딴 이야기'), answerTo('a1', 'old')],
+      null,
+      { hasMoreHistory: true, oldestSeq: 10 },
+    );
+    useRoom.mockReturnValue(current);
+    render(<CollabRoom threadId="room-1" />);
+
+    fireEvent.click(screen.getByTestId('reply-quote'));
+
+    expect(current.loadOlder).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('reply-quote').textContent).toBe(
+      '↩ 원 메시지를 찾는 중…',
+    );
+  });
+
+  it('이어 받은 뒤 원 메시지가 나타나면 이동하고 찾기를 멈춘다', () => {
+    const before = room(
+      [human('m2', '딴 이야기'), answerTo('a1', 'm1')],
+      null,
+      {
+        hasMoreHistory: true,
+        oldestSeq: 10,
+      },
+    );
+    useRoom.mockReturnValue(before);
+    const { rerender } = render(<CollabRoom threadId="room-1" />);
+    fireEvent.click(screen.getByTestId('reply-quote'));
+
+    useRoom.mockReturnValue(
+      room(messages, null, { hasMoreHistory: true, oldestSeq: 1 }),
+    );
+    rerender(<CollabRoom threadId="room-1" />);
+
+    expect(screen.getByTestId('reply-quote').textContent).toBe('↩ 김: 첫 질문');
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it('더 받을 과거가 없는데도 없으면 알리고 멈춘다', () => {
+    const current = room(
+      [human('m2', '딴 이야기'), answerTo('a1', 'old')],
+      null,
+      { hasMoreHistory: false, oldestSeq: 0 },
+    );
+    useRoom.mockReturnValue(current);
+    render(<CollabRoom threadId="room-1" />);
+
+    fireEvent.click(screen.getByTestId('reply-quote'));
+
+    expect(toast.error).toHaveBeenCalledWith('원 메시지를 찾지 못했어요');
+    expect(current.loadOlder).not.toHaveBeenCalled();
+    expect(screen.getByTestId('reply-quote').textContent).toBe(
+      '↩ 이전 메시지에 대한 답',
+    );
+  });
+
+  it('이어 받았는데 가장 오래된 seq가 그대로면 실패로 보고 멈춘다', () => {
+    const state = { hasMoreHistory: true, oldestSeq: 10 };
+    const msgs = [human('m2', '딴 이야기'), answerTo('a1', 'old')];
+    const first = room(msgs, null, state);
+    useRoom.mockReturnValue(first);
+    const { rerender } = render(<CollabRoom threadId="room-1" />);
+    fireEvent.click(screen.getByTestId('reply-quote'));
+    expect(first.loadOlder).toHaveBeenCalledTimes(1);
+
+    // 받는 중 → 끝났는데 seq가 그대로(실패)
+    useRoom.mockReturnValue({ ...first, loadingOlder: true });
+    rerender(<CollabRoom threadId="room-1" />);
+    useRoom.mockReturnValue({ ...first, loadingOlder: false });
+    rerender(<CollabRoom threadId="room-1" />);
+
+    expect(toast.error).toHaveBeenCalledTimes(1);
+    expect(first.loadOlder).toHaveBeenCalledTimes(1);
   });
 });

@@ -32,6 +32,7 @@
  *********************************************************/
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { toast } from 'sonner';
 
 import { MessageAttachments } from '@/components/attachments';
 import { CitationsPanel } from '@/components/citations-panel';
@@ -81,6 +82,7 @@ import {
   ReplyQuoteLine,
   resolveReplyQuote,
 } from './reply-quote';
+import { useJumpToMessage } from './use-jump-to-message';
 import {
   ThreadDocumentsButton,
   ThreadDocumentsPanel,
@@ -123,6 +125,8 @@ function MessageRow({
   onAsk,
   asked = false,
   quote,
+  onJumpToOriginal,
+  seekingOriginal = false,
   activity = null,
 }: {
   message: RoomMessage;
@@ -135,6 +139,10 @@ function MessageRow({
   asked?: boolean;
   /** AI 답변이 응한 원 메시지의 한 줄 인용(이슈 #488). undefined면 보이지 않고, null이면 원문을 불러오지 않은 것이다. */
   quote?: ReplyQuote | undefined;
+  /** 인용을 눌렀을 때 원 메시지로 이동한다(이슈 #488). */
+  onJumpToOriginal?: (messageId: string) => void;
+  /** 이 답변의 원 메시지를 찾는 중인지. */
+  seekingOriginal?: boolean;
   /** 이 답변의 턴이 지금 실행 중인 도구의 문구(이슈 #397). */
   activity?: string | null;
 }) {
@@ -162,7 +170,17 @@ function MessageRow({
       </span>
       {isAi ? (
         <>
-          {quote !== undefined && <ReplyQuoteLine quote={quote} />}
+          {quote !== undefined && (
+            <ReplyQuoteLine
+              quote={quote}
+              seeking={seekingOriginal}
+              onJump={
+                message.askedMsgId && onJumpToOriginal
+                  ? () => onJumpToOriginal(message.askedMsgId as string)
+                  : undefined
+              }
+            />
+          )}
           {message.content !== '' && (
             <CollapsibleAnswer streaming={message.streaming}>
               <Markdown>{message.content}</Markdown>
@@ -293,6 +311,23 @@ export function CollabRoom({ threadId }: { threadId: string }) {
     }
     return byId;
   }, [state.messages]);
+  // 답변 위 인용을 누르면 원 메시지로 이동한다 — 아직 불러오지 않은 과거면 이전 대화를 이어 불러오며 찾는다(이슈 #488).
+  const hasMessage = useCallback(
+    (messageId: string) => messageById.has(messageId),
+    [messageById],
+  );
+  const notifyOriginalNotFound = useCallback(
+    () => toast.error('원 메시지를 찾지 못했어요'),
+    [],
+  );
+  const { seekingId, jump: jumpToOriginal } = useJumpToMessage({
+    has: hasMessage,
+    hasMore: state.hasMoreHistory,
+    loading: loadingOlder,
+    oldestSeq: state.oldestSeq,
+    loadOlder,
+    onNotFound: notifyOriginalNotFound,
+  });
   const askAboutMessage = useCallback(
     (messageId: string) => {
       if (ask(messageId) !== null) {
@@ -501,6 +536,10 @@ export function CollabRoom({ threadId }: { threadId: string }) {
                     approval={approvalByOrigin.get(entry.id) ?? null}
                     onRequestApproval={setRequestingMessageId}
                     asked={askedMessageIds.has(entry.id)}
+                    onJumpToOriginal={jumpToOriginal}
+                    seekingOriginal={
+                      seekingId !== null && entry.askedMsgId === seekingId
+                    }
                     quote={resolveReplyQuote(
                       entry,
                       state.messages[index - 1]?.id ?? null,
