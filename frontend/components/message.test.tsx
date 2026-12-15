@@ -44,6 +44,26 @@ describe('PreviewMessage 말풍선 정렬', () => {
     expect(row?.className).toContain('justify-end');
   });
 
+  it('AI 답변은 풍선이 아니라 폭 전체를 쓰는 영역이다', () => {
+    render1('assistant');
+
+    const area = screen
+      .getByText('현재 서울 날씨 알려줘')
+      .closest('[class*="bg-muted"]');
+    expect(area?.className).toContain('w-full');
+    expect(screen.getByText('AI')).toBeTruthy();
+  });
+
+  it('내 발화는 오른쪽 풍선이고 "나" 라벨이 붙는다', () => {
+    render1('user');
+
+    const bubble = screen
+      .getByText('현재 서울 날씨 알려줘')
+      .closest('.rounded-2xl');
+    expect(bubble).not.toBeNull();
+    expect(screen.getByText('나')).toBeTruthy();
+  });
+
   it('AI 답변 줄은 오른쪽으로 밀지 않는다', () => {
     render1('assistant');
 
