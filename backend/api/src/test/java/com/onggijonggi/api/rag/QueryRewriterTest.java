@@ -74,6 +74,14 @@ class QueryRewriterTest {
 	}
 
 	@Test
+	void relativeTimeWordsAreToldToStayAsTheyAreInsteadOfBecomingAYear() {
+		rewriter("", Duration.ofSeconds(2), prompt -> "올해 최저임금").rewrite("그럼 올해는?", HISTORY, "gemma");
+
+		String system = prompts.get(0).getSystemMessage().getText();
+		assertThat(system).contains("올해").contains("연도·날짜로 바꾸지 않고 그대로 둔다");
+	}
+
+	@Test
 	void fencesLabelsAndQuotesAroundTheRewrittenQueryAreRemoved() {
 		assertThat(QueryRewriter.clean("```\n검색어: 연차 이월 기한\n```")).isEqualTo("연차 이월 기한");
 		assertThat(QueryRewriter.clean("검색 질문 : \"연차 이월 기한\"")).isEqualTo("연차 이월 기한");

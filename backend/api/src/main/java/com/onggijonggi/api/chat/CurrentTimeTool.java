@@ -5,7 +5,9 @@ import java.time.DateTimeException;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
+import java.time.format.TextStyle;
 import java.time.temporal.ChronoUnit;
+import java.util.Locale;
 import java.util.Map;
 import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.ai.tool.annotation.Tool;
@@ -46,6 +48,19 @@ public class CurrentTimeTool {
 	/** toolContext에 실을 값. requested는 브라우저가 보낸 시간대이고 null일 수 있다. */
 	Map<String, Object> context(String requested) {
 		return Map.of(TIME_ZONE, zoneOf(requested));
+	}
+
+	/**
+	 * 답변마다 system 지시로 싣는 오늘 날짜 한 줄(이슈 #444). 도구는 모델이 부를 때만 실행돼 "올해·현재·이번 주"처럼 지금을 대강
+	 * 가리키는 질문에는 불리지 않고, 그러면 모델은 학습 시점의 연도를 오늘로 안다. 날짜는 요청마다 계산한다.
+	 * requested는 브라우저가 보낸 시간대이고 null일 수 있다.
+	 */
+	String todayInstruction(String requested) {
+		ZoneId zone = zoneOf(requested);
+		ZonedDateTime now = ZonedDateTime.now(clock.withZone(zone));
+		return "오늘은 " + now.toLocalDate() + "(" + now.getDayOfWeek().getDisplayName(TextStyle.FULL, Locale.KOREAN)
+				+ ")이고 사용자 시간대는 " + zone.getId() + "이다. '올해·지금·현재·이번 주·이번 달·최근·최신' 같은 표현은 이 날짜를 기준으로 "
+				+ "해석한다. 학습 시점의 연도를 올해로 가정하지 않는다. 시·분까지 필요하면 현재 시각 도구를 쓴다.";
 	}
 
 	@Tool(name = NAME, description = "사용자 시간대 기준의 현재 날짜·시각·요일을 돌려준다. 오늘, 지금, 요일, 며칠 뒤처럼 현재 시점이 필요한 질문에 쓴다.")
