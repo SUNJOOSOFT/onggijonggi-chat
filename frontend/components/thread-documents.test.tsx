@@ -839,3 +839,51 @@ describe('넓은 화면 오른쪽 패널', () => {
     }
   });
 });
+
+describe('창 폭이 기준선을 넘나들 때', () => {
+  let wide = true;
+  let listeners: Array<() => void> = [];
+  beforeEach(() => {
+    wide = true;
+    listeners = [];
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn().mockImplementation((query: string) => ({
+        get matches() {
+          return wide;
+        },
+        media: query,
+        addEventListener: (_: string, listener: () => void) =>
+          listeners.push(listener),
+        removeEventListener: vi.fn(),
+      })),
+    );
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  async function resize(nextWide: boolean) {
+    wide = nextWide;
+    await act(async () => {
+      for (const listener of listeners) listener();
+    });
+  }
+
+  it('줄였다 키워도 직전에 읽은 목록을 다시 읽지 않는다', async () => {
+    render(
+      <ThreadDocumentsProvider threadId="room">
+        <ThreadDocumentsPanel />
+      </ThreadDocumentsProvider>,
+    );
+    expect(await screen.findByText('guide.txt')).toBeTruthy();
+    await act(async () => undefined);
+    expect(api.listThreadDocuments).toHaveBeenCalledTimes(1);
+
+    await resize(false);
+    await resize(true);
+    await resize(false);
+    await resize(true);
+
+    expect(api.listThreadDocuments).toHaveBeenCalledTimes(1);
+    expect(api.listThreadOutputs).toHaveBeenCalledTimes(1);
+  });
+});

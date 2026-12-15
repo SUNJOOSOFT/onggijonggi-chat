@@ -61,7 +61,7 @@ import {
   type ThreadOutput,
 } from '@/lib/api/thread-documents';
 
-/** 패널이 보이게 되는 전환이 직전 조회로부터 이 시간 안이면 목록을 다시 읽지 않는다. */
+/** 창 폭 때문에 패널이 켜지거나 꺼지는 전환이 직전 조회로부터 이 시간 안이면 목록을 다시 읽지 않는다. */
 const PANEL_REREAD_GAP_MS = 5_000;
 
 const statuses: Record<string, string> = {
@@ -166,6 +166,7 @@ export function ThreadDocumentsProvider({
   panelActiveRef.current = panelActive;
   const sheetOpenRef = useRef(false);
   sheetOpenRef.current = sheetOpen;
+  const prevPanelActive = useRef(false);
   const alive = useRef(true);
   const writing = useRef(false);
   const uploadId = useRef<string | null>(null);
@@ -252,9 +253,11 @@ export function ThreadDocumentsProvider({
   useEffect(() => {
     if (!available) return;
     // 닫힌 동안에도 헤더 버튼의 개수를 위해 한 번 읽는다. 열고 닫을 때마다 다시 읽는다.
-    // 다만 넓은 화면으로 바뀌어 패널이 막 보이게 된 경우는 방금 읽은 목록을 또 읽지 않는다 — 방을 열 때
-    // 한 번, 패널이 켜질 때 한 번, 창 폭이 기준선을 넘나들 때마다 한 번씩 나가던 요청이다.
-    const panelOnly = panelActiveRef.current && !sheetOpenRef.current;
+    // 다만 창 폭이 기준선을 넘나들어 패널이 켜지거나 꺼진 것만이 이유라면, 방금 읽은 목록을 또 읽지 않는다 —
+    // 방을 열 때 한 번, 패널이 켜질 때 한 번, 줄일 때 한 번씩 나가던 요청이다. 사용자가 시트를 여닫는 경우는 그대로 읽는다.
+    const panelChanged = prevPanelActive.current !== panelActiveRef.current;
+    prevPanelActive.current = panelActiveRef.current;
+    const panelOnly = panelChanged && !sheetOpenRef.current;
     if (!(panelOnly && Date.now() - lastRead.current < PANEL_REREAD_GAP_MS)) {
       void refresh().catch(() => {});
     }
