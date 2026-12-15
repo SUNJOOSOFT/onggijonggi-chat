@@ -1123,11 +1123,6 @@ public class ThreadMessageDispatcher {
 	}
 
 	/**
-	* 답변이 끝났다. 끝 프레임에 최종 전체 내용을 실어(이슈 #413 결정 12) 방에 아무도 없어도 저장하고 다음 턴으로 간다.
-	* 끝 프레임 방송이 실패해도(대기열이 꽉 차 예외를 받음) 응답 생성 자체는 이미 끝난 뒤라, 방을 실패로 닫기 전에
-	* COMPLETE로 저장한다 — persistAgentCompletion()의 CAS 가드가 이후 실패 저장 시도를 무시하게 만든다.
-	*/
-	/**
 	 * 끝난 답변의 최종 본문(이슈 #441). 스트리밍 중 기다리던 끝부분까지 포함해 걸러낸 본문이며, content를 이것으로 맞춰 끝 프레임·저장·
 	 * 늦게 들어온 연결이 같은 값을 보게 한다.
 	 */
@@ -1137,6 +1132,11 @@ public class ThreadMessageDispatcher {
 		return finished;
 	}
 
+	/**
+	* 답변이 끝났다. 끝 프레임에 최종 전체 내용을 실어(이슈 #413 결정 12) 방에 아무도 없어도 저장하고 다음 턴으로 간다.
+	* 끝 프레임 방송이 실패해도(대기열이 꽉 차 예외를 받음) 응답 생성 자체는 이미 끝난 뒤라, 방을 실패로 닫기 전에
+	* COMPLETE로 저장한다 — persistAgentCompletion()의 CAS 가드가 이후 실패 저장 시도를 무시하게 만든다.
+	*/
 	private void handleTurnComplete(RoomAiState state, ActiveTurn activeTurn, String content) {
 		if (!activeTurn.claimTerminal()) return;
 		List<Citation> citations = answerCitations(activeTurn);
