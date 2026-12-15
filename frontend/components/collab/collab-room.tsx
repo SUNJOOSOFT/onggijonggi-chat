@@ -333,7 +333,7 @@ export function CollabRoom({ threadId }: { threadId: string }) {
       <div className="flex h-dvh flex-col">
         {/* 패딩·정렬을 chat-header.tsx와 같은 값으로 둔다 — 1:1 채팅과 오갈 때 사이드바 토글이
           같은 자리에 있어야 한다. */}
-        <header className="flex sticky top-0 items-center gap-2 border-b bg-background px-2 py-1.5">
+        <header className="flex sticky top-0 items-center gap-2 border-b bg-background px-2 py-1.5 h-[49px]">
           <SidebarToggle />
           <h1 className="min-w-0 truncate text-sm font-semibold" title={title}>
             {title}

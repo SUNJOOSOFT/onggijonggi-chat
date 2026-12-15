@@ -84,10 +84,10 @@ function EditableTitle({
   }
 
   return (
-    <h1 className="min-w-0 text-sm font-semibold">
+    <h1 className="min-w-0 flex-1 text-sm font-semibold">
       <button
         type="button"
-        className="group/title flex max-w-full items-center gap-1.5 rounded px-1 text-left hover:bg-accent"
+        className="group/title -ml-1 inline-flex max-w-full items-center gap-1.5 rounded px-1 text-left hover:bg-accent"
         title="대화 제목 바꾸기"
         onClick={() => {
           setDraft(title);
@@ -131,7 +131,7 @@ function PureChatHeader({
   const { width: windowWidth } = useWindowSize();
 
   return (
-    <header className="flex sticky top-0 items-center gap-2 border-b bg-background px-2 py-1.5">
+    <header className="flex sticky top-0 items-center gap-2 border-b bg-background px-2 py-1.5 h-[49px]">
       <SidebarToggle />
       <ThemeToggle />
       <EditableTitle title={title} editable={canRename} onRename={onRename} />
