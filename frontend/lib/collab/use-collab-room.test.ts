@@ -186,6 +186,48 @@ describe('useCollabRoom — 최초 연결 따라잡기(#208)', () => {
     resetRateLimitForTest();
   });
 
+  it('이력을 못 읽은 사이 실시간 메시지가 와도, 한도가 풀린 뒤에는 커서 없이 다시 읽어 이전 대화를 되찾는다(이슈 #442)', async () => {
+    cleanup();
+    mocks.fetchCollabMessages.mockReset();
+    mocks.fetchCollabMessages
+      .mockRejectedValueOnce(new Error('429'))
+      .mockResolvedValueOnce([item('old-1', 1), item('old-2', 2)])
+      .mockResolvedValue([]);
+
+    const { result } = renderHook(() => useCollabRoom(THREAD));
+    await waitFor(() => expect(result.current.historyFailed).toBe(true));
+
+    // 한도에 걸린 사이 새 메시지가 실시간으로 도착해 마지막으로 본 seq가 올라간다.
+    await act(async () => {
+      latestListener().onFrame({
+        type: 'chat.message' as const,
+        threadId: THREAD,
+        msgId: 'live-1',
+        clientMsgId: null,
+        seq: 10,
+        from: { subject: 'user-1', displayName: '사용자' },
+        content: '실시간',
+        attachments: [],
+        createdAt: new Date(10_000).toISOString(),
+      } as never);
+    });
+
+    act(() => {
+      notifyRateLimited('0');
+    });
+
+    await waitFor(() => expect(result.current.historyFailed).toBe(false), {
+      timeout: 3000,
+    });
+    // 두 번째 호출(회복 재조회)은 커서(10)가 아니라 처음 진입처럼 커서 없이 나간다.
+    expect(mocks.fetchCollabMessages).toHaveBeenNthCalledWith(2, THREAD);
+    const ids = result.current.state.messages.map((entry) =>
+      'id' in entry ? entry.id : '',
+    );
+    expect(ids).toEqual(expect.arrayContaining(['old-1', 'old-2']));
+    resetRateLimitForTest();
+  });
+
   it('최초 따라잡기 이후의 재연결은 기존 재연결 따라잡기로 그대로 동작하고, 최초 따라잡기가 중복 발동하지 않는다', async () => {
     mocks.fetchCollabMessages.mockResolvedValueOnce([]); // 진입 이력
     renderHook(() => useCollabRoom(THREAD));

@@ -513,11 +513,14 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
   );
 
   // 한도(429)가 풀리면, 진입 때 못 읽은 이력을 다시 읽는다(이슈 #442). 새로고침하지 않아도 회복된다.
+  // 커서 없이 읽는다 — lastSeqRef는 실시간 메시지로 계속 올라가서, 한도에 걸린 사이 새 메시지가 왔다면
+  // 그 이후만 가져와 이전 대화가 빠진 채 "불러오지 못했어요" 안내만 사라진다. 겹치는 것은 applyHistory가
+  // msgId로 거른다.
   useEffect(() => {
     if (rateLimitRecovery === 0 || !historyFailedRef.current) return;
     let alive = true;
     fetchHistoryRef
-      .current(threadId, lastSeqRef.current ?? undefined)
+      .current(threadId)
       .then((items) => {
         if (!alive) return;
         lastSeqRef.current = historyCursor(lastSeqRef.current, items);

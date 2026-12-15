@@ -76,8 +76,8 @@ function PureMessages({
       {messages.length === 0 && !historyFailed && <Overview />}
       {messages.length === 0 && historyFailed && (
         <p className="mx-auto max-w-3xl px-4 text-sm text-muted-foreground">
-          대화를 불러오지 못했어요. 비어 있는 대화가 아닙니다. 잠시 뒤 자동으로
-          다시 불러옵니다.
+          대화를 불러오지 못했어요. 비어 있는 대화가 아닙니다. 요청이 많아서
+          막힌 것이라면 잠시 뒤 자동으로 다시 불러옵니다.
         </p>
       )}
 
