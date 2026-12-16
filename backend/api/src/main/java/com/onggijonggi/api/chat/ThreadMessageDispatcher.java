@@ -659,6 +659,7 @@ public class ThreadMessageDispatcher {
 					boolean matches = direct ? turnId.equals(candidate.turnId()) : ref.equals(candidate.ref());
 					if (matches) {
 						state.pending.remove(candidate);
+						releaseAsk(state, candidate);
 						if (direct) {
 							finishDirectReservedAgent(candidate, MsgStatus.CANCELLED, ChatAnswerStatus.CANCELLED);
 						} else {
@@ -723,6 +724,7 @@ public class ThreadMessageDispatcher {
 					PendingTurn candidate = iterator.next();
 					if (subject.equals(candidate.fromSubject())) {
 						iterator.remove();
+						releaseAsk(state, candidate);
 						cancelledPending.add(candidate);
 					}
 				}
@@ -1219,6 +1221,24 @@ public class ThreadMessageDispatcher {
 		advance(state, activeTurn);
 	}
 
+	/**
+	 * 시작하지 못하고 끝난 묻기 턴(이슈 #486)의 "묻는 중" 표시를 푼다 — 답변 행이 생기지 않았으니 다시 물을 수 있어야 한다.
+	 * 대기 중에 취소됐거나 권한이 회수됐거나 PENDING 답변 행을 만들지 못한 경우다. 호출자가 state 락을 잡고 있어야 한다.
+	 * 묻기 턴이 아니면 askedMsgId는 사람 메시지 id라 집합에 없어 아무 일도 없다.
+	 */
+	private static void releaseAsk(RoomAiState state, PendingTurn turn) {
+		if (turn.askedMsgId() != null) state.askedMsgIds.remove(turn.askedMsgId());
+	}
+
+	/** 락 밖에서 부르는 releaseAsk — PENDING 답변 행 생성이 실패한 비동기 경로에서 쓴다. */
+	private void releaseAsk(PendingTurn turn) {
+		RoomAiState state = states.get(turn.threadId());
+		if (state == null) return;
+		synchronized (state) {
+			releaseAsk(state, turn);
+		}
+	}
+
 	private void advance(RoomAiState state, ActiveTurn finishedTurn) {
 		ActiveTurn nextTurn = null;
 		PendingTurn next;
@@ -1680,6 +1700,8 @@ public class ThreadMessageDispatcher {
 						.map(Msg::getId)
 						.onErrorResume(e -> {
 							log.error("PENDING agent 메시지 생성 실패 threadId={}", turn.threadId(), e);
+							// 답변 행이 없으니 이 메시지는 다시 물을 수 있어야 한다(이력은 askable로 보인다).
+							releaseAsk(turn);
 							return Mono.empty();
 						})
 						.cache();

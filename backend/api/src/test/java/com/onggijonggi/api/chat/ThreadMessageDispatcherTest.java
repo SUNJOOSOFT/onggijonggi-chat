@@ -191,6 +191,73 @@ class ThreadMessageDispatcherTest {
 		assertThat(second).get().extracting(ErrorFrame::code).isEqualTo("ALREADY_ASKED");
 	}
 
+	/** 대기 중에 취소된 묻기 턴은 답변 행이 생기지 않았으니 같은 메시지를 다시 물을 수 있다(이슈 #486). */
+	@Test
+	void aQueuedAskCancelledWhileWaitingCanBeAskedAgain() {
+		TestRoom room = new TestRoom();
+		LlmChatStreamService llm = mock(LlmChatStreamService.class);
+		when(llm.streamChat(any())).thenReturn(Flux.never());
+		ThreadMessageDispatcher dispatcher = dispatcher(room.registry, llm);
+		UUID askedMsgId = UUID.randomUUID();
+		UUID queuedTurnId = UUID.randomUUID();
+
+		dispatcher.dispatch(command(room, "@AI first", UUID.randomUUID()));
+		verify(llm, timeout(1000)).streamChat(any());
+		assertThat(dispatcher.dispatch(askCommand(room, "묻는 말", askedMsgId, queuedTurnId))).isEmpty();
+		eventually(() -> assertThat(room.frames)
+				.contains(new ChatQueuedFrame(room.threadId, queuedTurnId, ChatQueuedStatus.QUEUED)));
+
+		dispatcher.cancel(room.threadId, queuedTurnId, room.participant.subject());
+		eventually(() -> assertThat(room.frames)
+				.contains(new ChatQueuedFrame(room.threadId, queuedTurnId, ChatQueuedStatus.CANCELLED)));
+
+		assertThat(dispatcher.dispatch(askCommand(room, "묻는 말", askedMsgId, UUID.randomUUID()))).isEmpty();
+	}
+
+	/** 권한 회수로 대기열에서 빠진 묻기 턴도 같은 메시지를 다시 물을 수 있게 푼다(이슈 #486). */
+	@Test
+	void aQueuedAskDroppedByRevocationCanBeAskedAgain() {
+		TestRoom room = new TestRoom();
+		LlmChatStreamService llm = mock(LlmChatStreamService.class);
+		when(llm.streamChat(any())).thenReturn(Flux.never());
+		ThreadMessageDispatcher dispatcher = dispatcher(room.registry, llm);
+		UUID askedMsgId = UUID.randomUUID();
+		UUID queuedTurnId = UUID.randomUUID();
+
+		dispatcher.dispatch(command(room, "@AI first", UUID.randomUUID()));
+		verify(llm, timeout(1000)).streamChat(any());
+		dispatcher.dispatch(askCommand(room, "묻는 말", askedMsgId, queuedTurnId));
+		eventually(() -> assertThat(room.frames)
+				.contains(new ChatQueuedFrame(room.threadId, queuedTurnId, ChatQueuedStatus.QUEUED)));
+
+		dispatcher.cancelCollabTurnsFrom(room.participant.subject());
+		eventually(() -> assertThat(room.frames)
+				.contains(new ChatQueuedFrame(room.threadId, queuedTurnId, ChatQueuedStatus.CANCELLED)));
+
+		assertThat(dispatcher.dispatch(askCommand(room, "묻는 말", askedMsgId, UUID.randomUUID()))).isEmpty();
+	}
+
+	/** PENDING 답변 행을 만들지 못한 묻기 턴은 답변이 이력에 남지 않으니 같은 메시지를 다시 물을 수 있다(이슈 #486). */
+	@Test
+	void anAskWhoseAnswerRowCouldNotBeCreatedCanBeAskedAgain() {
+		TestRoom room = new TestRoom();
+		LlmChatStreamService llm = mock(LlmChatStreamService.class);
+		when(llm.streamChat(any())).thenReturn(Flux.never());
+		MsgPersistenceService msgPersistenceService = mock(MsgPersistenceService.class);
+		when(msgPersistenceService.recentCompleteContextBlocking(eq(room.threadId), anyInt())).thenReturn(List.of());
+		when(msgPersistenceService.createPendingAgentMessageBlocking(any(), anyLong(), eq(room.threadId), any()))
+				.thenThrow(new IllegalStateException("fk"));
+		ThreadMessageDispatcher dispatcher = dispatcher(room.registry, llm, msgPersistenceService);
+		UUID askedMsgId = UUID.randomUUID();
+
+		assertThat(dispatcher.dispatch(askCommand(room, "묻는 말", askedMsgId, UUID.randomUUID()))).isEmpty();
+		verify(msgPersistenceService, timeout(1000)).createPendingAgentMessageBlocking(any(), anyLong(),
+				eq(room.threadId), eq(askedMsgId));
+
+		eventually(() -> assertThat(dispatcher.dispatch(askCommand(room, "묻는 말", askedMsgId, UUID.randomUUID())))
+				.isEmpty());
+	}
+
 	/** 멘션을 붙여 보낸 메시지로 부른 턴의 답변도 그 메시지를 가리킨다 — 화면이 "AI 질의됨" 칩을 단다(이슈 #486). */
 	@Test
 	void answerFramesPointAtTheMentionedMessage() {
