@@ -2,7 +2,7 @@
 
 import type { RenderedMessage } from '@/lib/chat/rendered-message';
 // 근거 패널을 펼쳐도 사용자 말풍선이 오른쪽에 붙어 있는지 본다(이슈 #443).
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PreviewMessage } from './message';
 import { TooltipProvider } from './ui/tooltip';
@@ -69,5 +69,60 @@ describe('PreviewMessage 말풍선 정렬', () => {
 
     const row = screen.getByText('현재 서울 날씨 알려줘').closest('.flex-row');
     expect(row?.className ?? '').not.toContain('justify-end');
+  });
+  it('내 말풍선은 오른쪽에 붙어도 글자는 왼쪽 정렬이다 — 줄바꿈된 둘째 줄이 오른쪽으로 밀리지 않는다', () => {
+    render1('user');
+
+    const bubble = screen
+      .getByText('현재 서울 날씨 알려줘')
+      .closest('.rounded-2xl');
+    expect(bubble?.className ?? '').not.toContain('text-right');
+  });
+});
+
+describe('PreviewMessage 끝 안내와 실패한 발화', () => {
+  const renderWith = (
+    overrides: Partial<RenderedMessage>,
+    props: Partial<Parameters<typeof PreviewMessage>[0]>,
+  ) =>
+    render(
+      <TooltipProvider>
+        <PreviewMessage
+          chatId="c1"
+          message={{ ...message('assistant'), ...overrides } as RenderedMessage}
+          isLoading={false}
+          isLastMessage={false}
+          onAppendTurn={() => undefined}
+          {...props}
+        />
+      </TooltipProvider>,
+    );
+
+  it('본문 없이 실패한 AI 답변도 안내를 AI 영역 안에 둔다', () => {
+    renderWith({ content: '' }, { terminalStatus: 'failed' });
+
+    const area = screen
+      .getByText('답변을 만들지 못했습니다.')
+      .closest('[class*="bg-muted"]');
+    expect(area).not.toBeNull();
+    expect(area?.textContent).toContain('AI');
+  });
+
+  it('본문이 있다 중단된 AI 답변은 본문 아래, 같은 영역 안에 안내를 둔다', () => {
+    renderWith({}, { terminalStatus: 'cancelled' });
+
+    const area = screen
+      .getByText('응답이 중단되었습니다.')
+      .closest('[class*="bg-muted"]');
+    expect(area?.textContent).toContain('현재 서울 날씨 알려줘');
+  });
+
+  it('전송에 실패한 내 발화는 재전송과 삭제를 보이고, 삭제를 누르면 지운다', () => {
+    const onDiscard = vi.fn();
+    renderWith({ role: 'user' }, { failed: true, onDiscard });
+
+    expect(screen.getByRole('button', { name: '재전송' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '삭제' }));
+    expect(onDiscard).toHaveBeenCalledTimes(1);
   });
 });

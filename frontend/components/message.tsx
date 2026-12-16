@@ -56,10 +56,12 @@ const PurePreviewMessage = ({
   const [mode, setMode] = useState<'view' | 'edit'>('view');
 
   const isUser = message.role === 'user';
-  // 풍선은 본문이나 첨부가 있을 때만 그린다 — 본문 없이 끝난 답(중단·거부·실패)은 아래 안내 줄이 유일한 표시다.
+  // 풍선(AI는 폭 전체 영역)은 그릴 것이 있을 때만 그린다 — 내 발화는 본문이나 첨부, AI 답변은 본문이나 끝 안내(중단·거부·실패).
+  // 본문 없이 끝난 AI 답변도 안내를 영역 안에 두어, 어느 답변의 안내인지 다른 답변과 구분되게 한다.
   const hasBubble =
     mode === 'view' &&
-    (message.content !== '' || (isUser && message.attachments.length > 0));
+    (message.content !== '' ||
+      (isUser ? message.attachments.length > 0 : Boolean(terminalStatus)));
 
   return (
     <AnimatePresence>
@@ -88,7 +90,7 @@ const PurePreviewMessage = ({
               className={cn(
                 'flex min-w-0 flex-col gap-2',
                 isUser
-                  ? 'w-fit max-w-[85%] items-end rounded-2xl bg-blue-50 px-4 py-2.5 text-right dark:bg-blue-500/10'
+                  ? 'w-fit max-w-[85%] items-end rounded-2xl bg-blue-50 px-4 py-2.5 dark:bg-blue-500/10'
                   : 'w-full rounded-lg bg-muted/60 px-3 py-2',
               )}
             >
@@ -134,7 +136,7 @@ const PurePreviewMessage = ({
                   <div
                     className={cn(
                       'flex min-w-0 flex-col gap-4',
-                      isUser ? '[&_pre]:text-left' : 'w-full',
+                      !isUser && 'w-full',
                     )}
                   >
                     {isUser ? (
@@ -147,13 +149,11 @@ const PurePreviewMessage = ({
                   </div>
                 </div>
               )}
-            </div>
-          )}
 
-          {/* 중단 — 본문이 있으면 위 풍선 아래에 덧붙고, 본문이 없으면 이 안내가 유일한 표시가 된다(이슈 #162, §3.2).
-           * 거부·실패는 본문 없이 끝나 항상 이 안내로만 보인다(실패는 이슈 #413 결정 8). */}
-          {message.role === 'assistant' && (
-            <TerminalStatusNote status={terminalStatus} />
+              {/* 중단 — 본문이 있으면 그 아래에 덧붙고, 본문이 없으면 이 안내가 영역의 유일한 내용이 된다(이슈 #162, §3.2).
+               * 거부·실패는 본문 없이 끝나 항상 이 안내로만 보인다(실패는 이슈 #413 결정 8). */}
+              {!isUser && <TerminalStatusNote status={terminalStatus} />}
+            </div>
           )}
 
           {isUser && citations && (
