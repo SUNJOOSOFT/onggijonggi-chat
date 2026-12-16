@@ -1640,8 +1640,8 @@ public class ThreadMessageDispatcher {
 			} else {
 				this.msgId = UUID.randomUUID();
 				this.seq = seqBlock.allocate();
-				this.pendingMsgId = Mono.fromCallable(() -> msgPersistenceService.createPendingAgentMessageBlocking(
-							this.msgId, this.seq, turn.threadId(), turn.humanMsgId()))
+				this.pendingMsgId = turn.context().then(Mono.fromCallable(() -> msgPersistenceService.createPendingAgentMessageBlocking(
+							this.msgId, this.seq, turn.threadId(), turn.humanMsgId())))
 						.subscribeOn(Schedulers.boundedElastic())
 						.map(Msg::getId)
 						.onErrorResume(e -> {

@@ -84,6 +84,40 @@ class ThreadMessageDispatcherTest {
 				.containsExactly(tuple("하나", 0L), tuple("둘", 1L), tuple("셋", 2L));
 	}
 
+	/**
+	* 협업방에서 답변 자리(PENDING)는 사람 메시지 저장이 끝난 뒤에 만든다. 답변 행이 질문 행을 가리키는 외래키(rpl_msg_id)가 있어,
+	* 둘을 동시에 시작하면 질문이 커밋되기 전에 답변 INSERT가 먼저 실행돼 거절됐다 — 그러면 답변이 이력에 남지 않고 완료 저장도
+	* 건너뛰어졌다.
+	*/
+	@Test
+	void createsThePendingAnswerOnlyAfterTheHumanMessageIsStored() throws Exception {
+		TestRoom room = new TestRoom();
+		LlmChatStreamService llm = mock(LlmChatStreamService.class);
+		when(llm.streamChat(any())).thenReturn(Flux.just("답"));
+		CountDownLatch humanStored = new CountDownLatch(1);
+		MsgPersistenceService msgPersistenceService = mock(MsgPersistenceService.class);
+		when(msgPersistenceService.persistHumanMessageAndFetchContextBlocking(any(), anyLong(), eq(room.threadId),
+				eq(room.userId), eq("@AI 질문"), anyList(), anyInt())).thenAnswer(invocation -> {
+					// 질문 저장이 느린 경우 — 이 사이 답변 자리를 만들면 외래키가 깨진다.
+					humanStored.await(5, TimeUnit.SECONDS);
+					return List.<Msg>of();
+				});
+		when(msgPersistenceService.createPendingAgentMessageBlocking(any(), anyLong(), eq(room.threadId), any()))
+				.thenAnswer(invocation -> {
+					assertThat(humanStored.getCount()).as("질문 저장이 끝나기 전에 답변 자리를 만들었다").isZero();
+					return Msg.pendingAgent(invocation.getArgument(0), room.threadId, invocation.getArgument(1));
+				});
+		ThreadMessageDispatcher dispatcher = dispatcher(room.registry, llm, msgPersistenceService);
+
+		dispatcher.dispatch(command(room, "@AI 질문"));
+		Thread.sleep(300);
+		verify(msgPersistenceService, never()).createPendingAgentMessageBlocking(any(), anyLong(), any(), any());
+
+		humanStored.countDown();
+		verify(msgPersistenceService, timeout(2000)).createPendingAgentMessageBlocking(any(), anyLong(),
+				eq(room.threadId), any());
+	}
+
 	/** 한 턴의 delta·DONE은 모두 같은 msgId를 달고 오고(D5 턴 식별자), 그 값은 저장된 PENDING
 	 * 행의 id와 같다 — 이력과 실시간이 같은 메시지를 가리키게 하는 근거다. */
 	@Test
