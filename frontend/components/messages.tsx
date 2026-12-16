@@ -30,6 +30,7 @@ interface MessagesProps {
   olderHistory?: {
     hasMore: boolean;
     loading: boolean;
+    failed?: boolean;
     onLoad: () => void;
   };
 }
@@ -84,6 +85,7 @@ function PureMessages({
           firstEntryId={messages[0]?.id ?? null}
           hasMore={olderHistory.hasMore}
           loading={olderHistory.loading}
+          failed={olderHistory.failed}
           onLoad={olderHistory.onLoad}
         />
       )}
@@ -142,6 +144,8 @@ export const Messages = memo(PureMessages, (prevProps, nextProps) => {
   if (prevProps.olderHistory?.hasMore !== nextProps.olderHistory?.hasMore)
     return false;
   if (prevProps.olderHistory?.loading !== nextProps.olderHistory?.loading)
+    return false;
+  if (prevProps.olderHistory?.failed !== nextProps.olderHistory?.failed)
     return false;
   if (prevProps.isLoading && nextProps.isLoading) return false;
   if (prevProps.messages.length !== nextProps.messages.length) return false;

@@ -367,8 +367,10 @@ describe('이전 대화 이어 받기(이슈 #480)', () => {
     await waitFor(() => expect(onHistoryError).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(result.current.loadingOlder).toBe(false));
     expect(result.current.state.messages).toHaveLength(50);
+    expect(result.current.olderFailed).toBe(true);
 
     act(() => result.current.loadOlder());
+    expect(result.current.olderFailed).toBe(false);
     await waitFor(() =>
       expect(result.current.state.messages).toHaveLength(100),
     );

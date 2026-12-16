@@ -545,6 +545,7 @@ function ChatSession({
               olderHistory={{
                 hasMore: room.state.hasMoreHistory,
                 loading: room.loadingOlder,
+                failed: room.olderFailed,
                 onLoad: room.loadOlder,
               }}
             />

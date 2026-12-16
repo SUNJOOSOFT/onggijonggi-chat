@@ -95,6 +95,7 @@ function room(approvalsRevision = 0) {
     setTyping: vi.fn(),
     loadOlder: vi.fn(),
     loadingOlder: false,
+    olderFailed: false,
   };
 }
 

@@ -243,6 +243,7 @@ export function CollabRoom({ threadId }: { threadId: string }) {
     setTyping,
     loadOlder,
     loadingOlder,
+    olderFailed,
   } = useCollabRoom(threadId);
   const [requestingMessageId, setRequestingMessageId] = useState<string | null>(
     null,
@@ -407,6 +408,7 @@ export function CollabRoom({ threadId }: { threadId: string }) {
                 firstEntryId={state.messages[0]?.id ?? null}
                 hasMore={state.hasMoreHistory}
                 loading={loadingOlder}
+                failed={olderFailed}
                 onLoad={loadOlder}
               />
               {state.messages.length === 0 && (

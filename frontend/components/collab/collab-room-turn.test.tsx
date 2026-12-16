@@ -84,6 +84,7 @@ function room(messages: RoomMessage[], activity: RoomActivity | null = null) {
     setTyping: vi.fn(),
     loadOlder: vi.fn(),
     loadingOlder: false,
+    olderFailed: false,
   };
 }
 

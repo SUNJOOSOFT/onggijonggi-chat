@@ -159,11 +159,16 @@ export interface Room {
   setTyping: (active: boolean) => void;
   /**
    * 위로 스크롤해 이 방의 더 오래된 이력을 한 분 이어 받는다(이슈 #480). 받는 중이거나 더 받을 것이 없으면 아무것도 하지 않는다.
-   * 실패하면 onHistoryError로 알리고, 다시 누르면 다시 받는다.
+   * 실패하면 onHistoryError로 알리고 olderFailed를 세운다. 다시 부르면 다시 받는다.
    */
   loadOlder: () => void;
   /** loadOlder가 받는 중인지. */
   loadingOlder: boolean;
+  /**
+   * 마지막 이어 받기가 실패했는지. 다시 받기를 시작하면 내린다. 맨 위 막대는 이게 서 있는 동안 자동으로 다시 받지 않는다 —
+   * 막대가 보이는 채로 실패하면 받기가 끝나자마자 다시 받는 일이 끝없이 되풀이되기 때문이다.
+   */
+  olderFailed: boolean;
 }
 
 export function useRoom(threadId: string, options: UseRoomOptions): Room {
@@ -407,13 +412,16 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
   threadIdRef.current = threadId;
   const loadingOlderRef = useRef(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
+  const [olderFailed, setOlderFailed] = useState(false);
 
   const loadOlder = useCallback(() => {
     const { oldestSeq, hasMoreHistory } = stateRef.current;
-    if (loadingOlderRef.current || !hasMoreHistory || oldestSeq === null) return;
+    if (loadingOlderRef.current || !hasMoreHistory || oldestSeq === null)
+      return;
     const requestedThreadId = threadId;
     loadingOlderRef.current = true;
     setLoadingOlder(true);
+    setOlderFailed(false);
     fetchHistoryRef
       .current(requestedThreadId, undefined, {
         beforeSeq: oldestSeq,
@@ -429,6 +437,7 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
       .catch((error) => {
         console.error('[room] 이전 대화를 불러오지 못했습니다', error);
         if (threadIdRef.current === requestedThreadId) {
+          setOlderFailed(true);
           onHistoryErrorRef.current?.(error);
         }
       })
@@ -577,5 +586,6 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
     setTyping,
     loadOlder,
     loadingOlder,
+    olderFailed,
   };
 }
