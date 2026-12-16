@@ -17,6 +17,34 @@ import {
 import { authFetch } from './http';
 import type { ThreadMessageItem } from './thread-history';
 
+/** 같은 목록을 이 시간 안에 다시 요청하면 새로 부르지 않고 직전 응답을 쓴다. */
+const LIST_CACHE_MS = 5_000;
+
+const listCache = new Map<string, { at: number; promise: Promise<unknown> }>();
+
+/**
+ * 목록 조회를 공유한다 — 진행 중이거나 막 끝난 같은 조회가 있으면 그 결과를 돌려준다. 사이드바가 폭 전환
+ * 때마다 다시 그려지며 같은 목록을 연달아 부르던 것(요청 한도 429의 원인 중 하나)을 줄인다.
+ * 실패한 조회는 남기지 않아 다음 호출이 다시 시도한다.
+ */
+function sharedList<T>(key: string, load: () => Promise<T>): Promise<T> {
+  const cached = listCache.get(key);
+  if (cached && Date.now() - cached.at < LIST_CACHE_MS) {
+    return cached.promise as Promise<T>;
+  }
+  const promise = load();
+  listCache.set(key, { at: Date.now(), promise });
+  promise.catch(() => {
+    if (listCache.get(key)?.promise === promise) listCache.delete(key);
+  });
+  return promise;
+}
+
+/** 방이나 참여자를 바꾼 뒤에는 공유해 둔 목록을 버려 다음 조회가 최신을 읽게 한다. */
+function invalidateCollabLists() {
+  listCache.clear();
+}
+
 /**
  * GET /api/collab/threads 응답 항목. 어떤 방을 내려줄지 고르는 것은 서버 몫이라 프론트는 걸러진
  * 목록을 표시만 한다. 참여자 이름을 함께 주는 것은 제목만으로 방을 가려내기 어렵기 때문이고,
@@ -45,12 +73,14 @@ export interface Workspace {
 }
 
 /** 볼 수 있는 워크스페이스. 비어 있으면 워크스페이스 없이 방을 만든다(권한 기능이 꺼진 배포). */
-export async function fetchWorkspaces(): Promise<Workspace[]> {
-  const res = await authFetch(bffUrl(WORKSPACES_PATH));
-  if (!res.ok) {
-    throw new Error(await res.text());
-  }
-  return res.json() as Promise<Workspace[]>;
+export function fetchWorkspaces(): Promise<Workspace[]> {
+  return sharedList('workspaces', async () => {
+    const res = await authFetch(bffUrl(WORKSPACES_PATH));
+    if (!res.ok) {
+      throw new Error(await res.text());
+    }
+    return res.json() as Promise<Workspace[]>;
+  });
 }
 
 /** POST /api/collab/threads 성공 응답. 생성 직후 방으로 이동하는 데 id만 필요하다. */
@@ -59,12 +89,14 @@ export interface CreateCollabThreadResponse {
 }
 
 /** 참여 중인 협업 채널 목록. 실패하면 예외를 던져 호출부가 안내하게 한다. */
-export async function fetchCollabThreads(): Promise<CollabThreadSummary[]> {
-  const res = await authFetch(bffUrl(COLLAB_THREADS_PATH));
-  if (!res.ok) {
-    throw new Error(await res.text());
-  }
-  return res.json() as Promise<CollabThreadSummary[]>;
+export function fetchCollabThreads(): Promise<CollabThreadSummary[]> {
+  return sharedList('threads', async () => {
+    const res = await authFetch(bffUrl(COLLAB_THREADS_PATH));
+    if (!res.ok) {
+      throw new Error(await res.text());
+    }
+    return res.json() as Promise<CollabThreadSummary[]>;
+  });
 }
 
 /**
@@ -91,6 +123,7 @@ export async function createCollabThread(
   if (!res.ok) {
     throw new Error(await res.text());
   }
+  invalidateCollabLists();
   return res.json() as Promise<CreateCollabThreadResponse>;
 }
 
@@ -151,6 +184,7 @@ export async function inviteParticipant(
   if (!res.ok) {
     throw new Error(await res.text());
   }
+  invalidateCollabLists();
 }
 
 /** 참가자 제거. subject가 호출자 자신이면 자진탈퇴, 아니면 OWNER의 타인 제거로 서버가 가른다. */
@@ -167,6 +201,7 @@ export async function removeParticipant(
   if (!res.ok) {
     throw new Error(await res.text());
   }
+  invalidateCollabLists();
 }
 
 /** 소유권 위임. OWNER만 호출할 수 있고, 대상은 그 스레드의 ACTIVE MEMBER여야 한다. */
@@ -185,6 +220,7 @@ export async function transferOwnership(
   if (!res.ok) {
     throw new Error(await res.text());
   }
+  invalidateCollabLists();
 }
 
 /**
@@ -222,6 +258,7 @@ export async function revokeInvitation(
   if (!res.ok) {
     throw new Error(await res.text());
   }
+  invalidateCollabLists();
 }
 
 /**

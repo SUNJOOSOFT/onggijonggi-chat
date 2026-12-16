@@ -3,9 +3,15 @@
  설 명 : 근거 종류 기본값, 같은 근거를 가리는 키, 링크로 열 웹 주소 판정(이슈 #401).
  *********************************************************/
 
-import { describe, expect, it } from 'vitest';
 import type { Citation } from '@/lib/api/chat';
-import { citationKey, citationKind, hostOf, safeWebUrl } from './citations';
+import { describe, expect, it } from 'vitest';
+import {
+  citationKey,
+  citationKind,
+  hostOf,
+  plainSnippet,
+  safeWebUrl,
+} from './citations';
 
 const base: Citation = { title: '제목', snippet: '발췌', score: 0.5 };
 
@@ -51,5 +57,25 @@ describe('hostOf', () => {
   it('www.를 뗀 호스트를 돌려준다', () => {
     expect(hostOf('https://www.spring.io/guides')).toBe('spring.io');
     expect(hostOf('잘못된 주소')).toBeNull();
+  });
+});
+
+describe('plainSnippet', () => {
+  it('제목 표시·굵게·코드·링크·인용 기호를 걷어 낸다', () => {
+    expect(
+      plainSnippet(
+        '## 제3조 (연차)\n**사흘 전**에 `신청`한다. [규정](http://x)\n> 참고',
+      ),
+    ).toBe('제3조 (연차)\n사흘 전에 신청한다. 규정\n참고');
+  });
+
+  it('목록 표시는 • 로 바꾸고, 본문의 별표·밑줄은 건드리지 않는다', () => {
+    expect(plainSnippet('- 하나\n* 둘\n5*3=15 와 a_b')).toBe(
+      '• 하나\n• 둘\n5*3=15 와 a_b',
+    );
+  });
+
+  it('이어진 빈 줄은 한 줄로 줄이고 앞뒤 공백을 뗀다', () => {
+    expect(plainSnippet('\n\n앞\n\n\n\n뒤\n\n')).toBe('앞\n\n뒤');
   });
 });

@@ -35,6 +35,7 @@ const PurePreviewMessage = ({
   terminalStatus,
   failed,
   onResend,
+  onDiscard,
   onAppendTurn,
   regenerateContent,
 }: {
@@ -48,6 +49,7 @@ const PurePreviewMessage = ({
   terminalStatus?: TerminalStatus;
   failed?: boolean;
   onResend?: () => void;
+  onDiscard?: () => void;
   onAppendTurn: (content: string) => void;
   regenerateContent?: string;
 }) => {
@@ -87,7 +89,13 @@ const PurePreviewMessage = ({
             )}
 
             {message.content && mode === 'view' && (
-              <div className="flex flex-row gap-2 items-start">
+              <div
+                className={cn(
+                  'flex flex-row gap-2 items-start',
+                  // 근거 패널을 펼치면 이 칸이 넓어진다 — 사용자 말풍선은 늘 오른쪽에 붙어 있게 한다(이슈 #443).
+                  message.role === 'user' && 'justify-end',
+                )}
+              >
                 {message.role === 'user' && (
                   <Tooltip>
                     <TooltipTrigger asChild>
@@ -125,7 +133,7 @@ const PurePreviewMessage = ({
             )}
 
             {message.role === 'user' && citations && (
-              <CitationsPanel state={citations} />
+              <CitationsPanel state={citations} align="end" />
             )}
 
             {/* 재전송 중엔 숨긴다 — 다시 실패하면 onError가 failed를 재설정한다. 문구를
@@ -139,6 +147,13 @@ const PurePreviewMessage = ({
                   onClick={() => onResend?.()}
                 >
                   재전송
+                </Button>
+                <Button
+                  variant="ghost"
+                  className="h-fit py-1 px-2"
+                  onClick={() => onDiscard?.()}
+                >
+                  삭제
                 </Button>
               </div>
             )}
