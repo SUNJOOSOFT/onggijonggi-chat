@@ -89,6 +89,7 @@ public class ThreadWebSocketHandler implements WebSocketHandler {
 	private final RankedDisplayNames rankedDisplayNames;
 
 	private final MsgFileService msgFileService;
+	private final MsgAskService msgAskService;
 
 	/**
 	 * 이 핸들러만 쓰는 버킷이다(이슈 #74). 핸드셰이크 한도(WsSecurityConfig)와 나누는 이유는
@@ -107,7 +108,8 @@ public class ThreadWebSocketHandler implements WebSocketHandler {
 			ThreadMessageDispatcher threadMessageDispatcher, CollabAuthorizationRevoker collabAuthorizationRevoker,
 			UserIdentityService userIdentityService,
 			ThreadMembershipService threadMembershipService, DirectChatTurnService directChatTurnService,
-			RankedDisplayNames rankedDisplayNames, MsgFileService msgFileService, Clock rateLimitClock,
+			RankedDisplayNames rankedDisplayNames, MsgFileService msgFileService, MsgAskService msgAskService,
+			Clock rateLimitClock,
 			@Value("${app.ratelimit.window-seconds:60}") long rateLimitWindowSeconds,
 			@Value("${app.ratelimit.ws-message-per-minute:60}") int wsMessagePerMinute) {
 		this.objectMapper = objectMapper;
@@ -119,6 +121,7 @@ public class ThreadWebSocketHandler implements WebSocketHandler {
 		this.directChatTurnService = directChatTurnService;
 		this.rankedDisplayNames = rankedDisplayNames;
 		this.msgFileService = msgFileService;
+		this.msgAskService = msgAskService;
 		this.messageRateLimiter =
 				new FixedWindowRateLimiter(rateLimitClock, rateLimitWindowSeconds, wsMessagePerMinute);
 		this.typingRateLimiter =
@@ -259,6 +262,9 @@ public class ThreadWebSocketHandler implements WebSocketHandler {
 		if (inbound instanceof InboundChatMessage chatMessage) {
 			return handleChatMessage(chatMessage, connection, traceIdOf(chatMessage.turnId(), traceId));
 		}
+		if (inbound instanceof InboundChatAsk ask) {
+			return handleChatAsk(ask, connection, traceIdOf(ask.turnId(), traceId));
+		}
 		if (inbound instanceof InboundChatCancel cancel) {
 			return handleCancel(cancel, connection, traceIdOf(cancel.turnId(), traceId));
 		}
@@ -294,6 +300,54 @@ public class ThreadWebSocketHandler implements WebSocketHandler {
 		roomSessionRegistry.notifyTyping(connection.id(),
 				new ChatTypingFrame(typing.threadId(), actor.subject(), actor.displayName(), typing.active()));
 		return Mono.empty();
+	}
+
+	/**
+	* 이미 올린 내 메시지를 그대로 AI에게 묻는다(이슈 #486). 협업방만 받는다. chat.message와 같은 한도·구독·참가자·워크스페이스·
+	* 잠금 확인을 거치고, 거기에 더해 작성자·멘션 없음·아직 묻지 않음을 확인한다. 어긋나면 이 프레임만 거절한다.
+	* 같은 메시지를 동시에 두 번 물어도 한 번만 질의되게 하는 마지막 확인은 dispatcher가 방 안에서 한다.
+	*/
+	private Mono<WsFrame> handleChatAsk(InboundChatAsk inbound, Connection connection, String traceId) {
+		UUID threadId = inbound.threadId();
+		if (threadId == null || inbound.msgId() == null || inbound.turnId() == null) {
+			return Mono.just(malformed(threadId, traceId));
+		}
+		PresenceParticipant actor = connection.actor();
+		if (!messageRateLimiter.tryAcquire(actor.subject())) {
+			return Mono.just(new ErrorFrame(threadId, "RATE_LIMITED",
+					"메시지를 너무 빠르게 보내고 있습니다. 잠시 후 다시 시도해 주세요.", traceId));
+		}
+		if (roomSessionRegistry.generationFor(threadId, connection.id()).isEmpty()) {
+			return Mono.just(malformed(threadId, traceId));
+		}
+		long authorizationEpoch = collabAuthorizationRevoker.epoch(actor.subject());
+		ErrorFrame forbidden = new ErrorFrame(threadId, "FORBIDDEN", "이 방에 메시지를 보낼 권한이 없습니다.", traceId);
+		return Mono.zip(threadMembershipService.isActiveParticipant(threadId, connection.userId()),
+						threadMembershipService.kindOf(threadId))
+				.flatMap(check -> {
+					if (!check.getT1() || check.getT2().filter(kind -> kind == ThrKind.COLLAB).isEmpty()) {
+						return Mono.just((WsFrame) forbidden);
+					}
+					return threadMembershipService.canEnterWorkspace(threadId, actor.subject())
+							.flatMap(inWorkspace -> !inWorkspace
+									? Mono.just((WsFrame) forbidden)
+									: Mono.fromCallable(() -> msgAskService.resolveBlocking(threadId, inbound.msgId(),
+												connection.userId()))
+											.subscribeOn(Schedulers.boundedElastic())
+											.flatMap(target -> target.rejection() != null
+													? Mono.just((WsFrame) new ErrorFrame(threadId, target.rejection().name(),
+															target.rejection().message(), traceId))
+													: rejectIfLocked(new ChatMessageCommand(threadId, ThrKind.COLLAB,
+															connection.userId(), actor.subject(), actor.displayName(),
+															target.content(), target.files(), inbound.model(),
+															inbound.timeZone(), null, inbound.turnId(), connection.id(),
+															traceId, null, inbound.msgId()), traceId,
+															authorizationEpoch)));
+				})
+				.onErrorResume(error -> {
+					log.error("WebSocket ask failed threadId={} traceId={}", threadId, traceId, error);
+					return Mono.just(new ErrorFrame(threadId, "INTERNAL_ERROR", "메시지를 처리하지 못했습니다.", traceId));
+				});
 	}
 
 	private Mono<WsFrame> handleChatMessage(InboundChatMessage inbound, Connection connection, String traceId) {
@@ -721,7 +775,8 @@ public class ThreadWebSocketHandler implements WebSocketHandler {
 		String subject = connection.actor().subject();
 		Flux<WsFrame> roomFrames = bufferForRoom(membership.frames()
 				.filter(frame -> !(frame instanceof ChatTypingFrame typing && typing.subject().equals(subject)))
-				.map(frame -> frame instanceof ChatAnswerFrame answer ? answer.forRecipient(subject) : frame),
+				.map(frame -> frame instanceof ChatAnswerFrame answer ? answer.forRecipient(subject)
+						: frame instanceof ChatMessageFrame message ? message.forRecipient(subject) : frame),
 				overflow)
 				.takeUntilOther(Mono.firstWithSignal(membership.left(), membership.kicked()));
 		connection.attach(roomFrames.startWith(

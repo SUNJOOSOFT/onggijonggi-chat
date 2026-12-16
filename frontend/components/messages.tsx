@@ -10,6 +10,7 @@ import { memo, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { CitationsState } from './citations-panel';
 import { ActivityLine, PreviewMessage, ThinkingMessage } from './message';
+import { OlderHistoryBar } from './older-history-bar';
 import { Overview } from './overview';
 import {
   ScrollToBottomButton,
@@ -26,9 +27,18 @@ interface MessagesProps {
   terminalStatusByMessageId: Record<string, TerminalStatus>;
   failedMessageIds: string[];
   onResendFailedMessage: (messageId: string) => void;
+  /** 전송 실패한 메시지를 보내지 않고 지운다. */
+  onDiscardFailedMessage: (messageId: string) => void;
   onAppendTurn: (content: string) => void;
   /** AI가 지금 실행 중인 도구의 문구(이슈 #397). 없으면 null. */
   activityLabel?: string | null;
+  /** 위로 스크롤해 이전 대화를 이어 받는 조건(이슈 #480). 생략하면 이어 받을 것이 없는 방이다. */
+  olderHistory?: {
+    hasMore: boolean;
+    loading: boolean;
+    failed?: boolean;
+    onLoad: () => void;
+  };
 }
 
 /** 마지막 메시지가 user이고 아직 로딩 중이면 ThinkingMessage로 대기 상태를 보여준다. */
@@ -40,8 +50,10 @@ function PureMessages({
   terminalStatusByMessageId,
   failedMessageIds,
   onResendFailedMessage,
+  onDiscardFailedMessage,
   onAppendTurn,
   activityLabel = null,
+  olderHistory,
 }: MessagesProps) {
   const [messagesContainerRef, messagesEndRef, scroll] =
     useScrollToBottom<HTMLDivElement>();
@@ -74,7 +86,7 @@ function PureMessages({
       onMouseLeave={(e) => {
         e.currentTarget.dataset.hover = 'false';
       }}
-      className="flex flex-col min-w-0 gap-6 flex-1 overflow-y-scroll scrollbar-hover pt-4"
+      className="flex flex-col min-w-0 gap-6 flex-1 overflow-y-scroll scrollbar-hover pt-4 [overflow-anchor:none]"
     >
       <div
         role="status"
@@ -84,6 +96,17 @@ function PureMessages({
       >
         {statusMessage}
       </div>
+
+      {olderHistory && (
+        <OlderHistoryBar
+          containerRef={messagesContainerRef}
+          firstEntryId={messages[0]?.id ?? null}
+          hasMore={olderHistory.hasMore}
+          loading={olderHistory.loading}
+          failed={olderHistory.failed}
+          onLoad={olderHistory.onLoad}
+        />
+      )}
 
       {messages.length === 0 && <Overview />}
 
@@ -96,11 +119,9 @@ function PureMessages({
           isLastMessage={messages.length - 1 === index}
           citations={citationsByMessageId[message.id]}
           terminalStatus={terminalStatusByMessageId[message.id]}
-          failed={
-            index === messages.length - 1 &&
-            failedMessageIds.includes(message.id)
-          }
+          failed={failedMessageIds.includes(message.id)}
           onResend={() => onResendFailedMessage(message.id)}
+          onDiscard={() => onDiscardFailedMessage(message.id)}
           onAppendTurn={onAppendTurn}
           regenerateContent={
             message.role === 'assistant'
@@ -142,6 +163,12 @@ function PureMessages({
 export const Messages = memo(PureMessages, (prevProps, nextProps) => {
   if (prevProps.isLoading !== nextProps.isLoading) return false;
   if (prevProps.activityLabel !== nextProps.activityLabel) return false;
+  if (prevProps.olderHistory?.hasMore !== nextProps.olderHistory?.hasMore)
+    return false;
+  if (prevProps.olderHistory?.loading !== nextProps.olderHistory?.loading)
+    return false;
+  if (prevProps.olderHistory?.failed !== nextProps.olderHistory?.failed)
+    return false;
   if (prevProps.isLoading && nextProps.isLoading) return false;
   if (prevProps.messages.length !== nextProps.messages.length) return false;
   if (!equal(prevProps.messages, nextProps.messages)) return false;

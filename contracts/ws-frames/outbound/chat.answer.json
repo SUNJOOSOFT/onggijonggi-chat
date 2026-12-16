@@ -35,5 +35,6 @@
   "agent" : "fin",
   "offset" : 12,
   "content" : null,
-  "mine" : true
+  "mine" : true,
+  "askedMsgId" : "22222222-2222-4222-8222-222222222222"
 }
