@@ -230,7 +230,7 @@ describe('CollabRoom — 답변 위 원문 인용(이슈 #488)', () => {
     askedMsgId,
   });
 
-  it('원 메시지가 바로 위가 아니면 작성자와 원문을 한 줄로 인용한다', () => {
+  it('응한 메시지의 작성자와 원문을 한 줄로 인용한다', () => {
     useRoom.mockReturnValue(
       room([
         human('m1', '첫 질문'),
@@ -242,10 +242,10 @@ describe('CollabRoom — 답변 위 원문 인용(이슈 #488)', () => {
     expect(screen.getByTestId('reply-quote').textContent).toBe('↩ 김: 첫 질문');
   });
 
-  it('바로 위 메시지에 답했으면 인용하지 않는다', () => {
+  it('바로 위 메시지에 답했어도 인용한다', () => {
     useRoom.mockReturnValue(room([human('m1', '질문'), answerTo('a1', 'm1')]));
     render(<CollabRoom threadId="room-1" />);
-    expect(screen.queryByTestId('reply-quote')).toBeNull();
+    expect(screen.getByTestId('reply-quote').textContent).toBe('↩ 김: 질문');
   });
 
   it('원문을 불러오지 않았으면 대체 문구를 보인다', () => {

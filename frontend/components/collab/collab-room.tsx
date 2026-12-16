@@ -558,11 +558,7 @@ export function CollabRoom({ threadId }: { threadId: string }) {
                     seekingOriginal={
                       seekingId !== null && entry.askedMsgId === seekingId
                     }
-                    quote={resolveReplyQuote(
-                      entry,
-                      state.messages[index - 1]?.id ?? null,
-                      messageById,
-                    )}
+                    quote={resolveReplyQuote(entry, messageById)}
                     onAsk={
                       connection === 'open' &&
                       !askedIds.has(entry.id) &&

@@ -16,16 +16,16 @@ export function quoteText(original: RoomMessage): string {
 }
 
 /**
- * AI 답변 위에 보일 인용을 정한다. 바로 위 메시지에 답한 경우(`previousId`가 원 메시지)는 인용이 필요 없어
- * `undefined`, 원문이 불러온 범위 밖이면 `null`(대체 문구), 찾으면 인용을 돌려준다.
+ * AI 답변 위에 보일 인용을 정한다. 질문 바로 아래에 붙은 답변에도 늘 보인다 — 여러 사람이 동시에 묻는 방에서는
+ * 답이 어느 질문에 대한 것인지가 위치만으로는 분명하지 않다. 응한 메시지가 없는 답변이면 `undefined`, 원문이 불러온
+ * 범위 밖이면 `null`(대체 문구), 찾으면 인용을 돌려준다.
  */
 export function resolveReplyQuote(
   answer: RoomMessage,
-  previousId: string | null,
   byId: ReadonlyMap<string, RoomMessage>,
 ): ReplyQuote | undefined {
   const askedId = answer.askedMsgId;
-  if (answer.from !== null || !askedId || askedId === previousId) {
+  if (answer.from !== null || !askedId) {
     return undefined;
   }
   const original = byId.get(askedId);
