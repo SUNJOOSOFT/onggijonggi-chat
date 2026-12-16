@@ -4,8 +4,8 @@
  파일명 : sidebar-collab-rooms.tsx (components/collab)
  설 명 : 왼쪽 사이드바에 협업방 목록을 워크스페이스 트리로 붙인다. 방을 옮길 때마다 "협업 채널" 화면으로
  돌아가 트리에서 다시 찾지 않아도 되게 하려는 것이다. 보기·이동만 하고, 방 만들기는 "협업 채널" 화면에서 한다.
- 지금 보는 방은 강조한다. 목록은 화면을 옮길 때마다 다시 불러 새로 만든 방이 보이게 하고, 못 불러오면
- 아무것도 그리지 않는다(협업 채널 링크는 그대로 있다).
+ 지금 보는 방은 강조한다. 목록은 화면을 옮길 때마다 다시 불러 새로 만든 방이 보이게 하고, 방 목록을 못 불러오면
+ 아무것도 그리지 않고(협업 채널 링크는 그대로 있다), 워크스페이스가 없거나 못 불러오면 방을 평면으로 그린다.
  *********************************************************/
 
 import { ChevronDown, ChevronRight, Folder, MessageCircle } from 'lucide-react';
@@ -38,19 +38,23 @@ export function SidebarCollabRooms() {
   // biome-ignore lint/correctness/useExhaustiveDependencies: 화면을 옮길 때마다 다시 불러 새 방이 보이게 한다.
   useEffect(() => {
     let alive = true;
-    Promise.all([fetchCollabThreads(), fetchWorkspaces()])
-      .then(([threadList, workspaceList]) => {
-        if (!alive) return;
-        setThreads(threadList);
-        setWorkspaces(workspaceList);
-      })
-      .catch(() => {});
+    // 방 목록과 워크스페이스는 따로 받는다. 워크스페이스만 못 받거나 비어 있어도 방은 평면으로 보인다
+    // (협업 채널 화면과 같은 규칙). 방 목록을 못 받으면 아무것도 바꾸지 않는다.
+    Promise.allSettled([fetchCollabThreads(), fetchWorkspaces()]).then(
+      ([threadResult, workspaceResult]) => {
+        if (!alive || threadResult.status !== 'fulfilled') return;
+        setThreads(threadResult.value);
+        setWorkspaces(
+          workspaceResult.status === 'fulfilled' ? workspaceResult.value : [],
+        );
+      },
+    );
     return () => {
       alive = false;
     };
   }, [pathname]);
 
-  if (threads.length === 0 || workspaces.length === 0) return null;
+  if (threads.length === 0) return null;
   const { roots, unplaced } = buildWorkspaceTree(workspaces, threads);
 
   function toggle(id: string) {
@@ -68,6 +72,9 @@ export function SidebarCollabRooms() {
         <SidebarMenuButton
           asChild
           isActive={pathname === `/collab/${thread.id}`}
+          aria-current={
+            pathname === `/collab/${thread.id}` ? 'page' : undefined
+          }
           size="sm"
         >
           <Link
