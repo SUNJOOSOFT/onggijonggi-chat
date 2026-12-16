@@ -93,7 +93,7 @@ const components: Components = {
     // href는 urlTransform을 이미 거친 값(차단 시 '').
     return (
       <a
-        className="text-blue-500 hover:underline"
+        className="text-blue-600 hover:underline dark:text-blue-500"
         target="_blank"
         rel="noopener noreferrer nofollow"
         href={href || undefined}
