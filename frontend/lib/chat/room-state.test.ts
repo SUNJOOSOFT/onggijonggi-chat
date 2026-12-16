@@ -710,6 +710,24 @@ describe('applyFrame - error', () => {
     );
   });
 
+  it('도구를 실행하지 못한 호출문 답변도 종결 오류다 — 흐름을 끝내고 다시 보내라는 문구를 띄운다(이슈 #441)', () => {
+    const state = fold([
+      answer('부분 답변', 'streaming'),
+      {
+        type: 'error',
+        threadId: THREAD,
+        code: 'AI_TOOL_CALL_NOT_EXECUTED',
+        message: 'AI가 도구를 실행하지 못하고 호출문만 답했습니다.',
+        traceId: 'trace-ai',
+      },
+    ]);
+
+    expect(state.messages[0]).toMatchObject({ streaming: false });
+    expect(state.error?.message).toBe(
+      '모델이 도구를 실행하지 못하고 호출문만 답했어요. 같은 질문을 다시 보내 주세요.',
+    );
+  });
+
   it('비종결 오류는 진행 중 AI 답변을 끝내지 않고 알림만 닫을 수 있다', () => {
     const state = fold([
       answer('진행 중', 'streaming'),
