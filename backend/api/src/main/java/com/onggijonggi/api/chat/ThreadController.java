@@ -38,13 +38,15 @@ public class ThreadController {
 	*/
 	@GetMapping("/api/threads/{threadId}/messages")
 	public Flux<MsgItem> listThreadMessages(@PathVariable UUID threadId,
-			@RequestParam(name = "afterSeq", required = false) Long afterSeq) {
+			@RequestParam(name = "afterSeq", required = false) Long afterSeq,
+			@RequestParam(name = "beforeSeq", required = false) Long beforeSeq,
+			@RequestParam(name = "limit", required = false) Integer limit) {
 		return currentActorProvider.currentActor()
 				.flatMap(actor -> threadMembershipService.isActiveParticipant(threadId, actor.userId())
 						.zipWith(threadMembershipService.canEnterWorkspace(threadId, actor.subject()),
 								(participant, inWorkspace) -> participant && inWorkspace))
 				.flatMapMany(participant -> threadMessageQueryService.listMessagesForParticipant(threadId, afterSeq,
-						participant));
+						beforeSeq, limit, participant));
 	}
 
 }
