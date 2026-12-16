@@ -15,6 +15,7 @@ import { memo, useState } from 'react';
 import { cn } from '@/lib/utils';
 import { MessageAttachments } from './attachments';
 import { CitationsPanel, type CitationsState } from './citations-panel';
+import { CollapsibleAnswer } from './collapsible-answer';
 import { LoaderIcon, PencilEditIcon } from './icons';
 import { Markdown } from './markdown';
 import { MessageActions } from './message-actions';
@@ -34,6 +35,7 @@ const PurePreviewMessage = ({
   terminalStatus,
   failed,
   onResend,
+  onDiscard,
   onAppendTurn,
   regenerateContent,
 }: {
@@ -47,6 +49,7 @@ const PurePreviewMessage = ({
   terminalStatus?: TerminalStatus;
   failed?: boolean;
   onResend?: () => void;
+  onDiscard?: () => void;
   onAppendTurn: (content: string) => void;
   regenerateContent?: string;
 }) => {
@@ -134,7 +137,13 @@ const PurePreviewMessage = ({
                       isUser ? '[&_pre]:text-left' : 'w-full',
                     )}
                   >
-                    <Markdown>{message.content}</Markdown>
+                    {isUser ? (
+                      <Markdown>{message.content}</Markdown>
+                    ) : (
+                      <CollapsibleAnswer streaming={isLoading && isLastMessage}>
+                        <Markdown>{message.content}</Markdown>
+                      </CollapsibleAnswer>
+                    )}
                   </div>
                 </div>
               )}
@@ -162,6 +171,13 @@ const PurePreviewMessage = ({
                 onClick={() => onResend?.()}
               >
                 재전송
+              </Button>
+              <Button
+                variant="ghost"
+                className="h-fit py-1 px-2"
+                onClick={() => onDiscard?.()}
+              >
+                삭제
               </Button>
             </div>
           )}

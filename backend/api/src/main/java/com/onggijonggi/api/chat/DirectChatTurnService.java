@@ -184,7 +184,7 @@ public class DirectChatTurnService {
 		UUID agentMsgId = UUID.randomUUID();
 		msgRepository.save(Msg.human(humanMsgId, thread.getId(), humanSeq, owner.getId(), content));
 		msgFileService.attachBlocking(userId, humanMsgId, fileIds);
-		msgRepository.save(Msg.pendingAgent(agentMsgId, thread.getId(), agentSeq));
+		msgRepository.save(Msg.pendingAgent(agentMsgId, thread.getId(), agentSeq, humanMsgId));
 		msgIdmKeyRepository.save(new MsgIdmKey(userId, idempotencyKey, content, thread.getId(), humanMsgId, humanSeq,
 				agentMsgId, agentSeq));
 		return new StoredTurn(humanMsgId, humanSeq, agentMsgId, thread.getId(), agentSeq, false, MsgStatus.PENDING);

@@ -6,6 +6,8 @@
 
 import { useEffect, useRef, type RefObject } from 'react';
 
+import { isAutoScrollPaused } from './auto-scroll-pause';
+
 // instant 스크롤의 서브픽셀 오차를 흡수하는 여유값 — 0px면 바닥에 있어도 오차로 "이탈"로
 // 오판해 자동 스크롤이 간헐적으로 멈출 수 있다.
 const BOTTOM_THRESHOLD_PX = 50;
@@ -27,14 +29,12 @@ export function useScrollToBottom<T extends HTMLElement>(): [
     if (container && end) {
       const handleScroll = () => {
         const distanceFromBottom =
-          container.scrollHeight -
-          container.scrollTop -
-          container.clientHeight;
+          container.scrollHeight - container.scrollTop - container.clientHeight;
         isAtBottomRef.current = distanceFromBottom <= BOTTOM_THRESHOLD_PX;
       };
 
       const observer = new MutationObserver(() => {
-        if (isAtBottomRef.current) {
+        if (isAtBottomRef.current && !isAutoScrollPaused()) {
           end.scrollIntoView({ behavior: 'instant', block: 'end' });
         }
       });
