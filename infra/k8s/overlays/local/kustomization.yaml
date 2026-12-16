@@ -1,0 +1,10 @@
+# 로컬 Docker Desktop(Kubernetes) 기본 구성 — 선택 구성(searxng·casbin·elasticsearch) 없이 핵심 서비스만 올린다.
+# 자격증명은 infra/.env 를 그대로 읽어 Secret(ogjg-env)을 만든다. .env 가 없으면 적용이 실패한다(INSTALL.md 1단계).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: ogjg
+resources:
+  - ../../base
+secretGenerator:
+  - name: ogjg-env
+    envs: [../../../.env]

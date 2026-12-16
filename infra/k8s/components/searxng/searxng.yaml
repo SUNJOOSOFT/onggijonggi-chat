@@ -1,0 +1,43 @@
+# 웹 검색 공급자(선택). WEB_SEARCH_PROVIDER=searxng 와 함께 쓴다.
+# 클러스터 밖으로 열지 않는다 — bff만 searxng:8080으로 부른다. 외부 검색엔진으로 나가는 통신은 필요하다.
+apiVersion: v1
+kind: Service
+metadata: {name: searxng}
+spec:
+  selector: {app: searxng}
+  ports: [{port: 8080}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: searxng}
+spec:
+  replicas: 1
+  # 단일 인스턴스 전제 — 롤링 업데이트는 새 파드를 먼저 띄워 메모리가 순간 두 배가 되므로 쓰지 않는다.
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: searxng}}
+  template:
+    metadata: {labels: {app: searxng}}
+    spec:
+      containers:
+        - name: searxng
+          image: searxng/searxng:2026.10.4-d48c4b555
+          imagePullPolicy: IfNotPresent
+          resources:
+            requests: {memory: 128Mi}
+            limits: {memory: 384Mi}
+          ports: [{containerPort: 8080}]
+          env:
+            - {name: SEARXNG_SECRET, valueFrom: {secretKeyRef: {name: ogjg-env, key: SEARXNG_SECRET}}}
+          volumeMounts:
+            - {name: settings, mountPath: /etc/searxng/settings.yml, subPath: settings.yml, readOnly: true}
+          readinessProbe:
+            httpGet: {path: /healthz, port: 8080}
+            periodSeconds: 10
+            failureThreshold: 6
+          startupProbe:
+            httpGet: {path: /healthz, port: 8080}
+            periodSeconds: 5
+            failureThreshold: 30
+      volumes:
+        - name: settings
+          configMap: {name: searxng-settings}

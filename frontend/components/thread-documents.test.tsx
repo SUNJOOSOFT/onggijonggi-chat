@@ -788,6 +788,40 @@ describe('넓은 화면 오른쪽 패널', () => {
   });
   afterEach(() => vi.unstubAllGlobals());
 
+  it('넓은 화면에서 방을 열면 문서·출력 목록을 한 번씩만 읽는다 — 패널이 켜지는 전환이 다시 읽지 않는다', async () => {
+    render(
+      <ThreadDocumentsProvider threadId="room">
+        <ThreadDocumentsPanel />
+      </ThreadDocumentsProvider>,
+    );
+    expect(await screen.findByText('guide.txt')).toBeTruthy();
+    await act(async () => undefined);
+
+    expect(api.listThreadDocuments).toHaveBeenCalledTimes(1);
+    expect(api.listThreadOutputs).toHaveBeenCalledTimes(1);
+  });
+
+  it('다른 방으로 옮기면 그 방의 목록을 새로 읽는다', async () => {
+    const view = (threadId: string) => (
+      <ThreadDocumentsProvider threadId={threadId}>
+        <ThreadDocumentsPanel />
+      </ThreadDocumentsProvider>
+    );
+    const { rerender } = render(view('room-a'));
+    await screen.findByText('guide.txt');
+    rerender(view('room-b'));
+    await waitFor(() =>
+      expect(api.listThreadDocuments).toHaveBeenCalledTimes(2),
+    );
+    await act(async () => undefined);
+
+    expect(api.listThreadDocuments).toHaveBeenCalledTimes(2);
+    expect(api.listThreadDocuments).toHaveBeenLastCalledWith(
+      'room-b',
+      expect.anything(),
+    );
+  });
+
   it('넓은 화면에서는 시트를 열지 않아도 목록을 보이고 폴링한다', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     try {
@@ -803,5 +837,53 @@ describe('넓은 화면 오른쪽 패널', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('창 폭이 기준선을 넘나들 때', () => {
+  let wide = true;
+  let listeners: Array<() => void> = [];
+  beforeEach(() => {
+    wide = true;
+    listeners = [];
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn().mockImplementation((query: string) => ({
+        get matches() {
+          return wide;
+        },
+        media: query,
+        addEventListener: (_: string, listener: () => void) =>
+          listeners.push(listener),
+        removeEventListener: vi.fn(),
+      })),
+    );
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  async function resize(nextWide: boolean) {
+    wide = nextWide;
+    await act(async () => {
+      for (const listener of listeners) listener();
+    });
+  }
+
+  it('줄였다 키워도 직전에 읽은 목록을 다시 읽지 않는다', async () => {
+    render(
+      <ThreadDocumentsProvider threadId="room">
+        <ThreadDocumentsPanel />
+      </ThreadDocumentsProvider>,
+    );
+    expect(await screen.findByText('guide.txt')).toBeTruthy();
+    await act(async () => undefined);
+    expect(api.listThreadDocuments).toHaveBeenCalledTimes(1);
+
+    await resize(false);
+    await resize(true);
+    await resize(false);
+    await resize(true);
+
+    expect(api.listThreadDocuments).toHaveBeenCalledTimes(1);
+    expect(api.listThreadOutputs).toHaveBeenCalledTimes(1);
   });
 });
