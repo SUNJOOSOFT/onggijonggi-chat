@@ -32,8 +32,10 @@ function EditableTitle({
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(title);
   const inputRef = useRef<HTMLInputElement>(null);
-  // Esc로 닫을 때 뒤따르는 blur가 저장으로 이어지지 않게 한다.
-  const cancelledRef = useRef(false);
+  // 이번 편집이 이미 끝났는지(저장했거나 Esc로 취소했다). 입력칸이 사라질 때 blur가 뒤따르기도 하고 안 따르기도 해서,
+  // blur가 그 결과를 되돌리게 두지 않고 편집을 시작할 때마다 새로 내린다 — 남은 표시가 다음 편집의 저장을 막거나,
+  // Enter 저장 뒤의 blur가 한 번 더 저장하지 않게 한다.
+  const finishedRef = useRef(false);
 
   useEffect(() => {
     if (editing) {
@@ -51,11 +53,9 @@ function EditableTitle({
   }
 
   const commit = () => {
+    if (finishedRef.current) return;
+    finishedRef.current = true;
     setEditing(false);
-    if (cancelledRef.current) {
-      cancelledRef.current = false;
-      return;
-    }
     const trimmed = draft.trim();
     if (trimmed !== '' && trimmed !== title) onRename(trimmed);
   };
@@ -75,7 +75,7 @@ function EditableTitle({
             event.preventDefault();
             commit();
           } else if (event.key === 'Escape') {
-            cancelledRef.current = true;
+            finishedRef.current = true;
             setEditing(false);
           }
         }}
@@ -90,6 +90,7 @@ function EditableTitle({
         className="group/title -ml-1 inline-flex max-w-full items-center gap-1.5 rounded px-1 text-left hover:bg-accent"
         title="대화 제목 바꾸기"
         onClick={() => {
+          finishedRef.current = false;
           setDraft(title);
           setEditing(true);
         }}

@@ -79,4 +79,32 @@ describe('ChatHeader 대화 제목', () => {
 
     expect(onRename).not.toHaveBeenCalled();
   });
+  it('Esc 뒤에 blur가 오지 않아도 다음 편집의 저장은 그대로 된다', () => {
+    const onRename = vi.fn();
+    renderHeader({ canRename: true, onRename });
+
+    fireEvent.click(screen.getByTitle('대화 제목 바꾸기'));
+    fireEvent.keyDown(screen.getByLabelText('대화 제목'), { key: 'Escape' });
+
+    fireEvent.click(screen.getByTitle('대화 제목 바꾸기'));
+    const input = screen.getByLabelText('대화 제목');
+    fireEvent.change(input, { target: { value: '월간 보고' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+
+    expect(onRename).toHaveBeenCalledTimes(1);
+    expect(onRename).toHaveBeenCalledWith('월간 보고');
+  });
+
+  it('Enter로 저장한 뒤 blur가 따라와도 한 번만 저장한다', () => {
+    const onRename = vi.fn();
+    renderHeader({ canRename: true, onRename });
+
+    fireEvent.click(screen.getByTitle('대화 제목 바꾸기'));
+    const input = screen.getByLabelText('대화 제목');
+    fireEvent.change(input, { target: { value: '월간 보고' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    fireEvent.blur(input);
+
+    expect(onRename).toHaveBeenCalledTimes(1);
+  });
 });
