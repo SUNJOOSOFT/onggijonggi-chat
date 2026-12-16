@@ -347,10 +347,11 @@ public class CollabThreadController {
 			@RequestParam(name = "afterSeq", required = false) Long afterSeq,
 			@RequestParam(name = "beforeSeq", required = false) Long beforeSeq,
 			@RequestParam(name = "limit", required = false) Integer limit) {
-		return actorUserIdIn(threadId)
-				.flatMap(userId -> threadMembershipService.isActiveCollabParticipant(threadId, userId))
-				.flatMapMany(participant -> threadMessageQueryService.listMessagesForParticipant(threadId, afterSeq,
-						beforeSeq, limit, participant));
+		return actorIn(threadId)
+				.flatMap(actor -> threadMembershipService.isActiveCollabParticipant(threadId, actor.userId())
+						.map(participant -> reactor.util.function.Tuples.of(participant, actor.subject())))
+				.flatMapMany(pair -> threadMessageQueryService.listMessagesForParticipant(threadId, afterSeq,
+						beforeSeq, limit, pair.getT1(), pair.getT2()));
 	}
 
 }

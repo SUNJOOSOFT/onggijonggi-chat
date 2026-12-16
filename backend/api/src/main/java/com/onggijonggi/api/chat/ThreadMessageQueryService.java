@@ -3,6 +3,7 @@ package com.onggijonggi.api.chat;
 import com.onggijonggi.common.chat.domain.AthKind;
 import com.onggijonggi.common.chat.domain.Msg;
 import com.onggijonggi.common.chat.domain.MsgFile;
+import com.onggijonggi.common.chat.domain.MsgStatus;
 import com.onggijonggi.common.chat.domain.ThrMbr;
 import com.onggijonggi.common.chat.persistence.MsgRepository;
 import com.onggijonggi.common.chat.persistence.ThrMbrRepository;
@@ -73,8 +74,21 @@ public class ThreadMessageQueryService {
 	* 재접속 때는 마지막으로 받은 seq를 넘겨 끊긴 동안의 것만 따라잡는다 — 방송은 그 순간 붙어
 	* 있는 연결에만 가고 다시 틀어주지 않으므로, 그 구멍을 메우는 경로가 이것뿐이다.
 	*/
+	/** requesterSubject를 모르는 호출 — askable이 모두 false다. */
 	public Flux<MsgItem> listMessagesForParticipant(UUID threadId, Long afterSeq, boolean participant) {
-		return listMessagesForParticipant(threadId, afterSeq, null, null, participant);
+		return listMessagesForParticipant(threadId, afterSeq, null, null, participant, null);
+	}
+
+	/** afterSeq·requesterSubject를 함께 받는 호출 — 이력을 나누지 않는다(이슈 #486). */
+	public Flux<MsgItem> listMessagesForParticipant(UUID threadId, Long afterSeq, boolean participant,
+			String requesterSubject) {
+		return listMessagesForParticipant(threadId, afterSeq, null, null, participant, requesterSubject);
+	}
+
+	/** requesterSubject를 모르는 호출 — askable이 모두 false다. */
+	public Flux<MsgItem> listMessagesForParticipant(UUID threadId, Long afterSeq, Long beforeSeq, Integer limit,
+			boolean participant) {
+		return listMessagesForParticipant(threadId, afterSeq, beforeSeq, limit, participant, null);
 	}
 
 	/**
@@ -83,9 +97,12 @@ public class ThreadMessageQueryService {
 	*
 	* afterSeq(따라잡기)와는 함께 쓰지 않는다 — 방향이 반대라 한 요청에서 뜻이 겹치지 않는다. limit는 1~{@value #MAX_PAGE_LIMIT},
 	* beforeSeq는 0 이상이고 어긋나면 400이다. beforeSeq만 주면 limit는 {@value #DEFAULT_PAGE_LIMIT}이다.
+	*
+	* requesterSubject가 쓴 메시지 가운데 나중에 AI에게 물을 수 있는 것에만 askable을 켠다(이슈 #486) — 작성자만 물을 수 있어
+	* 화면이 "내 메시지인지"를 따로 알 필요가 없게 서버가 받는 사람 몫으로 채운다. null이면 아무것도 켜지 않는다.
 	*/
 	public Flux<MsgItem> listMessagesForParticipant(UUID threadId, Long afterSeq, Long beforeSeq, Integer limit,
-			boolean participant) {
+			boolean participant, String requesterSubject) {
 		if (!participant) {
 			return Flux.error(new ResponseStatusException(HttpStatus.NOT_FOUND));
 		}
@@ -103,7 +120,7 @@ public class ThreadMessageQueryService {
 								? msgRepository.findByThrIdOrderBySeqAsc(threadId)
 								: msgRepository.findByThrIdAndSeqGreaterThanOrderBySeqAsc(threadId, afterSeq))
 				.subscribeOn(Schedulers.boundedElastic())
-				.flatMap(this::withAuthorDisplayNames)
+				.flatMap(messages -> withAuthorDisplayNames(messages, requesterSubject))
 				.flatMapMany(Flux::fromIterable);
 	}
 
@@ -124,16 +141,20 @@ public class ThreadMessageQueryService {
 	* 메시지를 썼다고 Keycloak Admin API를 그만큼 부르면 안 된다. AGENT·SYSTEM은 thrMbrId가 없어
 	* 표시 이름도 null이다. 첨부도 메시지마다 묻지 않고 한 번에 읽는다.
 	*/
-	private Mono<List<MsgItem>> withAuthorDisplayNames(List<Msg> messages) {
+	private Mono<List<MsgItem>> withAuthorDisplayNames(List<Msg> messages, String requesterSubject) {
 		return Mono.fromCallable(() -> resolveThrMbrIdToSubject(messages))
 				.zipWith(Mono.fromCallable(() -> msgFileService.byMessageBlocking(
 						messages.stream().map(Msg::getId).toList())))
+				.zipWith(Mono.fromCallable(() -> askableMsgIds(messages)))
+				.zipWith(Mono.fromCallable(() -> askedByAnswer(messages)))
 				.subscribeOn(Schedulers.boundedElastic())
 				.flatMap(lookups -> {
-					Map<UUID, String> subjectByThrMbrId = lookups.getT1();
-					Map<UUID, List<MsgFile>> filesByMsgId = lookups.getT2();
+					Map<UUID, String> subjectByThrMbrId = lookups.getT1().getT1().getT1();
+					Map<UUID, List<MsgFile>> filesByMsgId = lookups.getT1().getT1().getT2();
 					Map<UUID, MembershipNotice> noticeByMsgId = membershipNotices(messages);
 					Map<UUID, ApprovalNotice> approvalByMsgId = approvalNotices(messages);
+					Set<UUID> askable = lookups.getT1().getT2();
+					Map<UUID, UUID> askedByAnswer = lookups.getT2();
 					Set<String> subjects = new HashSet<>(subjectByThrMbrId.values());
 					noticeByMsgId.values().forEach(notice -> subjects.add(notice.subject()));
 					approvalByMsgId.values().forEach(notice -> {
@@ -152,9 +173,44 @@ public class ThreadMessageQueryService {
 													.map(MsgFileView::from).toList(),
 											membershipView(noticeByMsgId.get(msg.getId()), displayNameBySubject),
 											approvalView(approvalByMsgId.get(msg.getId()), displayNameBySubject),
+											askable.contains(msg.getId())
+													&& requesterSubject != null
+													&& requesterSubject.equals(subjectOf(msg, subjectByThrMbrId)),
+											askedByAnswer.get(msg.getId()),
 											objectMapper))
 									.toList());
 				});
+	}
+
+	/**
+	* 나중에 AI에게 물을 수 있는 사람 메시지의 id(이슈 #486) — 멘션이 없고 응한 답변이 아직 없는 것. 멘션 없이 보낸 줄만 뒤진다.
+	* 단, 이 서비스는 방 종류를 모른다 — 1:1 방의 옛 행도 true가 될 수 있어, 화면은 협업방에서만 쓰고 서버는 질의 때 종류를 다시 확인한다.
+	*/
+	/**
+	* AI 답변 → 그 답변이 응한 사람 메시지(이슈 #486). 멘션을 붙여 보낸 메시지든 나중에 물은 메시지든 같다. 응한 메시지가 저장되기
+	* 전의 옛 답변은 연결이 없어 빠진다.
+	*/
+	private Map<UUID, UUID> askedByAnswer(List<Msg> messages) {
+		Map<UUID, UUID> askedByAnswer = new HashMap<>();
+		for (Msg msg : messages) {
+			if (msg.getAthKind() == AthKind.AGENT && msg.getRplMsgId() != null) {
+				askedByAnswer.put(msg.getId(), msg.getRplMsgId());
+			}
+		}
+		return askedByAnswer;
+	}
+
+	private Set<UUID> askableMsgIds(List<Msg> messages) {
+		List<UUID> candidates = messages.stream()
+				.filter(msg -> msg.getAthKind() == AthKind.HUMAN && msg.getStatus() == MsgStatus.COMPLETE)
+				.filter(msg -> !AiMentionParser.parse(msg.getContent()).mentioned())
+				.map(Msg::getId).toList();
+		if (candidates.isEmpty()) {
+			return Set.of();
+		}
+		Set<UUID> askable = new HashSet<>(candidates);
+		askable.removeAll(msgRepository.findAnsweredMsgIds(candidates));
+		return askable;
 	}
 
 	/** SYSTEM 메시지 중 입퇴장 줄만 골라 msgId로 묶는다. */

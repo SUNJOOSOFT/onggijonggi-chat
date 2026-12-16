@@ -28,10 +28,20 @@ import java.util.UUID;
  * @param connectionId 이 발화가 들어온 커넥션. 턴 식별자를 이 커넥션 범위에서만 인정하는 데 쓴다
  * @param reservedTurn DIRECT만 채운다. `DirectChatTurnService`가 이미 저장한 HUMAN·PENDING AGENT의
  *                      msgId·seq — dispatcher가 새로 만들지 않고 그대로 재사용한다(이슈 #162)
+ * @param askMsgId 협업방에서 이미 올라온 이 메시지를 그대로 AI에게 묻는 발화면 그 메시지의 id(이슈 #486). 아니면 null.
+ *                  이때 content·files는 저장된 메시지의 것이고, dispatcher는 사람 메시지를 방송·저장하지 않는다
  */
 record ChatMessageCommand(UUID threadId, ThrKind kind, UUID from, String fromSubject, String fromDisplayName,
 		String content, List<MsgFile> files, String model, String timeZone, String clientMsgId, UUID turnId, UUID connectionId,
-		String traceId, ReservedTurn reservedTurn) {
+		String traceId, ReservedTurn reservedTurn, UUID askMsgId) {
+
+	/** 평범한 발화 — 이미 올라온 메시지를 묻는 것(askMsgId)이 아니다. */
+	ChatMessageCommand(UUID threadId, ThrKind kind, UUID from, String fromSubject, String fromDisplayName,
+			String content, List<MsgFile> files, String model, String timeZone, String clientMsgId, UUID turnId,
+			UUID connectionId, String traceId, ReservedTurn reservedTurn) {
+		this(threadId, kind, from, fromSubject, fromDisplayName, content, files, model, timeZone, clientMsgId, turnId,
+				connectionId, traceId, reservedTurn, null);
+	}
 
 	List<UUID> fileIds() {
 		return files.stream().map(MsgFile::getId).toList();

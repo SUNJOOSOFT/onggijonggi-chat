@@ -280,6 +280,47 @@ describe('useRoom — 돌아온 화면(이슈 #413)', () => {
   });
 });
 
+describe('useRoom.ask — 이미 올린 메시지를 그대로 AI에게 묻기(이슈 #486)', () => {
+  it('chat.ask 프레임을 보내고 턴 식별자를 돌려준다', () => {
+    const send = vi.fn(() => true);
+    mocks.subscribeRoom.mockImplementationOnce(captureAnd({ send }));
+    const { result } = renderHook(() =>
+      useRoom(THREAD, { fetchHistory: emptyHistory }),
+    );
+
+    let asked: { turnId: string } | null = null;
+    act(() => {
+      asked = result.current.ask('msg-1', 'some-model');
+    });
+
+    expect(asked).not.toBeNull();
+    expect(send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'chat.ask',
+        threadId: THREAD,
+        msgId: 'msg-1',
+        model: 'some-model',
+        turnId: (asked as unknown as { turnId: string }).turnId,
+      }),
+    );
+  });
+
+  it('끊겨 있어 보내지 못하면 null이다', () => {
+    const send = vi.fn(() => false);
+    mocks.subscribeRoom.mockImplementationOnce(captureAnd({ send }));
+    const { result } = renderHook(() =>
+      useRoom(THREAD, { fetchHistory: emptyHistory }),
+    );
+
+    let asked: { turnId: string } | null = { turnId: 'x' };
+    act(() => {
+      asked = result.current.ask('msg-1');
+    });
+
+    expect(asked).toBeNull();
+  });
+});
+
 describe('이전 대화 이어 받기(이슈 #480)', () => {
   /** seq from..to-1의 사람 메시지 행. */
   function rows(from: number, to: number) {

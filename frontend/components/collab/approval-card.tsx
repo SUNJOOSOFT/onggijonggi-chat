@@ -13,6 +13,7 @@
  그 항목으로 스크롤한다.
  *********************************************************/
 
+import { pauseAutoScroll } from '@/components/auto-scroll-pause';
 import { Button } from '@/components/ui/button';
 import type { ThreadApproval } from '@/lib/api/thread-approvals';
 import type { RoomApprovalNotice } from '@/lib/chat/room-state';
@@ -30,6 +31,8 @@ export function entryAnchorId(id: string): string {
 export function jumpToEntry(id: string): void {
   const target = document.getElementById(entryAnchorId(id));
   if (target === null) return;
+  // 강조 테두리를 붙이고 떼는 DOM 변화를 자동 스크롤이 바닥으로 되돌리지 못하게, 강조가 끝날 때까지 멈춘다.
+  pauseAutoScroll(1600);
   target.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
   target.classList.add('ring-2', 'ring-primary/60');
   window.setTimeout(
