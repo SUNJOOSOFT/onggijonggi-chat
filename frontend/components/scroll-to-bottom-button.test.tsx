@@ -1,9 +1,14 @@
 // @vitest-environment jsdom
 
-import { renderHook } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { cleanup, render, renderHook, screen } from '@testing-library/react';
+import { afterEach, describe, expect, it } from 'vitest';
 
-import { useNewCountWhileAway } from './scroll-to-bottom-button';
+import {
+  ScrollToBottomButton,
+  useNewCountWhileAway,
+} from './scroll-to-bottom-button';
+
+afterEach(cleanup);
 
 function count(away: boolean, ids: string[]) {
   return { away, ids };
@@ -53,5 +58,21 @@ describe('useNewCountWhileAway', () => {
     expect(result.current).toBe(0);
     rerender(count(true, ['a', 'b']));
     expect(result.current).toBe(0);
+  });
+});
+
+describe('맨 아래로 버튼의 접근 가능한 이름', () => {
+  it('보이는 글자(새 메시지 수)를 이름에 그대로 담는다', () => {
+    render(<ScrollToBottomButton visible newCount={3} onClick={() => {}} />);
+    expect(
+      screen.getByRole('button', { name: '새 메시지 3개, 맨 아래로 이동' }),
+    ).toBeTruthy();
+  });
+
+  it('새 메시지가 없으면 최신 메시지로 부른다', () => {
+    render(<ScrollToBottomButton visible newCount={0} onClick={() => {}} />);
+    expect(
+      screen.getByRole('button', { name: '최신 메시지, 맨 아래로 이동' }),
+    ).toBeTruthy();
   });
 });

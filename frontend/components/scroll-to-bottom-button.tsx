@@ -20,15 +20,17 @@ export function ScrollToBottomButton({
   onClick: () => void;
 }) {
   if (!visible) return null;
+  const text = newCount > 0 ? `새 메시지 ${newCount}개` : '최신 메시지';
   return (
     <div className="pointer-events-none sticky bottom-3 z-10 flex h-0 items-end justify-center overflow-visible">
       <button
         type="button"
         onClick={onClick}
         className="pointer-events-auto flex items-center gap-1.5 rounded-full bg-primary px-4 py-2 text-sm font-medium text-primary-foreground shadow-lg transition-opacity hover:opacity-90"
-        aria-label="가장 최근 메시지로 이동"
+        // 보이는 글자를 이름 앞에 그대로 두어 스크린리더도 새 메시지 수를 듣고, 음성 명령으로도 부를 수 있게 한다.
+        aria-label={`${text}, 맨 아래로 이동`}
       >
-        {newCount > 0 ? `새 메시지 ${newCount}개` : '최신 메시지'}
+        {text}
         <ChevronDownIcon size={16} />
       </button>
     </div>
