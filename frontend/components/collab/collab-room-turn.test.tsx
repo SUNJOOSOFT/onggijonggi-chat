@@ -90,6 +90,7 @@ function room(
     setTyping: vi.fn(),
     loadOlder: vi.fn(),
     loadingOlder: false,
+    olderFailed: false,
   };
 }
 

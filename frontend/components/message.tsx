@@ -36,6 +36,7 @@ const PurePreviewMessage = ({
   terminalStatus,
   failed,
   onResend,
+  onDiscard,
   onAppendTurn,
   regenerateContent,
 }: {
@@ -49,6 +50,7 @@ const PurePreviewMessage = ({
   terminalStatus?: TerminalStatus;
   failed?: boolean;
   onResend?: () => void;
+  onDiscard?: () => void;
   onAppendTurn: (content: string) => void;
   regenerateContent?: string;
 }) => {
@@ -152,6 +154,13 @@ const PurePreviewMessage = ({
                   onClick={() => onResend?.()}
                 >
                   재전송
+                </Button>
+                <Button
+                  variant="ghost"
+                  className="h-fit py-1 px-2"
+                  onClick={() => onDiscard?.()}
+                >
+                  삭제
                 </Button>
               </div>
             )}

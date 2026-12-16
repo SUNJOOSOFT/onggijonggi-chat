@@ -151,6 +151,12 @@ public class Msg {
 	}
 
 	public void fail(MsgStatus terminalStatus) {
+		fail(terminalStatus, null);
+	}
+
+	/** agentJson은 협업방 역할별 에이전트 표시다(이슈 #357) — 실패해도 어느 에이전트의 답이었는지는 이력에 남긴다. `@AI`면 null. */
+	public void fail(MsgStatus terminalStatus, String agentJson) {
+		this.pylJson = agentJson;
 		this.status = terminalStatus;
 		this.completedAt = Instant.now();
 	}
@@ -160,6 +166,12 @@ public class Msg {
 	* 사라지면 손실로 느낀다. 문맥 조회는 COMPLETE만 읽으므로 잘린 답변이 다음 LLM 문맥에 끼지 않는다.
 	*/
 	public void cancel(String partialContent) {
+		cancel(partialContent, null);
+	}
+
+	/** agentJson은 협업방 역할별 에이전트 표시다(이슈 #357) — 중단돼도 어느 에이전트의 답이었는지는 이력에 남긴다. */
+	public void cancel(String partialContent, String agentJson) {
+		this.pylJson = agentJson;
 		this.content = partialContent;
 		this.status = MsgStatus.CANCELLED;
 		this.completedAt = Instant.now();

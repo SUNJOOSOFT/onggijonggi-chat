@@ -3,7 +3,8 @@
 /********************************************************
  파일명 : older-history-bar.tsx
  설 명 : 메시지 목록 맨 위에서 이전 대화를 이어 받게 한다(이슈 #480). 일반 대화방과 협업방이 같이 쓴다.
- - 맨 위가 보이면 자동으로 이어 받고, 같은 일을 하는 "이전 대화 불러오기" 버튼도 둔다(자동이 놓쳤을 때·실패 뒤 다시 시도).
+ - 맨 위가 보이면 자동으로 이어 받고, 같은 일을 하는 "이전 대화 불러오기" 버튼도 둔다(자동이 놓쳤을 때). 실패한 뒤에는
+   자동으로 다시 받지 않고 버튼으로만 다시 시도한다.
  - 위에 붙여도 보던 자리가 밀리지 않게 스크롤 위치를 바로잡는다. 브라우저의 스크롤 앵커링은 끈다 — 브라우저마다 달라서,
    우리가 계산한 보정과 겹치면 두 번 밀린다(목록 컨테이너에 `[overflow-anchor:none]`을 준다).
  - 처음까지 다 받았으면(짧은 방은 처음부터) "대화의 처음입니다"를 보인다. 이력이 하나도 없는 방에서는 아무것도 그리지 않는다.
@@ -25,6 +26,7 @@ export function OlderHistoryBar({
   firstEntryId,
   hasMore,
   loading,
+  failed = false,
   onLoad,
 }: {
   /** 이 막대가 들어 있는 스크롤 컨테이너. */
@@ -33,6 +35,8 @@ export function OlderHistoryBar({
   firstEntryId: string | null;
   hasMore: boolean;
   loading: boolean;
+  /** 마지막 이어 받기가 실패했다. 이때는 자동으로 다시 받지 않고 버튼으로만 다시 받는다. */
+  failed?: boolean;
   onLoad: () => void;
 }) {
   const barRef = useRef<HTMLDivElement>(null);
@@ -66,10 +70,11 @@ export function OlderHistoryBar({
   }, [loading]);
 
   // 맨 위가 보이면 이어 받는다. 받는 중·다 받은 뒤에는 지켜보지 않고, 받기가 끝나면 다시 지켜본다 — 새로 붙은 분이 화면을
-  // 못 채워 맨 위가 아직 보이면 그 자리에서 곧바로 이어서 받는다.
+  // 못 채워 맨 위가 아직 보이면 그 자리에서 곧바로 이어서 받는다. 실패한 뒤에는 지켜보지 않는다 — 다시 지켜보면 관찰을
+  // 시작할 때의 첫 알림이 곧바로 또 받기를 불러, 서버가 계속 실패하는 동안 요청이 끝없이 되풀이된다.
   useEffect(() => {
     const bar = barRef.current;
-    if (!hasMore || loading || bar === null) return;
+    if (!hasMore || loading || failed || bar === null) return;
     if (typeof IntersectionObserver === 'undefined') return;
     const observer = new IntersectionObserver(
       (entries) => {
@@ -82,7 +87,7 @@ export function OlderHistoryBar({
     );
     observer.observe(bar);
     return () => observer.disconnect();
-  }, [hasMore, loading, load, containerRef]);
+  }, [hasMore, loading, failed, load, containerRef]);
 
   // 이력이 하나도 없는 방(맨 앞 줄이 없음)에는 "처음"이라고 알릴 것이 없다.
   if (!hasMore && firstEntryId === null) return null;
@@ -98,7 +103,11 @@ export function OlderHistoryBar({
           disabled={loading}
           onClick={load}
         >
-          {loading ? '이전 대화를 불러오는 중…' : '이전 대화 불러오기'}
+          {loading
+            ? '이전 대화를 불러오는 중…'
+            : failed
+              ? '이전 대화를 불러오지 못했습니다. 다시 시도'
+              : '이전 대화 불러오기'}
         </button>
       ) : (
         <span>대화의 처음입니다</span>

@@ -15,6 +15,7 @@ import {
   TITLE_MAX_LENGTH,
   deriveTitle,
   migrateChatSessions,
+  useChatSessionsStore,
 } from './chat-sessions';
 
 describe('deriveTitle — 첫 발화로 탭 제목을 만든다', () => {
@@ -102,5 +103,30 @@ describe('persist v1 → v2 — failedMessageIds(번호만)를 failedMessages(�
   it('이미 v2면 손대지 않는다', () => {
     const state = { sessions: [{ id: 'a', title: '안녕' }] };
     expect(migrateChatSessions(state, 2)).toBe(state);
+  });
+});
+
+describe('markMessageFailed — 실패한 자리를 함께 저장한다', () => {
+  it('실패 시점의 마지막 서버 메시지 seq(afterSeq)를 항목에 남긴다', () => {
+    useChatSessionsStore.setState({
+      sessions: [
+        {
+          id: 's1',
+          title: 't',
+          modelId: 'm',
+          createdAt: 0,
+          failedMessages: [],
+          titleCustomized: false,
+        },
+      ],
+    });
+
+    useChatSessionsStore
+      .getState()
+      .markMessageFailed('s1', 'local-1', '안녕', 7);
+
+    expect(useChatSessionsStore.getState().sessions[0].failedMessages).toEqual([
+      { id: 'local-1', content: '안녕', afterSeq: 7 },
+    ]);
   });
 });

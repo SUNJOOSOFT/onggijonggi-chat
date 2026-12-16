@@ -2,7 +2,7 @@
 
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { createRef } from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { OlderHistoryBar } from './older-history-bar';
 
@@ -67,5 +67,58 @@ describe('OlderHistoryBar', () => {
       />,
     );
     expect(screen.getByText('대화의 처음입니다')).toBeTruthy();
+  });
+});
+
+describe('OlderHistoryBar 자동 이어 받기', () => {
+  /** 관찰을 시작하면 곧바로 "보인다"고 알리는 IntersectionObserver — 맨 위 막대가 화면에 보이는 상황이다. */
+  beforeEach(() => {
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        constructor(
+          private readonly callback: (
+            entries: Array<{ isIntersecting: boolean }>,
+          ) => void,
+        ) {}
+        observe() {
+          this.callback([{ isIntersecting: true }]);
+        }
+        disconnect() {}
+      },
+    );
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('막대가 보이면 이어 받는다', () => {
+    const { element, onLoad } = bar();
+    render(element);
+    expect(onLoad).toHaveBeenCalledTimes(1);
+  });
+
+  it('실패한 뒤에는 막대가 보여도 자동으로 다시 받지 않고, 버튼으로만 다시 받는다', () => {
+    const { element, onLoad } = bar({ loading: true });
+    const { rerender } = render(element);
+    expect(onLoad).not.toHaveBeenCalled();
+
+    // 받기가 실패로 끝났다 — 막대는 그대로 보인다.
+    rerender(
+      <OlderHistoryBar
+        containerRef={createRef<HTMLElement>()}
+        firstEntryId="m1"
+        hasMore
+        loading={false}
+        failed
+        onLoad={onLoad}
+      />,
+    );
+    expect(onLoad).not.toHaveBeenCalled();
+
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: '이전 대화를 불러오지 못했습니다. 다시 시도',
+      }),
+    );
+    expect(onLoad).toHaveBeenCalledTimes(1);
   });
 });

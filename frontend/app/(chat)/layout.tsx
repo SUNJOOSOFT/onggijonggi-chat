@@ -8,6 +8,7 @@ import { cookies } from 'next/headers';
 
 import { AppSidebar } from '@/components/app-sidebar';
 import { AuthButton } from '@/components/auth-button';
+import { SidebarAutoCollapse } from '@/components/sidebar-auto-collapse';
 import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar';
 
 export const experimental_ppr = true;
@@ -23,6 +24,7 @@ export default async function Layout({
 
   return (
     <SidebarProvider defaultOpen={!isCollapsed}>
+      <SidebarAutoCollapse />
       <AppSidebar authSlot={<AuthButton />} />
       {/* min-w-0: 헤더의 긴 방 제목이 말줄임되지 않고 화면 폭을 밀어내지 않게 한다. */}
       <SidebarInset className="min-w-0">{children}</SidebarInset>

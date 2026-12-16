@@ -23,6 +23,8 @@ interface MessagesProps {
   terminalStatusByMessageId: Record<string, TerminalStatus>;
   failedMessageIds: string[];
   onResendFailedMessage: (messageId: string) => void;
+  /** 전송 실패한 메시지를 보내지 않고 지운다. */
+  onDiscardFailedMessage: (messageId: string) => void;
   onAppendTurn: (content: string) => void;
   /** AI가 지금 실행 중인 도구의 문구(이슈 #397). 없으면 null. */
   activityLabel?: string | null;
@@ -30,6 +32,7 @@ interface MessagesProps {
   olderHistory?: {
     hasMore: boolean;
     loading: boolean;
+    failed?: boolean;
     onLoad: () => void;
   };
 }
@@ -43,6 +46,7 @@ function PureMessages({
   terminalStatusByMessageId,
   failedMessageIds,
   onResendFailedMessage,
+  onDiscardFailedMessage,
   onAppendTurn,
   activityLabel = null,
   olderHistory,
@@ -84,6 +88,7 @@ function PureMessages({
           firstEntryId={messages[0]?.id ?? null}
           hasMore={olderHistory.hasMore}
           loading={olderHistory.loading}
+          failed={olderHistory.failed}
           onLoad={olderHistory.onLoad}
         />
       )}
@@ -99,11 +104,9 @@ function PureMessages({
           isLastMessage={messages.length - 1 === index}
           citations={citationsByMessageId[message.id]}
           terminalStatus={terminalStatusByMessageId[message.id]}
-          failed={
-            index === messages.length - 1 &&
-            failedMessageIds.includes(message.id)
-          }
+          failed={failedMessageIds.includes(message.id)}
           onResend={() => onResendFailedMessage(message.id)}
+          onDiscard={() => onDiscardFailedMessage(message.id)}
           onAppendTurn={onAppendTurn}
           regenerateContent={
             message.role === 'assistant'
@@ -142,6 +145,8 @@ export const Messages = memo(PureMessages, (prevProps, nextProps) => {
   if (prevProps.olderHistory?.hasMore !== nextProps.olderHistory?.hasMore)
     return false;
   if (prevProps.olderHistory?.loading !== nextProps.olderHistory?.loading)
+    return false;
+  if (prevProps.olderHistory?.failed !== nextProps.olderHistory?.failed)
     return false;
   if (prevProps.isLoading && nextProps.isLoading) return false;
   if (prevProps.messages.length !== nextProps.messages.length) return false;

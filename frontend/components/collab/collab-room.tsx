@@ -303,6 +303,7 @@ export function CollabRoom({ threadId }: { threadId: string }) {
     setTyping,
     loadOlder,
     loadingOlder,
+    olderFailed,
   } = useCollabRoom(threadId);
   // 이 화면에서 "AI에게 묻기"를 눌러 보낸 메시지. 서버가 답변을 만들기까지 버튼을 감춰 연달아 누르는 것을 막는다 — 판정은 서버가 한다(이슈 #486).
   const [askedIds, setAskedIds] = useState<ReadonlySet<string>>(new Set());
@@ -511,6 +512,7 @@ export function CollabRoom({ threadId }: { threadId: string }) {
                 firstEntryId={state.messages[0]?.id ?? null}
                 hasMore={state.hasMoreHistory}
                 loading={loadingOlder}
+                failed={olderFailed}
                 onLoad={loadOlder}
               />
               {state.messages.length === 0 && (

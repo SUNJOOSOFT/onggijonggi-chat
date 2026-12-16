@@ -447,9 +447,9 @@ public class ThreadMessageDispatcher {
 		}
 		return started(Mono.<Void>fromRunnable(() -> {
 					if (terminalStatus == MsgStatus.CANCELLED) {
-						msgPersistenceService.cancelBlocking(reserved.agentMsgId(), "");
+						msgPersistenceService.cancelBlocking(reserved.agentMsgId(), "", null);
 					} else {
-						msgPersistenceService.failBlocking(reserved.agentMsgId(), terminalStatus);
+						msgPersistenceService.failBlocking(reserved.agentMsgId(), terminalStatus, null);
 					}
 				})
 				.subscribeOn(Schedulers.boundedElastic())
@@ -1462,8 +1462,9 @@ public class ThreadMessageDispatcher {
 		if (!activeTurn.terminalPersisted.compareAndSet(false, true)) {
 			return Mono.empty();
 		}
+		String agentJson = Agent.toPylJson(json, activeTurn.turn.agent());
 		return started(activeTurn.pendingMsgId
-				.flatMap(msgId -> Mono.<Void>fromRunnable(() -> msgPersistenceService.failBlocking(msgId, terminalStatus))
+				.flatMap(msgId -> Mono.<Void>fromRunnable(() -> msgPersistenceService.failBlocking(msgId, terminalStatus, agentJson))
 						.subscribeOn(Schedulers.boundedElastic())
 						.doOnError(e -> log.error("agent 메시지 실패 저장 실패 msgId={}", msgId, e)))
 				.onErrorComplete());
@@ -1475,8 +1476,9 @@ public class ThreadMessageDispatcher {
 			return;
 		}
 		String partialContent = activeTurn.content.toString();
+		String agentJson = Agent.toPylJson(json, activeTurn.turn.agent());
 		activeTurn.pendingMsgId
-				.flatMap(msgId -> Mono.fromRunnable(() -> msgPersistenceService.cancelBlocking(msgId, partialContent))
+				.flatMap(msgId -> Mono.fromRunnable(() -> msgPersistenceService.cancelBlocking(msgId, partialContent, agentJson))
 						.subscribeOn(Schedulers.boundedElastic())
 						.doOnError(e -> log.error("agent 메시지 취소 저장 실패 msgId={}", msgId, e)))
 				.onErrorComplete()
