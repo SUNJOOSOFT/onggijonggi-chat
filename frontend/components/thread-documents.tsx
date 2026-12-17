@@ -96,7 +96,7 @@ function revoked(cause: unknown): boolean {
   const status = (cause as { status?: unknown } | null)?.status;
   return status === 401 || status === 403 || status === 404;
 }
-/** 요청 한도(429)다. 위쪽 배너가 이미 알리므로 빨간 오류로 겹쳐 띄우지 않고, 고른 탭 안에 회색 안내만 둔다. */
+/** 요청 한도(429)다. 위쪽 배너가 이미 알리므로 패널에는 오류 문구를 띄우지 않는다. */
 function rateLimited(cause: unknown): boolean {
   return (cause as { status?: unknown } | null)?.status === 429;
 }
@@ -429,32 +429,56 @@ export function ThreadDocumentsProvider({
   // 출력을 볼 권한이 없어지면 출력 탭이 사라지므로 방 문서 탭으로 돌아간다.
   const activeTab: DocumentsTab =
     tab === 'outputs' && outputsDenied ? 'documents' : tab;
-  const tabs: { key: DocumentsTab; label: string; count?: number }[] = [
-    { key: 'documents', label: '방 문서', count: listing?.documents.length },
+  // 요청 한도(429)로 한 번도 못 읽은 목록의 탭은 흐리게 두고 누를 수 없게 한다. 설명은 위쪽 배너가 맡으므로 패널에는 문구를 두지 않는다.
+  // 이미 읽어 둔 목록이 있으면 다시 읽기가 한도에 걸려도 그대로 보이고 탭도 누를 수 있다. 목록 조회가 먼저 실패하면 출력 결과는 반영되지 않으므로 출력은 목록 쪽 한도도 같이 본다.
+  const listUnread = !listing && listLimited;
+  const tabs: {
+    key: DocumentsTab;
+    label: string;
+    count?: number;
+    disabled: boolean;
+  }[] = [
+    {
+      key: 'documents',
+      label: '방 문서',
+      count: listing?.documents.length,
+      disabled: listUnread,
+    },
     ...(outputsDenied
       ? []
-      : [{ key: 'outputs' as const, label: '출력', count: outputs?.length }]),
+      : [
+          {
+            key: 'outputs' as const,
+            label: '출력',
+            count: outputs?.length,
+            disabled: !outputs && (outputsLimited || listLimited),
+          },
+        ]),
     {
       key: 'attachments',
       label: '채팅 첨부',
       count: listing?.attachments.length,
+      disabled: listUnread,
     },
   ];
-  /** 좌우 화살표·Home·End로 탭을 옮긴다(WAI-ARIA 탭 패턴). 옮기면 바로 그 탭을 보인다. */
+  /** 좌우 화살표·Home·End로 탭을 옮긴다(WAI-ARIA 탭 패턴). 옮기면 바로 그 탭을 보인다. 누를 수 없는 탭은 건너뛴다. */
   function moveTab(event: KeyboardEvent<HTMLDivElement>) {
-    const index = tabs.findIndex((entry) => entry.key === activeTab);
-    const last = tabs.length - 1;
+    const enabled = tabs.filter((entry) => !entry.disabled);
+    if (enabled.length === 0) return;
+    const index = enabled.findIndex((entry) => entry.key === activeTab);
+    const last = enabled.length - 1;
     let next = -1;
     if (event.key === 'ArrowRight') next = index === last ? 0 : index + 1;
-    else if (event.key === 'ArrowLeft') next = index === 0 ? last : index - 1;
+    else if (event.key === 'ArrowLeft') next = index <= 0 ? last : index - 1;
     else if (event.key === 'Home') next = 0;
     else if (event.key === 'End') next = last;
     if (next < 0) return;
     event.preventDefault();
-    setTab(tabs[next].key);
+    const key = enabled[next].key;
+    setTab(key);
     event.currentTarget
-      .querySelectorAll<HTMLButtonElement>('[role="tab"]')
-      [next]?.focus();
+      .querySelector<HTMLButtonElement>(`#thread-documents-tab-${key}`)
+      ?.focus();
   }
 
   const body = !available ? (
@@ -485,10 +509,11 @@ export function ThreadDocumentsProvider({
               id={`thread-documents-tab-${entry.key}`}
               aria-selected={selected}
               aria-controls="thread-documents-tabpanel"
-              tabIndex={selected ? 0 : -1}
+              tabIndex={selected && !entry.disabled ? 0 : -1}
+              disabled={entry.disabled}
               onClick={() => setTab(entry.key)}
               className={cn(
-                '-mb-px flex items-center gap-1 whitespace-nowrap border-b-2 px-2 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                '-mb-px flex items-center gap-1 whitespace-nowrap border-b-2 px-2 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50',
                 selected
                   ? 'border-primary text-foreground'
                   : 'border-transparent text-muted-foreground hover:text-foreground',
@@ -511,20 +536,12 @@ export function ThreadDocumentsProvider({
         aria-labelledby={`thread-documents-tab-${activeTab}`}
         className="flex min-h-0 flex-1 flex-col gap-3"
       >
-        {/* 목록 조회가 먼저 실패하면 출력 결과는 반영되지 않으므로, 출력을 아직 못 받았으면 목록 쪽 한도도 같이 본다. */}
-        {(activeTab === 'outputs'
-          ? outputsLimited || (listLimited && !outputs)
-          : listLimited) && (
-          <p className="text-xs text-muted-foreground">
-            <RefreshCw className="inline size-3.5 align-[-2px]" /> 목록을
-            불러오지 못했어요. 요청이 많아서 막힌 것이라면 잠시 뒤 자동으로 다시
-            불러옵니다.
-          </p>
-        )}
         {activeTab === 'documents' && (
           <>
-            {/* 고정·처리 상태에 대한 설명이라 방 문서 탭에만 둔다. */}
-            <p className="text-xs text-muted-foreground">{guide}</p>
+            {/* 고정·처리 상태에 대한 설명이라 방 문서 탭에만 두고, 목록을 읽은 뒤에 보인다. */}
+            {listing && (
+              <p className="text-xs text-muted-foreground">{guide}</p>
+            )}
             {listing && !listing.canUpload && (
               <p className="text-muted-foreground">이 방은 읽기 전용입니다.</p>
             )}

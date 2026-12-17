@@ -777,7 +777,7 @@ describe('출력(AI가 만든 문서)', () => {
     expect(screen.getByRole('tab', { name: '출력' })).toBeTruthy();
   });
 
-  it('요청 한도(429)로 못 읽으면 빨간 오류 대신 고른 탭 안에 회색 안내만 둔다 — 위쪽 배너와 겹치지 않게', async () => {
+  it('요청 한도(429)로 한 번도 못 읽으면 패널에는 문구 없이 탭만 흐리게·누를 수 없게 둔다 — 설명은 위쪽 배너가 맡는다', async () => {
     const limited = () =>
       Object.assign(new Error('요청이 너무 많아요.'), { status: 429 });
     vi.mocked(api.listThreadDocuments).mockRejectedValue(limited());
@@ -785,11 +785,42 @@ describe('출력(AI가 만든 문서)', () => {
     render(room('room'));
     open();
 
-    expect(await screen.findByText(/목록을 불러오지 못했어요/)).toBeTruthy();
+    await waitFor(() =>
+      expect(
+        (screen.getByRole('tab', { name: '방 문서' }) as HTMLButtonElement)
+          .disabled,
+      ).toBe(true),
+    );
+    expect(
+      (screen.getByRole('tab', { name: '출력' }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+    expect(
+      (screen.getByRole('tab', { name: '채팅 첨부' }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
     expect(screen.queryByRole('alert')).toBeNull();
-    await showTab(/^출력/);
-    expect(screen.getByText(/목록을 불러오지 못했어요/)).toBeTruthy();
+    expect(screen.queryByText(/불러오지 못했어요/)).toBeNull();
+    expect(screen.queryByText(/고정한 문서 중 처리가 끝난/)).toBeNull();
+  });
+
+  it('이미 읽어 둔 목록은 다시 읽기가 한도에 걸려도 그대로 보이고 탭도 누를 수 있다', async () => {
+    render(room('room'));
+    open();
+    await screen.findByText('guide.txt');
+    vi.mocked(api.listThreadDocuments).mockRejectedValue(
+      Object.assign(new Error('요청이 너무 많아요.'), { status: 429 }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: '목록 다시 조회' }));
+    await waitFor(() =>
+      expect(api.listThreadDocuments).toHaveBeenCalledTimes(3),
+    );
+
+    expect(screen.getByText('guide.txt')).toBeTruthy();
     expect(screen.queryByRole('alert')).toBeNull();
+    expect(
+      (screen.getByRole('tab', { name: /^채팅 첨부/ }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(false);
   });
 
   it('요청 한도로 못 읽었던 출력은 다시 읽으면 개수와 목록이 붙는다', async () => {
