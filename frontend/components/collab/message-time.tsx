@@ -6,8 +6,12 @@
  시각을 모르는 메시지(옛 서버·1:1)에는 아무것도 그리지 않는다.
  *********************************************************/
 
-import { dayDividerLabel, formatClockTime } from '@/lib/chat/message-time';
-import type { RoomEntry } from '@/lib/chat/room-state';
+import {
+  dayDividerLabel,
+  formatClockTime,
+  isSameMinute,
+} from '@/lib/chat/message-time';
+import { type RoomEntry, isNotice } from '@/lib/chat/room-state';
 
 /** 이름 옆에 작고 옅게 붙는 보낸 시각. */
 export function MessageTime({
@@ -34,6 +38,22 @@ export function DateDivider({ label }: { label: string }) {
       <span>{label}</span>
       <div className="h-px flex-1 bg-border" />
     </div>
+  );
+}
+
+/**
+ * entries[index]에 보낸 시각을 보일지. 같은 사람이 같은 분에 이어 말하면 마지막 메시지에만 보인다(이슈 #417).
+ * 바로 다음 줄만 본다 — 사이에 AI 답변이나 입퇴장·승인 줄이 끼면 이어 말한 것이 아니다.
+ */
+export function showsTime(entries: RoomEntry[], index: number): boolean {
+  const current = entries[index];
+  const next = entries[index + 1];
+  if (current === undefined || next === undefined) return true;
+  if (isNotice(current) || isNotice(next)) return true;
+  if (current.from === null || next.from === null) return true;
+  return !(
+    current.from.subject === next.from.subject &&
+    isSameMinute(current.createdAt, next.createdAt)
   );
 }
 
