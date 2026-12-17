@@ -2,6 +2,7 @@ package com.onggijonggi.api.chat;
 
 import com.onggijonggi.api.authz.MemberAttribute;
 import com.onggijonggi.api.authz.MemberAttributes;
+import com.onggijonggi.api.authz.MemberAttributesUnavailableException;
 import com.onggijonggi.common.authz.Rank;
 import java.util.List;
 import java.util.Map;
@@ -29,6 +30,8 @@ class FakeMemberAttributesConfig {
 	static class FakeMemberAttributes extends MemberAttributes {
 
 		private final Map<String, MemberAttribute> bySubject = new ConcurrentHashMap<>();
+		private volatile boolean active = true;
+		private volatile boolean unavailable;
 
 		FakeMemberAttributes() {
 			super(null, null, null);
@@ -42,8 +45,24 @@ class FakeMemberAttributesConfig {
 			bySubject.remove(subject);
 		}
 
+		/** casbin 프로필을 켠 배포인지. */
+		void active(boolean value) {
+			active = value;
+		}
+
+		/** true면 casbin 장애처럼 조회가 실패한다. */
+		void unavailable(boolean value) {
+			unavailable = value;
+		}
+
+		@Override
+		public boolean isActive() {
+			return active;
+		}
+
 		@Override
 		public List<MemberAttribute> findBySubject(String subject) {
+			if (unavailable) throw new MemberAttributesUnavailableException();
 			MemberAttribute member = bySubject.get(subject);
 			return member == null ? List.of() : List.of(member);
 		}
