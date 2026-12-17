@@ -207,3 +207,18 @@ describe('CollabRoom — 보낸 사람 구분', () => {
     ).toContain('수진');
   });
 });
+
+describe('CollabRoom — 이력을 못 읽은 빈 방(이슈 #442)', () => {
+  it('1:1 채팅과 같은 안내를 보인다 — 자동으로 다시 읽는 것은 요청 한도(429)일 때뿐이라는 조건을 드러낸다', () => {
+    useRoom.mockReturnValue({ ...room([]), historyFailed: true });
+
+    render(<CollabRoom threadId="room-1" />);
+
+    expect(
+      screen.getByText(
+        '대화를 불러오지 못했어요. 비어 있는 방이 아닙니다. 요청이 많아서 막힌 것이라면 잠시 뒤 자동으로 다시 불러옵니다.',
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText('아직 메시지가 없습니다.')).toBeNull();
+  });
+});
