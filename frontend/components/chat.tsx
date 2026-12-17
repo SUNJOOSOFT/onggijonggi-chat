@@ -582,6 +582,8 @@ function ChatSession({
               onResendFailedMessage={handleResendFailedMessage}
               onDiscardFailedMessage={handleDiscardFailedMessage}
               onAppendTurn={sendTurn}
+              historyFailed={room.historyFailed && !isInaccessible}
+              historyPending={room.historyPending && !isNewDraft}
               activityLabel={
                 activity ? activityLabel(activity.kind, activity.target) : null
               }

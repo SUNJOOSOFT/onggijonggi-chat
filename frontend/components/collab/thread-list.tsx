@@ -31,6 +31,7 @@ import {
   fetchWorkspaces,
 } from '@/lib/api/collab';
 import { resolveChatError } from '@/lib/api/errors';
+import { useRateLimitRecovery } from '@/lib/api/rate-limit';
 import { hoverScrollbar } from '@/lib/hover-scrollbar';
 
 /** 방 하나를 목록 칸으로 그린다. 트리 밖(워크스페이스가 없는 방)과 평평한 목록이 같이 쓴다. */
@@ -67,11 +68,17 @@ export function ThreadList() {
    * 폴더마다 자기 키를 따로 든다(workspace-tree.tsx). */
   const idempotencyKeyRef = useRef<string | null>(null);
 
+  // 요청 한도(429)로 못 읽었으면 풀린 뒤 다시 읽는다(이슈 #442).
+  const rateLimitRecovery = useRateLimitRecovery();
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 한도가 풀릴 때(눈금)도 다시 읽는다
   useEffect(() => {
     let alive = true;
     fetchCollabThreads()
       .then((list) => {
-        if (alive) setThreads(list);
+        if (!alive) return;
+        setThreads(list);
+        setFailed(false);
       })
       .catch(() => {
         if (alive) setFailed(true);
@@ -89,7 +96,7 @@ export function ThreadList() {
     return () => {
       alive = false;
     };
-  }, []);
+  }, [rateLimitRecovery]);
 
   async function createThread(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();

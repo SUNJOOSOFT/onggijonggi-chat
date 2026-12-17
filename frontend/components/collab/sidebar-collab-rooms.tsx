@@ -25,6 +25,7 @@ import {
   fetchCollabThreads,
   fetchWorkspaces,
 } from '@/lib/api/collab';
+import { useRateLimitRecovery } from '@/lib/api/rate-limit';
 
 import { type WorkspaceTreeNode, buildWorkspaceTree } from './workspace-tree';
 
@@ -34,8 +35,10 @@ export function SidebarCollabRooms() {
   const [threads, setThreads] = useState<CollabThreadSummary[]>([]);
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+  // 요청 한도(429)로 못 읽었으면 풀린 뒤 다시 읽는다(이슈 #442).
+  const rateLimitRecovery = useRateLimitRecovery();
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: 화면을 옮길 때마다 다시 불러 새 방이 보이게 한다.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 화면을 옮길 때마다 다시 불러 새 방이 보이게 한다. 한도가 풀릴 때도 다시 읽는다.
   useEffect(() => {
     let alive = true;
     // 방 목록과 워크스페이스는 따로 받는다. 워크스페이스만 못 받거나 비어 있어도 방은 평면으로 보인다
@@ -52,7 +55,7 @@ export function SidebarCollabRooms() {
     return () => {
       alive = false;
     };
-  }, [pathname]);
+  }, [pathname, rateLimitRecovery]);
 
   if (threads.length === 0) return null;
   const { roots, unplaced } = buildWorkspaceTree(workspaces, threads);

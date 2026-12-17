@@ -93,6 +93,8 @@ function room(
     loadOlder: vi.fn(),
     loadingOlder: false,
     olderFailed: false,
+    historyFailed: false,
+    historyPending: false,
   };
 }
 

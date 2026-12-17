@@ -14,6 +14,7 @@ import {
   ThreadDocumentsPanel,
 } from './thread-documents';
 import * as api from '@/lib/api/thread-documents';
+import { notifyRateLimited, resetRateLimitForTest } from '@/lib/api/rate-limit';
 
 vi.mock('@/lib/api/thread-documents', () => ({
   listThreadDocuments: vi.fn(),
@@ -94,7 +95,10 @@ beforeEach(() => {
   vi.mocked(api.listThreadOutputs).mockResolvedValue([]);
   vi.mocked(api.changeThreadDocument).mockResolvedValue();
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  resetRateLimitForTest();
+});
 
 describe('패널 접기와 진행 중 업로드', () => {
   it('닫힌 동안 성공한 업로드는 다시 열어도 이전 파일을 재전송하지 않는다', async () => {
@@ -885,5 +889,22 @@ describe('창 폭이 기준선을 넘나들 때', () => {
 
     expect(api.listThreadDocuments).toHaveBeenCalledTimes(1);
     expect(api.listThreadOutputs).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('요청 한도가 풀린 뒤(이슈 #442)', () => {
+  it('닫힌 채 진입 조회가 실패했으면 한도가 풀릴 때 다시 읽어 헤더 개수를 되찾는다', async () => {
+    vi.mocked(api.listThreadDocuments).mockRejectedValueOnce(new Error('429'));
+    render(room('thr1'));
+    await waitFor(() =>
+      expect(api.listThreadDocuments).toHaveBeenCalledTimes(1),
+    );
+
+    act(() => notifyRateLimited('0'));
+
+    await waitFor(
+      () => expect(api.listThreadDocuments).toHaveBeenCalledTimes(2),
+      { timeout: 3000 },
+    );
   });
 });

@@ -51,6 +51,7 @@ import {
 import { useScrollToBottom } from '@/components/use-scroll-to-bottom';
 import { Button } from '@/components/ui/button';
 import { fetchCollabThreads } from '@/lib/api/collab';
+import { useRateLimitRecovery } from '@/lib/api/rate-limit';
 import type { ThreadApproval } from '@/lib/api/thread-approvals';
 import { activityLabel } from '@/lib/chat/activity';
 import type { RoomMembershipNotice, RoomMessage } from '@/lib/chat/room-state';
@@ -318,7 +319,10 @@ function RoomBlocked({ title, detail }: { title: string; detail: string }) {
 /** 방 제목만 얻으려고 목록을 다시 부른다 — 단건 조회 경로가 아직 없어서다(#14·#16). */
 function useThreadTitle(threadId: string): string {
   const [title, setTitle] = useState('협업 채널');
+  // 한도(429)로 못 읽었으면 풀린 뒤 다시 읽는다(이슈 #442).
+  const rateLimitRecovery = useRateLimitRecovery();
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 한도가 풀릴 때(눈금)도 다시 읽는다
   useEffect(() => {
     let alive = true;
     fetchCollabThreads()
@@ -331,7 +335,7 @@ function useThreadTitle(threadId: string): string {
     return () => {
       alive = false;
     };
-  }, [threadId]);
+  }, [threadId, rateLimitRecovery]);
 
   return title;
 }
@@ -340,6 +344,8 @@ export function CollabRoom({ threadId }: { threadId: string }) {
   const {
     state,
     connection,
+    historyFailed,
+    historyPending,
     send,
     ask,
     cancel,
@@ -576,9 +582,17 @@ export function CollabRoom({ threadId }: { threadId: string }) {
                 failed={olderFailed}
                 onLoad={loadOlder}
               />
-              {state.messages.length === 0 && (
+              {state.messages.length === 0 &&
+                !historyFailed &&
+                !historyPending && (
+                  <p className="text-sm text-muted-foreground">
+                    아직 메시지가 없습니다.
+                  </p>
+                )}
+              {state.messages.length === 0 && historyFailed && (
                 <p className="text-sm text-muted-foreground">
-                  아직 메시지가 없습니다.
+                  대화를 불러오지 못했어요. 비어 있는 방이 아닙니다. 요청이
+                  많아서 막힌 것이라면 잠시 뒤 자동으로 다시 불러옵니다.
                 </p>
               )}
               {state.messages.map((entry, index) => (

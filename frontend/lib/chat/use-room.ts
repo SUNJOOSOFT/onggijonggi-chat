@@ -20,6 +20,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import type { HistoryPaging } from '@/lib/api/config';
+import { useRateLimitRecovery } from '@/lib/api/rate-limit';
 import type { ThreadMessageItem } from '@/lib/api/thread-history';
 import {
   type RoomListenSubscription,
@@ -28,8 +29,6 @@ import {
   listenRoom,
   subscribeRoom,
 } from '@/lib/api/ws-rooms';
-import type { ClientFrame } from '@/lib/transport/frames';
-import { generateUUID } from '@/lib/utils';
 import {
   type RoomState,
   applyFrame,
@@ -52,6 +51,8 @@ import {
   applyTypingFrame,
   pruneTyping,
 } from '@/lib/chat/typing';
+import type { ClientFrame } from '@/lib/transport/frames';
+import { generateUUID } from '@/lib/utils';
 
 /** 첫 연결이 이만큼 지나도 열리지 않으면 화면이 "붙지 못하고 있다"고 말한다. #4의 백오프가
  * 0·1·3초에 재시도하므로, 5초면 세 번은 두드려 본 뒤다. */
@@ -104,6 +105,10 @@ export interface UseRoomOptions {
 export interface Room {
   state: RoomState;
   connection: RoomConnection;
+  /** 진입 때 이력 조회가 실패해 비어 있는 상태(이슈 #442). 빈 방 안내 대신 불러오지 못했다고 알린다. */
+  historyFailed: boolean;
+  /** 진입 때 이력 조회가 아직 끝나지 않았다(이슈 #442). 429 재시도로 수십 초 걸릴 수 있어, 그동안 빈 방 안내를 보이지 않는다. */
+  historyPending: boolean;
   /**
    * 메시지를 올려보낸다. 보냈으면 이 발화에 붙인 식별자를, 끊겨 있어 보내지 못했으면 null을
    * 돌려준다 — 화면이 그 자리에서 안내한다.
@@ -199,6 +204,11 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
   const pendingEchoesRef = useRef<Set<string>>(new Set());
   /** 따라잡기 요청에 실을 커서. WS 콜백이 최신 값을 봐야 해서 ref로 따로 둔다. */
   const lastSeqRef = useRef<number | null>(null);
+  /** 진입 이력 조회가 실패해 화면이 비어 있는 상태(이슈 #442). 빈 방 안내를 보이지 않고, 한도가 풀리면 다시 읽는다. */
+  const [historyFailed, setHistoryFailed] = useState(false);
+  const historyFailedRef = useRef(false);
+  const [historyPending, setHistoryPending] = useState(true);
+  const rateLimitRecovery = useRateLimitRecovery();
   const [participantsRevision, setParticipantsRevision] = useState(0);
   const [approvalsRevision, setApprovalsRevision] = useState(0);
   const [typing, setTypingPeers] = useState<TypingPeer[]>([]);
@@ -225,6 +235,9 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
     let initialCatchUpFired = false;
     // 방을 바꾸면 이전 방에서 입력 중이던 사람을 지운다.
     setTypingPeers([]);
+    setHistoryPending(true);
+    historyFailedRef.current = false;
+    setHistoryFailed(false);
     typingSentRef.current = { active: false, at: 0 };
     // 재연결의 따라잡기는 최초 연결 따라잡기와 별개다 — 여기서 세는 것은 "그 뒤에 다시
     // 붙었는가"뿐이다(이슈 #190).
@@ -281,10 +294,17 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
           setState((current) =>
             applyHistoryPage(current, items, HISTORY_PAGE_SIZE),
           );
+          historyFailedRef.current = false;
+          setHistoryFailed(false);
         }
       })
       .catch((error) => {
         console.error('[room] 이력을 불러오지 못했습니다', error);
+        // 못 읽은 것을 "비어 있다"로 그리지 않게 표시하고, 한도가 풀리면 다시 읽는다(이슈 #442).
+        if (alive) {
+          historyFailedRef.current = true;
+          setHistoryFailed(true);
+        }
         // 훅은 빈 흐름으로 계속 간다. 이 실패가 "방을 못 연다"인지(404·403)는 호출부만
         // 판단할 수 있어 그대로 넘긴다 — alive로 감싸 떠난 화면에는 알리지 않는다.
         if (alive) onHistoryErrorRef.current?.(error);
@@ -293,6 +313,7 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
         // 성공이든 실패든 "이력 단계는 끝났다"로 친다(#208) — 실패했는데 여기서 안 켜면
         // 이력이 계속 실패하는 방에서는 최초 따라잡기가 영영 안 켜진다. 커서가 없으니
         // 사실상 전체 재조회 재시도가 되고, 그게 여기서는 안전망이다.
+        if (alive) setHistoryPending(false);
         historyLoaded = true;
         maybeFireInitialCatchUp();
       });
@@ -596,9 +617,40 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
     [],
   );
 
+  // 한도(429)가 풀리면, 진입 때 못 읽은 이력을 다시 읽는다(이슈 #442). 새로고침하지 않아도 회복된다.
+  // 진입 때와 똑같이 커서 없이 최근 한 페이지를 읽는다 — lastSeqRef는 실시간 메시지로 계속 올라가서, 한도에 걸린 사이
+  // 새 메시지가 왔다면 그 이후만 가져와 이전 대화가 빠진 채 "불러오지 못했어요" 안내만 사라진다. 겹치는 것은
+  // applyHistoryPage가 msgId로 거르고, 더 위의 대화는 진입 때처럼 위로 스크롤해 이어 받는다(이슈 #480).
+  useEffect(() => {
+    if (rateLimitRecovery === 0 || !historyFailedRef.current) return;
+    let alive = true;
+    fetchHistoryRef
+      .current(threadId, undefined, { limit: HISTORY_PAGE_SIZE })
+      .then((items) => {
+        if (!alive) return;
+        lastSeqRef.current = historyCursor(lastSeqRef.current, items);
+        setState((current) =>
+          applyHistoryPage(current, items, HISTORY_PAGE_SIZE),
+        );
+        historyFailedRef.current = false;
+        setHistoryFailed(false);
+      })
+      .catch((error) => {
+        console.error(
+          '[room] 한도가 풀린 뒤에도 이력을 불러오지 못했습니다',
+          error,
+        );
+      });
+    return () => {
+      alive = false;
+    };
+  }, [rateLimitRecovery, threadId]);
+
   return {
     state,
     connection,
+    historyFailed,
+    historyPending,
     send,
     ask,
     cancel,
