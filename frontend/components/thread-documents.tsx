@@ -96,6 +96,10 @@ function revoked(cause: unknown): boolean {
   const status = (cause as { status?: unknown } | null)?.status;
   return status === 401 || status === 403 || status === 404;
 }
+/** 요청 한도(429)다. 위쪽 배너가 이미 알리므로 빨간 오류로 겹쳐 띄우지 않고, 고른 탭 안에 회색 안내만 둔다. */
+function rateLimited(cause: unknown): boolean {
+  return (cause as { status?: unknown } | null)?.status === 429;
+}
 function aborted(cause: unknown): boolean {
   return cause instanceof DOMException && cause.name === 'AbortError';
 }
@@ -161,6 +165,9 @@ export function ThreadDocumentsProvider({
   const [dragging, setDragging] = useState(false);
   // 조회 오류는 다음 조회 성공이 지우고, 변경·내려받기 오류는 사용자가 다음 작업을 할 때까지 남긴다.
   const [listError, setListError] = useState('');
+  // 목록·출력 조회가 요청 한도(429)로 실패했다. 다음 조회가 성공하면 지운다.
+  const [listLimited, setListLimited] = useState(false);
+  const [outputsLimited, setOutputsLimited] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [confirmation, setConfirmation] = useState<string | null>(null);
@@ -207,13 +214,18 @@ export function ThreadDocumentsProvider({
         if ('value' in read) {
           setOutputs(read.value);
           setOutputsDenied(false);
+          setOutputsLimited(false);
           setOutputError('');
         } else if (!aborted(read.cause)) {
           if (revoked(read.cause)) {
             setOutputs(null);
             setOutputsDenied(true);
           }
-          setOutputError(messageOf(read.cause, '출력을 불러오지 못했어요.'));
+          const limited = rateLimited(read.cause);
+          setOutputsLimited(limited);
+          setOutputError(
+            limited ? '' : messageOf(read.cause, '출력을 불러오지 못했어요.'),
+          );
         }
         setConfirmation((id) =>
           id && next.documents.some((doc) => doc.id === id && doc.canDelete)
@@ -221,6 +233,7 @@ export function ThreadDocumentsProvider({
             : null,
         );
         setListError('');
+        setListLimited(false);
         // 조회가 보여 준 최신 상태를 기준으로 다시 고르게 한다. 실패 뒤 재시도용으로 남긴 요청 UUID를 오래 두면,
         // 그사이 남이 반대로 바꾼 뒤 같은 버튼을 눌렀을 때 서버가 옛 요청의 재전송으로 보고 아무것도 바꾸지 않는다.
         changes.current.clear();
@@ -233,7 +246,11 @@ export function ThreadDocumentsProvider({
           setOutputsDenied(true);
           setConfirmation(null);
         }
-        setListError(messageOf(cause, '목록을 불러오지 못했어요.'));
+        const limited = rateLimited(cause);
+        setListLimited(limited);
+        setListError(
+          limited ? '' : messageOf(cause, '목록을 불러오지 못했어요.'),
+        );
       }
       throw cause;
     } finally {
@@ -248,11 +265,13 @@ export function ThreadDocumentsProvider({
     setOutputs(null);
     setOutputError('');
     setOutputsDenied(false);
+    setOutputsLimited(false);
     setFile(null);
     setTab('documents');
     setConfirmation(null);
     setListError('');
     setError('');
+    setListLimited(false);
     setBusy(false);
     writing.current = false;
     uploadId.current = null;
@@ -492,6 +511,16 @@ export function ThreadDocumentsProvider({
         aria-labelledby={`thread-documents-tab-${activeTab}`}
         className="flex min-h-0 flex-1 flex-col gap-3"
       >
+        {/* 목록 조회가 먼저 실패하면 출력 결과는 반영되지 않으므로, 출력을 아직 못 받았으면 목록 쪽 한도도 같이 본다. */}
+        {(activeTab === 'outputs'
+          ? outputsLimited || (listLimited && !outputs)
+          : listLimited) && (
+          <p className="text-xs text-muted-foreground">
+            <RefreshCw className="inline size-3.5 align-[-2px]" /> 목록을
+            불러오지 못했어요. 요청이 많아서 막힌 것이라면 잠시 뒤 자동으로 다시
+            불러옵니다.
+          </p>
+        )}
         {activeTab === 'documents' && (
           <>
             {/* 고정·처리 상태에 대한 설명이라 방 문서 탭에만 둔다. */}
@@ -694,13 +723,6 @@ export function ThreadDocumentsProvider({
               ))}
             </ul>
           </>
-        )}
-        {activeTab === 'outputs' && !outputs && outputError && (
-          <p className="text-xs text-muted-foreground">
-            <FileDown className="inline size-3.5 align-[-2px]" /> 출력을
-            불러오지 못했어요. 요청이 많아서 막힌 것이라면 잠시 뒤 자동으로 다시
-            불러옵니다.
-          </p>
         )}
         {activeTab === 'outputs' && outputs && (
           <>

@@ -773,10 +773,23 @@ describe('출력(AI가 만든 문서)', () => {
     expect((await screen.findByRole('alert')).textContent).toBe(
       '출력 서비스 오류',
     );
-    // 권한 문제가 아니면 출력 탭은 개수 없이 남고, 탭 안에서 못 읽었다고 알린다(요청 한도 등).
-    await showTab(/^출력/);
+    // 권한 문제가 아니면 출력 탭은 개수 없이 남는다.
     expect(screen.getByRole('tab', { name: '출력' })).toBeTruthy();
-    expect(screen.getByText(/출력을 불러오지 못했어요/)).toBeTruthy();
+  });
+
+  it('요청 한도(429)로 못 읽으면 빨간 오류 대신 고른 탭 안에 회색 안내만 둔다 — 위쪽 배너와 겹치지 않게', async () => {
+    const limited = () =>
+      Object.assign(new Error('요청이 너무 많아요.'), { status: 429 });
+    vi.mocked(api.listThreadDocuments).mockRejectedValue(limited());
+    vi.mocked(api.listThreadOutputs).mockRejectedValue(limited());
+    render(room('room'));
+    open();
+
+    expect(await screen.findByText(/목록을 불러오지 못했어요/)).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+    await showTab(/^출력/);
+    expect(screen.getByText(/목록을 불러오지 못했어요/)).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 
   it('요청 한도로 못 읽었던 출력은 다시 읽으면 개수와 목록이 붙는다', async () => {
