@@ -36,6 +36,8 @@ interface MessagesProps {
   activityLabel?: string | null;
   /** 진입 이력 조회가 실패해 화면이 비어 있는 상태(이슈 #442). 환영 문구 대신 불러오지 못했다고 알린다. */
   historyFailed?: boolean;
+  /** 진입 이력 조회가 아직 끝나지 않았다(이슈 #442). 그동안은 환영 문구를 보이지 않는다 — 대화가 있는 방이 빈 새 대화처럼 보이지 않게. */
+  historyPending?: boolean;
   /** 위로 스크롤해 이전 대화를 이어 받는 조건(이슈 #480). 생략하면 이어 받을 것이 없는 방이다. */
   olderHistory?: {
     hasMore: boolean;
@@ -76,6 +78,7 @@ function PureMessages({
   onAppendTurn,
   activityLabel = null,
   historyFailed = false,
+  historyPending = false,
   olderHistory,
 }: MessagesProps) {
   const [messagesContainerRef, messagesEndRef, scroll] =
@@ -131,7 +134,9 @@ function PureMessages({
         />
       )}
 
-      {messages.length === 0 && !historyFailed && <Overview />}
+      {messages.length === 0 && !historyFailed && !historyPending && (
+        <Overview />
+      )}
       {messages.length === 0 && historyFailed && (
         <p className="mx-auto max-w-3xl px-4 text-sm text-muted-foreground">
           대화를 불러오지 못했어요. 비어 있는 대화가 아닙니다. 요청이 많아서
@@ -195,6 +200,7 @@ export const Messages = memo(PureMessages, (prevProps, nextProps) => {
   if (prevProps.isLoading !== nextProps.isLoading) return false;
   if (prevProps.activityLabel !== nextProps.activityLabel) return false;
   if (prevProps.historyFailed !== nextProps.historyFailed) return false;
+  if (prevProps.historyPending !== nextProps.historyPending) return false;
   if (prevProps.olderHistory?.hasMore !== nextProps.olderHistory?.hasMore)
     return false;
   if (prevProps.olderHistory?.loading !== nextProps.olderHistory?.loading)

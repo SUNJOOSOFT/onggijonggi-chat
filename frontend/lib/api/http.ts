@@ -93,6 +93,12 @@ export async function authFetchWithRetry(
       return response;
     }
 
+    // 429는 다시 시도하기 전에 바로 알린다(이슈 #442) — 재시도 대기가 최대 수십 초라, 그동안 화면이 이유 없이 비어 보이지 않게
+    // 배너가 먼저 뜬다. 여러 번 알려도 저장소는 더 늦게 풀리는 쪽만 따른다.
+    if (response.status === 429) {
+      notifyRateLimited(response.headers.get('Retry-After'));
+    }
+
     // 429 → Retry-After 백오프 재시도(상한까지). 초과하면 429 그대로 반환해 UI가 안내.
     if (response.status === 429 && rateLimitRetries < MAX_RATE_LIMIT_RETRIES) {
       rateLimitRetries += 1;
@@ -100,11 +106,6 @@ export async function authFetchWithRetry(
         retryAfterMs(response.headers.get('Retry-After'), rateLimitRetries),
       );
       continue;
-    }
-
-    // 재시도까지 해도 429다 — 화면이 빈 데이터를 그리기 전에 한도 안내와 회복 신호를 낼 수 있게 알린다(이슈 #442).
-    if (response.status === 429) {
-      notifyRateLimited(response.headers.get('Retry-After'));
     }
 
     return response;

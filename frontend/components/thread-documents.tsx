@@ -60,6 +60,7 @@ import {
   type ThreadDocumentsListing,
   type ThreadOutput,
 } from '@/lib/api/thread-documents';
+import { useRateLimitRecovery } from '@/lib/api/rate-limit';
 
 /** 창 폭 때문에 패널이 켜지거나 꺼지는 전환이 직전 조회로부터 이 시간 안이면 목록을 다시 읽지 않는다. */
 const PANEL_REREAD_GAP_MS = 5_000;
@@ -277,6 +278,13 @@ export function ThreadDocumentsProvider({
       reading.current = false;
     };
   }, [open, available, refresh]);
+  // 요청 한도(429)가 풀리면 다시 읽는다(이슈 #442). 닫힌 동안에는 폴링이 없어, 진입 때 못 읽은 헤더 개수가 그대로 남는다.
+  const rateLimitRecovery = useRateLimitRecovery();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 눈금이 오를 때만 다시 읽는다
+  useEffect(() => {
+    if (rateLimitRecovery === 0 || !available) return;
+    if (!writing.current && !reading.current) void refresh().catch(() => {});
+  }, [rateLimitRecovery]);
   // 첨부가 실린 메시지가 도착하면 그 첨부가 목록에 바로 보이게 한다. 처음 그릴 때는 위의 조회가 맡는다.
   const seenAttachments = useRef(attachmentCount);
   useEffect(() => {

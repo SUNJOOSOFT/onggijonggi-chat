@@ -80,14 +80,16 @@ describe('authFetchWithRetry의 429', () => {
     expect(getRateLimitSnapshot().limitedUntil).not.toBeNull();
   });
 
-  it('재시도에서 풀리면 알리지 않는다', async () => {
-    const response = await authFetchWithRetry(
-      '/x',
-      undefined,
-      deps([limited(), new Response('{}', { status: 200 })]),
-    );
+  it('429를 받으면 다시 시도하기 전에 바로 알린다 — 재시도 대기 동안 화면이 이유 없이 비어 보이지 않게', async () => {
+    const injected = deps([limited(), new Response('{}', { status: 200 })]);
+    let notifiedBeforeRetry = false;
+    injected.sleep.mockImplementation(async () => {
+      notifiedBeforeRetry = getRateLimitSnapshot().limitedUntil !== null;
+    });
+
+    const response = await authFetchWithRetry('/x', undefined, injected);
 
     expect(response.status).toBe(200);
-    expect(getRateLimitSnapshot().limitedUntil).toBeNull();
+    expect(notifiedBeforeRetry).toBe(true);
   });
 });

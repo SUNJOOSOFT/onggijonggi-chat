@@ -100,6 +100,7 @@ function room(approvalsRevision = 0) {
     loadingOlder: false,
     olderFailed: false,
     historyFailed: false,
+    historyPending: false,
   };
 }
 

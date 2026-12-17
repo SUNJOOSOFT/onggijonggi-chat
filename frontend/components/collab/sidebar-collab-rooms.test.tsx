@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import { cloneElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as api from '@/lib/api/collab';
+import { notifyRateLimited, resetRateLimitForTest } from '@/lib/api/rate-limit';
 import { SidebarCollabRooms } from './sidebar-collab-rooms';
 
 let pathname = '/collab';
@@ -53,6 +54,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  resetRateLimitForTest();
   vi.clearAllMocks();
 });
 
@@ -74,6 +76,24 @@ describe('사이드바 협업방 목록', () => {
     const { container } = render(<SidebarCollabRooms />);
     await waitFor(() => expect(api.fetchCollabThreads).toHaveBeenCalled());
     expect(container.querySelector('a')).toBeNull();
+  });
+
+  it('요청 한도(429)로 못 불러왔으면 한도가 풀린 뒤 다시 불러온다(이슈 #442)', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.mocked(api.fetchCollabThreads).mockRejectedValueOnce(new Error('429'));
+    const { container } = render(<SidebarCollabRooms />);
+    await waitFor(() =>
+      expect(api.fetchCollabThreads).toHaveBeenCalledTimes(1),
+    );
+    expect(container.querySelector('a')).toBeNull();
+
+    act(() => notifyRateLimited('0'));
+    await act(async () => {
+      vi.advanceTimersByTime(1_000);
+    });
+
+    expect(await screen.findByText('첫 방')).toBeTruthy();
+    vi.useRealTimers();
   });
 
   it('지금 보는 방에만 aria-current를 단다', async () => {

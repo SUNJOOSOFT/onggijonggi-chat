@@ -345,6 +345,7 @@ export function CollabRoom({ threadId }: { threadId: string }) {
     state,
     connection,
     historyFailed,
+    historyPending,
     send,
     ask,
     cancel,
@@ -581,11 +582,13 @@ export function CollabRoom({ threadId }: { threadId: string }) {
                 failed={olderFailed}
                 onLoad={loadOlder}
               />
-              {state.messages.length === 0 && !historyFailed && (
-                <p className="text-sm text-muted-foreground">
-                  아직 메시지가 없습니다.
-                </p>
-              )}
+              {state.messages.length === 0 &&
+                !historyFailed &&
+                !historyPending && (
+                  <p className="text-sm text-muted-foreground">
+                    아직 메시지가 없습니다.
+                  </p>
+                )}
               {state.messages.length === 0 && historyFailed && (
                 <p className="text-sm text-muted-foreground">
                   대화를 불러오지 못했어요. 비어 있는 방이 아닙니다. 요청이

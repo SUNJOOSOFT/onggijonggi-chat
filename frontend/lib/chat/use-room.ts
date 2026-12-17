@@ -107,6 +107,8 @@ export interface Room {
   connection: RoomConnection;
   /** 진입 때 이력 조회가 실패해 비어 있는 상태(이슈 #442). 빈 방 안내 대신 불러오지 못했다고 알린다. */
   historyFailed: boolean;
+  /** 진입 때 이력 조회가 아직 끝나지 않았다(이슈 #442). 429 재시도로 수십 초 걸릴 수 있어, 그동안 빈 방 안내를 보이지 않는다. */
+  historyPending: boolean;
   /**
    * 메시지를 올려보낸다. 보냈으면 이 발화에 붙인 식별자를, 끊겨 있어 보내지 못했으면 null을
    * 돌려준다 — 화면이 그 자리에서 안내한다.
@@ -205,6 +207,7 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
   /** 진입 이력 조회가 실패해 화면이 비어 있는 상태(이슈 #442). 빈 방 안내를 보이지 않고, 한도가 풀리면 다시 읽는다. */
   const [historyFailed, setHistoryFailed] = useState(false);
   const historyFailedRef = useRef(false);
+  const [historyPending, setHistoryPending] = useState(true);
   const rateLimitRecovery = useRateLimitRecovery();
   const [participantsRevision, setParticipantsRevision] = useState(0);
   const [approvalsRevision, setApprovalsRevision] = useState(0);
@@ -232,6 +235,7 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
     let initialCatchUpFired = false;
     // 방을 바꾸면 이전 방에서 입력 중이던 사람을 지운다.
     setTypingPeers([]);
+    setHistoryPending(true);
     historyFailedRef.current = false;
     setHistoryFailed(false);
     typingSentRef.current = { active: false, at: 0 };
@@ -309,6 +313,7 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
         // 성공이든 실패든 "이력 단계는 끝났다"로 친다(#208) — 실패했는데 여기서 안 켜면
         // 이력이 계속 실패하는 방에서는 최초 따라잡기가 영영 안 켜진다. 커서가 없으니
         // 사실상 전체 재조회 재시도가 되고, 그게 여기서는 안전망이다.
+        if (alive) setHistoryPending(false);
         historyLoaded = true;
         maybeFireInitialCatchUp();
       });
@@ -645,6 +650,7 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
     state,
     connection,
     historyFailed,
+    historyPending,
     send,
     ask,
     cancel,

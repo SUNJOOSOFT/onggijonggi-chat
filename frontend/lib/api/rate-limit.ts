@@ -1,7 +1,7 @@
 /********************************************************
  파일명 : rate-limit.ts (lib/api)
  설 명 : 요청 한도(429)에 걸렸다는 사실과 "한도가 풀렸다"는 신호를 화면 전체가 같이 보는 작은 저장소(이슈 #442).
- authFetch가 재시도까지 해도 429이면 알린다. 한도 창이 끝나는 시각에 recoveredTick이 하나 오른다 —
+ authFetch가 429를 받을 때마다(재시도 전에도) 알린다. 한도 창이 끝나는 시각에 recoveredTick이 하나 오른다 —
  진입 때 조회가 한도에 걸려 비어 있던 화면이 이 눈금을 보고 다시 읽는다. 한도 자체는 서버의 보호 장치라 건드리지 않는다.
  *********************************************************/
 
@@ -40,7 +40,7 @@ export function waitMsFromHeader(header: string | null): number {
   return Math.min(base, MAX_WAIT_MS) + MARGIN_MS;
 }
 
-/** 재시도까지 끝났는데도 429였다. 한도가 풀리는 시각에 recoveredTick을 올린다. 이미 걸려 있으면 더 늦은 쪽을 따른다. */
+/** 429를 받았다. 한도가 풀리는 시각에 recoveredTick을 올린다. 이미 걸려 있으면 더 늦은 쪽을 따른다. */
 export function notifyRateLimited(retryAfterHeader: string | null) {
   const until = Date.now() + waitMsFromHeader(retryAfterHeader);
   if (snapshot.limitedUntil !== null && snapshot.limitedUntil >= until) return;

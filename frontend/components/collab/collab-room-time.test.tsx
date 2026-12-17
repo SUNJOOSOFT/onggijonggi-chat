@@ -89,6 +89,7 @@ function room(messages: RoomMessage[]) {
     loadingOlder: false,
     olderFailed: false,
     historyFailed: false,
+    historyPending: false,
   };
 }
 
@@ -219,6 +220,16 @@ describe('CollabRoom — 이력을 못 읽은 빈 방(이슈 #442)', () => {
         '대화를 불러오지 못했어요. 비어 있는 방이 아닙니다. 요청이 많아서 막힌 것이라면 잠시 뒤 자동으로 다시 불러옵니다.',
       ),
     ).toBeTruthy();
+    expect(screen.queryByText('아직 메시지가 없습니다.')).toBeNull();
+  });
+});
+
+describe('CollabRoom — 이력을 읽는 중인 빈 방(이슈 #442)', () => {
+  it('이력을 다 읽기 전에는 "아직 메시지가 없습니다"를 보이지 않는다', () => {
+    useRoom.mockReturnValue({ ...room([]), historyPending: true });
+
+    render(<CollabRoom threadId="room-1" />);
+
     expect(screen.queryByText('아직 메시지가 없습니다.')).toBeNull();
   });
 });

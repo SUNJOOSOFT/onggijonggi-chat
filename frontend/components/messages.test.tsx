@@ -27,6 +27,13 @@ describe('Messages — 이력을 못 읽은 빈 화면', () => {
     expect(screen.queryByText(/대화를 불러오지 못했어요/)).toBeNull();
   });
 
+  it('이력을 읽는 중에는 환영 문구도 실패 안내도 보이지 않는다 — 429 재시도로 오래 걸려도 대화가 있는 방이 새 대화처럼 보이지 않게', () => {
+    render(<Messages {...baseProps} historyPending />);
+
+    expect(screen.queryByText(/옹기종기는/)).toBeNull();
+    expect(screen.queryByText(/대화를 불러오지 못했어요/)).toBeNull();
+  });
+
   it('이력을 못 읽었으면 환영 문구 대신 불러오지 못했다고 알린다', () => {
     render(<Messages {...baseProps} historyFailed />);
 

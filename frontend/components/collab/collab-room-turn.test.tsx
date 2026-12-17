@@ -94,6 +94,7 @@ function room(
     loadingOlder: false,
     olderFailed: false,
     historyFailed: false,
+    historyPending: false,
   };
 }
 
