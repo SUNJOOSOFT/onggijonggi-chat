@@ -65,6 +65,8 @@ const chatAnswerFrameSchema = z.object({
   mine: z.boolean().nullable().optional(),
   // 이슈 #486 — 옛 서버는 보내지 않는다. 모르는 키는 zod가 버리므로 여기 적어야 화면까지 간다.
   askedMsgId: z.string().nullable().optional(),
+  // 이슈 #417 — 옛 서버·1:1은 보내지 않거나 null이다.
+  createdAt: z.string().nullable().optional(),
 });
 
 const chatMessageFrameSchema = z.object({
@@ -80,6 +82,7 @@ const chatMessageFrameSchema = z.object({
   attachments: z.array(z.object({ id: z.string(), fileName: z.string() })),
   // 이슈 #486 — 옛 서버는 보내지 않는다. 모르는 키는 zod가 버리므로 여기 적어야 화면까지 간다.
   askable: z.boolean().optional(),
+  createdAt: z.string().nullable().optional(),
 });
 
 /** 사람 하나를 가리키는 값(이슈 #130). presence 계열이 공유한다. */
@@ -141,6 +144,7 @@ const participantChangedFrameSchema = z.object({
     .number()
     .nullish()
     .transform((value) => value ?? null),
+  createdAt: z.string().nullable().optional(),
 });
 
 /** 승인 요청의 생성·처리(이슈 #407). event를 좁히지 않는 이유는 participant.changed의 action과 같다. */
@@ -171,6 +175,7 @@ const approvalChangedFrameSchema = z.object({
     .string()
     .nullish()
     .transform((value) => value ?? null),
+  createdAt: z.string().nullable().optional(),
 });
 
 /** 시작 전 @AI 턴의 대기·취소(이슈 #160). */

@@ -15,6 +15,7 @@ import { memo, useState } from 'react';
 import { cn } from '@/lib/utils';
 import { MessageAttachments } from './attachments';
 import { CitationsPanel, type CitationsState } from './citations-panel';
+import { MessageTime } from './collab/message-time';
 import { CollapsibleAnswer } from './collapsible-answer';
 import { LoaderIcon, PencilEditIcon } from './icons';
 import { Markdown } from './markdown';
@@ -154,6 +155,10 @@ const PurePreviewMessage = ({
                * 거부·실패는 본문 없이 끝나 항상 이 안내로만 보인다(실패는 이슈 #413 결정 8). */}
               {!isUser && <TerminalStatusNote status={terminalStatus} />}
             </div>
+          )}
+
+          {message.content && mode === 'view' && (
+            <MessageTime iso={message.createdAt ?? null} className="px-1" />
           )}
 
           {isUser && citations && (

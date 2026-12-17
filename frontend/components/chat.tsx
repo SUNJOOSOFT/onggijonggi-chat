@@ -248,6 +248,7 @@ function ChatSession({
                 role: entry.message.from === null ? 'assistant' : 'user',
                 content: entry.message.content,
                 attachments: entry.message.attachments,
+                createdAt: entry.message.createdAt,
               }
             : {
                 id: entry.failed.id,

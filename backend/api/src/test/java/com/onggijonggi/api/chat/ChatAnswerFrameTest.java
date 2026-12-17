@@ -2,6 +2,7 @@ package com.onggijonggi.api.chat;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
@@ -36,5 +37,22 @@ class ChatAnswerFrameTest {
 
 		assertThat(json).doesNotContain("secret-subject").doesNotContain("requesterSubject").contains("\"mine\":true")
 				.contains("\"offset\":0");
+	}
+
+	/** 이력(MsgItem)의 createdAt과 같은 ISO-8601 문자열로 나가고, 받는 사람별 복사본에도 askedMsgId와 함께 남는다(이슈 #417, #486). */
+	@Test
+	void serializesTheCreationTimeAsIsoAndKeepsItForEachRecipient() {
+		Instant created = Instant.parse("2026-12-10T05:41:07Z");
+		UUID asked = UUID.randomUUID();
+		ChatAnswerFrame frame = new ChatAnswerFrame(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), "m", 1L, "조각",
+				List.of(), false, ChatAnswerStatus.STREAMING, null, null, 0, null, null, "requester", asked, created);
+
+		for (String recipient : List.of("requester", "someone-else")) {
+			assertThat(frame.forRecipient(recipient).createdAt()).isEqualTo(created);
+			assertThat(frame.forRecipient(recipient).askedMsgId()).isEqualTo(asked);
+		}
+		assertThat(new JsonMapper().writeValueAsString(frame.forRecipient("requester")))
+				.contains("\"createdAt\":\"2026-12-10T05:41:07Z\"");
+		assertThat(new JsonMapper().writeValueAsString(streaming(null))).contains("\"createdAt\":null");
 	}
 }

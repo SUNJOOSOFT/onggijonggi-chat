@@ -68,6 +68,9 @@ export interface ChatAnswerFrame {
   /** 이 답변이 응한 사람 메시지의 id(이슈 #486). 화면이 그 메시지에 "AI 질의됨" 칩을 단다. 멘션을 붙여 보낸 메시지와
    * 나중에 그대로 물은 메시지가 같다. 옛 서버나 응한 메시지를 모르는 답변은 null·생략이다. */
   askedMsgId?: string | null;
+  /** 이 답변 메시지의 생성 시각(ISO-8601, 이슈 #417). 같은 턴의 프레임은 모두 같은 값을 달고, 이력(MsgItem.createdAt)과 같은
+   * 시각이다. 1:1·재전송 메아리처럼 서버가 모르는 프레임과 옛 서버는 보내지 않는다. */
+  createdAt?: string | null;
 }
 
 /**
@@ -105,6 +108,9 @@ export interface ChatMessageFrame {
   /** 받는 사람이 이 메시지를 나중에 그대로 AI에게 물을 수 있으면 true(이슈 #486) — 내가 AI 멘션 없이 협업방에 올린 메시지다. 서버가
    * 받는 사람마다 채우므로 남의 메시지는 false다. 이 필드가 없던 옛 서버는 보내지 않아 optional이다. */
   askable?: boolean;
+  /** 이 발화의 생성 시각(ISO-8601, 이슈 #417). 이력(MsgItem.createdAt)과 짝이다. 저장 행을 만드는 시각과 수 밀리초~수 초 어긋날
+   * 수 있고, 1:1이나 옛 서버는 보내지 않는다. */
+  createdAt?: string | null;
 }
 
 /**
@@ -219,6 +225,8 @@ export interface ParticipantChangedFrame {
   msgId: string | null;
   /** 그 줄의 seq. msgId와 함께 채워진다. */
   seq: number | null;
+  /** 그 줄이 저장된 시각(ISO-8601, 이슈 #417). 이력(MsgItem.createdAt)과 같다. 옛 서버는 보내지 않는다. */
+  createdAt?: string | null;
 }
 
 /**
@@ -248,6 +256,8 @@ export interface ApprovalChangedFrame {
   originMsgId: string | null;
   /** 반려 사유(이슈 #416). 반려가 아니거나 사유를 적지 않았으면 null이다. */
   reason: string | null;
+  /** 승인 줄이 저장된 시각(ISO-8601, 이슈 #417). 줄을 남기지 못했거나 옛 서버면 보내지 않는다. */
+  createdAt?: string | null;
 }
 
 /**

@@ -249,6 +249,7 @@ export function answerFrame(
     content: position.content ?? null,
     mine: null,
     askedMsgId: null,
+    createdAt: new Date().toISOString(),
   };
 }
 
