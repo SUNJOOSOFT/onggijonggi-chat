@@ -29,7 +29,8 @@ import org.springframework.data.domain.Pageable;
 /**
  * Class Name : MsgPersistenceServiceTest.java
  * Description : 문맥 조회(이슈 #100)가 현재 발화 저장보다 먼저 일어나 방금 보낸 메시지가 문맥에
- *               중복으로 끼지 않는지, 최근 메시지가 시간순으로 뒤집혀 반환되는지를 검증한다.
+ *               중복으로 끼지 않는지, 최근 메시지가 시간순으로 뒤집혀 반환되는지, AI가 답하지 못하고 끝난 요청이
+ *               문맥에서 빠지는지(이슈 #482)를 검증한다.
  */
 @ExtendWith(MockitoExtension.class)
 class MsgPersistenceServiceTest {
@@ -80,6 +81,44 @@ class MsgPersistenceServiceTest {
 		List<Msg> context = service.recentCompleteContextBlocking(thrId, 20);
 
 		assertThat(context).extracting(Msg::getContent).containsExactly("oldest", "newest");
+	}
+
+	@Test
+	void leavesOutRequestsWhoseAnswersAllEndedUnanswered() {
+		UUID member = UUID.randomUUID();
+		Msg failed = Msg.human(UUID.randomUUID(), thrId, 1, member, "어제 파일 확인해줘");
+		Msg denied = Msg.human(UUID.randomUUID(), thrId, 3, member, "대기열이 넘친 요청");
+		Msg cancelled = Msg.human(UUID.randomUUID(), thrId, 4, member, "중단한 요청");
+		Msg retried = Msg.human(UUID.randomUUID(), thrId, 5, member, "실패 뒤 다시 물어 답을 받은 요청");
+		Msg answered = Msg.human(UUID.randomUUID(), thrId, 7, member, "답을 받은 요청");
+		Msg answer = Msg.completedAgent(UUID.randomUUID(), thrId, 8, "답");
+		Msg chat = Msg.human(UUID.randomUUID(), thrId, 9, member, "AI에게 묻지 않은 대화");
+		Msg current = Msg.human(UUID.randomUUID(), thrId, 10, member, "테스트 메시지");
+		when(msgRepository.findByThrIdAndStatusOrderBySeqDesc(eq(thrId), eq(MsgStatus.COMPLETE), any(Pageable.class)))
+				.thenReturn(List.of(current, chat, answer, answered, retried, cancelled, denied, failed));
+		when(msgRepository.findByRplMsgIdIn(any())).thenReturn(List.of(
+				reply(failed, MsgStatus.FAILED), reply(denied, MsgStatus.DENIED), reply(cancelled, MsgStatus.CANCELLED),
+				reply(retried, MsgStatus.FAILED), reply(retried, MsgStatus.COMPLETE), reply(answered, MsgStatus.COMPLETE),
+				reply(current, MsgStatus.PENDING)));
+
+		List<Msg> context = service.recentCompleteContextBlocking(thrId, 20);
+
+		// 답 없이 끝난 요청만 빠지고, 다시 물어 답을 받은 요청·묻지 않은 대화·지금 답하는 요청은 남는다.
+		assertThat(context).containsExactly(retried, answered, answer, chat, current);
+	}
+
+	private static MsgRepository.ReplyStatus reply(Msg request, MsgStatus status) {
+		return new MsgRepository.ReplyStatus() {
+			@Override
+			public UUID getRplMsgId() {
+				return request.getId();
+			}
+
+			@Override
+			public MsgStatus getStatus() {
+				return status;
+			}
+		};
 	}
 
 	@Test

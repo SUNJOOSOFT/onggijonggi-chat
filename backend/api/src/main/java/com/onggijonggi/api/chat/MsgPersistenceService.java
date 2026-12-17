@@ -1,5 +1,6 @@
 package com.onggijonggi.api.chat;
 
+import com.onggijonggi.common.chat.domain.AthKind;
 import com.onggijonggi.common.chat.domain.Msg;
 import com.onggijonggi.common.chat.domain.MsgFile;
 import com.onggijonggi.common.chat.domain.MsgStatus;
@@ -11,9 +12,11 @@ import com.onggijonggi.common.chat.persistence.ThrRepository;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
@@ -95,6 +98,9 @@ public class MsgPersistenceService {
 	* 오래된 것부터(시간순) 반환한다 — LLM 프롬프트에 그대로 이어 붙일 수 있게. contextLimit이
 	* 0이면(문맥 끄기) 쿼리 없이 빈 리스트를 바로 반환한다 — PageRequest는 pageSize 1 이상을
 	* 요구해 0을 그대로 넘기면 예외가 난다.
+	* AI가 답하지 못하고 끝난 요청(응한 답변이 모두 실패·거절·취소)은 뺀다(이슈 #482) — 짝 답변은 COMPLETE가 아니라 원래 빠지는데
+	* 요청만 남으면, 다음 턴의 모델이 그 예전 요청까지 한꺼번에 처리하려 했다. 답변이 응한 요청은 rpl_msg_id로 안다
+	* (#487부터 1:1·협업방 모두 남긴다). AI에게 묻지 않은 사람 메시지는 응한 답변이 없어 그대로 둔다.
 	*/
 	@Transactional
 	public List<Msg> recentCompleteContextBlocking(UUID thrId, int contextLimit) {
@@ -104,7 +110,33 @@ public class MsgPersistenceService {
 		List<Msg> recent = new ArrayList<>(msgRepository.findByThrIdAndStatusOrderBySeqDesc(thrId,
 				MsgStatus.COMPLETE, PageRequest.of(0, contextLimit)));
 		Collections.reverse(recent);
+		Set<UUID> unanswered = unansweredRequests(recent);
+		if (!unanswered.isEmpty()) {
+			recent.removeIf(msg -> unanswered.contains(msg.getId()));
+		}
 		return recent;
+	}
+
+	/**
+	* 문맥의 사람 메시지 가운데, 응한 답변이 있지만 그 답변이 모두 답하지 못하고 끝난(DENIED·FAILED·CANCELLED) 것.
+	* 답변 하나라도 COMPLETE이거나 아직 진행 중(PENDING — 지금 턴, 대기 중인 턴)이면 남긴다. 다시 물어 답을 받은 요청도 남는다.
+	*/
+	private Set<UUID> unansweredRequests(List<Msg> context) {
+		List<UUID> humans = context.stream().filter(msg -> msg.getAthKind() == AthKind.HUMAN).map(Msg::getId).toList();
+		if (humans.isEmpty()) {
+			return Set.of();
+		}
+		Set<UUID> ended = new HashSet<>();
+		Set<UUID> answeredOrRunning = new HashSet<>();
+		for (MsgRepository.ReplyStatus reply : msgRepository.findByRplMsgIdIn(humans)) {
+			if (reply.getStatus() == MsgStatus.COMPLETE || reply.getStatus() == MsgStatus.PENDING) {
+				answeredOrRunning.add(reply.getRplMsgId());
+			} else {
+				ended.add(reply.getRplMsgId());
+			}
+		}
+		ended.removeAll(answeredOrRunning);
+		return ended;
 	}
 
 	/** 문맥 메시지들에 붙은 첨부 — AI 프롬프트에 텍스트를 끼우는 데 쓴다. */
