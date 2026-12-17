@@ -71,7 +71,7 @@ function PureMessages({
   return (
     <div
       ref={messagesContainerRef}
-      className="flex flex-col min-w-0 gap-6 flex-1 overflow-y-scroll pt-4 [overflow-anchor:none]"
+      className="flex flex-col min-w-0 gap-2 flex-1 overflow-y-scroll pt-4 [overflow-anchor:none]"
     >
       <div
         role="status"
@@ -128,7 +128,7 @@ function PureMessages({
       {activityLabel &&
         messages.length > 0 &&
         messages[messages.length - 1].role === 'assistant' && (
-          <ActivityLine label={activityLabel} />
+          <ActivityLine label={activityLabel} className="px-7" />
         )}
 
       <div
