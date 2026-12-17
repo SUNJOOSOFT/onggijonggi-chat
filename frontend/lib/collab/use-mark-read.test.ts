@@ -1,5 +1,10 @@
 // @vitest-environment jsdom
 
+/********************************************************
+ 파일명 : use-mark-read.test.ts (lib/collab)
+ 설 명 : 방을 보는 동안 읽음 표시를 언제 보내고 언제 묶거나 미루는지를 본다(이슈 #236).
+ *********************************************************/
+
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
