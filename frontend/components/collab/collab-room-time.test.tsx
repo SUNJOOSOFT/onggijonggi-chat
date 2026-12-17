@@ -48,11 +48,15 @@ function said(
   seq: number,
   content: string,
   createdAt: string | null,
+  from: { subject: string; displayName: string } = {
+    subject: 'sujin',
+    displayName: '수진',
+  },
 ): RoomMessage {
   return {
     id,
     seq,
-    from: { subject: 'sujin', displayName: '수진' },
+    from,
     content,
     streaming: false,
     terminalStatus: null,
@@ -133,5 +137,72 @@ describe('CollabRoom — 보낸 시각과 날짜 구분선(이슈 #417)', () => 
     expect(screen.getByText('시각 없는 말')).toBeTruthy();
     expect(screen.queryAllByText(CLOCK)).toHaveLength(0);
     expect(screen.queryAllByText(DAY)).toHaveLength(0);
+  });
+});
+
+describe('CollabRoom — 보낸 사람 구분', () => {
+  const MINHO = { subject: 'minho', displayName: '민호' };
+  const nameClass = (name: string) =>
+    screen.getAllByText(name)[0].closest('span')?.className ?? '';
+
+  it('사람 메시지마다 이름 첫 글자 아바타를 단다 — 이어 말해도 생략하지 않는다', () => {
+    useRoom.mockReturnValue(
+      room([said('m1', 1, '첫 말', null), said('m2', 2, '이어진 말', null)]),
+    );
+
+    const { container } = render(<CollabRoom threadId="room-1" />);
+
+    const avatars = [
+      ...container.querySelectorAll('span[aria-hidden="true"].rounded-full'),
+    ];
+    expect(avatars.map((avatar) => avatar.textContent)).toEqual(['수', '수']);
+  });
+
+  it('같은 사람은 같은 색, 다른 사람은 다른 색이고 라이트 색은 대비가 충분한 -700이다', () => {
+    useRoom.mockReturnValue(
+      room([
+        said('m1', 1, '수진 말', null),
+        said('m2', 2, '민호 말', null, MINHO),
+        said('m3', 3, '수진 다시', null),
+      ]),
+    );
+
+    render(<CollabRoom threadId="room-1" />);
+
+    const sujin = screen.getAllByText('수진').map((el) => el.className);
+    const minho = screen.getByText('민호').className;
+    expect(sujin[0]).toBe(sujin[1]);
+    expect(minho).not.toBe(sujin[0]);
+    for (const className of [sujin[0], minho]) {
+      expect(className).toMatch(/\btext-\w+-700\b/);
+      expect(className).not.toMatch(/\btext-\w+-600\b/);
+    }
+    expect(nameClass('민호')).toContain('font-semibold');
+  });
+
+  it('내가 보낸 메시지에만 "(나)"를 붙인다', async () => {
+    vi.mocked(fetchThreadParticipants).mockResolvedValue([
+      {
+        subject: 'sujin',
+        displayName: '수진',
+        role: 'OWNER',
+        self: true,
+        pending: false,
+        workspaceAccess: true,
+      },
+    ]);
+    useRoom.mockReturnValue(
+      room([
+        said('m1', 1, '내 말', null),
+        said('m2', 2, '민호 말', null, MINHO),
+      ]),
+    );
+
+    render(<CollabRoom threadId="room-1" />);
+
+    expect(await screen.findAllByText('(나)')).toHaveLength(1);
+    expect(
+      screen.getByText('(나)').closest('span')?.parentElement?.textContent,
+    ).toContain('수진');
   });
 });

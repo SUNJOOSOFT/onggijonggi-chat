@@ -120,17 +120,18 @@ function agentLabel(agent: RoomMessage['agent']): string {
   return agent === null ? 'AI' : agent.toUpperCase();
 }
 
-/** 사람마다 이름·아바타 색을 달리한다. subject를 해시해 같은 사람은 늘 같은 색이다. 의미는 없고 구분용이다. */
+/** 사람마다 이름·아바타 색을 달리한다. subject를 해시해 같은 사람은 늘 같은 색이다. 의미는 없고 구분용이다.
+ * 라이트는 -700을 쓴다 — -600은 흰 배경에서도 글자 대비 4.5:1에 못 미치는 색이 있다. */
 const SPEAKER_COLORS = [
-  { name: 'text-blue-600 dark:text-blue-400', avatar: 'bg-blue-500/15' },
+  { name: 'text-blue-700 dark:text-blue-400', avatar: 'bg-blue-500/15' },
   {
-    name: 'text-emerald-600 dark:text-emerald-400',
+    name: 'text-emerald-700 dark:text-emerald-400',
     avatar: 'bg-emerald-500/15',
   },
-  { name: 'text-orange-600 dark:text-orange-400', avatar: 'bg-orange-500/15' },
-  { name: 'text-purple-600 dark:text-purple-400', avatar: 'bg-purple-500/15' },
-  { name: 'text-pink-600 dark:text-pink-400', avatar: 'bg-pink-500/15' },
-  { name: 'text-cyan-600 dark:text-cyan-400', avatar: 'bg-cyan-500/15' },
+  { name: 'text-orange-700 dark:text-orange-400', avatar: 'bg-orange-500/15' },
+  { name: 'text-purple-700 dark:text-purple-400', avatar: 'bg-purple-500/15' },
+  { name: 'text-pink-700 dark:text-pink-400', avatar: 'bg-pink-500/15' },
+  { name: 'text-cyan-700 dark:text-cyan-400', avatar: 'bg-cyan-500/15' },
 ];
 
 function speakerColor(subject: string) {
