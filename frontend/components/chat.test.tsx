@@ -5,9 +5,15 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Chat } from './chat';
 import { useChatSessionsStore } from '@/lib/store/chat-sessions';
+import { toast } from 'sonner';
 
 const mocks = vi.hoisted(() => ({
   send: vi.fn(),
+  roomOptions: null as null | {
+    fetchHistory: (threadId: string) => Promise<unknown>;
+    onHistoryError: (error: unknown) => void;
+  },
+  fetchThreadMessages: vi.fn(),
   messages: [] as Array<Record<string, unknown>>,
 }));
 vi.mock('@/app/(chat)/actions', () => ({ saveModelId: vi.fn() }));
@@ -17,14 +23,21 @@ vi.mock('@/lib/store/chat-sessions', async (importOriginal) => ({
   useChatSessionsHydrated: () => true,
 }));
 vi.mock('@/lib/chat/use-room', () => ({
-  useRoom: () => ({
-    state: { messages: mocks.messages, error: null, notices: [] },
-    send: mocks.send,
-    cancel: vi.fn(),
-    cancellableTurnId: null,
-    dismissError: vi.fn(),
-    dismissNotice: vi.fn(),
-  }),
+  useRoom: (_id: string, options: typeof mocks.roomOptions) => {
+    mocks.roomOptions = options;
+    return {
+      state: { messages: mocks.messages, error: null, notices: [] },
+      send: mocks.send,
+      cancel: vi.fn(),
+      cancellableTurnId: null,
+      dismissError: vi.fn(),
+      dismissNotice: vi.fn(),
+    };
+  },
+}));
+vi.mock('@/lib/api/thread-history', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  fetchThreadMessages: mocks.fetchThreadMessages,
 }));
 vi.mock('@/components/chat-header', () => ({ ChatHeader: () => null }));
 vi.mock('@/components/thread-documents', () => ({
@@ -46,10 +59,12 @@ vi.mock('./messages', () => ({
     messages,
     failedMessageIds,
     onResendFailedMessage,
+    onDiscardFailedMessage,
   }: {
     messages: Array<{ id: string; content: string }>;
     failedMessageIds: string[];
     onResendFailedMessage: (id: string) => void;
+    onDiscardFailedMessage: (id: string) => void;
   }) => (
     <div>
       {messages.map((message) => (
@@ -61,6 +76,14 @@ vi.mock('./messages', () => ({
               onClick={() => onResendFailedMessage(message.id)}
             >
               재전송
+            </button>
+          )}
+          {failedMessageIds.includes(message.id) && (
+            <button
+              type="button"
+              onClick={() => onDiscardFailedMessage(message.id)}
+            >
+              삭제
             </button>
           )}
         </div>
@@ -101,6 +124,52 @@ describe('새 대화 첫 전송', () => {
     expect(useChatSessionsStore.getState().sessions).toHaveLength(0);
   });
 
+  it('실패한 메시지는 삭제할 수 있다', () => {
+    mocks.send.mockReturnValue(null);
+    render(<Chat {...props} />);
+    fireEvent.click(screen.getByText('전송'));
+    expect(screen.getByText('보존할 첫 질문')).toBeTruthy();
+    fireEvent.click(screen.getByText('삭제'));
+    expect(screen.queryByText('보존할 첫 질문')).toBeNull();
+    expect(mocks.send).toHaveBeenCalledTimes(1);
+  });
+
+  it('실패한 메시지는 이후 메시지가 와도 보낸 자리에 남는다', () => {
+    mocks.messages = [
+      {
+        id: 's1',
+        seq: 1,
+        from: 'owner',
+        content: '앞선 질문',
+        turnId: 't0',
+        streaming: false,
+        terminalStatus: null,
+        attachments: [],
+      },
+    ];
+    mocks.send.mockReturnValue(null);
+    const view = render(<Chat {...props} />);
+    fireEvent.click(screen.getByText('전송'));
+    mocks.messages = [
+      ...mocks.messages,
+      {
+        id: 's2',
+        seq: 2,
+        from: 'owner',
+        content: '나중 질문',
+        turnId: 't1',
+        streaming: false,
+        terminalStatus: null,
+        attachments: [],
+      },
+    ];
+    view.rerender(<Chat {...props} />);
+    const texts = screen.getAllByText(/질문/).map((node) => node.textContent);
+    expect(texts[0]).toContain('앞선 질문');
+    expect(texts[1]).toContain('보존할 첫 질문');
+    expect(texts[2]).toContain('나중 질문');
+  });
+
   it('첫 발화의 서버 에코가 도착한 뒤에만 세션을 만든다', () => {
     mocks.send.mockReturnValue({ clientMsgId: 'client-1', turnId: 'turn-1' });
     const view = render(<Chat {...props} />);
@@ -121,5 +190,30 @@ describe('새 대화 첫 전송', () => {
     expect(
       useChatSessionsStore.getState().sessions.map((session) => session.id),
     ).toEqual([props.id]);
+  });
+});
+
+describe('이력을 못 읽었을 때의 토스트(이슈 #442)', () => {
+  const failWith = async (status: number) => {
+    mocks.fetchThreadMessages.mockResolvedValue({ status, messages: [] });
+    render(<Chat {...props} id="thr-1" isNewDraft={false} />);
+    const options = mocks.roomOptions;
+    if (!options) throw new Error('useRoom이 불리지 않았다');
+    const error = await options
+      .fetchHistory('thr-1')
+      .catch((cause: unknown) => cause);
+    options.onHistoryError(error);
+  };
+
+  it('요청 한도(429)는 위쪽 배너가 알리므로 토스트를 띄우지 않는다', async () => {
+    vi.mocked(toast.error).mockClear();
+    await failWith(429);
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it('다른 오류는 그대로 토스트로 알린다', async () => {
+    vi.mocked(toast.error).mockClear();
+    await failWith(500);
+    expect(toast.error).toHaveBeenCalledTimes(1);
   });
 });

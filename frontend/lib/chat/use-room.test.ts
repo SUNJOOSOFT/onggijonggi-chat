@@ -13,9 +13,9 @@
 
 import type { RoomListener } from '@/lib/api/ws-rooms';
 import type { WsFrame } from '@/lib/transport/frames';
-import { act, renderHook } from '@testing-library/react';
+import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { useRoom } from './use-room';
+import { HISTORY_PAGE_SIZE, useRoom } from './use-room';
 
 const THREAD = 'thread-1';
 
@@ -277,5 +277,143 @@ describe('useRoom — 돌아온 화면(이슈 #413)', () => {
       await Promise.resolve();
     });
     expect(fetchHistory).toHaveBeenLastCalledWith(THREAD, 6);
+  });
+});
+
+describe('useRoom.ask — 이미 올린 메시지를 그대로 AI에게 묻기(이슈 #486)', () => {
+  it('chat.ask 프레임을 보내고 턴 식별자를 돌려준다', () => {
+    const send = vi.fn(() => true);
+    mocks.subscribeRoom.mockImplementationOnce(captureAnd({ send }));
+    const { result } = renderHook(() =>
+      useRoom(THREAD, { fetchHistory: emptyHistory }),
+    );
+
+    let asked: { turnId: string } | null = null;
+    act(() => {
+      asked = result.current.ask('msg-1', 'some-model');
+    });
+
+    expect(asked).not.toBeNull();
+    expect(send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'chat.ask',
+        threadId: THREAD,
+        msgId: 'msg-1',
+        model: 'some-model',
+        turnId: (asked as unknown as { turnId: string }).turnId,
+      }),
+    );
+  });
+
+  it('끊겨 있어 보내지 못하면 null이다', () => {
+    const send = vi.fn(() => false);
+    mocks.subscribeRoom.mockImplementationOnce(captureAnd({ send }));
+    const { result } = renderHook(() =>
+      useRoom(THREAD, { fetchHistory: emptyHistory }),
+    );
+
+    let asked: { turnId: string } | null = { turnId: 'x' };
+    act(() => {
+      asked = result.current.ask('msg-1');
+    });
+
+    expect(asked).toBeNull();
+  });
+});
+
+describe('이전 대화 이어 받기(이슈 #480)', () => {
+  /** seq from..to-1의 사람 메시지 행. */
+  function rows(from: number, to: number) {
+    return Array.from({ length: to - from }, (_, index) => ({
+      id: `m${from + index}`,
+      seq: from + index,
+      athKind: 'HUMAN' as const,
+      status: 'COMPLETE' as const,
+      content: `메시지 ${from + index}`,
+      authorSubject: 'sujin',
+      authorDisplayName: 'sujin 님',
+      createdAt: '2026-09-10T01:00:00Z',
+      completedAt: '2026-09-10T01:00:00Z',
+      attachments: [],
+    }));
+  }
+
+  it('입장 때 최근 한 분만 받고, loadOlder가 그 앞의 분을 이어 받아 앞에 붙인다', async () => {
+    capturedListeners = [];
+    const fetchHistory = vi
+      .fn()
+      .mockResolvedValueOnce(rows(50, 100)) // 최근 한 분 — 꽉 찼으니 더 있다
+      .mockResolvedValueOnce(rows(40, 50)); // 이전 분 — 모자라니 처음에 닿았다
+    const { result } = renderHook(() => useRoom(THREAD, { fetchHistory }));
+
+    await waitFor(() => expect(result.current.state.messages).toHaveLength(50));
+    expect(fetchHistory).toHaveBeenNthCalledWith(1, THREAD, undefined, {
+      limit: HISTORY_PAGE_SIZE,
+    });
+    expect(result.current.state.hasMoreHistory).toBe(true);
+
+    act(() => result.current.loadOlder());
+    await waitFor(() => expect(result.current.state.messages).toHaveLength(60));
+    expect(fetchHistory).toHaveBeenNthCalledWith(2, THREAD, undefined, {
+      beforeSeq: 50,
+      limit: HISTORY_PAGE_SIZE,
+    });
+    expect(result.current.state.messages[0].id).toBe('m40');
+    expect(result.current.state.hasMoreHistory).toBe(false);
+    expect(result.current.loadingOlder).toBe(false);
+  });
+
+  it('받는 중이거나 더 받을 것이 없으면 요청하지 않는다', async () => {
+    capturedListeners = [];
+    let release: (items: ReturnType<typeof rows>) => void = () => undefined;
+    const fetchHistory = vi
+      .fn()
+      .mockResolvedValueOnce(rows(50, 100))
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            release = resolve;
+          }),
+      );
+    const { result } = renderHook(() => useRoom(THREAD, { fetchHistory }));
+    await waitFor(() => expect(result.current.state.messages).toHaveLength(50));
+
+    act(() => {
+      result.current.loadOlder();
+      result.current.loadOlder();
+    });
+    expect(fetchHistory).toHaveBeenCalledTimes(2);
+    expect(result.current.loadingOlder).toBe(true);
+
+    await act(async () => release(rows(40, 50)));
+    await waitFor(() => expect(result.current.loadingOlder).toBe(false));
+    act(() => result.current.loadOlder());
+    expect(fetchHistory).toHaveBeenCalledTimes(2);
+  });
+
+  it('이어 받기가 실패하면 알리고, 다시 부르면 다시 받는다', async () => {
+    capturedListeners = [];
+    const onHistoryError = vi.fn();
+    const fetchHistory = vi
+      .fn()
+      .mockResolvedValueOnce(rows(50, 100))
+      .mockRejectedValueOnce(new Error('일시 오류'))
+      .mockResolvedValueOnce(rows(0, 50));
+    const { result } = renderHook(() =>
+      useRoom(THREAD, { fetchHistory, onHistoryError }),
+    );
+    await waitFor(() => expect(result.current.state.messages).toHaveLength(50));
+
+    act(() => result.current.loadOlder());
+    await waitFor(() => expect(onHistoryError).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(result.current.loadingOlder).toBe(false));
+    expect(result.current.state.messages).toHaveLength(50);
+    expect(result.current.olderFailed).toBe(true);
+
+    act(() => result.current.loadOlder());
+    expect(result.current.olderFailed).toBe(false);
+    await waitFor(() =>
+      expect(result.current.state.messages).toHaveLength(100),
+    );
   });
 });

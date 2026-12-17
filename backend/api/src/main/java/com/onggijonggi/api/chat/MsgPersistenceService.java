@@ -113,8 +113,8 @@ public class MsgPersistenceService {
 	}
 
 	@Transactional
-	public Msg createPendingAgentMessageBlocking(UUID msgId, long seq, UUID thrId) {
-		return msgRepository.save(Msg.pendingAgent(msgId, thrId, seq));
+	public Msg createPendingAgentMessageBlocking(UUID msgId, long seq, UUID thrId, UUID rplMsgId) {
+		return msgRepository.save(Msg.pendingAgent(msgId, thrId, seq, rplMsgId));
 	}
 
 	/** msgId 행이 이미 없거나(DB 문제로 저장이 안 됐던 경우) 다른 이유로 못 찾으면 조용히 넘어간다.
@@ -129,18 +129,18 @@ public class MsgPersistenceService {
 	}
 
 	@Transactional
-	public void failBlocking(UUID msgId, MsgStatus terminalStatus) {
+	public void failBlocking(UUID msgId, MsgStatus terminalStatus, String agentJson) {
 		msgRepository.findById(msgId).ifPresent(msg -> {
-			msg.fail(terminalStatus);
+			msg.fail(terminalStatus, agentJson);
 			msgRepository.save(msg);
 		});
 	}
 
 	/** 중단된 답변을 그때까지의 내용과 함께 CANCELLED로 닫는다(이슈 #160). 못 찾으면 조용히 넘어간다. */
 	@Transactional
-	public void cancelBlocking(UUID msgId, String partialContent) {
+	public void cancelBlocking(UUID msgId, String partialContent, String agentJson) {
 		msgRepository.findById(msgId).ifPresent(msg -> {
-			msg.cancel(partialContent);
+			msg.cancel(partialContent, agentJson);
 			msgRepository.save(msg);
 		});
 	}
