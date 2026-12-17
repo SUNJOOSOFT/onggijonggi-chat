@@ -43,6 +43,13 @@ public class ThreadApprovalController {
 				.subscribeOn(Schedulers.boundedElastic()));
 	}
 
+	/** 승인 요청 모달의 후보마다 지정할 수 있는지와 안 되는 이유(#418). */
+	@GetMapping("/api/threads/{threadId}/approvals/targets")
+	public Mono<List<ApprovalTargetView>> targets(@PathVariable UUID threadId) {
+		return actors.currentActor().flatMap(actor -> Mono.fromCallable(() -> approvals.targets(threadId, actor))
+				.subscribeOn(Schedulers.boundedElastic()));
+	}
+
 	@PostMapping("/api/threads/{threadId}/approvals")
 	@ResponseStatus(HttpStatus.CREATED)
 	public Mono<ThreadApprovalView> request(@PathVariable UUID threadId, @Valid @RequestBody CreateRequest request) {

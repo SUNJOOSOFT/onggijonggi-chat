@@ -33,6 +33,7 @@ vi.mock('@/lib/api/collab', () => ({
 vi.mock('@/lib/api/thread-approvals', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/api/thread-approvals')>()),
   listThreadApprovals: vi.fn(),
+  listApprovalTargets: vi.fn().mockResolvedValue([]),
 }));
 // 승인 연결 말고는 이 테스트의 관심이 아닌 구성요소다.
 vi.mock('@/components/sidebar-toggle', () => ({ SidebarToggle: () => null }));

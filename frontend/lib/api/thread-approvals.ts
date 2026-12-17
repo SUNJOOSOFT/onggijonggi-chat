@@ -27,6 +27,15 @@ export interface ThreadApproval {
   canDecide: boolean;
 }
 
+/** 승인권자로 지정할 수 없는 이유(백엔드 ApproverRule.Blocked). 직급이 나보다 높지 않거나 직급이 없다. */
+export type ApproverBlocked = 'RANK_NOT_HIGHER' | 'NO_RANK';
+
+/** GET .../approvals/targets 항목(백엔드 ApprovalTargetView, 이슈 #418). blocked가 null이면 지정할 수 있다. */
+export interface ApprovalTarget {
+  subject: string;
+  blocked: ApproverBlocked | null;
+}
+
 /** 반려 사유의 서버 상한. 화면이 입력 단계에서 같은 값으로 막는다. */
 export const APPROVAL_REASON_MAX = 500;
 
@@ -94,6 +103,18 @@ export async function listThreadApprovals(
     await send(bffUrl(approvalsPath(threadId)), { signal, cache: 'no-store' }),
   );
   return json<ThreadApproval[]>(response);
+}
+
+/** 나를 뺀 참여자마다 승인권자로 지정할 수 있는지 읽는다. 규칙은 서버에만 있다. */
+export async function listApprovalTargets(
+  threadId: string,
+): Promise<ApprovalTarget[]> {
+  const response = await checked(
+    await send(bffUrl(`${approvalsPath(threadId)}/targets`), {
+      cache: 'no-store',
+    }),
+  );
+  return json<ApprovalTarget[]>(response);
 }
 
 /**
