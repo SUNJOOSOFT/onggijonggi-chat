@@ -80,7 +80,8 @@ jobs:
             # 실행 번호를 코드 표시로 감싼다 — 그냥 "#7"이라 쓰면 GitHub이 같은 번호의 이슈·PR로 링크를 건다.
             lines+=("- ${label}: \`CD #${number}\` (커밋 ${sha:0:7}, ${attempt}번째 시도) $((age / 60))시간 $((age % 60))분째 — ${url}")
             # 같은 run·시도를 30분마다 다시 알리지 않도록 이슈에 보이지 않는 표식을 남긴다.
-            markers+=("<!-- cd-watchdog:${id}:${attempt} -->")
+            # 대기 종류도 넣는다 — 러너 대기로 알린 run이 나중에 승인 대기로 멈추면 새로 알려야 한다.
+            markers+=("<!-- cd-watchdog:${id}:${attempt}:${kind} -->")
           done <<< "$runs"
 
           if [ ${#lines[@]} -eq 0 ]; then
