@@ -28,6 +28,7 @@ import {
   type ThreadApproval,
   decideThreadApproval,
 } from '@/lib/api/thread-approvals';
+import { hoverScrollbar } from '@/lib/hover-scrollbar';
 
 export function ApprovalDialog({
   threadId,
@@ -132,7 +133,10 @@ export function ApprovalDialog({
           </div>
         )}
 
-        <blockquote className="max-h-48 overflow-y-auto whitespace-pre-wrap rounded-md border-l-4 bg-muted/60 px-3 py-2 text-sm">
+        <blockquote
+          {...hoverScrollbar}
+          className="max-h-48 overflow-y-auto scrollbar-hover whitespace-pre-wrap rounded-md border-l-4 bg-muted/60 px-3 py-2 text-sm"
+        >
           {messageContent ?? '요청된 메시지를 불러오지 못했습니다.'}
         </blockquote>
 
