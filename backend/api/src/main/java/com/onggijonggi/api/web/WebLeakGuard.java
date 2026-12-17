@@ -26,8 +26,9 @@ import tools.jackson.databind.json.JsonMapper;
  *               웹 검색을 부탁한 경우를 오탐하지 않으려고).
  *               이 턴의 웹 검색 결과로 받은 주소는 개인정보 형태 검사에서 뺀다 — 밖에서 받은 주소라, 기사 번호·타임스탬프 같은 숫자가
  *               전화번호·주민등록번호 형태와 맞아도 사내 정보가 아니다(#468 리뷰). 문서 겹침·파일명 검사는 그대로 한다.
- *               비교는 유니코드를 NFC로 맞춘 뒤 글자·숫자만 남기고 소문자로 맞춘 글로 한다(공백·구두점 차이와, 맥에서 올린 파일명처럼
- *               자모가 나뉜 글을 같은 글로 본다). 웹 읽기 주소는 퍼센트 인코딩을 풀어 비교한다.
+ *               비교는 유니코드를 NFKC로 맞춘 뒤 글자·숫자만 남기고 소문자로 맞춘 글로 한다(공백·구두점 차이와, 맥에서 올린 파일명처럼
+ *               자모가 나뉜 글, 전각 숫자·영문을 같은 글로 본다). 개인정보 형태도 NFKC로 맞춘 글에서 찾고, 전화번호는 +82 형식과
+ *               구분자 앞뒤 공백도 잡는다(#468 독립 리뷰). 웹 읽기 주소는 퍼센트 인코딩을 풀어 비교한다.
  *               막으면 사유 문장을 돌려준다. 사유에는 검색어·주소·근거를 싣지 않고, 로그에는 규칙 이름만 남긴다.
  *               다루지 않는 것(2단계 이후): 의미상 사내 정보인지 보는 LLM 가드, 이전 턴 AI 답변과의 겹침.
  */
@@ -38,8 +39,9 @@ public final class WebLeakGuard {
 	/** 파일명은 이보다 짧으면 비교하지 않는다("규정.docx"가 있다고 "규정"이 든 검색을 모두 막지 않게). */
 	static final int MIN_NAME_CHARS = 4;
 
-	private static final Pattern RESIDENT_ID = Pattern.compile("(?<!\\d)\\d{6}[- ]?[1-4]\\d{6}(?!\\d)");
-	private static final Pattern PHONE = Pattern.compile("(?<!\\d)0\\d{1,2}[-. ]?\\d{3,4}[-. ]?\\d{4}(?!\\d)");
+	private static final Pattern RESIDENT_ID = Pattern.compile("(?<!\\d)\\d{6}\\s*-?\\s*[1-4]\\d{6}(?!\\d)");
+	private static final Pattern PHONE = Pattern.compile(
+			"(?<![\\d+])(?:\\+82[-. ]*0?|0)\\d{1,2}\\s*[-.]?\\s*\\d{3,4}\\s*[-.]?\\s*\\d{4}(?!\\d)");
 	private static final Pattern EMAIL = Pattern.compile("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}");
 
 	private static final String SEARCH_REFUSAL = "이 검색어에는 이 방의 사내 문서 내용이나 개인정보가 들어 있는 것으로 보여 웹으로 보내지 않았다. "
@@ -122,8 +124,9 @@ public final class WebLeakGuard {
 
 	/** 주민등록번호·전화번호·이메일 형태가 있고, 그 값이 사용자 발화에는 없다. */
 	private boolean hasPersonalData(String text) {
+		String normalized = Normalizer.normalize(text, Normalizer.Form.NFKC);
 		for (Pattern pattern : List.of(RESIDENT_ID, PHONE, EMAIL)) {
-			Matcher matcher = pattern.matcher(text);
+			Matcher matcher = pattern.matcher(normalized);
 			while (matcher.find()) {
 				if (!typedByUser(squash(matcher.group()))) return true;
 			}
@@ -168,7 +171,8 @@ public final class WebLeakGuard {
 		try {
 			JsonNode node = JSON.readTree(input).path(key);
 			if (node.isMissingNode() || node.isNull()) return "";
-			return node.asString("");
+			// 문자열이 아니면(배열·객체·숫자) 인자 전체를 검사한다 — 꺼내지 못했다고 빈 값으로 통과시키지 않는다.
+			return node.isString() ? node.asString("") : input;
 		} catch (RuntimeException unreadable) {
 			return input;
 		}
@@ -190,12 +194,12 @@ public final class WebLeakGuard {
 	}
 
 	/**
-	* NFC로 맞춘 뒤 글자·숫자만 남기고 소문자로 맞춘다 — 공백·구두점·줄바꿈 차이와, 자모가 나뉜 글(NFD, 맥에서 올린 파일명 등)을
-	* 무시하고 비교하려는 것이다.
+	* NFKC로 맞춘 뒤 글자·숫자만 남기고 소문자로 맞춘다 — 공백·구두점·줄바꿈 차이와, 자모가 나뉜 글(NFD, 맥에서 올린 파일명 등),
+	* 전각 숫자·영문을 무시하고 비교하려는 것이다.
 	*/
 	static String squash(String text) {
 		StringBuilder out = new StringBuilder(text.length());
-		Normalizer.normalize(text, Normalizer.Form.NFC).codePoints().filter(Character::isLetterOrDigit)
+		Normalizer.normalize(text, Normalizer.Form.NFKC).codePoints().filter(Character::isLetterOrDigit)
 				.forEach(codePoint -> out.appendCodePoint(Character.toLowerCase(codePoint)));
 		return out.toString().toLowerCase(Locale.ROOT);
 	}

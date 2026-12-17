@@ -166,6 +166,36 @@ class WebLeakGuardTest {
 	}
 
 	@Test
+	void catchesOtherFormatsOfTheSamePersonalData() {
+		// 문서의 연락처를 그대로 옮긴 흔한 형식도 잡는다(#468 독립 리뷰) — 국제 형식, 구분자 앞뒤 공백, 전각 숫자·＠.
+		WebLeakGuard guard = new WebLeakGuard();
+
+		for (String query : List.of("+82-10-1234-5678", "+82 2 123 4567", "010 - 1234 - 5678", "０１０-１２３４-５６７８", "900101 - 1234567",
+				"kim.daeri＠corp.example.com")) {
+			assertThat(guard.check(WebTools.SEARCH_NAME, search(query))).as(query).map(WebLeakGuard.Refusal::category).hasValue("personal-data");
+		}
+		// 연도·일반 숫자는 걸지 않는다.
+		assertThat(guard.check(WebTools.SEARCH_NAME, search("2026년 최저임금 10030원"))).isEmpty();
+	}
+
+	@Test
+	void comparesFullwidthDigitsAndLettersAsTheSameText() {
+		WebLeakGuard guard = guardWithClause();
+
+		assertThat(guard.check(WebTools.SEARCH_NAME, search("임직원은 연간 １５일의 유급휴가를 사용할 수 있으며"))).isPresent();
+	}
+
+	@Test
+	void checksTheWholeInputWhenTheArgumentIsNotAString() {
+		// 검색어·주소가 문자열이 아니면 인자 전체를 검사한다 — 꺼내지 못했다고 통과시키지 않는다(#468 독립 리뷰).
+		WebLeakGuard guard = guardWithClause();
+
+		assertThat(guard.check(WebTools.SEARCH_NAME, "{\"query\":[\"010-1234-5678\"]}")).isPresent();
+		assertThat(guard.check(WebTools.SEARCH_NAME, "{\"query\":{\"q\":\"" + CLAUSE + "\"}}")).isPresent();
+		assertThat(guard.check(WebTools.FETCH_NAME, "{\"url\":[\"https://example.com/?tel=01012345678\"]}")).isPresent();
+	}
+
+	@Test
 	void ignoresOtherToolsAndUnreadableInput() {
 		WebLeakGuard guard = guardWithClause();
 
