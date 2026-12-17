@@ -1030,6 +1030,31 @@ describe('방 문서·출력·채팅 첨부 탭', () => {
     expect(screen.getByText('guide.txt')).toBeTruthy();
   });
 
+  it('탭 안의 목록은 마우스를 올릴 때만 스크롤바를 보인다(이슈 #479)', async () => {
+    vi.mocked(api.listThreadDocuments).mockResolvedValue({
+      ...listing,
+      attachments: [attachment],
+    });
+    vi.mocked(api.listThreadOutputs).mockResolvedValue([output]);
+    render(room('room'));
+    open();
+
+    const lists = [(await screen.findByText('guide.txt')).closest('ul')];
+    await showTab(/^출력/);
+    lists.push(screen.getByText('주간 보고서.docx').closest('ul'));
+    await showTab(/^채팅 첨부/);
+    const attachments = screen.getByText('근로기준법.pdf').closest('ul');
+    lists.push(attachments);
+
+    for (const list of lists) {
+      expect(list?.className).toContain('scrollbar-hover');
+    }
+    fireEvent.mouseEnter(attachments as HTMLElement);
+    expect(attachments?.dataset.hover).toBe('true');
+    fireEvent.mouseLeave(attachments as HTMLElement);
+    expect(attachments?.dataset.hover).toBe('false');
+  });
+
   it('파일이 많아도 업로드 영역은 위에 남고 문서 목록만 따로 스크롤한다', async () => {
     vi.mocked(api.listThreadDocuments).mockResolvedValue({
       ...listing,
