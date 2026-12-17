@@ -7,10 +7,11 @@
  *********************************************************/
 
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
+import { SidebarCollabRooms } from '@/components/collab/sidebar-collab-rooms';
 import {
   CrossSmallIcon,
   PencilEditIcon,
@@ -47,6 +48,7 @@ import {
   renameSessionOnServer,
 } from '@/lib/api/chat';
 import { managementAccess } from '@/lib/api/rbac-management';
+import { useRateLimitRecovery } from '@/lib/api/rate-limit';
 import {
   TITLE_MAX_LENGTH,
   useChatSessionsHydrated,
@@ -67,6 +69,8 @@ export function AppSidebar({
   const hydrated = useChatSessionsHydrated();
 
   const sessions = useChatSessionsStore((state) => state.sessions);
+  // 협업방(/collab/…)을 보는 동안에는 마지막으로 열었던 1:1 대화를 강조하지 않는다.
+  const inCollab = usePathname().startsWith('/collab');
   const currentSessionId = useChatSessionsStore(
     (state) => state.currentSessionId,
   );
@@ -82,15 +86,20 @@ export function AppSidebar({
       )
     : sortedSessions;
 
-  // ref로 "이미 동기화함"을 표시해 이후 로컬 변경을 서버 목록이 되돌리지 않게 한다.
+  // ref로 "이미 동기화함"을 표시해 이후 로컬 변경을 서버 목록이 되돌리지 않게 한다. 못 읽었으면 표시를 내려,
+  // 요청 한도(429)가 풀릴 때 다시 읽는다(이슈 #442).
   const hasSyncedRef = useRef(false);
+  const rateLimitRecovery = useRateLimitRecovery();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 한도가 풀릴 때(눈금)도 다시 읽는다
   useEffect(() => {
     if (!hydrated || hasSyncedRef.current) return;
     hasSyncedRef.current = true;
     fetchChatSessions()
       .then((sessions) => useChatSessionsStore.getState().setSessions(sessions))
-      .catch(() => undefined);
-  }, [hydrated]);
+      .catch(() => {
+        hasSyncedRef.current = false;
+      });
+  }, [hydrated, rateLimitRecovery]);
 
   // 권한 관리 메뉴는 bff의 casbin 프로필이 켜져 있을 때만 보인다(꺼져 있으면 API가 404).
   const [permissionsEnabled, setPermissionsEnabled] = useState(false);
@@ -230,6 +239,7 @@ export function AppSidebar({
                   </Link>
                 </SidebarMenuButton>
               </SidebarMenuItem>
+              <SidebarCollabRooms />
               {permissionsEnabled && (
                 <SidebarMenuItem>
                   <SidebarMenuButton asChild>
@@ -293,9 +303,11 @@ export function AppSidebar({
                   <SidebarMenuItem key={session.id}>
                     <SidebarMenuButton
                       asChild
-                      isActive={session.id === currentSessionId}
+                      isActive={!inCollab && session.id === currentSessionId}
                       aria-current={
-                        session.id === currentSessionId ? 'page' : undefined
+                        !inCollab && session.id === currentSessionId
+                          ? 'page'
+                          : undefined
                       }
                       onClick={() => setOpenMobile(false)}
                     >

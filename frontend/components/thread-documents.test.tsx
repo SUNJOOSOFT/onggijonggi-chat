@@ -1,4 +1,3 @@
-import * as api from '@/lib/api/thread-documents';
 // @vitest-environment jsdom
 import {
   act,
@@ -14,6 +13,8 @@ import {
   ThreadDocumentsPanel,
   ThreadDocumentsProvider,
 } from './thread-documents';
+import * as api from '@/lib/api/thread-documents';
+import { notifyRateLimited, resetRateLimitForTest } from '@/lib/api/rate-limit';
 
 vi.mock('@/lib/api/thread-documents', () => ({
   listThreadDocuments: vi.fn(),
@@ -94,7 +95,10 @@ beforeEach(() => {
   vi.mocked(api.listThreadOutputs).mockResolvedValue([]);
   vi.mocked(api.changeThreadDocument).mockResolvedValue();
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  resetRateLimitForTest();
+});
 
 describe('패널 접기와 진행 중 업로드', () => {
   it('닫힌 동안 성공한 업로드는 다시 열어도 이전 파일을 재전송하지 않는다', async () => {
@@ -788,6 +792,40 @@ describe('넓은 화면 오른쪽 패널', () => {
   });
   afterEach(() => vi.unstubAllGlobals());
 
+  it('넓은 화면에서 방을 열면 문서·출력 목록을 한 번씩만 읽는다 — 패널이 켜지는 전환이 다시 읽지 않는다', async () => {
+    render(
+      <ThreadDocumentsProvider threadId="room">
+        <ThreadDocumentsPanel />
+      </ThreadDocumentsProvider>,
+    );
+    expect(await screen.findByText('guide.txt')).toBeTruthy();
+    await act(async () => undefined);
+
+    expect(api.listThreadDocuments).toHaveBeenCalledTimes(1);
+    expect(api.listThreadOutputs).toHaveBeenCalledTimes(1);
+  });
+
+  it('다른 방으로 옮기면 그 방의 목록을 새로 읽는다', async () => {
+    const view = (threadId: string) => (
+      <ThreadDocumentsProvider threadId={threadId}>
+        <ThreadDocumentsPanel />
+      </ThreadDocumentsProvider>
+    );
+    const { rerender } = render(view('room-a'));
+    await screen.findByText('guide.txt');
+    rerender(view('room-b'));
+    await waitFor(() =>
+      expect(api.listThreadDocuments).toHaveBeenCalledTimes(2),
+    );
+    await act(async () => undefined);
+
+    expect(api.listThreadDocuments).toHaveBeenCalledTimes(2);
+    expect(api.listThreadDocuments).toHaveBeenLastCalledWith(
+      'room-b',
+      expect.anything(),
+    );
+  });
+
   it('넓은 화면에서는 시트를 열지 않아도 목록을 보이고 폴링한다', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     try {
@@ -869,5 +907,70 @@ describe('출력·첨부 구역 제목', () => {
     // 제목은 스크롤하는 목록 안이 아니고, 제목 줄에 스크롤바가 걸리지 않는다.
     expect(list?.contains(heading)).toBe(false);
     expect(heading.className).toContain('shrink-0');
+  });
+});
+
+describe('창 폭이 기준선을 넘나들 때', () => {
+  let wide = true;
+  let listeners: Array<() => void> = [];
+  beforeEach(() => {
+    wide = true;
+    listeners = [];
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn().mockImplementation((query: string) => ({
+        get matches() {
+          return wide;
+        },
+        media: query,
+        addEventListener: (_: string, listener: () => void) =>
+          listeners.push(listener),
+        removeEventListener: vi.fn(),
+      })),
+    );
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  async function resize(nextWide: boolean) {
+    wide = nextWide;
+    await act(async () => {
+      for (const listener of listeners) listener();
+    });
+  }
+
+  it('줄였다 키워도 직전에 읽은 목록을 다시 읽지 않는다', async () => {
+    render(
+      <ThreadDocumentsProvider threadId="room">
+        <ThreadDocumentsPanel />
+      </ThreadDocumentsProvider>,
+    );
+    expect(await screen.findByText('guide.txt')).toBeTruthy();
+    await act(async () => undefined);
+    expect(api.listThreadDocuments).toHaveBeenCalledTimes(1);
+
+    await resize(false);
+    await resize(true);
+    await resize(false);
+    await resize(true);
+
+    expect(api.listThreadDocuments).toHaveBeenCalledTimes(1);
+    expect(api.listThreadOutputs).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('요청 한도가 풀린 뒤(이슈 #442)', () => {
+  it('닫힌 채 진입 조회가 실패했으면 한도가 풀릴 때 다시 읽어 헤더 개수를 되찾는다', async () => {
+    vi.mocked(api.listThreadDocuments).mockRejectedValueOnce(new Error('429'));
+    render(room('thr1'));
+    await waitFor(() =>
+      expect(api.listThreadDocuments).toHaveBeenCalledTimes(1),
+    );
+
+    act(() => notifyRateLimited('0'));
+
+    await waitFor(
+      () => expect(api.listThreadDocuments).toHaveBeenCalledTimes(2),
+      { timeout: 3000 },
+    );
   });
 });

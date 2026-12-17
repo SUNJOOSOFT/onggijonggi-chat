@@ -13,6 +13,7 @@
  그 항목으로 스크롤한다.
  *********************************************************/
 
+import { pauseAutoScroll } from '@/components/auto-scroll-pause';
 import { Button } from '@/components/ui/button';
 import type { ThreadApproval } from '@/lib/api/thread-approvals';
 import type { RoomApprovalNotice } from '@/lib/chat/room-state';
@@ -20,6 +21,7 @@ import {
   type OriginApprovalStatus,
   statusOf,
 } from '@/lib/collab/approval-status';
+import { MessageTime } from './message-time';
 
 /** 대화 흐름 항목(메시지·입퇴장 줄·승인 줄)의 DOM id. 원글로 이동할 때 쓴다. */
 export function entryAnchorId(id: string): string {
@@ -30,6 +32,8 @@ export function entryAnchorId(id: string): string {
 export function jumpToEntry(id: string): void {
   const target = document.getElementById(entryAnchorId(id));
   if (target === null) return;
+  // 강조 테두리를 붙이고 떼는 DOM 변화를 자동 스크롤이 바닥으로 되돌리지 못하게, 강조가 끝날 때까지 멈춘다.
+  pauseAutoScroll(1600);
   target.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
   target.classList.add('ring-2', 'ring-primary/60');
   window.setTimeout(
@@ -124,6 +128,7 @@ export function ApprovalCard({
         className="px-3 py-1 text-center text-xs text-muted-foreground"
       >
         {sentenceOf(notice)}
+        <MessageTime iso={notice.createdAt ?? null} />
       </p>
     );
   }
@@ -152,7 +157,10 @@ export function ApprovalCard({
       )}
       <div className="flex flex-wrap items-center gap-2">
         <StatusChip status={status} />
-        <span className="min-w-0 flex-1">{sentenceOf(notice)}</span>
+        <span className="min-w-0 flex-1">
+          {sentenceOf(notice)}
+          <MessageTime iso={notice.createdAt ?? null} />
+        </span>
       </div>
       {notice.event === 'rejected' && notice.reason !== null && (
         <p className="rounded-md bg-destructive/10 px-2 py-1">

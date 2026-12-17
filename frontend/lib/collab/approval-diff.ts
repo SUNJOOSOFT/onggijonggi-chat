@@ -14,13 +14,27 @@ export type ApprovalToast =
   | { kind: 'requested'; approval: ThreadApproval }
   | { kind: 'decided'; approval: ThreadApproval };
 
-/** 내가 처리해야 하는 대기 요청이 새로 생기면 requested, 내가 요청한 건이 처리되면 decided다. */
+/** 내가 처리해야 하는 대기 요청이 새로 생기면 requested, 내가 요청한 건이 처리되면 decided다.
+ * previous가 null이면(첫 조회) 이미 쌓여 있던 요청은 알리지 않는다. 다만 첫 조회가 한 번 실패해 뒤늦게 성공한 경우에는
+ * 그 사이에 들어온 요청을 놓치지 않도록, since(이 화면이 방에 들어온 시각, epoch ms) 이후에 만든 대기 요청은 알린다(이슈 #442).
+ * 내가 누구인지(selfSubject)를 몰라도 requested는 알린다 — canDecide는 서버가 나에게 맞춰 준 값이다. decided는 내 요청인지 알아야 한다. */
 export function approvalToasts(
   previous: ThreadApproval[] | null,
   next: ThreadApproval[],
   selfSubject: string | null,
+  since: number | null = null,
 ): ApprovalToast[] {
-  if (previous === null || selfSubject === null) return [];
+  if (previous === null) {
+    if (since === null) return [];
+    return next
+      .filter(
+        (approval) =>
+          approval.canDecide &&
+          approval.status === 'PENDING' &&
+          Date.parse(approval.createdAt) >= since,
+      )
+      .map((approval) => ({ kind: 'requested' as const, approval }));
+  }
   const before = new Map(previous.map((approval) => [approval.id, approval]));
   const toasts: ApprovalToast[] = [];
   for (const approval of next) {
@@ -28,6 +42,7 @@ export function approvalToasts(
     if (approval.canDecide && !prior?.canDecide) {
       toasts.push({ kind: 'requested', approval });
     } else if (
+      selfSubject !== null &&
       approval.requesterSubject === selfSubject &&
       prior?.status === 'PENDING' &&
       approval.status !== 'PENDING'

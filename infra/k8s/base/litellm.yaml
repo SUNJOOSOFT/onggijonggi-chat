@@ -1,0 +1,70 @@
+apiVersion: v1
+kind: Service
+metadata: {name: litellm}
+spec:
+  selector: {app: litellm}
+  ports: [{port: 4000}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: litellm}
+spec:
+  replicas: 1
+  # 단일 인스턴스 전제 — 롤링 업데이트는 새 파드를 먼저 띄워 메모리가 순간 두 배가 되므로 쓰지 않는다.
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: litellm}}
+  template:
+    metadata: {labels: {app: litellm}}
+    spec:
+      initContainers:
+        - name: wait-postgres
+          image: postgres:16-alpine
+          imagePullPolicy: IfNotPresent
+          command: ["sh", "-c", "until pg_isready -h postgres -p 5432; do sleep 2; done"]
+      containers:
+        - name: litellm
+          image: ghcr.io/berriai/litellm:main-latest
+          imagePullPolicy: IfNotPresent
+          resources:
+            requests: {memory: 512Mi}
+            limits: {memory: 2Gi}
+          # Ollama·vLLM 주소는 비어 있으면 호스트 PC 기본값을 쓴다(compose 의 ${VAR:-기본값}과 같다). 쉘로 채운 뒤 이미지의 기본 진입점(/app/docker-entrypoint.sh)을 그대로 부른다.
+          command:
+            - /bin/sh
+            - -c
+            - |
+              export OLLAMA_API_BASE="${OLLAMA_API_BASE:-http://host.docker.internal:11434/v1}"
+              export VLLM_API_BASE="${VLLM_API_BASE:-http://host.docker.internal:8000/v1}"
+              exec /app/docker-entrypoint.sh "$@"
+            - litellm
+          args: ["--config", "/app/config.yaml", "--port", "4000", "--num_workers", "1"]
+          ports: [{containerPort: 4000}]
+          env:
+            - {name: POSTGRES_USER, valueFrom: {secretKeyRef: {name: ogjg-env, key: POSTGRES_USER}}}
+            - {name: POSTGRES_PASSWORD, valueFrom: {secretKeyRef: {name: ogjg-env, key: POSTGRES_PASSWORD}}}
+            - {name: LITELLM_MASTER_KEY, valueFrom: {secretKeyRef: {name: ogjg-env, key: LITELLM_MASTER_KEY}}}
+            - {name: LITELLM_SALT_KEY, valueFrom: {secretKeyRef: {name: ogjg-env, key: LITELLM_SALT_KEY}}}
+            # 프리셋(config/litellm_config*.yaml)이 os.environ/... 으로 읽는 값들의 합집합이다(compose 와 같다). 지금 쓰는 프리셋이 읽는 것만 쓰이고,
+            # .env 에 없는 키는 optional 이라 빈 채로 둔다.
+            - {name: LLM_API_KEY, valueFrom: {secretKeyRef: {name: ogjg-env, key: LLM_API_KEY, optional: true}}}
+            - {name: GEMINI_API_KEY, valueFrom: {secretKeyRef: {name: ogjg-env, key: GEMINI_API_KEY, optional: true}}}
+            - {name: ANTHROPIC_API_KEY, valueFrom: {secretKeyRef: {name: ogjg-env, key: ANTHROPIC_API_KEY, optional: true}}}
+            - {name: OPENAI_API_KEY, valueFrom: {secretKeyRef: {name: ogjg-env, key: OPENAI_API_KEY, optional: true}}}
+            - {name: OLLAMA_API_BASE, valueFrom: {secretKeyRef: {name: ogjg-env, key: OLLAMA_API_BASE, optional: true}}}
+            - {name: VLLM_API_BASE, valueFrom: {secretKeyRef: {name: ogjg-env, key: VLLM_API_BASE, optional: true}}}
+            - {name: STORE_MODEL_IN_DB, value: "False"}
+            - {name: DATABASE_URL, value: "postgresql://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@postgres:5432/litellm"}
+          volumeMounts:
+            - {name: config, mountPath: /app/config.yaml, subPath: litellm_config.yaml, readOnly: true}
+          readinessProbe:
+            httpGet: {path: /health/liveliness, port: 4000}
+            periodSeconds: 20
+            timeoutSeconds: 10
+            failureThreshold: 5
+          startupProbe:
+            httpGet: {path: /health/liveliness, port: 4000}
+            periodSeconds: 10
+            failureThreshold: 30
+      volumes:
+        - name: config
+          configMap: {name: litellm-config}

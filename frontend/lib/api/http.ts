@@ -8,6 +8,8 @@
 
 import { getSession, signIn } from 'next-auth/react';
 
+import { notifyRateLimited } from './rate-limit';
+
 interface AuthFetchDeps {
   fetch: typeof fetch;
   getSession: typeof getSession;
@@ -89,6 +91,12 @@ export async function authFetchWithRetry(
       onForcedReauth?.();
       await deps.signIn('keycloak');
       return response;
+    }
+
+    // 429는 다시 시도하기 전에 바로 알린다(이슈 #442) — 재시도 대기가 최대 수십 초라, 그동안 화면이 이유 없이 비어 보이지 않게
+    // 배너가 먼저 뜬다. 여러 번 알려도 저장소는 더 늦게 풀리는 쪽만 따른다.
+    if (response.status === 429) {
+      notifyRateLimited(response.headers.get('Retry-After'));
     }
 
     // 429 → Retry-After 백오프 재시도(상한까지). 초과하면 429 그대로 반환해 UI가 안내.
