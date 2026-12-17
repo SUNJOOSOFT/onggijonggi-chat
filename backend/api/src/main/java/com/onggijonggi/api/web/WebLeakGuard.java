@@ -8,8 +8,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import tools.jackson.databind.JsonNode;
@@ -59,8 +59,18 @@ public final class WebLeakGuard {
 	private final List<String> names = new CopyOnWriteArrayList<>();
 	/** 사용자가 직접 쓴 글(글자·숫자만). */
 	private volatile List<String> userTexts = List.of();
-	/** 이 턴의 웹 검색 결과로 받은 주소(WebTools.key로 맞춘 것). */
-	private final Set<String> searchedUrls = ConcurrentHashMap.newKeySet();
+	/** 이 턴의 웹 검색 결과로 받은 주소인지(WebTools.key로 맞춘 값을 받는다). 웹 도구가 허락 목록에 넣는 값과 같은 것을 본다. */
+	private final Predicate<String> searchedUrl;
+
+	/** 웹 검색 결과 주소를 따로 빼지 않는 가드. */
+	public WebLeakGuard() {
+		this(key -> false);
+	}
+
+	/** searchedUrl: 이 턴의 웹 검색 결과 주소인지 — 보통 그 턴의 WebSources::searchedUrl이다. */
+	public WebLeakGuard(Predicate<String> searchedUrl) {
+		this.searchedUrl = searchedUrl;
+	}
 
 	/** 방 문서 근거를 더한다 — 모델이 받은 검색 청크, 프롬프트에 실은 문서 요약. */
 	public void addEvidence(String text) {
@@ -81,16 +91,6 @@ public final class WebLeakGuard {
 		userTexts = texts.stream().map(WebLeakGuard::squash).filter(text -> !text.isEmpty()).toList();
 	}
 
-	/** 웹 검색 결과 글에서 주소를 모은다. 이 주소를 읽을 때는 개인정보 형태를 검사하지 않는다. */
-	public void addSearchResults(String output) {
-		if (output == null) return;
-		Matcher matcher = WebTools.URL.matcher(output);
-		while (matcher.find()) {
-			String key = WebTools.key(WebTools.trimTrailing(matcher.group()));
-			if (key != null) searchedUrls.add(key);
-		}
-	}
-
 	/**
 	 * 웹 도구 호출 하나를 검사한다. 웹 검색은 검색어(query), 웹 읽기는 주소(url)를 본다. 다른 도구는 검사하지 않는다.
 	 * 막으면 사유를, 통과하면 빈 값을 돌려준다.
@@ -108,7 +108,7 @@ public final class WebLeakGuard {
 
 	private boolean fromSearchResults(String url) {
 		String key = WebTools.key(url.strip());
-		return key != null && searchedUrls.contains(key);
+		return key != null && searchedUrl.test(key);
 	}
 
 	private String reasonToBlock(String text, boolean checkPersonalData) {

@@ -1658,7 +1658,7 @@ public class ThreadMessageDispatcher {
 		private final WebSources webSources = new WebSources();
 
 		/** 이 턴의 웹 도구 유출 검사(이슈 #445). 방 문서 근거가 생길 때마다 채우고, 웹 도구 호출 직전에 TurnToolExecutions가 쓴다. */
-		private final WebLeakGuard webGuard = new WebLeakGuard();
+		private final WebLeakGuard webGuard = new WebLeakGuard(webSources::searchedUrl);
 
 		/** 이 턴에서 방 문서 근거를 찾지 못했을 때 STREAMING·DONE 프레임에 함께 실을 안내(이슈 #353). 문서 목록 조회 실패면
 		 * LLM 호출 전에, 검색 도구가 근거를 못 찾으면 그 호출 뒤에 정해져 이후 프레임부터 실린다. citations와 같이 volatile이다. */

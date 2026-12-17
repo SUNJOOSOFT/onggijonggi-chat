@@ -6,6 +6,7 @@ import java.net.URLEncoder;
 import java.text.Normalizer;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -26,7 +27,10 @@ class WebLeakGuardTest {
 	}
 
 	private static WebLeakGuard guardWithClause() {
-		WebLeakGuard guard = new WebLeakGuard();
+		return withClause(new WebLeakGuard());
+	}
+
+	private static WebLeakGuard withClause(WebLeakGuard guard) {
 		guard.addEvidence("[휴가규정.docx 제12조] " + CLAUSE + ".");
 		guard.userTexts(List.of("휴가 제도를 웹에서 찾아줘"));
 		return guard;
@@ -97,12 +101,12 @@ class WebLeakGuardTest {
 	void numbersInAddressesFromThisTurnsSearchResultsAreNotPersonalData() {
 		String news = "https://n.news.naver.com/mnews/article/001/0015012345";
 		String stamped = "https://example.com/a?ts=1765843200000";
-		WebLeakGuard guard = guardWithClause();
-		// 검색 결과로 받기 전에는 기사 번호가 전화번호, 13자리 숫자가 주민등록번호 형태로 걸린다.
-		assertThat(guard.check(WebTools.FETCH_NAME, fetch(news)).orElseThrow().category()).isEqualTo("personal-data");
-		assertThat(guard.check(WebTools.FETCH_NAME, fetch(stamped)).orElseThrow().category()).isEqualTo("personal-data");
+		// 검색 결과로 받지 않은 주소면 기사 번호가 전화번호, 13자리 숫자가 주민등록번호 형태로 걸린다.
+		WebLeakGuard plain = guardWithClause();
+		assertThat(plain.check(WebTools.FETCH_NAME, fetch(news)).orElseThrow().category()).isEqualTo("personal-data");
+		assertThat(plain.check(WebTools.FETCH_NAME, fetch(stamped)).orElseThrow().category()).isEqualTo("personal-data");
 
-		guard.addSearchResults("1. 뉴스 기사\n   주소: " + news + "\n   요약: 연차 제도\n2. 다른 글\n   주소: " + stamped);
+		WebLeakGuard guard = withClause(new WebLeakGuard(Set.of(WebTools.key(news), WebTools.key(stamped))::contains));
 
 		// 이번 턴 검색 결과의 주소는 개인정보 형태 검사에서 빠진다(#468 리뷰).
 		assertThat(guard.check(WebTools.FETCH_NAME, fetch(news))).isEmpty();
@@ -114,9 +118,8 @@ class WebLeakGuardTest {
 
 	@Test
 	void addressesFromSearchResultsAreStillCheckedForDocumentText() {
-		WebLeakGuard guard = guardWithClause();
 		String url = "https://example.com/s?q=" + URLEncoder.encode("임직원은 연간 15일의 유급휴가를 사용할 수 있으며", StandardCharsets.UTF_8);
-		guard.addSearchResults("1. 글\n   주소: " + url);
+		WebLeakGuard guard = withClause(new WebLeakGuard(Set.of(WebTools.key(url))::contains));
 
 		assertThat(guard.check(WebTools.FETCH_NAME, fetch(url)).orElseThrow().category()).isEqualTo("document-overlap");
 	}
