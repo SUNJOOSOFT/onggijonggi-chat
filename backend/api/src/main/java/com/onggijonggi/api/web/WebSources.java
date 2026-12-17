@@ -6,6 +6,8 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
 
 /**
@@ -39,6 +41,18 @@ public class WebSources {
 	public record Source(String url, String title, String snippet, String query, boolean read) { }
 
 	private final Map<String, Source> sources = new LinkedHashMap<>();
+	/** 이 턴의 웹 검색 결과 주소(WebTools.key). 웹 읽기 허락 목록에 넣는 값과 같다 — 웹 가드가 개인정보 형태 검사에서 뺄 주소다(#468 리뷰). */
+	private final Set<String> searchedUrls = ConcurrentHashMap.newKeySet();
+
+	/** 웹 검색 결과로 받은 주소(WebTools.key로 맞춘 값)를 남긴다. 출처 기록과 따로 둔다 — 출처 상한·정리와 상관없이 모두 남긴다. */
+	void addSearchedUrl(String key) {
+		searchedUrls.add(key);
+	}
+
+	/** 이 턴의 웹 검색 결과로 받은 주소인지(WebTools.key로 맞춘 값). */
+	public boolean searchedUrl(String key) {
+		return key != null && searchedUrls.contains(key);
+	}
 
 	/** 검색에 성공한 결과를 넣는다. 이미 있는 주소는 그대로 둔다 — 처음 찾은 검색어를 남긴다. */
 	synchronized void addSearch(String query, List<WebSearchProvider.Result> results) {
