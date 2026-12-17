@@ -1577,7 +1577,7 @@ class ThreadMessageDispatcherTest {
 			return Flux.just("답");
 		});
 		MsgPersistenceService msgPersistenceService = mock(MsgPersistenceService.class);
-		when(msgPersistenceService.createPendingAgentMessageBlocking(any(), anyLong(), eq(room.threadId)))
+		when(msgPersistenceService.createPendingAgentMessageBlocking(any(), anyLong(), eq(room.threadId), any()))
 				.thenReturn(Msg.pendingAgent(UUID.randomUUID(), room.threadId, 1));
 		ThreadDocumentSearch documents = mock(ThreadDocumentSearch.class);
 		when(documents.searchableDocuments(eq(room.threadId), any())).thenReturn(Mono.just(List.of(SearchableDocument.untagged("규정.docx"))));
