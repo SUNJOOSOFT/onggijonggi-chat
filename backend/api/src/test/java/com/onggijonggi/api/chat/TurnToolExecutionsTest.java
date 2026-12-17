@@ -281,6 +281,22 @@ class TurnToolExecutionsTest {
 		assertThat(unguarded.wrap(new ToolCallback[] { webTool(WebTools.SEARCH_NAME, in -> "ok") })[0].call(input)).isEqualTo("ok");
 	}
 
+	@Test
+	void anAddressFromThisTurnsSearchResultsCanBeFetchedEvenIfItsNumberLooksLikeAPhone() {
+		String news = "https://n.news.naver.com/mnews/article/001/0015012345";
+		TurnToolExecutions executions = new TurnToolExecutions(UUID.randomUUID(), "trace", List.of(), new WebLeakGuard());
+		ToolCallback[] tools = executions.wrap(new ToolCallback[] {
+			webTool(WebTools.SEARCH_NAME, input -> "1. 기사\n   주소: " + news),
+			webTool(WebTools.FETCH_NAME, input -> "본문") });
+		String fetch = "{\"url\":\"" + news + "\"}";
+
+		assertThat(tools[1].call(fetch)).contains("읽지 않았다");
+		tools[0].call("{\"query\":\"연차 제도 뉴스\"}");
+
+		// 검색 결과로 받은 주소는 기사 번호가 전화번호 형태여도 읽는다(#468 리뷰).
+		assertThat(tools[1].call(fetch)).isEqualTo("본문");
+	}
+
 	private static ToolCallback webTool(String name, Function<String, String> body) {
 		ToolDefinition definition = DefaultToolDefinition.builder().name(name).description("웹").inputSchema("{\"type\":\"object\"}").build();
 		return new ToolCallback() {

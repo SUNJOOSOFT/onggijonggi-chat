@@ -35,7 +35,7 @@ public class WebTools {
 
 	static final String ALLOWED_URLS = "webAllowedUrls";
 	static final String SOURCES = "webSources";
-	private static final Pattern URL = Pattern.compile("https?://[^\\s<>\"'`(){}\\[\\]]+");
+	static final Pattern URL = Pattern.compile("https?://[^\\s<>\"'`(){}\\[\\]]+");
 	/** 문장 끝 구두점은 주소에서 뺀다("https://a.com/x." → "https://a.com/x"). */
 	private static final String TRAILING = ".,;:!?。、)」』";
 
@@ -166,7 +166,7 @@ public class WebTools {
 				+ (uri.getRawQuery() == null ? "" : "?" + uri.getRawQuery());
 	}
 
-	private static String trimTrailing(String url) {
+	static String trimTrailing(String url) {
 		int end = url.length();
 		while (end > 0 && TRAILING.indexOf(url.charAt(end - 1)) >= 0) end--;
 		return url.substring(0, end);

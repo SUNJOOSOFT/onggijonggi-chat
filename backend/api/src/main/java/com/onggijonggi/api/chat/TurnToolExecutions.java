@@ -1,6 +1,7 @@
 package com.onggijonggi.api.chat;
 
 import com.onggijonggi.api.web.WebLeakGuard;
+import com.onggijonggi.api.web.WebTools;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
@@ -22,6 +23,7 @@ import org.springframework.ai.tool.metadata.ToolMetadata;
  *               턴마다 새로 만든다. 다른 턴의 실행이 섞이지 않고, 끝난 턴의 도구가 늦게 끝나도 그 턴의 기록에만 쌓인다.
  *               방 문서 도구의 출처·안내는 지금처럼 도구 안에서 쌓는다. 진행 표시(#397)가 리스너를 붙여 쓴다.
  *               웹 검색·읽기가 사내 문서 내용을 밖으로 보내려 하면(WebLeakGuard, 이슈 #445) 도구도 알림도 거치지 않고 사유만 돌려준다.
+ *               웹 검색 결과의 주소는 가드에 알려, 이어서 그 주소를 읽을 때 기사 번호 같은 숫자를 개인정보로 막지 않게 한다.
  */
 public final class TurnToolExecutions {
 
@@ -135,7 +137,9 @@ public final class TurnToolExecutions {
 						Duration.ofNanos(System.nanoTime() - started)));
 				throw error;
 			}
-			// 성공 기록은 try 밖에서 한다 — 끝 알림 쪽 고장이 같은 호출을 실패로 한 번 더 기록하지 않게.
+			// 웹 검색 결과로 받은 주소는 이어서 읽을 때 개인정보 형태로 막지 않게 가드에 알린다(#468 리뷰).
+		if (webGuard != null && WebTools.SEARCH_NAME.equals(toolName)) webGuard.addSearchResults(output);
+		// 성공 기록은 try 밖에서 한다 — 끝 알림 쪽 고장이 같은 호출을 실패로 한 번 더 기록하지 않게.
 			finish(new ToolExecution(toolName, toolInput, output == null ? 0 : output.length(), null,
 					Duration.ofNanos(System.nanoTime() - started)));
 			return output;

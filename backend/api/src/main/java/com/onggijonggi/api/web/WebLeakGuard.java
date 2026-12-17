@@ -1,12 +1,14 @@
 package com.onggijonggi.api.web;
 
 import java.net.URLDecoder;
+import java.text.Normalizer;
 import java.nio.charset.StandardCharsets;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -22,9 +24,12 @@ import tools.jackson.databind.json.JsonMapper;
  *               이메일 형태가 있다. ③ 고정 문서의 파일명(확장자 뺀 이름)이 들어 있다.
  *               사용자가 직접 쓴 글은 사내 정보가 아니다 — 사용자 발화에도 있는 글귀·번호·이름은 막지 않는다(사용자가 방 문서 용어로
  *               웹 검색을 부탁한 경우를 오탐하지 않으려고).
- *               비교는 글자·숫자만 남기고 소문자로 맞춘 글로 한다(공백·구두점 차이를 무시). 웹 읽기 주소는 퍼센트 인코딩을 풀어 비교한다.
+ *               이 턴의 웹 검색 결과로 받은 주소는 개인정보 형태 검사에서 뺀다 — 밖에서 받은 주소라, 기사 번호·타임스탬프 같은 숫자가
+ *               전화번호·주민등록번호 형태와 맞아도 사내 정보가 아니다(#468 리뷰). 문서 겹침·파일명 검사는 그대로 한다.
+ *               비교는 유니코드를 NFC로 맞춘 뒤 글자·숫자만 남기고 소문자로 맞춘 글로 한다(공백·구두점 차이와, 맥에서 올린 파일명처럼
+ *               자모가 나뉜 글을 같은 글로 본다). 웹 읽기 주소는 퍼센트 인코딩을 풀어 비교한다.
  *               막으면 사유 문장을 돌려준다. 사유에는 검색어·주소·근거를 싣지 않고, 로그에는 규칙 이름만 남긴다.
- *               다루지 않는 것(2단계 이후): 의미상 사내 정보인지 보는 LLM 가드, 이전 턴 대화·채팅 첨부 내용과의 겹침.
+ *               다루지 않는 것(2단계 이후): 의미상 사내 정보인지 보는 LLM 가드, 이전 턴 AI 답변과의 겹침.
  */
 public final class WebLeakGuard {
 
@@ -54,6 +59,8 @@ public final class WebLeakGuard {
 	private final List<String> names = new CopyOnWriteArrayList<>();
 	/** 사용자가 직접 쓴 글(글자·숫자만). */
 	private volatile List<String> userTexts = List.of();
+	/** 이 턴의 웹 검색 결과로 받은 주소(WebTools.key로 맞춘 것). */
+	private final Set<String> searchedUrls = ConcurrentHashMap.newKeySet();
 
 	/** 방 문서 근거를 더한다 — 모델이 받은 검색 청크, 프롬프트에 실은 문서 요약. */
 	public void addEvidence(String text) {
@@ -74,6 +81,16 @@ public final class WebLeakGuard {
 		userTexts = texts.stream().map(WebLeakGuard::squash).filter(text -> !text.isEmpty()).toList();
 	}
 
+	/** 웹 검색 결과 글에서 주소를 모은다. 이 주소를 읽을 때는 개인정보 형태를 검사하지 않는다. */
+	public void addSearchResults(String output) {
+		if (output == null) return;
+		Matcher matcher = WebTools.URL.matcher(output);
+		while (matcher.find()) {
+			String key = WebTools.key(WebTools.trimTrailing(matcher.group()));
+			if (key != null) searchedUrls.add(key);
+		}
+	}
+
 	/**
 	 * 웹 도구 호출 하나를 검사한다. 웹 검색은 검색어(query), 웹 읽기는 주소(url)를 본다. 다른 도구는 검사하지 않는다.
 	 * 막으면 사유를, 통과하면 빈 값을 돌려준다.
@@ -82,15 +99,21 @@ public final class WebLeakGuard {
 		boolean search = WebTools.SEARCH_NAME.equals(toolName);
 		if (!search && !WebTools.FETCH_NAME.equals(toolName)) return Optional.empty();
 		String text = argument(input, search ? "query" : "url");
+		boolean fromSearch = !search && fromSearchResults(text);
 		if (!search) text = decode(text);
-		String reason = reasonToBlock(text);
+		String reason = reasonToBlock(text, !fromSearch);
 		return reason == null ? Optional.empty()
 				: Optional.of(new Refusal(reason, search ? SEARCH_REFUSAL : FETCH_REFUSAL));
 	}
 
-	private String reasonToBlock(String text) {
+	private boolean fromSearchResults(String url) {
+		String key = WebTools.key(url.strip());
+		return key != null && searchedUrls.contains(key);
+	}
+
+	private String reasonToBlock(String text, boolean checkPersonalData) {
 		if (text.isBlank()) return null;
-		if (hasPersonalData(text)) return "personal-data";
+		if (checkPersonalData && hasPersonalData(text)) return "personal-data";
 		String squashed = squash(text);
 		if (overlapsEvidence(squashed)) return "document-overlap";
 		if (containsFileName(squashed)) return "file-name";
@@ -166,10 +189,13 @@ public final class WebLeakGuard {
 		return current;
 	}
 
-	/** 글자·숫자만 남기고 소문자로 맞춘다 — 공백·구두점·줄바꿈 차이를 무시하고 비교하려는 것이다. */
+	/**
+	* NFC로 맞춘 뒤 글자·숫자만 남기고 소문자로 맞춘다 — 공백·구두점·줄바꿈 차이와, 자모가 나뉜 글(NFD, 맥에서 올린 파일명 등)을
+	* 무시하고 비교하려는 것이다.
+	*/
 	static String squash(String text) {
 		StringBuilder out = new StringBuilder(text.length());
-		text.codePoints().filter(Character::isLetterOrDigit)
+		Normalizer.normalize(text, Normalizer.Form.NFC).codePoints().filter(Character::isLetterOrDigit)
 				.forEach(codePoint -> out.appendCodePoint(Character.toLowerCase(codePoint)));
 		return out.toString().toLowerCase(Locale.ROOT);
 	}

@@ -3,6 +3,7 @@ package com.onggijonggi.api.web;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.net.URLEncoder;
+import java.text.Normalizer;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -90,6 +91,50 @@ class WebLeakGuardTest {
 		assertThat(guard.check(WebTools.FETCH_NAME, fetch("https://example.com/?mail=kim%40corp.example.com"))).isPresent();
 		// 사용자가 직접 쓴 번호는 막지 않는다.
 		assertThat(guard.check(WebTools.SEARCH_NAME, search("010-9999-8888"))).isEmpty();
+	}
+
+	@Test
+	void numbersInAddressesFromThisTurnsSearchResultsAreNotPersonalData() {
+		String news = "https://n.news.naver.com/mnews/article/001/0015012345";
+		String stamped = "https://example.com/a?ts=1765843200000";
+		WebLeakGuard guard = guardWithClause();
+		// 검색 결과로 받기 전에는 기사 번호가 전화번호, 13자리 숫자가 주민등록번호 형태로 걸린다.
+		assertThat(guard.check(WebTools.FETCH_NAME, fetch(news)).orElseThrow().category()).isEqualTo("personal-data");
+		assertThat(guard.check(WebTools.FETCH_NAME, fetch(stamped)).orElseThrow().category()).isEqualTo("personal-data");
+
+		guard.addSearchResults("1. 뉴스 기사\n   주소: " + news + "\n   요약: 연차 제도\n2. 다른 글\n   주소: " + stamped);
+
+		// 이번 턴 검색 결과의 주소는 개인정보 형태 검사에서 빠진다(#468 리뷰).
+		assertThat(guard.check(WebTools.FETCH_NAME, fetch(news))).isEmpty();
+		assertThat(guard.check(WebTools.FETCH_NAME, fetch(stamped))).isEmpty();
+		// 검색 결과에 없던 주소와 검색어는 그대로 검사한다.
+		assertThat(guard.check(WebTools.FETCH_NAME, fetch("https://example.com/b?tel=01012345678"))).isPresent();
+		assertThat(guard.check(WebTools.SEARCH_NAME, search("0015012345"))).isPresent();
+	}
+
+	@Test
+	void addressesFromSearchResultsAreStillCheckedForDocumentText() {
+		WebLeakGuard guard = guardWithClause();
+		String url = "https://example.com/s?q=" + URLEncoder.encode("임직원은 연간 15일의 유급휴가를 사용할 수 있으며", StandardCharsets.UTF_8);
+		guard.addSearchResults("1. 글\n   주소: " + url);
+
+		assertThat(guard.check(WebTools.FETCH_NAME, fetch(url)).orElseThrow().category()).isEqualTo("document-overlap");
+	}
+
+	@Test
+	void comparesDecomposedHangulAsTheSameText() {
+		// 맥에서 올린 파일명·문서처럼 자모가 나뉜(NFD) 글도 같은 글로 본다(#468 리뷰).
+		WebLeakGuard guard = new WebLeakGuard();
+		guard.addFileName(Normalizer.normalize("휴가규정안내.docx", Normalizer.Form.NFD));
+		guard.addEvidence(Normalizer.normalize(CLAUSE, Normalizer.Form.NFD));
+
+		assertThat(guard.check(WebTools.SEARCH_NAME, search("휴가규정안내 양식")).orElseThrow().category()).isEqualTo("file-name");
+		assertThat(guard.check(WebTools.SEARCH_NAME, search("임직원은 연간 15일의 유급휴가를 사용할 수 있으며")).orElseThrow().category())
+				.isEqualTo("document-overlap");
+		// 반대로 검색어 쪽이 NFD여도 잡는다.
+		WebLeakGuard nfc = guardWithClause();
+		assertThat(nfc.check(WebTools.SEARCH_NAME, search(Normalizer.normalize("임직원은 연간 15일의 유급휴가를 사용할 수 있으며", Normalizer.Form.NFD))))
+				.isPresent();
 	}
 
 	@Test
