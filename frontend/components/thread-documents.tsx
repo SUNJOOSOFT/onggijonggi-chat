@@ -155,6 +155,8 @@ export function ThreadDocumentsProvider({
   // 출력은 방 문서와 따로 읽는다. 출력 조회가 실패해도 방 문서 목록은 그대로 보여 준다.
   const [outputs, setOutputs] = useState<ThreadOutput[] | null>(null);
   const [outputError, setOutputError] = useState('');
+  // 출력을 볼 권한이 없다는 응답(401·403·404)을 받았을 때만 출력 탭을 숨긴다. 한도(429)·네트워크 오류로 못 읽은 것은 탭을 남겨 둔다.
+  const [outputsDenied, setOutputsDenied] = useState(false);
   const [file, setFile] = useState<File | null>(null);
   const [dragging, setDragging] = useState(false);
   // 조회 오류는 다음 조회 성공이 지우고, 변경·내려받기 오류는 사용자가 다음 작업을 할 때까지 남긴다.
@@ -204,9 +206,13 @@ export function ThreadDocumentsProvider({
         setListing(next);
         if ('value' in read) {
           setOutputs(read.value);
+          setOutputsDenied(false);
           setOutputError('');
         } else if (!aborted(read.cause)) {
-          if (revoked(read.cause)) setOutputs(null);
+          if (revoked(read.cause)) {
+            setOutputs(null);
+            setOutputsDenied(true);
+          }
           setOutputError(messageOf(read.cause, '출력을 불러오지 못했어요.'));
         }
         setConfirmation((id) =>
@@ -224,6 +230,7 @@ export function ThreadDocumentsProvider({
         if (revoked(cause)) {
           setListing(null);
           setOutputs(null);
+          setOutputsDenied(true);
           setConfirmation(null);
         }
         setListError(messageOf(cause, '목록을 불러오지 못했어요.'));
@@ -240,6 +247,7 @@ export function ThreadDocumentsProvider({
     setListing(null);
     setOutputs(null);
     setOutputError('');
+    setOutputsDenied(false);
     setFile(null);
     setTab('documents');
     setConfirmation(null);
@@ -399,14 +407,14 @@ export function ThreadDocumentsProvider({
   ].filter((entry) => entry.message);
   const total = listing?.documents.length ?? 0;
   const pinned = listing?.documents.filter((doc) => doc.pinned).length ?? 0;
-  // 출력을 볼 수 없게 되면(권한 회수·조회 실패) 출력 탭이 사라지므로 방 문서 탭으로 돌아간다.
+  // 출력을 볼 권한이 없어지면 출력 탭이 사라지므로 방 문서 탭으로 돌아간다.
   const activeTab: DocumentsTab =
-    tab === 'outputs' && !outputs ? 'documents' : tab;
+    tab === 'outputs' && outputsDenied ? 'documents' : tab;
   const tabs: { key: DocumentsTab; label: string; count?: number }[] = [
     { key: 'documents', label: '방 문서', count: listing?.documents.length },
-    ...(outputs
-      ? [{ key: 'outputs' as const, label: '출력', count: outputs.length }]
-      : []),
+    ...(outputsDenied
+      ? []
+      : [{ key: 'outputs' as const, label: '출력', count: outputs?.length }]),
     {
       key: 'attachments',
       label: '채팅 첨부',
@@ -687,11 +695,20 @@ export function ThreadDocumentsProvider({
             </ul>
           </>
         )}
+        {activeTab === 'outputs' && !outputs && outputError && (
+          <p className="text-xs text-muted-foreground">
+            <FileDown className="inline size-3.5 align-[-2px]" /> 출력을
+            불러오지 못했어요. 요청이 많아서 막힌 것이라면 잠시 뒤 자동으로 다시
+            불러옵니다.
+          </p>
+        )}
         {activeTab === 'outputs' && outputs && (
           <>
             {outputs.length === 0 && (
-              <p className="py-2 text-center text-muted-foreground">
-                AI가 만든 문서가 없습니다.
+              <p className="text-xs text-muted-foreground">
+                <FileDown className="inline size-3.5 align-[-2px]" /> AI가 만든
+                문서가 없습니다. AI에게 문서를 만들어 달라고 하면 여기에
+                모입니다.
               </p>
             )}
             <ul
@@ -751,9 +768,10 @@ export function ThreadDocumentsProvider({
         {activeTab === 'attachments' && listing && (
           <>
             {listing.attachments.length === 0 && (
-              <p className="py-2 text-center text-muted-foreground">
-                보낸 채팅 첨부가 없습니다. 입력창의 클립 버튼으로 메시지에 붙인
-                파일이 여기에 모입니다.
+              <p className="text-xs text-muted-foreground">
+                <Paperclip className="inline size-3.5 align-[-2px]" /> 보낸 채팅
+                첨부가 없습니다. 입력창의 클립 버튼으로 메시지에 붙인 파일이
+                여기에 모입니다.
               </p>
             )}
             <ul

@@ -742,7 +742,7 @@ describe('출력(AI가 만든 문서)', () => {
     open();
     await showTab(/^출력/);
     expect(screen.getByRole('tab', { name: '출력 0' })).toBeTruthy();
-    expect(screen.getByText('AI가 만든 문서가 없습니다.')).toBeTruthy();
+    expect(screen.getByText(/AI가 만든 문서가 없습니다/)).toBeTruthy();
   });
 
   it('출력의 파일명·형식·크기·만든 사람을 보이고 눌러서 내려받는다', async () => {
@@ -773,8 +773,22 @@ describe('출력(AI가 만든 문서)', () => {
     expect((await screen.findByRole('alert')).textContent).toBe(
       '출력 서비스 오류',
     );
-    // 출력을 못 읽으면 출력 탭을 보이지 않는다.
-    expect(screen.queryByRole('tab', { name: /^출력/ })).toBeNull();
+    // 권한 문제가 아니면 출력 탭은 개수 없이 남고, 탭 안에서 못 읽었다고 알린다(요청 한도 등).
+    await showTab(/^출력/);
+    expect(screen.getByRole('tab', { name: '출력' })).toBeTruthy();
+    expect(screen.getByText(/출력을 불러오지 못했어요/)).toBeTruthy();
+  });
+
+  it('요청 한도로 못 읽었던 출력은 다시 읽으면 개수와 목록이 붙는다', async () => {
+    vi.mocked(api.listThreadOutputs)
+      .mockRejectedValueOnce(Object.assign(new Error('429'), { status: 429 }))
+      .mockResolvedValue([output]);
+    render(room('room'));
+    await waitFor(() => expect(api.listThreadOutputs).toHaveBeenCalledTimes(1));
+    open();
+
+    await showTab(/^출력 1/);
+    expect(screen.getByText('주간 보고서.docx')).toBeTruthy();
   });
 
   it('출력 내려받기가 실패하면 사용자 문구로 알린다', async () => {
