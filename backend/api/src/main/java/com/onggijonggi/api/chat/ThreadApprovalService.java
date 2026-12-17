@@ -1,6 +1,7 @@
 package com.onggijonggi.api.chat;
 
 import com.onggijonggi.api.auth.CurrentActor;
+import com.onggijonggi.api.authz.MemberAttributesUnavailableException;
 import com.onggijonggi.api.authz.WorkspaceAuthorizer;
 import com.onggijonggi.common.chat.domain.Thr;
 import com.onggijonggi.common.chat.domain.ThrKind;
@@ -15,6 +16,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -47,16 +49,19 @@ public class ThreadApprovalService {
 	private final AppUserRepository users;
 	private final WorkspaceAuthorizer authorizer;
 	private final ApprovalNoticeService notices;
+	private final ApproverRule approverRule;
 	@PersistenceContext private EntityManager entityManager;
 
 	public ThreadApprovalService(JdbcTemplate jdbc, PlatformTransactionManager manager, ThrRepository threads,
-			AppUserRepository users, WorkspaceAuthorizer authorizer, ApprovalNoticeService notices) {
+			AppUserRepository users, WorkspaceAuthorizer authorizer, ApprovalNoticeService notices,
+			ApproverRule approverRule) {
 		this.jdbc = jdbc;
 		this.transactions = new TransactionTemplate(manager);
 		this.threads = threads;
 		this.users = users;
 		this.authorizer = authorizer;
 		this.notices = notices;
+		this.approverRule = approverRule;
 	}
 
 	private record Access(Thr thread) {
@@ -94,6 +99,7 @@ public class ThreadApprovalService {
 	 * 같은 approvalId로 다시 보내면 새 요청을 만들지 않고 처음 만든 건을 돌려준다. 같은 id가 다른 내용으로 오면 충돌이다.
 	 * 승인은 방 안의 사람·AI 메시지에 대해서만 요청할 수 있고, 시스템 줄과 아직 쓰는 중인 답변은 대상이 아니다.
 	 * 같은 원글에 처리 전인 요청이 있으면 새 요청은 거절한다(#423). 승인이나 반려로 끝난 원글은 다시 요청할 수 있다.
+	 * 직급 규칙(#418)은 새로 만들 때만 확인한다 — 만든 뒤 직급이 바뀌어도 대기 중인 요청은 그대로 처리할 수 있다.
 	 */
 	public ThreadApprovalView request(UUID threadId, UUID approvalId, UUID messageId, String targetSubject,
 			CurrentActor actor) {
@@ -122,6 +128,9 @@ public class ThreadApprovalService {
 					actor.userId(), target.getId());
 			Row row = find(approvalId);
 			if (inserted == 0 && !sameRequest(row, threadId, messageId, actor.userId(), target.getId())) throw conflict();
+			// 삽입 뒤에 확인해 같은 id의 재전송은 건너뛴다. 규칙에 걸리면 예외가 트랜잭션을 되돌려 요청이 남지 않는다.
+			if (inserted == 1 && !blockedTargets(actor.subject(), List.of(targetSubject)).isEmpty())
+				throw ThreadApprovalException.approverNotAllowed();
 			ApprovalNotice notice = inserted == 1 ? new ApprovalNotice(ApprovalNotice.Event.REQUESTED, approvalId,
 					row.requesterSubject(), row.targetSubject(), row.message(), null) : null;
 			return new Outcome(view(row, actor, access), notice);
@@ -169,6 +178,27 @@ public class ThreadApprovalService {
 			return jdbc.query(VIEW_SELECT + " where a.thr_id = ? and (a.req_user_id = ? or a.trg_user_id = ?) order by a.created_at, a.id",
 					this::row, threadId, actor.userId(), actor.userId()).stream().map(row -> view(row, actor, access)).toList();
 		});
+	}
+
+	/** 나를 뺀 활성 참여자마다 승인권자로 지정할 수 있는지(#418). 요청할 때 같은 규칙으로 한 번 더 확인한다. */
+	public List<ApprovalTargetView> targets(UUID threadId, CurrentActor actor) {
+		List<String> subjects = transactions.execute(tx -> {
+			access(threadId, actor, false);
+			return jdbc.queryForList("""
+					select u.keycloak_subj from thr_mbr m join app_user u on u.id = m.user_id
+					where m.thr_id = ? and m.status = 'ACTIVE' and m.user_id <> ? order by u.keycloak_subj""", String.class,
+					threadId, actor.userId());
+		});
+		Map<String, ApproverRule.Blocked> blocked = blockedTargets(actor.subject(), subjects);
+		return subjects.stream().map(subject -> new ApprovalTargetView(subject, blocked.get(subject))).toList();
+	}
+
+	private Map<String, ApproverRule.Blocked> blockedTargets(String requester, List<String> targets) {
+		try {
+			return approverRule.blocked(requester, targets);
+		} catch (MemberAttributesUnavailableException unavailable) {
+			throw ThreadApprovalException.approverCheckUnavailable();
+		}
 	}
 
 	private Row find(UUID approvalId) {

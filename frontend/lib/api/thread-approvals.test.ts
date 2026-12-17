@@ -11,6 +11,7 @@ import { authFetch } from './http';
 import {
   ThreadApprovalError,
   decideThreadApproval,
+  listApprovalTargets,
   listThreadApprovals,
   requestThreadApproval,
 } from './thread-approvals';
@@ -49,6 +50,19 @@ describe('listThreadApprovals', () => {
 
     await expect(listThreadApprovals(THREAD)).resolves.toEqual([view]);
     expect(lastCall().url).toBe(`/api/threads/${THREAD}/approvals`);
+  });
+});
+
+describe('listApprovalTargets', () => {
+  it('참여자마다 지정할 수 있는지를 읽는다', async () => {
+    const targets = [
+      { subject: 'minho', blocked: null },
+      { subject: 'hana', blocked: 'RANK_NOT_HIGHER' },
+    ];
+    fetcher.mockResolvedValue(Response.json(targets));
+
+    await expect(listApprovalTargets(THREAD)).resolves.toEqual(targets);
+    expect(lastCall().url).toBe(`/api/threads/${THREAD}/approvals/targets`);
   });
 });
 
@@ -155,6 +169,23 @@ describe('오류', () => {
     expect((error as ThreadApprovalError).message).toBe(
       '이 글에는 이미 승인 대기 중인 요청이 있어요. 처리가 끝난 뒤에 다시 요청해 주세요.',
     );
+  });
+
+  it('직급 규칙에 걸린 거절은 다른 사람을 고르라고 알린다', async () => {
+    fetcher.mockResolvedValue(
+      Response.json(
+        { error: { code: 'APPROVER_NOT_ALLOWED', message: 'x', traceId: 't' } },
+        { status: 409 },
+      ),
+    );
+
+    await expect(
+      requestThreadApproval(THREAD, {
+        id: 'apv-3',
+        messageId: 'm1',
+        targetSubject: 'hana',
+      }),
+    ).rejects.toThrow('나보다 직급이 높은 사람을 골라 주세요.');
   });
 
   it('지정되지 않은 사람에게는 404 문구가 간다', async () => {
