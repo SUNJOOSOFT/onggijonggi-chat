@@ -11,6 +11,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from '@testing-library/react';
 import { toast } from 'sonner';
@@ -26,6 +27,7 @@ import {
 } from '@/lib/chat/room-state';
 import { useCollabRoom } from '@/lib/collab/use-collab-room';
 import { CollabRoom } from './collab-room';
+import { SPEAKER_COLORS } from './speaker-color';
 
 vi.mock('sonner', () => ({
   toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }),
@@ -489,5 +491,40 @@ describe('CollabRoom — 에이전트 구분(#357)', () => {
 
     expect(await screen.findByText('참여자 2명 · 접속 1')).toBeTruthy();
     expect(fetchThreadParticipants).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('CollabRoom — 사람마다 다른 말풍선 색', () => {
+  it('참여자 명단 순서대로 색을 나눠 주어 여섯 명의 말풍선 배경이 모두 다르다', async () => {
+    const people = ['p0', 'p1', 'p2', 'p3', 'p4', 'p5'];
+    vi.mocked(fetchThreadParticipants).mockResolvedValue(
+      people.map((subject) => ({
+        subject,
+        role: 'MEMBER' as const,
+        self: false,
+        displayName: `이름${subject}`,
+        pending: false,
+        workspaceAccess: true,
+      })),
+    );
+    useRoom.mockReturnValue(
+      room(
+        people.map((subject) => ({
+          ...aiAnswer(`m-${subject}`, `${subject}의 말`, null),
+          from: { subject, displayName: `이름${subject}` },
+        })),
+      ),
+    );
+
+    render(<CollabRoom threadId="room-1" />);
+
+    await waitFor(() => {
+      people.forEach((subject, index) => {
+        const bubble = screen
+          .getByText(`${subject}의 말`)
+          .closest('div[id]') as HTMLElement;
+        expect(bubble.className).toContain(SPEAKER_COLORS[index].bubble);
+      });
+    });
   });
 });

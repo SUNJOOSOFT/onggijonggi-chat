@@ -100,6 +100,7 @@ import {
 } from './message-time';
 import { ParticipantActionDialog } from './participant-action-dialog';
 import { PresenceAvatars } from './presence-avatars';
+import { speakerColor } from './speaker-color';
 import { SpeakerColumn, SpeakerDrawer } from './speaker-panel';
 import { useParticipantManager } from './use-participant-manager';
 import {
@@ -150,26 +151,6 @@ function AgentBadge({ agent }: { agent: RoomMessage['agent'] }) {
   );
 }
 
-/** 사람마다 이름·아바타 색을 달리한다. subject를 해시해 같은 사람은 늘 같은 색이다. 의미는 없고 구분용이다.
- * 라이트는 -700을 쓴다 — -600은 흰 배경에서도 글자 대비 4.5:1에 못 미치는 색이 있다. */
-const SPEAKER_COLORS = [
-  { name: 'text-blue-700 dark:text-blue-400', avatar: 'bg-blue-500/15' },
-  {
-    name: 'text-emerald-700 dark:text-emerald-400',
-    avatar: 'bg-emerald-500/15',
-  },
-  { name: 'text-orange-700 dark:text-orange-400', avatar: 'bg-orange-500/15' },
-  { name: 'text-purple-700 dark:text-purple-400', avatar: 'bg-purple-500/15' },
-  { name: 'text-pink-700 dark:text-pink-400', avatar: 'bg-pink-500/15' },
-  { name: 'text-cyan-700 dark:text-cyan-400', avatar: 'bg-cyan-500/15' },
-];
-
-function speakerColor(subject: string) {
-  let hash = 0;
-  for (const char of subject) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
-  return SPEAKER_COLORS[hash % SPEAKER_COLORS.length];
-}
-
 /** 사람 메시지는 보낸 사람 이름을, AI 답변은 "AI" 또는 역할별 에이전트 이름을 머리에 달고
  * 배경으로 구분한다(이슈 #357). */
 function MessageRow({
@@ -184,6 +165,7 @@ function MessageRow({
   seekingOriginal = false,
   activity = null,
   mine = false,
+  speakerOrder,
   timeVisible = true,
 }: {
   message: RoomMessage;
@@ -204,13 +186,17 @@ function MessageRow({
   seekingOriginal?: boolean;
   /** 이 답변의 턴이 지금 실행 중인 도구의 문구(이슈 #397). */
   activity?: string | null;
-  /** 내가 쓴 메시지인지. 이름 옆에 "(나)"를 달고 옅은 배경을 준다. */
+  /** 내가 쓴 메시지인지. 이름 옆에 "(나)"를 단다. 배경은 사람마다 다른 색이다(speaker-color.ts). */
   mine?: boolean;
+  /** 참여자 명단에서의 순서(subject → 위치). 사람마다 서로 다른 색을 나눠 주는 데 쓴다. */
+  speakerOrder: ReadonlyMap<string, number>;
   /** 보낸 시각을 보일지. 같은 사람이 같은 분에 이어 말한 앞쪽 메시지는 숨긴다(이슈 #417). */
   timeVisible?: boolean;
 }) {
   const isAi = message.from === null;
-  const speaker = message.from ? speakerColor(message.from.subject) : null;
+  const speaker = message.from
+    ? speakerColor(message.from.subject, speakerOrder)
+    : null;
   // 쓰는 중인 답변은 서버가 승인 대상에서 제외하고, 본문 없는 메시지는 보여 줄 내용이 없어 요청하지 않는다.
   // 대기 중이거나 이미 승인된 글에는 요청을 또 보내지 않고, 반려된 글만 다시 요청할 수 있다.
   const canRequestApproval =
@@ -225,7 +211,7 @@ function MessageRow({
       className={`group flex gap-3 transition-shadow ${
         isAi
           ? `rounded-lg border-l-4 bg-muted/60 px-3 py-2 ${agentStyle(agentInfo(message.agent).key).bar}`
-          : `px-3 py-2 ${mine ? 'rounded-lg bg-primary/5' : ''}`
+          : `rounded-lg px-3 py-2 ${speaker?.bubble}`
       }`}
     >
       {!isAi && (
@@ -241,7 +227,11 @@ function MessageRow({
           className={`text-sm font-semibold ${isAi ? 'text-muted-foreground' : speaker?.name}`}
           title={message.from?.subject}
         >
-          {isAi ? <AgentBadge agent={message.agent} /> : message.from?.displayName}
+          {isAi ? (
+            <AgentBadge agent={message.agent} />
+          ) : (
+            message.from?.displayName
+          )}
           {mine && (
             <span className="ml-1.5 text-xs font-normal text-muted-foreground">
               (나)
@@ -461,6 +451,10 @@ export function CollabRoom({ threadId }: { threadId: string }) {
     onOpenRequest: (approval) => setReviewing({ approval, rejecting: false }),
   });
   const manager = useParticipantManager(threadId, roster);
+  const speakerOrder = useMemo(
+    () => new Map(roster.map((person, index) => [person.subject, index])),
+    [roster],
+  );
   const inputRef = useRef<CollabInputHandle>(null);
   const [containerRef, endRef, scroll] = useScrollToBottom<HTMLDivElement>();
   const away = scroll?.away ?? false;
@@ -690,6 +684,7 @@ export function CollabRoom({ threadId }: { threadId: string }) {
                       timeVisible={showsTime(state.messages, index)}
                       message={entry}
                       mine={self !== null && entry.from?.subject === self}
+                      speakerOrder={speakerOrder}
                       approval={approvalByOrigin.get(entry.id) ?? null}
                       onRequestApproval={setRequestingMessageId}
                       asked={askedMessageIds.has(entry.id)}
