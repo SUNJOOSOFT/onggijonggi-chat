@@ -43,7 +43,7 @@ export function ModelSelector({
     return (
       <div
         className={cn(
-          'w-fit px-2 h-[34px] flex items-center text-sm text-muted-foreground',
+          'w-fit px-2 h-[34px] flex items-center text-sm font-semibold text-violet-700 dark:text-violet-300',
           className,
         )}
       >
@@ -61,7 +61,10 @@ export function ModelSelector({
           className,
         )}
       >
-        <Button variant="outline" className="md:px-2 md:h-[34px]">
+        <Button
+          variant="outline"
+          className="md:px-2 md:h-[34px] font-semibold text-violet-700 dark:text-violet-300"
+        >
           {selectedModelId}
           <ChevronDownIcon />
         </Button>

@@ -1,0 +1,32 @@
+# 권한 판정 서버. gRPC에 인증이 없어 클러스터 밖으로 열지 않는다(Service는 ClusterIP).
+# 메모리만 쓰고 저장소가 없다 — 재시작하면 bff가 DB에서 규칙을 다시 넣는다.
+apiVersion: v1
+kind: Service
+metadata: {name: casbin}
+spec:
+  selector: {app: casbin}
+  ports: [{port: 50051}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: casbin}
+spec:
+  replicas: 1
+  # 단일 인스턴스 전제 — 롤링 업데이트는 새 파드를 먼저 띄워 메모리가 순간 두 배가 되므로 쓰지 않는다.
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: casbin}}
+  template:
+    metadata: {labels: {app: casbin}}
+    spec:
+      containers:
+        - name: casbin
+          image: casbin/casbin-server:v1.19.0
+          imagePullPolicy: IfNotPresent
+          resources:
+            requests: {memory: 32Mi}
+            limits: {memory: 128Mi}
+          ports: [{containerPort: 50051}]
+          readinessProbe:
+            tcpSocket: {port: 50051}
+            periodSeconds: 10
+            failureThreshold: 5

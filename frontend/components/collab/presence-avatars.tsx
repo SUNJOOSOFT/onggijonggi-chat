@@ -14,6 +14,7 @@ import {
   DropdownMenuLabel,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { hoverScrollbar } from '@/lib/hover-scrollbar';
 import type { PresenceParticipant } from '@/lib/transport/frames';
 import { cn } from '@/lib/utils';
 
@@ -85,7 +86,10 @@ export function PresenceAvatars({
         <DropdownMenuLabel className="text-xs font-medium text-muted-foreground">
           접속중 {participants.length}
         </DropdownMenuLabel>
-        <ul className="max-h-64 overflow-y-auto pb-1">
+        <ul
+          {...hoverScrollbar}
+          className="max-h-64 overflow-y-auto scrollbar-hover pb-1"
+        >
           {participants.map((participant) => (
             <li
               key={participant.subject}

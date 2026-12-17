@@ -38,7 +38,7 @@ export function ThemeToggle() {
           {isDark ? <SunIcon size={16} /> : <MoonIcon size={16} />}
         </Button>
       </TooltipTrigger>
-      <TooltipContent align="end">
+      <TooltipContent align="start">
         {isDark ? '라이트 모드로 전환' : '다크 모드로 전환'}
       </TooltipContent>
     </Tooltip>

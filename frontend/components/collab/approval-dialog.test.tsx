@@ -66,6 +66,18 @@ describe('ApprovalDialog', () => {
     expect(screen.getByText('제12조 개정안입니다')).toBeTruthy();
   });
 
+  it('요청한 날짜와 시각을 보인다(이슈 #417)', () => {
+    renderDialog();
+
+    const requested = screen.getByText(/^요청 시각/);
+    expect(requested.textContent).toMatch(
+      /^요청 시각 \d{4}년 \d{1,2}월 \d{1,2}일 .요일(오전|오후) \d{1,2}:\d{2}$/,
+    );
+    expect(requested.querySelector('time')?.getAttribute('dateTime')).toBe(
+      approval.createdAt,
+    );
+  });
+
   it('메시지를 화면이 갖고 있지 않으면 그 사실을 알린다', () => {
     renderDialog({ messageContent: null });
 

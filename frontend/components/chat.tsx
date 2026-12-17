@@ -23,18 +23,21 @@ import { toast } from 'sonner';
 
 import { saveModelId } from '@/app/(chat)/actions';
 import { ChatHeader } from '@/components/chat-header';
+import { renameSessionOnServer } from '@/lib/api/chat';
 import { LoaderIcon } from '@/components/icons';
 import { NoticeBanner } from '@/components/notice-banner';
 import {
   ThreadDocumentsProvider,
   ThreadDocumentsPanel,
 } from '@/components/thread-documents';
+import type { HistoryPaging } from '@/lib/api/config';
 import { friendlyMessageForCode } from '@/lib/api/errors';
 import {
   type ThreadMessageItem,
   fetchThreadMessages,
 } from '@/lib/api/thread-history';
 import { activityLabel } from '@/lib/chat/activity';
+import { placeFailedMessages } from '@/lib/chat/failed-placement';
 import { useLingeringActivity } from '@/lib/chat/use-lingering-activity';
 import type { RenderedMessage } from '@/lib/chat/rendered-message';
 import {
@@ -68,9 +71,7 @@ class RoomHistoryError extends Error {
  * 이력 조회 실패를 사용자에게 알릴 문구. 상태 코드를 BFF 에러 코드로 옮겨 기존 문구 표를
  * 그대로 쓴다 — 실패 응답의 봉투는 fetchThreadMessages가 이미 버린 뒤라 코드를 못 읽는다.
  */
-function historyErrorMessage(error: unknown): string {
-  const status = error instanceof RoomHistoryError ? error.status : undefined;
-  if (status === 429) return friendlyMessageForCode('RATE_LIMITED');
+function historyErrorMessage(): string {
   return friendlyMessageForCode(undefined);
 }
 
@@ -140,10 +141,12 @@ function ChatSession({
     async (
       threadId: string,
       afterSeq?: number,
+      paging?: HistoryPaging,
     ): Promise<ThreadMessageItem[]> => {
       const { status, messages } = await fetchThreadMessages(
         threadId,
         afterSeq,
+        paging,
       );
       if (status === 404 || status === 403) {
         if (isNewDraft) return [];
@@ -160,14 +163,15 @@ function ChatSession({
    *
    * 조용히 넘기면 안 된다 — 과거 대화가 하나도 없는 빈 방이 뜨는데, 사용자에게는 대화가
    * 사라진 것처럼 보인다. 방 자체는 열려 있고 새 발화는 보낼 수 있으므로 화면을 막지는 않고
-   * 토스트로만 알린다.
+   * 토스트로만 알린다. 요청 한도(429)는 위쪽 배너가 같은 내용을 남은 시간과 함께 알리므로 토스트를 겹쳐 띄우지 않는다(이슈 #442).
    */
   const handleHistoryError = useCallback((error: unknown) => {
     if (error instanceof RoomInaccessibleError) {
       setIsInaccessible(true);
       return;
     }
-    toast.error(historyErrorMessage(error));
+    if (error instanceof RoomHistoryError && error.status === 429) return;
+    toast.error(historyErrorMessage());
   }, []);
 
   const room = useRoom(id, {
@@ -195,9 +199,28 @@ function ChatSession({
       state.sessions.find((session) => session.id === id)?.failedMessages ??
       EMPTY_FAILED_MESSAGES,
   );
+  // 헤더에 보일 대화 제목. 사이드바 목록이 채운 세션 제목을 따르고, 아직 세션이 없는 새 대화는 기본 제목이다.
+  const title = useChatSessionsStore(
+    (state) =>
+      state.sessions.find((session) => session.id === id)?.title ?? '새 대화',
+  );
+  // 서버에 방이 생긴(세션이 있는) 대화만 제목을 바꿀 수 있다.
+  const hasSession = useChatSessionsStore((state) =>
+    state.sessions.some((session) => session.id === id),
+  );
+  // 사이드바의 이름 바꾸기와 같은 경로다 — 화면(스토어)을 먼저 바꾸고 서버에 저장하며, 실패하면 알린다.
+  const handleRenameTitle = useCallback(
+    (nextTitle: string) => {
+      useChatSessionsStore.getState().renameSession(id, nextTitle);
+      renameSessionOnServer(id, nextTitle).catch(() => {
+        toast.error('이름을 저장하지 못했습니다. 다시 시도해 주세요.');
+      });
+    },
+    [id],
+  );
   // 서버에 아직 없는 draft에는 세션을 만들지 않되, 미전송 본문은 화면에서 재전송할 수 있게 보존한다.
   const [draftFailedMessages, setDraftFailedMessages] = useState<
-    Array<{ id: string; content: string }>
+    Array<{ id: string; content: string; afterSeq?: number }>
   >([]);
   const allFailedMessages = useMemo(
     () => [...failedMessages, ...draftFailedMessages],
@@ -212,25 +235,27 @@ function ChatSession({
   // 없어 msgId를 못 받으므로, roomMessages와 절대 안 겹치는 로컬 전용 id를 그대로 쓴다.
   // 재조정(reconciliation)이 없으니 예전 낙관적 렌더링이 만들던 중복 버그(#232)와는
   // 다르다 — 이 항목은 재전송해 성공하면 그 즉시 지워질 뿐, 나중에 다른 것으로 바뀌지 않는다.
+  // 실패 항목은 보낸 자리(afterSeq)에 끼운다 — 맨 아래에 고정하면 그 뒤에 보낸 메시지·답변이
+  // 위로 쌓여 순서가 어긋나고 사용자 말풍선이 두 개 붙어 보인다.
   const renderedMessages = useMemo<RenderedMessage[]>(
-    () => [
-      ...roomMessages.map(
-        (message): RenderedMessage => ({
-          id: message.id,
-          role: message.from === null ? 'assistant' : 'user',
-          content: message.content,
-          attachments: message.attachments,
-        }),
+    () =>
+      placeFailedMessages(roomMessages, allFailedMessages).map(
+        (entry): RenderedMessage =>
+          entry.kind === 'message'
+            ? {
+                id: entry.message.id,
+                role: entry.message.from === null ? 'assistant' : 'user',
+                content: entry.message.content,
+                attachments: entry.message.attachments,
+                createdAt: entry.message.createdAt,
+              }
+            : {
+                id: entry.failed.id,
+                role: 'user',
+                content: entry.failed.content,
+                attachments: [],
+              },
       ),
-      ...allFailedMessages.map(
-        (failed): RenderedMessage => ({
-          id: failed.id,
-          role: 'user' as const,
-          content: failed.content,
-          attachments: [],
-        }),
-      ),
-    ],
     [roomMessages, allFailedMessages],
   );
 
@@ -352,6 +377,9 @@ function ChatSession({
   // 새 대화의 첫 발화를 보냈지만 서버 에코를 아직 못 받아 로컬 세션을 만들지 않은 상태.
   const sessionPendingRef = useRef(false);
   const sessionTitleRef = useRef('');
+  // sendTurn이 실패 시점의 마지막 서버 메시지를 알려고 쓴다 — 의존성에 넣으면 메시지가 올 때마다 sendTurn이 바뀐다.
+  const roomMessagesRef = useRef(roomMessages);
+  roomMessagesRef.current = roomMessages;
 
   const sendTurn = useCallback(
     (
@@ -370,13 +398,15 @@ function ChatSession({
         // 전용 id를 만들어 "미전송" 메시지로 이력에 남긴다(이슈 #226). 재전송은
         // handleResendFailedMessage가 이 content로 sendTurn을 다시 부르는 것뿐이다.
         const failedId = `local-${generateUUID()}`;
+        // 보낸 자리를 기억한다 — 이후 메시지가 와도 이 항목은 여기에 남는다.
+        const afterSeq = roomMessagesRef.current.at(-1)?.seq ?? 0;
         const store = useChatSessionsStore.getState();
         if (store.sessions.some((session) => session.id === id)) {
-          store.markMessageFailed(id, failedId, content);
+          store.markMessageFailed(id, failedId, content, afterSeq);
         } else {
           setDraftFailedMessages((previous) => [
             ...previous,
-            { id: failedId, content },
+            { id: failedId, content, afterSeq },
           ]);
         }
         toast.error('연결이 끊겨 있어 메시지를 보내지 못했습니다.');
@@ -454,6 +484,17 @@ function ChatSession({
     [id, allFailedMessages, sendTurn],
   );
 
+  // 보내지 않고 그냥 지운다 — 내용은 어디에도 남지 않는다(서버가 받은 적 없는 메시지).
+  const handleDiscardFailedMessage = useCallback(
+    (messageId: string) => {
+      setDraftFailedMessages((previous) =>
+        previous.filter((entry) => entry.id !== messageId),
+      );
+      useChatSessionsStore.getState().clearMessageFailed(id, messageId);
+    },
+    [id],
+  );
+
   // 입력창이 완성한 발화 하나를 받아 보낸다. 새 세션은 서버 에코 뒤에만 만든다.
   const handleSend = useCallback(
     (content: string, attachments: MessageAttachment[]) => {
@@ -508,15 +549,18 @@ function ChatSession({
         0,
       )}
     >
-      <div className="flex flex-col min-w-0 h-dvh bg-background">
-        <ChatHeader
-          availableModels={availableModels}
-          selectedModelId={modelId}
-          onModelChange={handleModelChange}
-          showDocuments={!isInaccessible}
-        />
+      <div className="flex h-dvh min-w-0 bg-background">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+          <ChatHeader
+            availableModels={availableModels}
+            selectedModelId={modelId}
+            onModelChange={handleModelChange}
+            title={title}
+            canRename={hasSession && !isInaccessible}
+            onRename={handleRenameTitle}
+            showDocuments={!isInaccessible}
+          />
 
-        <div className="flex min-h-0 flex-1">
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
             {/* 같은 code는 한 건뿐이라(room-state의 upsertNotice) key가 겹치지 않는다. */}
             {room.state.notices.map((notice) => (
@@ -535,10 +579,19 @@ function ChatSession({
               terminalStatusByMessageId={terminalStatusByMessageId}
               failedMessageIds={failedMessageIds}
               onResendFailedMessage={handleResendFailedMessage}
+              onDiscardFailedMessage={handleDiscardFailedMessage}
               onAppendTurn={sendTurn}
+              historyFailed={room.historyFailed && !isInaccessible}
+              historyPending={room.historyPending && !isNewDraft}
               activityLabel={
                 activity ? activityLabel(activity.kind, activity.target) : null
               }
+              olderHistory={{
+                hasMore: room.state.hasMoreHistory,
+                loading: room.loadingOlder,
+                failed: room.olderFailed,
+                onLoad: room.loadOlder,
+              }}
             />
 
             {isInaccessible && (
@@ -547,7 +600,7 @@ function ChatSession({
               </div>
             )}
 
-            <form className="flex mx-auto px-4 bg-background pb-4 md:pb-6 gap-2 w-full md:max-w-3xl">
+            <form className="flex w-full gap-2 border-t bg-background p-4">
               <MultimodalInput
                 chatId={id}
                 onSend={handleSend}
@@ -556,8 +609,8 @@ function ChatSession({
               />
             </form>
           </div>
-          {!isInaccessible && <ThreadDocumentsPanel />}
         </div>
+        {!isInaccessible && <ThreadDocumentsPanel />}
       </div>
     </ThreadDocumentsProvider>
   );

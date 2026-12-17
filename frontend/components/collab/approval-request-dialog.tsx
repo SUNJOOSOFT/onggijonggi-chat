@@ -29,6 +29,7 @@ import {
   fetchThreadParticipants,
 } from '@/lib/api/collab';
 import { requestThreadApproval } from '@/lib/api/thread-approvals';
+import { hoverScrollbar } from '@/lib/hover-scrollbar';
 
 /** 승인권자로 지정할 수 있는 사람. */
 export function approvalCandidates(
@@ -153,7 +154,10 @@ export function ApprovalRequestDialog({
             요청할 수 있는 참여자가 없습니다.
           </p>
         )}
-        <ul className="flex max-h-60 flex-col gap-1 overflow-y-auto">
+        <ul
+          {...hoverScrollbar}
+          className="flex max-h-60 flex-col gap-1 overflow-y-auto scrollbar-hover"
+        >
           {candidates?.map((candidate) => (
             <li key={candidate.subject}>
               <Button

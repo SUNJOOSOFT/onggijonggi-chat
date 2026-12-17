@@ -20,6 +20,31 @@
     .text-balance {
         text-wrap: balance;
     }
+
+    /* 평소엔 스크롤바를 숨기고(자리는 유지해 레이아웃이 흔들리지 않게), 마우스를 올리면 보인다. */
+    .scrollbar-hover::-webkit-scrollbar {
+        width: 5px;
+    }
+    .scrollbar-hover::-webkit-scrollbar-track {
+        background: transparent;
+    }
+    .scrollbar-hover::-webkit-scrollbar-thumb {
+        background: transparent;
+        border-radius: 9999px;
+    }
+    .scrollbar-hover[data-hover="true"]::-webkit-scrollbar-thumb {
+        background: hsl(var(--muted-foreground) / 0.5);
+    }
+    /* Chrome/Safari 는 위 ::-webkit-scrollbar 로 폭을 정하고, 그걸 지원하지 않는 Firefox 만 표준 속성을 쓴다. */
+    @supports not selector(::-webkit-scrollbar) {
+        .scrollbar-hover {
+            scrollbar-width: thin;
+            scrollbar-color: transparent transparent;
+        }
+        .scrollbar-hover[data-hover="true"] {
+            scrollbar-color: hsl(var(--muted-foreground) / 0.5) transparent;
+        }
+    }
 }
 
 @layer base {
@@ -35,13 +60,13 @@
         --secondary: 240 4.8% 95.9%;
         --secondary-foreground: 240 5.9% 10%;
         --muted: 240 4.8% 95.9%;
-        --muted-foreground: 240 3.8% 46.1%;
+        --muted-foreground: 240 3.8% 42%;
         --accent: 240 4.8% 95.9%;
         --accent-foreground: 240 5.9% 10%;
-        --destructive: 0 84.2% 60.2%;
+        --destructive: 0 72% 45%;
         --destructive-foreground: 0 0% 98%;
-        --border: 240 5.9% 90%;
-        --input: 240 5.9% 90%;
+        --border: 240 5.9% 82%;
+        --input: 240 5.9% 82%;
         --ring: 240 10% 3.9%;
         --chart-1: 12 76% 61%;
         --chart-2: 173 58% 39%;
@@ -55,7 +80,7 @@
         --sidebar-primary-foreground: 0 0% 98%;
         --sidebar-accent: 240 4.8% 95.9%;
         --sidebar-accent-foreground: 240 5.9% 10%;
-        --sidebar-border: 220 13% 91%;
+        --sidebar-border: 220 13% 85%;
         --sidebar-ring: 217.2 91.2% 59.8%;
     }
     .dark {
@@ -73,10 +98,10 @@
         --muted-foreground: 240 5% 64.9%;
         --accent: 240 3.7% 15.9%;
         --accent-foreground: 0 0% 98%;
-        --destructive: 0 62.8% 30.6%;
-        --destructive-foreground: 0 0% 98%;
-        --border: 240 3.7% 15.9%;
-        --input: 240 3.7% 15.9%;
+        --destructive: 0 80% 66%;
+        --destructive-foreground: 240 10% 3.9%;
+        --border: 240 3.7% 22%;
+        --input: 240 3.7% 22%;
         --ring: 240 4.9% 83.9%;
         --chart-1: 220 70% 50%;
         --chart-2: 160 60% 45%;
@@ -89,7 +114,7 @@
         --sidebar-primary-foreground: 0 0% 100%;
         --sidebar-accent: 240 3.7% 15.9%;
         --sidebar-accent-foreground: 240 4.8% 95.9%;
-        --sidebar-border: 240 3.7% 15.9%;
+        --sidebar-border: 240 3.7% 22%;
         --sidebar-ring: 217.2 91.2% 59.8%;
     }
 }
@@ -169,4 +194,148 @@
 
 .cm-lineNumbers .cm-activeLineGutter {
     @apply rounded-l-sm !important;
+}
+/* 항상 보이는 스크롤바를 가늘게(5px). 대화 영역의 .scrollbar-hover 와 폭을 맞춘다. */
+.scrollbar-slim::-webkit-scrollbar {
+    width: 5px;
+}
+.scrollbar-slim::-webkit-scrollbar-track {
+    background: transparent;
+}
+.scrollbar-slim::-webkit-scrollbar-thumb {
+    background: hsl(var(--muted-foreground) / 0.4);
+    border-radius: 9999px;
+}
+.scrollbar-slim::-webkit-scrollbar-thumb:hover {
+    background: hsl(var(--muted-foreground) / 0.6);
+}
+/* ::-webkit-scrollbar 를 지원하지 않는 Firefox 만 표준 속성을 쓴다. */
+@supports not selector(::-webkit-scrollbar) {
+    .scrollbar-slim {
+        scrollbar-width: thin;
+    }
+}
+
+/* 코드 블록 문법 강조 색(이슈 #484). highlight.js 테마를 들이지 않고 필요한 토큰만 정의한다 —
+   테마 CSS는 코드 블록 배경까지 덮어써 code-block.tsx의 기존 배경과 맞지 않는다. 라이트는 흰 배경과 AI 답변 영역(bg-muted/60, 약 #f8f8f9) 모두에서 글자 대비 4.5:1을 넘는 색, 다크는 어두운 배경 기준이다. */
+.hljs-comment,
+.hljs-quote {
+    color: #6a737d;
+    font-style: italic;
+}
+
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-literal,
+.hljs-doctag,
+.hljs-meta .hljs-keyword {
+    color: #cf222e;
+}
+
+.hljs-string,
+.hljs-regexp,
+.hljs-addition,
+.hljs-meta .hljs-string {
+    color: #0a7a3d;
+}
+
+.hljs-number,
+.hljs-symbol,
+.hljs-bullet {
+    color: #005cc5;
+}
+
+.hljs-title,
+.hljs-title.function_,
+.hljs-section {
+    color: #6f42c1;
+}
+
+.hljs-built_in,
+.hljs-type,
+.hljs-title.class_,
+.hljs-class .hljs-title {
+    color: #b45309;
+}
+
+.hljs-attr,
+.hljs-attribute,
+.hljs-variable,
+.hljs-template-variable,
+.hljs-property {
+    color: #005cc5;
+}
+
+.hljs-tag,
+.hljs-name,
+.hljs-selector-id,
+.hljs-selector-class {
+    color: #1a7f37;
+}
+
+.hljs-deletion {
+    color: #b31d28;
+}
+
+.hljs-emphasis {
+    font-style: italic;
+}
+
+.hljs-strong {
+    font-weight: 600;
+}
+
+.dark .hljs-comment,
+.dark .hljs-quote {
+    color: #8b949e;
+}
+
+.dark .hljs-keyword,
+.dark .hljs-selector-tag,
+.dark .hljs-literal,
+.dark .hljs-doctag,
+.dark .hljs-meta .hljs-keyword {
+    color: #ff7b72;
+}
+
+.dark .hljs-string,
+.dark .hljs-regexp,
+.dark .hljs-addition,
+.dark .hljs-meta .hljs-string {
+    color: #7ee787;
+}
+
+.dark .hljs-number,
+.dark .hljs-symbol,
+.dark .hljs-bullet,
+.dark .hljs-attr,
+.dark .hljs-attribute,
+.dark .hljs-variable,
+.dark .hljs-template-variable,
+.dark .hljs-property {
+    color: #79c0ff;
+}
+
+.dark .hljs-title,
+.dark .hljs-title.function_,
+.dark .hljs-section {
+    color: #d2a8ff;
+}
+
+.dark .hljs-built_in,
+.dark .hljs-type,
+.dark .hljs-title.class_,
+.dark .hljs-class .hljs-title {
+    color: #ffa657;
+}
+
+.dark .hljs-tag,
+.dark .hljs-name,
+.dark .hljs-selector-id,
+.dark .hljs-selector-class {
+    color: #7ee787;
+}
+
+.dark .hljs-deletion {
+    color: #ffa198;
 }
