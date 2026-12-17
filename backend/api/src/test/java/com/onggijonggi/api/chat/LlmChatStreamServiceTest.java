@@ -140,6 +140,8 @@ class LlmChatStreamServiceTest {
 				.filter(candidate -> candidate.getToolDefinition().name().equals(ThreadDocumentTool.REVISE_NAME))
 				.findFirst().orElseThrow();
 		assertThat(revise.getToolDefinition().inputSchema()).contains("\"before\"").contains("\"after\"").contains("원래 문장");
+		// 문단 경계에 끼워 넣을 때 줄바꿈으로 나누라는 규칙을 거절 전에 미리 알린다(이슈 #438).
+		assertThat(revise.getToolDefinition().inputSchema()).contains("다음 문단 앞에 글을 넣을 때는 앞뒤 문단을 줄바꿈으로 나눠").contains("after도 같은 자리에서 줄바꿈으로");
 		assertThat(revise.call("{\"fileName\":\"규정.docx\",\"edits\":[{\"before\":\"12시간\",\"after\":\"18시간\"}]}")).contains("등록함");
 		assertThat(revised).hasValue("규정.docx:[Edit[before=12시간, after=18시간]]");
 

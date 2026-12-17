@@ -18,10 +18,14 @@ public class ThreadDocumentTool {
 	static final String NAME = "searchThreadDocuments";
 	static final String REVISE_NAME = "reviseThreadDocument";
 
-	/** 바꿀 문장 하나. before는 원문에 정확히 한 번 있는 문장이어야 한다. */
+	/**
+	* 바꿀 문장 하나. before는 원문에 정확히 한 번 있는 문장이어야 한다.
+	* 문단 경계에 끼워 넣는 수정은 줄바꿈으로 문단을 나눠야 워커가 어느 문단인지 안다 — 거절당한 뒤에야 배우면 실패 상한(3번)을 쓰므로 미리 알린다(이슈 #438).
+	*/
 	public record Edit(
-			@ToolParam(description = "바꿀 원래 문장. searchThreadDocuments 결과의 원문을 그대로 옮겨 쓴다. 문서에서 한 곳만 가리키도록 충분히 길게 쓴다.") String before,
-			@ToolParam(description = "바꾼 뒤 문장. 지우려면 빈 문자열.") String after) { }
+			@ToolParam(description = "바꿀 원래 문장. searchThreadDocuments 결과의 원문을 그대로 옮겨 쓴다. 문서에서 한 곳만 가리키도록 충분히 길게 쓴다. "
+					+ "문단 끝에 문장을 덧붙이거나 다음 문단 앞에 글을 넣을 때는 앞뒤 문단을 줄바꿈으로 나눠 쓴다.") String before,
+			@ToolParam(description = "바꾼 뒤 문장. 지우려면 빈 문자열. before를 줄바꿈으로 문단마다 나눴다면 after도 같은 자리에서 줄바꿈으로 나눈다.") String after) { }
 
 	private final Function<String, String> search;
 	private final BiFunction<String, List<Edit>, String> revise;
