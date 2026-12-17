@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Predicate;
 import java.util.regex.Matcher;
@@ -20,8 +21,10 @@ import tools.jackson.databind.json.JsonMapper;
  * Description : 웹 검색어·웹 읽기 주소로 사내 문서 내용이 밖으로 나가기 직전의 규칙 검사(이슈 #445 1단계). 턴마다 새로 만든다 —
  *               그 턴 프롬프트에 들어간 문서 근거가 턴마다 다르다. 근거는 둘로 모은다: 모델이 방 문서를 검색해 받은 청크 원문과,
  *               턴 처음부터 프롬프트에 있는 고정 문서의 파일명·요약이다.
- *               막는 것은 세 가지다. ① 문서 근거 글귀가 OVERLAP_CHARS자 이상 이어서 검색어·주소에 들어 있다. ② 주민등록번호·전화번호·
- *               이메일 형태가 있다. ③ 고정 문서의 파일명(확장자 뺀 이름)이 들어 있다.
+ *               막는 것은 네 가지다. ① 문서 근거 글귀가 OVERLAP_CHARS자 이상 이어서 검색어·주소에 들어 있다. ② 주민등록번호·전화번호·
+ *               이메일 형태가 있다. ③ 고정 문서의 파일명(확장자 뺀 이름)이 들어 있다. ④ 문서 근거의 짧은 문장(MIN_SENTENCE_CHARS자 이상,
+ *               OVERLAP_CHARS자 미만) 하나가 통째로 들어 있다 — 짧은 조항은 문장 전체가 ①의 길이에 못 미쳐, 그대로 옮겨도 통과했다
+ *               (#468 화면 확인). 조항 제목("제2조(회원)")·근거 머리표("[파일 제2조]")는 떼고 본다.
  *               사용자가 직접 쓴 글은 사내 정보가 아니다 — 사용자 발화에도 있는 글귀·번호·이름은 막지 않는다(사용자가 방 문서 용어로
  *               웹 검색을 부탁한 경우를 오탐하지 않으려고).
  *               이 턴의 웹 검색 결과로 받은 주소는 개인정보 형태 검사에서 뺀다 — 밖에서 받은 주소라, 기사 번호·타임스탬프 같은 숫자가
@@ -38,6 +41,13 @@ public final class WebLeakGuard {
 	public static final int OVERLAP_CHARS = 20;
 	/** 파일명은 이보다 짧으면 비교하지 않는다("규정.docx"가 있다고 "규정"이 든 검색을 모두 막지 않게). */
 	static final int MIN_NAME_CHARS = 4;
+	/** 문서 근거의 문장이 이만큼 이상이면, 검색어에 통째로 들어 있을 때 OVERLAP_CHARS보다 짧아도 막는다. 짧은 일반 표현까지 막지 않을 만큼 둔다. */
+	static final int MIN_SENTENCE_CHARS = 10;
+	/** 문장 경계 — 마침표·물음표·느낌표 뒤 공백, 또는 줄바꿈. "1.5"·"규정.docx"처럼 뒤에 공백이 없는 점은 나누지 않는다. */
+	private static final Pattern SENTENCE_BREAK = Pattern.compile("(?<=[.!?。])\\s+|\\R+");
+	/** 문장 앞의 근거 머리표("[휴가규정.docx 제12조]")와 조항 제목("제2조(회원)", "제3조의2") — 문장 비교에서 뗀다. */
+	private static final Pattern LEADING_LABEL = Pattern.compile(
+			"^\\s*(?:\\[[^\\]]*]\\s*)*(?:제\\s*\\d+\\s*조(?:\\s*의\\s*\\d+)?\\s*(?:\\([^)]*\\))?)?");
 
 	private static final Pattern RESIDENT_ID = Pattern.compile("(?<!\\d)\\d{6}\\s*-?\\s*[1-4]\\d{6}(?!\\d)");
 	private static final Pattern PHONE = Pattern.compile(
@@ -57,6 +67,8 @@ public final class WebLeakGuard {
 
 	/** 방 문서 근거(청크 원문·요약). 글자·숫자만 남긴 글이다. 도구 실행 스레드가 쓰고 다른 스레드가 읽는다. */
 	private final List<String> evidence = new CopyOnWriteArrayList<>();
+	/** 방 문서 근거의 짧은 문장(글자·숫자만, MIN_SENTENCE_CHARS자 이상 OVERLAP_CHARS자 미만). 긴 문장은 evidence의 겹침 검사가 잡는다. */
+	private final Set<String> sentences = ConcurrentHashMap.newKeySet();
 	/** 고정 문서 파일명에서 확장자를 뺀 이름(글자·숫자만). */
 	private final List<String> names = new CopyOnWriteArrayList<>();
 	/** 사용자가 직접 쓴 글(글자·숫자만). */
@@ -76,8 +88,13 @@ public final class WebLeakGuard {
 
 	/** 방 문서 근거를 더한다 — 모델이 받은 검색 청크, 프롬프트에 실은 문서 요약. */
 	public void addEvidence(String text) {
-		String squashed = text == null ? "" : squash(text);
+		if (text == null) return;
+		String squashed = squash(text);
 		if (squashed.length() >= OVERLAP_CHARS) evidence.add(squashed);
+		for (String sentence : SENTENCE_BREAK.split(text)) {
+			String body = squash(LEADING_LABEL.matcher(sentence).replaceFirst(""));
+			if (body.length() >= MIN_SENTENCE_CHARS && body.length() < OVERLAP_CHARS) sentences.add(body);
+		}
 	}
 
 	/** 고정 문서의 파일명을 더한다. */
@@ -118,6 +135,7 @@ public final class WebLeakGuard {
 		if (checkPersonalData && hasPersonalData(text)) return "personal-data";
 		String squashed = squash(text);
 		if (overlapsEvidence(squashed)) return "document-overlap";
+		if (containsSentence(squashed)) return "document-sentence";
 		if (containsFileName(squashed)) return "file-name";
 		return null;
 	}
@@ -147,6 +165,14 @@ public final class WebLeakGuard {
 			for (int i = 0; i + OVERLAP_CHARS <= chunk.length(); i++) {
 				if (grams.contains(chunk.substring(i, i + OVERLAP_CHARS))) return true;
 			}
+		}
+		return false;
+	}
+
+	/** 사용자 발화에는 없는 문서 근거의 짧은 문장 하나가 통째로 들어 있다. */
+	private boolean containsSentence(String squashed) {
+		for (String sentence : sentences) {
+			if (squashed.contains(sentence) && !typedByUser(sentence)) return true;
 		}
 		return false;
 	}

@@ -196,6 +196,25 @@ class WebLeakGuardTest {
 	}
 
 	@Test
+	void blocksAShortClauseSentenceCopiedWhole() {
+		// 짧은 조항은 문장 전체가 20자에 못 미쳐 겹침 검사를 통과했다(#468 화면 확인). 문장 하나를 통째로 옮기면 막는다.
+		WebLeakGuard guard = new WebLeakGuard();
+		guard.addEvidence("[동호회운영규정.docx 제2조]\n제2조(회원) 회원은 만 19세 이상의 임직원으로 한다.\n제3조(회비) 회비는 월 1만 원으로 한다. 회의는 매월 연다.");
+		guard.userTexts(List.of("제2조 문장을 웹에서 찾아줘"));
+
+		assertThat(guard.check(WebTools.SEARCH_NAME, search("회원은 만 19세 이상의 임직원으로 한다")).orElseThrow().category())
+				.isEqualTo("document-sentence");
+		assertThat(guard.check(WebTools.SEARCH_NAME, search("\"회비는 월 1만 원으로 한다\" 규정 사례"))).isPresent();
+		// 문장의 일부·키워드, 조항 제목, 10자 미만 짧은 문장은 막지 않는다.
+		assertThat(guard.check(WebTools.SEARCH_NAME, search("동호회 회원 자격 만 19세 이상 임직원"))).isEmpty();
+		assertThat(guard.check(WebTools.SEARCH_NAME, search("제2조 회원 규정"))).isEmpty();
+		assertThat(guard.check(WebTools.SEARCH_NAME, search("회의는 매월 연다"))).isEmpty();
+		// 사용자가 직접 쓴 문장이면 막지 않는다.
+		guard.userTexts(List.of("회원은 만 19세 이상의 임직원으로 한다 라는 규정이 흔한지 찾아줘"));
+		assertThat(guard.check(WebTools.SEARCH_NAME, search("회원은 만 19세 이상의 임직원으로 한다"))).isEmpty();
+	}
+
+	@Test
 	void ignoresOtherToolsAndUnreadableInput() {
 		WebLeakGuard guard = guardWithClause();
 
