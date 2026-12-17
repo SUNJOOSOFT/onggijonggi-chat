@@ -88,6 +88,28 @@ class WebToolsTest {
 	}
 
 	@Test
+	void theLeakGuardSeesExactlyTheSearchResultAddressesItMayRead() {
+		// 기사 번호·괄호 속 번호처럼 숫자가 개인정보 형태와 맞는 주소도, 이번 턴 검색 결과로 받았으면 웹 가드가 개인정보로 막지 않는다(#468 리뷰).
+		// 결과 글을 다시 읽지 않고 허락 목록과 같은 값을 쓰므로, 괄호가 든 주소도 그대로 맞는다.
+		String news = "https://n.news.naver.com/mnews/article/001/0015012345";
+		String wiki = "https://en.wikipedia.org/wiki/Foo_(010-1234-5678)";
+		WebTools searching = new WebTools(PROPERTIES, (query, limit) -> List.of(
+				new WebSearchProvider.Result("기사", news, "요약"), new WebSearchProvider.Result("위키", wiki, "요약")), fetcher);
+		WebSources sources = new WebSources();
+		WebLeakGuard guard = new WebLeakGuard(sources::searchedUrl);
+		String fetchNews = "{\"url\":\"" + news + "\"}";
+		String fetchWiki = "{\"url\":\"" + wiki + "\"}";
+		assertThat(guard.check(WebTools.FETCH_NAME, fetchNews)).isPresent();
+		assertThat(guard.check(WebTools.FETCH_NAME, fetchWiki)).isPresent();
+
+		searching.webSearch("연차 제도 뉴스", new ToolContext(searching.context(List.of("연차 제도 뉴스 찾아줘"), sources)));
+
+		assertThat(guard.check(WebTools.FETCH_NAME, fetchNews)).isEmpty();
+		assertThat(guard.check(WebTools.FETCH_NAME, fetchWiki)).isEmpty();
+		assertThat(guard.check(WebTools.FETCH_NAME, "{\"url\":\"https://example.com/c?tel=01012345678\"}")).isPresent();
+	}
+
+	@Test
 	void recordsSuccessfulSearchesAndReadsAsWebSources() {
 		WebSources sources = new WebSources();
 		ToolContext context = new ToolContext(tools.context(List.of("스프링 가이드 찾아줘"), sources));
