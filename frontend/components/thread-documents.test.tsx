@@ -1,17 +1,17 @@
 // @vitest-environment jsdom
 import {
+  act,
   cleanup,
   fireEvent,
   render,
   screen,
   waitFor,
-  act,
 } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   ThreadDocumentsButton,
-  ThreadDocumentsProvider,
   ThreadDocumentsPanel,
+  ThreadDocumentsProvider,
 } from './thread-documents';
 import * as api from '@/lib/api/thread-documents';
 import { notifyRateLimited, resetRateLimitForTest } from '@/lib/api/rate-limit';
@@ -73,6 +73,10 @@ function open() {
 }
 function close() {
   fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+}
+/** 방 문서·출력·채팅 첨부 탭을 고른다. 출력 탭은 출력을 읽은 뒤에 생기므로 나타날 때까지 기다린다. */
+async function showTab(name: RegExp) {
+  fireEvent.click(await screen.findByRole('tab', { name }));
 }
 /** 문서 행의 ⋯ 메뉴를 키보드로 연다(jsdom에는 Radix 메뉴가 쓰는 포인터 이벤트가 없다). */
 async function menu(item: string) {
@@ -598,6 +602,7 @@ describe('채팅 첨부', () => {
       </ThreadDocumentsProvider>,
     );
     open();
+    await showTab(/^채팅 첨부/);
     expect(await screen.findByText('2KB · 김부장')).toBeTruthy();
     // 이름을 모르면 지어내지 않고 비워 둔다.
     expect(screen.getAllByText('2KB')).toHaveLength(1);
@@ -620,8 +625,13 @@ describe('채팅 첨부', () => {
     URL.revokeObjectURL = vi.fn();
     render(room('room'));
     open();
+    await showTab(/^채팅 첨부/);
     expect(await screen.findByText('근로기준법.pdf')).toBeTruthy();
-    expect(screen.getByText('채팅 첨부 1')).toBeTruthy();
+    expect(
+      screen
+        .getByRole('tab', { name: '채팅 첨부 1' })
+        .getAttribute('aria-selected'),
+    ).toBe('true');
     expect(screen.getByText('2KB')).toBeTruthy();
     fireEvent.click(await attachmentMenu('원본 내려받기'));
     await waitFor(() =>
@@ -641,6 +651,7 @@ describe('채팅 첨부', () => {
     vi.mocked(api.registerThreadAttachment).mockResolvedValue(doc);
     render(room('room'));
     open();
+    await showTab(/^채팅 첨부/);
     await screen.findByText('근로기준법.pdf');
     const before = vi.mocked(api.listThreadDocuments).mock.calls.length;
     fireEvent.click(await attachmentMenu('방 문서로 등록'));
@@ -673,6 +684,7 @@ describe('채팅 첨부', () => {
     });
     render(room('room'));
     open();
+    await showTab(/^채팅 첨부/);
     expect(await screen.findByText(/방 문서로 등록됨/)).toBeTruthy();
     expect(screen.getByText('내가 보냄 · 원본 없음')).toBeTruthy();
     expect(screen.getAllByRole('button', { name: '첨부 작업' })).toHaveLength(
@@ -728,8 +740,9 @@ describe('출력(AI가 만든 문서)', () => {
   it('출력이 없으면 빈 상태를 안내한다', async () => {
     render(room('room'));
     open();
-    expect(await screen.findByText('출력 0')).toBeTruthy();
-    expect(screen.getByText('AI가 만든 문서가 없습니다.')).toBeTruthy();
+    await showTab(/^출력/);
+    expect(screen.getByRole('tab', { name: '출력 0' })).toBeTruthy();
+    expect(screen.getByText(/AI가 만든 문서가 없습니다/)).toBeTruthy();
   });
 
   it('출력의 파일명·형식·크기·만든 사람을 보이고 눌러서 내려받는다', async () => {
@@ -739,8 +752,9 @@ describe('출력(AI가 만든 문서)', () => {
     URL.revokeObjectURL = vi.fn();
     render(roomWithNames());
     open();
+    await showTab(/^출력/);
     expect(await screen.findByText('주간 보고서.docx')).toBeTruthy();
-    expect(screen.getByText('출력 1')).toBeTruthy();
+    expect(screen.getByRole('tab', { name: '출력 1' })).toBeTruthy();
     expect(screen.getByText(/DOCX · 2KB · 김대리/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '출력 내려받기' }));
     await waitFor(() =>
@@ -759,7 +773,66 @@ describe('출력(AI가 만든 문서)', () => {
     expect((await screen.findByRole('alert')).textContent).toBe(
       '출력 서비스 오류',
     );
-    expect(screen.queryByText('출력 0')).toBeNull();
+    // 권한 문제가 아니면 출력 탭은 개수 없이 남는다.
+    expect(screen.getByRole('tab', { name: '출력' })).toBeTruthy();
+  });
+
+  it('요청 한도(429)로 한 번도 못 읽으면 패널에는 문구 없이 탭만 흐리게·누를 수 없게 둔다 — 설명은 위쪽 배너가 맡는다', async () => {
+    const limited = () =>
+      Object.assign(new Error('요청이 너무 많아요.'), { status: 429 });
+    vi.mocked(api.listThreadDocuments).mockRejectedValue(limited());
+    vi.mocked(api.listThreadOutputs).mockRejectedValue(limited());
+    render(room('room'));
+    open();
+
+    await waitFor(() =>
+      expect(
+        (screen.getByRole('tab', { name: '방 문서' }) as HTMLButtonElement)
+          .disabled,
+      ).toBe(true),
+    );
+    expect(
+      (screen.getByRole('tab', { name: '출력' }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+    expect(
+      (screen.getByRole('tab', { name: '채팅 첨부' }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.queryByText(/불러오지 못했어요/)).toBeNull();
+    expect(screen.queryByText(/고정한 문서 중 처리가 끝난/)).toBeNull();
+  });
+
+  it('이미 읽어 둔 목록은 다시 읽기가 한도에 걸려도 그대로 보이고 탭도 누를 수 있다', async () => {
+    render(room('room'));
+    open();
+    await screen.findByText('guide.txt');
+    vi.mocked(api.listThreadDocuments).mockRejectedValue(
+      Object.assign(new Error('요청이 너무 많아요.'), { status: 429 }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: '목록 다시 조회' }));
+    await waitFor(() =>
+      expect(api.listThreadDocuments).toHaveBeenCalledTimes(3),
+    );
+
+    expect(screen.getByText('guide.txt')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(
+      (screen.getByRole('tab', { name: /^채팅 첨부/ }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(false);
+  });
+
+  it('요청 한도로 못 읽었던 출력은 다시 읽으면 개수와 목록이 붙는다', async () => {
+    vi.mocked(api.listThreadOutputs)
+      .mockRejectedValueOnce(Object.assign(new Error('429'), { status: 429 }))
+      .mockResolvedValue([output]);
+    render(room('room'));
+    await waitFor(() => expect(api.listThreadOutputs).toHaveBeenCalledTimes(1));
+    open();
+
+    await showTab(/^출력 1/);
+    expect(screen.getByText('주간 보고서.docx')).toBeTruthy();
   });
 
   it('출력 내려받기가 실패하면 사용자 문구로 알린다', async () => {
@@ -769,6 +842,7 @@ describe('출력(AI가 만든 문서)', () => {
     );
     render(room('room'));
     open();
+    await showTab(/^출력/);
     await screen.findByText('주간 보고서.docx');
     fireEvent.click(screen.getByRole('button', { name: '출력 내려받기' }));
     expect((await screen.findByRole('alert')).textContent).toBe(
@@ -844,6 +918,147 @@ describe('넓은 화면 오른쪽 패널', () => {
   });
 });
 
+describe('방 문서·출력·채팅 첨부 탭', () => {
+  const output: api.ThreadOutput = {
+    id: 'out1',
+    fileName: '주간 보고서.docx',
+    fileKind: 'DOCX',
+    fileSize: 2048,
+    authorSubject: 'sub-kim',
+    createdAt: '2026-10-19T01:00:00Z',
+  };
+  const many: api.ThreadDocument[] = Array.from({ length: 12 }, (_, index) => ({
+    ...doc,
+    id: `d${index}`,
+    fileName: `규정_v${index + 1}.docx`,
+  }));
+
+  it('탭마다 개수를 보이고, 처음에는 방 문서 탭만 보인다', async () => {
+    vi.mocked(api.listThreadDocuments).mockResolvedValue({
+      ...listing,
+      attachments: [attachment],
+    });
+    vi.mocked(api.listThreadOutputs).mockResolvedValue([output]);
+    render(room('room'));
+    open();
+
+    expect(await screen.findByRole('tab', { name: '출력 1' })).toBeTruthy();
+    expect(
+      screen
+        .getByRole('tab', { name: '방 문서 1' })
+        .getAttribute('aria-selected'),
+    ).toBe('true');
+    expect(screen.getByRole('tab', { name: '채팅 첨부 1' })).toBeTruthy();
+    expect(screen.getByText('guide.txt')).toBeTruthy();
+    expect(screen.queryByText('주간 보고서.docx')).toBeNull();
+    expect(screen.queryByText('근로기준법.pdf')).toBeNull();
+  });
+
+  it('탭을 누르면 그 목록만 보이고, 업로드 영역은 방 문서 탭에만 있다', async () => {
+    vi.mocked(api.listThreadDocuments).mockResolvedValue({
+      ...listing,
+      attachments: [attachment],
+    });
+    vi.mocked(api.listThreadOutputs).mockResolvedValue([output]);
+    render(room('room'));
+    open();
+    await showTab(/^출력/);
+
+    expect(screen.getByText('주간 보고서.docx')).toBeTruthy();
+    expect(screen.queryByText('guide.txt')).toBeNull();
+    expect(screen.queryByLabelText('등록할 방 문서')).toBeNull();
+    expect(screen.getByRole('tabpanel').getAttribute('aria-labelledby')).toBe(
+      'thread-documents-tab-outputs',
+    );
+  });
+
+  it('좌우 화살표와 Home·End로 탭을 옮긴다', async () => {
+    vi.mocked(api.listThreadOutputs).mockResolvedValue([output]);
+    render(room('room'));
+    open();
+    const first = await screen.findByRole('tab', { name: /^방 문서/ });
+    await screen.findByRole('tab', { name: /^출력/ });
+    const selected = () =>
+      screen
+        .getAllByRole('tab')
+        .find((tab) => tab.getAttribute('aria-selected') === 'true')
+        ?.textContent;
+
+    fireEvent.keyDown(first, { key: 'ArrowRight' });
+    expect(selected()).toBe('출력 1');
+    fireEvent.keyDown(first, { key: 'End' });
+    expect(selected()).toBe('채팅 첨부 0');
+    fireEvent.keyDown(first, { key: 'ArrowRight' });
+    expect(selected()).toBe('방 문서 1');
+    fireEvent.keyDown(first, { key: 'ArrowLeft' });
+    expect(selected()).toBe('채팅 첨부 0');
+    expect(document.activeElement?.textContent).toBe('채팅 첨부 0');
+  });
+
+  it('고정·처리 안내는 방 문서 탭에만 보인다', async () => {
+    render(room('room'));
+    open();
+    await screen.findByText('guide.txt');
+    expect(screen.getByText(/고정한 문서 중 처리가 끝난/)).toBeTruthy();
+
+    await showTab(/^채팅 첨부/);
+    expect(screen.queryByText(/고정한 문서 중 처리가 끝난/)).toBeNull();
+  });
+
+  it('채팅 첨부가 없으면 무엇이 여기에 모이는지 안내한다', async () => {
+    render(room('room'));
+    open();
+    await showTab(/^채팅 첨부/);
+    expect(screen.getByText(/보낸 채팅 첨부가 없습니다/)).toBeTruthy();
+  });
+
+  it('보고 있던 출력 탭을 더 볼 수 없게 되면 방 문서 탭으로 돌아간다', async () => {
+    let revoked = false;
+    vi.mocked(api.listThreadOutputs).mockImplementation(async () => {
+      if (revoked) throw denied();
+      return [output];
+    });
+    render(room('room'));
+    open();
+    await showTab(/^출력/);
+    revoked = true;
+    fireEvent.click(screen.getByRole('button', { name: '목록 다시 조회' }));
+
+    await waitFor(() =>
+      expect(screen.queryByRole('tab', { name: /^출력/ })).toBeNull(),
+    );
+    expect(screen.getByText('guide.txt')).toBeTruthy();
+  });
+
+  it('파일이 많아도 업로드 영역은 위에 남고 문서 목록만 따로 스크롤한다', async () => {
+    vi.mocked(api.listThreadDocuments).mockResolvedValue({
+      ...listing,
+      documents: many,
+    });
+    render(room('room'));
+    open();
+    await screen.findByText('규정_v12.docx');
+
+    const files = screen.getByText('규정_v1.docx').closest('ul');
+    expect(files?.className).toContain('overflow-y-auto');
+    expect(files?.contains(screen.getByLabelText('등록할 방 문서'))).toBe(
+      false,
+    );
+  });
+
+  it('문서가 없으면 목록에 최소 높이를 주지 않는다', async () => {
+    vi.mocked(api.listThreadDocuments).mockResolvedValue({
+      ...listing,
+      documents: [],
+    });
+    const { container } = render(room('room'));
+    open();
+    await screen.findByText('등록된 문서가 없습니다.');
+    const empty = container.ownerDocument.querySelector('ul.overflow-y-auto');
+    expect(empty?.className).not.toContain('min-h-24');
+  });
+});
+
 describe('창 폭이 기준선을 넘나들 때', () => {
   let wide = true;
   let listeners: Array<() => void> = [];
@@ -893,6 +1108,24 @@ describe('창 폭이 기준선을 넘나들 때', () => {
 });
 
 describe('요청 한도가 풀린 뒤(이슈 #442)', () => {
+  it('한도에 걸려 있는 동안은 목록 다시 조회 버튼을 잠그고, 풀리면 다시 누를 수 있다', async () => {
+    render(room('room'));
+    open();
+    await screen.findByText('guide.txt');
+    const button = () =>
+      screen.getByRole('button', {
+        name: '목록 다시 조회',
+      }) as HTMLButtonElement;
+    expect(button().disabled).toBe(false);
+
+    act(() => notifyRateLimited('0'));
+    expect(button().disabled).toBe(true);
+
+    await waitFor(() => expect(button().disabled).toBe(false), {
+      timeout: 3000,
+    });
+  });
+
   it('닫힌 채 진입 조회가 실패했으면 한도가 풀릴 때 다시 읽어 헤더 개수를 되찾는다', async () => {
     vi.mocked(api.listThreadDocuments).mockRejectedValueOnce(new Error('429'));
     render(room('thr1'));
