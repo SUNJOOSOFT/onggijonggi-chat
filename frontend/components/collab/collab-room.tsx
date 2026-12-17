@@ -8,15 +8,15 @@
  보낸 사람이 없다)를 전제하기 때문이다. 협업방은 여러 사람의 메시지를 이름과 함께 보여줘야 한다.
  스크롤 붙임(use-scroll-to-bottom)과 마크다운 렌더는 그대로 재사용한다.
 
- 참여자 목록 사이드바와 입퇴장·승인 라인은 프레임이 실어 보낸 표시 이름을 그대로 쓴다(#26·#130·#407).
+ 입퇴장·승인 라인은 프레임이 실어 보낸 표시 이름을 그대로 쓴다(#26·#130·#407).
  subject는 화면에 그리지 않고 title로만 남긴다 — 같은 이름이 둘일 때 구분할 수단은 있어야 한다.
 
- 이 사이드바(#26)는 "지금 붙어 있는 사람"이고, 방에 들어올 자격이 있는 참여자 "명단" 관리는
- REST 쪽 참여자 관리 API(#20)를 그대로 쓰는 별개 화면이다(#23) — 헤더의 ParticipantsSheet
- 참고. 아래 aside 주석도 같은 구분을 반복한다.
+ 대화 상대 목록(speaker-panel.tsx)은 부를 수 있는 에이전트와 참여자를 보인다. 접속 여부는 "지금 붙어 있는 사람"(#26,
+ presence 프레임)이고, 명단은 방에 들어올 자격이 있는 참여자(#20)다. 둘을 subject로 합쳐 그린다. 명단은 승인 훅이
+ 방 입장 때 이미 읽는 결과를 재사용해 요청을 늘리지 않는다. 참여자 관리(초대·제거·나가기·위임, #23)도 이 목록에서 한다(use-participant-manager).
 
- 메시지 시각과 AI 라벨(@FIN 같은 에이전트 구분)은 기획 시안에 있으나 그리지 않는다 — 프레임
- 계약(#8)에 그 필드가 없어 서버가 보내주지 않는다. 계약이 넓어지면 여기에 붙일 자리다.
+ 답변 말풍선은 답한 에이전트(AI·SOL·FIN·LAW)를 색 배지와 왼쪽 띠로 구분한다(#357, lib/collab/agents.ts). 메시지 시각은
+ 기획 시안에 있으나 그리지 않는다 — 프레임 계약(#8)에 그 필드가 없다.
 
  승인 요청(#407)은 메시지에 붙는 "승인 요청" 버튼으로 시작하고, 처리할 요청은 헤더의 "승인 대기" 버튼과 토스트,
  그리고 대화 흐름의 승인 카드(#416)의 버튼으로 모달을 연다. 목록 조회와 토스트 판단은 use-thread-approvals.ts가
@@ -31,7 +31,9 @@
  넘겨주지 않아(#4) 서버 장애와 구분되지 않으므로, 그쪽은 단정하지 않는 문구로 안내한다.
  *********************************************************/
 
-import { useEffect, useMemo, useState } from 'react';
+import { useRouter } from 'next/navigation';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { toast } from 'sonner';
 
 import { MessageAttachments } from '@/components/attachments';
 import { CitationsPanel } from '@/components/citations-panel';
@@ -59,6 +61,8 @@ import {
   type OriginApproval,
   latestApprovalByOrigin,
 } from '@/lib/collab/approval-status';
+import { agentInfo } from '@/lib/collab/agents';
+import { agentStyle } from './agent-style';
 import { useThreadApprovals } from '@/lib/collab/use-thread-approvals';
 import {
   type RoomConnection,
@@ -71,9 +75,11 @@ import {
 } from './approval-card';
 import { ApprovalDialog } from './approval-dialog';
 import { ApprovalRequestDialog } from './approval-request-dialog';
-import { CollabInput } from './collab-input';
-import { ParticipantsSheet } from './participants-sheet';
+import { CollabInput, type CollabInputHandle } from './collab-input';
+import { ParticipantActionDialog } from './participant-action-dialog';
 import { PresenceAvatars } from './presence-avatars';
+import { SpeakerColumn, SpeakerDrawer } from './speaker-panel';
+import { useParticipantManager } from './use-participant-manager';
 import {
   ThreadDocumentsButton,
   ThreadDocumentsPanel,
@@ -102,9 +108,17 @@ function MembershipRow({ notice }: { notice: RoomMembershipNotice }) {
   );
 }
 
-/** `@SOL`·`@FIN`·`@LAW`로 답했으면 그 이름을, `@AI`로 답했으면 "AI"를 보여준다(이슈 #357). */
-function agentLabel(agent: RoomMessage['agent']): string {
-  return agent === null ? 'AI' : agent.toUpperCase();
+/** 답한 에이전트의 이름 배지. `@AI`면 "AI", `@SOL`·`@FIN`·`@LAW`면 그 이름과 색이다(이슈 #357). */
+function AgentBadge({ agent }: { agent: RoomMessage['agent'] }) {
+  const info = agentInfo(agent);
+  return (
+    <span
+      className={`inline-flex w-fit items-center rounded px-1.5 py-0.5 text-xs font-semibold ${agentStyle(info.key).badge}`}
+      title={info.role}
+    >
+      {info.label}
+    </span>
+  );
 }
 
 /** 사람 메시지는 보낸 사람 이름을, AI 답변은 "AI" 또는 역할별 에이전트 이름을 머리에 달고
@@ -133,15 +147,21 @@ function MessageRow({
     <div
       id={entryAnchorId(message.id)}
       className={`group flex flex-col gap-1 transition-shadow ${
-        isAi ? 'rounded-lg bg-muted/60 px-3 py-2' : 'px-3 py-2'
+        isAi
+          ? `rounded-lg border-l-4 bg-muted/60 px-3 py-2 ${agentStyle(agentInfo(message.agent).key).bar}`
+          : 'px-3 py-2'
       }`}
     >
-      <span
-        className="text-xs font-medium text-muted-foreground"
-        title={message.from?.subject}
-      >
-        {isAi ? agentLabel(message.agent) : message.from?.displayName}
-      </span>
+      {isAi ? (
+        <AgentBadge agent={message.agent} />
+      ) : (
+        <span
+          className="text-xs font-medium text-muted-foreground"
+          title={message.from?.subject}
+        >
+          {message.from?.displayName}
+        </span>
+      )}
       {isAi ? (
         <>
           {message.content !== '' && <Markdown>{message.content}</Markdown>}
@@ -244,13 +264,28 @@ export function CollabRoom({ threadId }: { threadId: string }) {
     approval: ThreadApproval;
     rejecting: boolean;
   } | null>(null);
-  const { decidable, nameOf, reload } = useThreadApprovals(threadId, {
+  const router = useRouter();
+  const {
+    decidable,
+    nameOf,
+    reload,
+    participants: roster,
+    rosterStatus,
+    reloadRoster,
+  } = useThreadApprovals(threadId, {
+    onRosterGone: () => {
+      // 더 이상 이 방의 참가자가 아니다 — 남이 먼저 제거했든 내가 방금 나갔든 처리는 같다.
+      toast.error('더 이상 이 방의 참가자가 아니에요.');
+      router.push('/collab');
+    },
     revision: approvalsRevision,
     open: connection === 'open',
     participantsRevision,
     onOpenRequest: (approval) => setReviewing({ approval, rejecting: false }),
   });
+  const manager = useParticipantManager(threadId, roster);
   const [containerRef, endRef] = useScrollToBottom<HTMLDivElement>();
+  const inputRef = useRef<CollabInputHandle>(null);
   // 도구가 연달아 돌 때 그 사이 빈틈에 표시가 깜박이지 않게 지울 때만 잠깐 남긴다(이슈 #397).
   const activity = useLingeringActivity(state.activity);
   const title = useThreadTitle(threadId);
@@ -294,7 +329,7 @@ export function CollabRoom({ threadId }: { threadId: string }) {
         id: entry.id,
         label:
           entry.from === null
-            ? agentLabel(entry.agent)
+            ? agentInfo(entry.agent).label
             : entry.from.displayName,
         content: entry.content,
       });
@@ -338,10 +373,6 @@ export function CollabRoom({ threadId }: { threadId: string }) {
           <h1 className="min-w-0 truncate text-sm font-semibold" title={title}>
             {title}
           </h1>
-          <ParticipantsSheet
-            threadId={threadId}
-            refreshSignal={participantsRevision}
-          />
           <div className="ml-auto flex items-center gap-2">
             {decidable.length > 0 && (
               <Button
@@ -354,15 +385,35 @@ export function CollabRoom({ threadId }: { threadId: string }) {
                 승인 대기 {decidable.length}건
               </Button>
             )}
-            <PresenceAvatars participants={state.participants} />
+            {/* 넓은 화면에서는 대화 상대 목록 열이 접속자를 보이므로 헤더 표시는 감춘다. */}
+            <div className="min-[1440px]:hidden">
+              <PresenceAvatars participants={state.participants} />
+            </div>
             <span className="whitespace-nowrap pr-2 text-xs text-muted-foreground">
               {CONNECTION_LABEL[connection]}
             </span>
           </div>
+          <SpeakerDrawer
+            roster={roster}
+            rosterStatus={rosterStatus}
+            onReloadRoster={reloadRoster}
+            manager={manager}
+            presence={state.participants}
+            onCall={(mention) => inputRef.current?.insertMention(mention)}
+            onAfterClose={() => inputRef.current?.focus()}
+          />
           <ThreadDocumentsButton className="md:hidden" />
         </header>
 
         <div className="flex min-h-0 flex-1">
+          <SpeakerColumn
+            roster={roster}
+            rosterStatus={rosterStatus}
+            onReloadRoster={reloadRoster}
+            manager={manager}
+            presence={state.participants}
+            onCall={(mention) => inputRef.current?.insertMention(mention)}
+          />
           <main className="flex min-h-0 flex-1 flex-col">
             {/* 접근 거부가 아닌 오류는 방을 닫을 이유가 아니라 위에 얹어 알린다. */}
             {state.error && !isForbidden(state.error) && (
@@ -443,10 +494,10 @@ export function CollabRoom({ threadId }: { threadId: string }) {
                 !state.messages.some(
                   (entry) => entry.id === activity.msgId,
                 ) && (
-                  <div className="flex flex-col gap-1 rounded-lg bg-muted/60 px-3 py-2">
-                    <span className="text-xs font-medium text-muted-foreground">
-                      {agentLabel(activity.agent)}
-                    </span>
+                  <div
+                    className={`flex flex-col gap-1 rounded-lg border-l-4 bg-muted/60 px-3 py-2 ${agentStyle(agentInfo(activity.agent).key).bar}`}
+                  >
+                    <AgentBadge agent={activity.agent} />
                     <ActivityLine
                       className=""
                       label={activityLabel(activity.kind, activity.target)}
@@ -458,6 +509,7 @@ export function CollabRoom({ threadId }: { threadId: string }) {
 
             <div className="border-t p-4">
               <CollabInput
+                handleRef={inputRef}
                 canSend={connection === 'open'}
                 onSend={(content, attachmentIds) =>
                   send(content, undefined, undefined, attachmentIds) !== null
@@ -493,6 +545,7 @@ export function CollabRoom({ threadId }: { threadId: string }) {
         onRequested={reload}
         onClose={() => setRequestingMessageId(null)}
       />
+      <ParticipantActionDialog manager={manager} />
       <ApprovalDialog
         threadId={threadId}
         approval={reviewing?.approval ?? null}

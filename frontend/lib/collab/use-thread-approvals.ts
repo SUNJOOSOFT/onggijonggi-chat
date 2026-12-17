@@ -11,17 +11,29 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
-import { fetchThreadParticipants } from '@/lib/api/collab';
+import {
+  type ThreadParticipant,
+  fetchThreadParticipants,
+} from '@/lib/api/collab';
+import { resolveChatError } from '@/lib/api/errors';
 import {
   type ThreadApproval,
   listThreadApprovals,
 } from '@/lib/api/thread-approvals';
 import { approvalToasts } from './approval-diff';
 
+export type RosterStatus = 'loading' | 'loaded' | 'error';
+
 export interface ThreadApprovals {
   approvals: ThreadApproval[];
   /** 내가 지금 승인·반려할 수 있는 요청. 오래된 것부터다. */
   decidable: ThreadApproval[];
+  /** 방 참여자 명단(대기 초대 포함). 방에 들어올 때와 participant.changed 때 읽은 마지막 결과다. 화자 목록이 같은 조회를 재사용한다. */
+  participants: ThreadParticipant[];
+  /** 명단 조회 상태. 한 번이라도 읽었으면 이후 갱신이 실패해도 loaded로 남는다(옛 목록을 지우지 않는다). */
+  rosterStatus: RosterStatus;
+  /** 명단을 다시 읽는다(조회가 실패했을 때의 "다시 시도"). */
+  reloadRoster: () => void;
   /** subject의 표시 이름. 명단에 없으면 subject다. */
   nameOf: (subject: string) => string;
   /** 목록을 다시 읽는다. 내가 요청하거나 처리한 직후 호출한다. */
@@ -35,6 +47,7 @@ export function useThreadApprovals(
     open,
     participantsRevision,
     onOpenRequest,
+    onRosterGone,
   }: {
     /** approval.changed를 받을 때마다 오르는 눈금(Room.approvalsRevision). */
     revision: number;
@@ -43,10 +56,17 @@ export function useThreadApprovals(
     participantsRevision: number;
     /** 토스트의 "확인"을 눌렀을 때 그 요청을 연다. */
     onOpenRequest: (approval: ThreadApproval) => void;
+    /** 명단 조회가 404면 — 더 이상 이 방의 참가자가 아니다(남이 먼저 제거했든 내가 나갔든 같다). 방 목록으로 보낸다. */
+    onRosterGone?: () => void;
   },
 ): ThreadApprovals {
   const [approvals, setApprovals] = useState<ThreadApproval[]>([]);
   const [names, setNames] = useState<Map<string, string>>(new Map());
+  const [roster, setRoster] = useState<ThreadParticipant[]>([]);
+  const [rosterStatus, setRosterStatus] = useState<RosterStatus>('loading');
+  const [rosterTick, setRosterTick] = useState(0);
+  const onRosterGoneRef = useRef(onRosterGone);
+  onRosterGoneRef.current = onRosterGone;
   const [self, setSelf] = useState<string | null>(null);
   const [reloadTick, setReloadTick] = useState(0);
   /** 마지막으로 읽은 목록. null이면 아직 한 번도 못 읽어 첫 조회에서 토스트를 띄우지 않는다. */
@@ -68,6 +88,8 @@ export function useThreadApprovals(
   useEffect(() => {
     previousRef.current = null;
     setApprovals([]);
+    setRoster([]);
+    setRosterStatus('loading');
     setNames(new Map());
     setSelf(null);
   }, [threadId]);
@@ -78,15 +100,24 @@ export function useThreadApprovals(
     fetchThreadParticipants(threadId)
       .then((participants) => {
         if (!alive) return;
+        setRoster(participants);
+        setRosterStatus('loaded');
         setNames(new Map(participants.map((p) => [p.subject, p.displayName])));
         setSelf(participants.find((p) => p.self)?.subject ?? null);
       })
-      // 이름은 부가 정보다 — 못 얻으면 subject로 보인다.
-      .catch(() => undefined);
+      // 이름은 부가 정보다 — 못 얻으면 subject로 보인다. 404만은 참가자가 아니라는 확정 사실이라 알린다.
+      .catch((err) => {
+        if (!alive) return;
+        if (resolveChatError(err as Error).code === 'NOT_FOUND') {
+          onRosterGoneRef.current?.();
+          return;
+        }
+        setRosterStatus((status) => (status === 'loaded' ? status : 'error'));
+      });
     return () => {
       alive = false;
     };
-  }, [threadId, participantsRevision]);
+  }, [threadId, participantsRevision, rosterTick]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: revision·reloadTick·open은 재조회 신호다
   useEffect(() => {
@@ -132,6 +163,18 @@ export function useThreadApprovals(
     [approvals],
   );
   const reload = useCallback(() => setReloadTick((tick) => tick + 1), []);
+  const reloadRoster = useCallback(() => {
+    setRosterStatus('loading');
+    setRosterTick((tick) => tick + 1);
+  }, []);
 
-  return { approvals, decidable, nameOf, reload };
+  return {
+    approvals,
+    decidable,
+    participants: roster,
+    rosterStatus,
+    reloadRoster,
+    nameOf,
+    reload,
+  };
 }

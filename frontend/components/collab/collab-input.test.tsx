@@ -6,9 +6,16 @@
  *********************************************************/
 
 import { TYPING_RESEND_MS } from '@/lib/chat/typing';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from '@testing-library/react';
+import { createRef } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { CollabInput } from './collab-input';
+import { CollabInput, type CollabInputHandle } from './collab-input';
 
 vi.mock('sonner', () => ({ toast: { error: vi.fn() } }));
 // 업로드가 끝나지 않은 채로 둔다 — 올라가는 동안의 알림만 본다.
@@ -86,5 +93,75 @@ describe('CollabInput — 입력 중 표시', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('CollabInput — 에이전트 멘션(#357)', () => {
+  it('에이전트 버튼을 누르면 입력 앞머리에 그 멘션을 넣는다', () => {
+    renderInput();
+    const textarea = screen.getByLabelText(
+      '협업방 메시지 입력',
+    ) as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: '비용 검토' } });
+
+    fireEvent.click(screen.getByLabelText('FIN 부르기 — 재무 분석'));
+
+    expect(textarea.value).toBe('@FIN 비용 검토');
+    expect(
+      screen.getByText('FIN 에이전트가 이 메시지에 답합니다.'),
+    ).toBeTruthy();
+  });
+
+  it('다른 에이전트를 고르면 멘션을 쌓지 않고 바꾼다', () => {
+    renderInput();
+    const textarea = screen.getByLabelText(
+      '협업방 메시지 입력',
+    ) as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: '@AI 이 조항은?' } });
+
+    fireEvent.click(screen.getByLabelText('LAW 부르기 — 법률·노무 검토'));
+
+    expect(textarea.value).toBe('@LAW 이 조항은?');
+    expect(
+      screen.queryByText('한 메시지에는 에이전트를 하나만 멘션해 주세요.'),
+    ).toBeNull();
+  });
+
+  it('손으로 쓴 @FIN도 AI를 부르는 것으로 안내한다', () => {
+    renderInput();
+
+    fireEvent.change(screen.getByLabelText('협업방 메시지 입력'), {
+      target: { value: '@FIN 예산 봐줘' },
+    });
+
+    expect(
+      screen.getByText('FIN 에이전트가 이 메시지에 답합니다.'),
+    ).toBeTruthy();
+    expect(screen.queryByText(HINT, { exact: false })).toBeNull();
+  });
+
+  it('서로 다른 에이전트를 섞어 쓰면 서버가 거절한다고 미리 알린다', () => {
+    renderInput();
+
+    fireEvent.change(screen.getByLabelText('협업방 메시지 입력'), {
+      target: { value: '@FIN @LAW 같이 봐줘' },
+    });
+
+    expect(
+      screen.getByText('한 메시지에는 에이전트를 하나만 멘션해 주세요.'),
+    ).toBeTruthy();
+  });
+
+  it('바깥에서 ref로 멘션을 넣을 수 있다', () => {
+    const handle = createRef<CollabInputHandle>();
+    renderInput({ handleRef: handle });
+    const textarea = screen.getByLabelText(
+      '협업방 메시지 입력',
+    ) as HTMLTextAreaElement;
+
+    act(() => handle.current?.insertMention('@SOL'));
+
+    expect(textarea.value).toBe('@SOL ');
+    expect(document.activeElement).toBe(textarea);
   });
 });
