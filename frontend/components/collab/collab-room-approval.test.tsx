@@ -25,6 +25,7 @@ import { CollabRoom } from './collab-room';
 vi.mock('sonner', () => ({
   toast: Object.assign(vi.fn(), { success: vi.fn() }),
 }));
+vi.mock('@/lib/collab/use-mark-read', () => ({ useMarkRead: vi.fn() }));
 vi.mock('@/lib/collab/use-collab-room', () => ({ useCollabRoom: vi.fn() }));
 vi.mock('@/lib/api/collab', () => ({
   fetchCollabThreads: vi.fn().mockResolvedValue([]),
