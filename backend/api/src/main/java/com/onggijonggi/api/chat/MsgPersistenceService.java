@@ -11,9 +11,11 @@ import com.onggijonggi.common.chat.persistence.ThrRepository;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
@@ -105,6 +107,30 @@ public class MsgPersistenceService {
 				MsgStatus.COMPLETE, PageRequest.of(0, contextLimit)));
 		Collections.reverse(recent);
 		return recent;
+	}
+
+	/**
+	* 이 방의 사람 메시지 ids 가운데 AI가 답하지 못하고 끝난 요청 — 응한 답변(rpl_msg_id)이 있고 그 답변이 모두
+	* DENIED·FAILED·CANCELLED인 것(이슈 #482). 짝 답변은 COMPLETE가 아니라 문맥에서 빠지는데 요청만 남으면, 다음 턴의 모델이
+	* 그 예전 요청까지 한꺼번에 처리하려 했다. 답변이 하나라도 COMPLETE이거나 아직 PENDING(지금 턴)이면 넣지 않는다.
+	* 응한 답변이 없는 메시지(AI에게 묻지 않은 대화, 답변이 요청을 가리키기 전에 쌓인 메시지)도 넣지 않는다.
+	*/
+	@Transactional(readOnly = true)
+	public Set<UUID> unansweredRequestIdsBlocking(UUID thrId, Collection<UUID> humanMsgIds) {
+		if (humanMsgIds.isEmpty()) {
+			return Set.of();
+		}
+		Set<UUID> ended = new HashSet<>();
+		Set<UUID> answeredOrRunning = new HashSet<>();
+		for (MsgRepository.ReplyStatus reply : msgRepository.findByThrIdAndRplMsgIdIn(thrId, humanMsgIds)) {
+			if (reply.getStatus() == MsgStatus.COMPLETE || reply.getStatus() == MsgStatus.PENDING) {
+				answeredOrRunning.add(reply.getRplMsgId());
+			} else {
+				ended.add(reply.getRplMsgId());
+			}
+		}
+		ended.removeAll(answeredOrRunning);
+		return ended;
 	}
 
 	/** 문맥 메시지들에 붙은 첨부 — AI 프롬프트에 텍스트를 끼우는 데 쓴다. */

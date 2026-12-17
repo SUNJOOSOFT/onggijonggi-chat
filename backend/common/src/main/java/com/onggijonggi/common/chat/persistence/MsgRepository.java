@@ -23,6 +23,16 @@ public interface MsgRepository extends JpaRepository<Msg, UUID> {
 	@org.springframework.data.jpa.repository.Query("select distinct m.rplMsgId from Msg m where m.rplMsgId in :ids")
 	List<UUID> findAnsweredMsgIds(@org.springframework.data.repository.query.Param("ids") java.util.Collection<UUID> ids);
 
+	/** 답변의 상태와 그 답변이 응한 사람 메시지(rpl_msg_id) — 답 없이 끝난 요청을 가리는 데만 쓴다(이슈 #482). */
+	interface ReplyStatus {
+		UUID getRplMsgId();
+
+		MsgStatus getStatus();
+	}
+
+	/** 이 방에서 ids 가운데 어느 사람 메시지에 응한 답변들의 상태(이슈 #482). 본문은 읽지 않는다. 테이블 전체가 아니라 그 방 안에서 찾게 방으로 좁힌다. */
+	List<ReplyStatus> findByThrIdAndRplMsgIdIn(UUID thrId, java.util.Collection<UUID> ids);
+
 	List<Msg> findByThrIdOrderBySeqAsc(UUID thrId);
 
 	/**

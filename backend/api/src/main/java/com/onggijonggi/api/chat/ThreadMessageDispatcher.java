@@ -422,6 +422,25 @@ public class ThreadMessageDispatcher {
 		}
 	}
 
+	/**
+	* 문맥에서 AI가 답하지 못하고 끝난 요청을 뺀다(이슈 #482). 문맥을 읽을 때가 아니라 턴을 시작할 때 거른다 — 문맥은 대기열에
+	* 들 때 읽어서, 그때 아직 답하던 앞 요청이 그 뒤 실패했을 수 있다. 거르지 못하면 문맥을 그대로 쓴다(전처럼 답은 한다).
+	*/
+	private Mono<List<Msg>> withoutUnansweredRequests(UUID threadId, List<Msg> context) {
+		List<UUID> humans = context.stream().filter(msg -> msg.getAthKind() == AthKind.HUMAN).map(Msg::getId).toList();
+		if (humans.isEmpty()) {
+			return Mono.just(context);
+		}
+		return Mono.fromCallable(() -> msgPersistenceService.unansweredRequestIdsBlocking(threadId, humans))
+				.subscribeOn(Schedulers.boundedElastic())
+				.map(unanswered -> unanswered.isEmpty() ? context
+						: context.stream().filter(msg -> !unanswered.contains(msg.getId())).toList())
+				.onErrorResume(e -> {
+					log.warn("답 없이 끝난 요청 조회 실패 — 문맥을 그대로 쓴다 threadId={}", threadId, e);
+					return Mono.just(context);
+				});
+	}
+
 	/** DIRECT 전용 — HUMAN이 이미 저장돼 있으므로 최근 COMPLETE 문맥만 읽는다(이슈 #162). */
 	private Mono<List<Msg>> fetchContextOnlyBlocking(UUID threadId) {
 		return Mono
@@ -808,6 +827,7 @@ public class ThreadMessageDispatcher {
 		// 턴 제한은 LLM 호출 앞 단계(문맥 조회·문서 목록)까지 덮는다 — 연결이 끊겨도 턴이 끝나지 않으므로(이슈 #413)
 		// 앞 단계가 멈추면 이 방의 다음 턴과 상태 정리가 영영 막힌다. 예전엔 방이 비면 세대를 닫아 끊겼다.
 		Disposable subscription = withTotalDeadline(activeTurn.turn.context()
+				.flatMap(context -> withoutUnansweredRequests(activeTurn.turn.threadId(), context))
 				.flatMap(context -> promptMessages(activeTurn.turn, context, activeTurn.webGuard))
 				.flatMap(messages -> withDocumentTool(activeTurn, messages))
 				.flatMapMany(prompt -> {
