@@ -16,6 +16,23 @@ import org.springframework.data.jpa.repository.JpaRepository;
  */
 public interface MsgRepository extends JpaRepository<Msg, UUID> {
 
+	/** 이 사람 메시지에 응한 답변(AGENT)이 한 줄이라도 있는지(이슈 #486). 실패·중단된 답변도 센다. */
+	boolean existsByRplMsgId(UUID rplMsgId);
+
+	/** ids 가운데 응한 답변이 있는 사람 메시지의 id(이슈 #486). */
+	@org.springframework.data.jpa.repository.Query("select distinct m.rplMsgId from Msg m where m.rplMsgId in :ids")
+	List<UUID> findAnsweredMsgIds(@org.springframework.data.repository.query.Param("ids") java.util.Collection<UUID> ids);
+
+	/** 답변의 상태와 그 답변이 응한 사람 메시지(rpl_msg_id) — 답 없이 끝난 요청을 가리는 데만 쓴다(이슈 #482). */
+	interface ReplyStatus {
+		UUID getRplMsgId();
+
+		MsgStatus getStatus();
+	}
+
+	/** 이 방에서 ids 가운데 어느 사람 메시지에 응한 답변들의 상태(이슈 #482). 본문은 읽지 않는다. 테이블 전체가 아니라 그 방 안에서 찾게 방으로 좁힌다. */
+	List<ReplyStatus> findByThrIdAndRplMsgIdIn(UUID thrId, java.util.Collection<UUID> ids);
+
 	List<Msg> findByThrIdOrderBySeqAsc(UUID thrId);
 
 	/**
@@ -25,6 +42,18 @@ public interface MsgRepository extends JpaRepository<Msg, UUID> {
 	* "이 번호보다 큰 것을 준다"로 정의한다 — 구멍이 있어도 호출부가 멈추지 않는다.
 	*/
 	List<Msg> findByThrIdAndSeqGreaterThanOrderBySeqAsc(UUID thrId, long seq);
+
+	/**
+	* 방 진입 때 가장 최근 메시지부터 pageable.getPageSize()개를 역순으로 가져온다(이슈 #480). 호출부가 뒤집어
+	* 시간순으로 돌려준다.
+	*/
+	List<Msg> findByThrIdOrderBySeqDesc(UUID thrId, Pageable pageable);
+
+	/**
+	* 위로 스크롤해 이전 이력을 이어 받을 때(이슈 #480) — 이 seq보다 작은 것 중 가장 최근부터 역순으로 가져온다.
+	* seq에 구멍이 있어도 "이 번호보다 작은 것"으로 정의해 멈추지 않는다(afterSeq와 같은 이유).
+	*/
+	List<Msg> findByThrIdAndSeqLessThanOrderBySeqDesc(UUID thrId, long seq, Pageable pageable);
 
 	/**
 	* @AI 멘션 시 LLM 문맥으로 쓸 최근 메시지를 역순으로 최대 pageable.getPageSize()개 가져온다

@@ -1,4 +1,3 @@
-import { describe, expect, it } from 'vitest';
 import type { Citation } from '@/lib/api/chat';
 import type { ThreadMessageItem } from '@/lib/api/thread-history';
 import type {
@@ -7,19 +6,22 @@ import type {
   PresenceParticipant,
   WsFrame,
 } from '@/lib/transport/frames';
+import { describe, expect, it } from 'vitest';
 import {
   type RoomMessage,
   type RoomState,
   applyFrame,
   applyHistory,
+  applyHistoryPage,
+  applyOlderHistory,
   catchUpCursor,
   clearActivity,
   clearRoomError,
   dismissNotice,
   historyCursor,
   initialRoomState,
-  isForbidden,
   isApprovalNotice,
+  isForbidden,
   isMembershipNotice,
   isNotice,
 } from './room-state';
@@ -273,12 +275,14 @@ describe('applyFrame - 입퇴장 줄', () => {
     ]);
     expect(state.messages[1]).toEqual({
       id: 'j',
+      createdAt: null,
       seq: 2,
       event: 'join',
       participant: person('minho'),
     });
     expect(state.messages[3]).toEqual({
       id: 'l',
+      createdAt: null,
       seq: 4,
       event: 'leave',
       participant: person('minho'),
@@ -337,6 +341,7 @@ describe('applyFrame - approval.changed', () => {
     expect(state.messages.map((entry) => entry.id)).toEqual(['a', 'r', 'c']);
     expect(state.messages[1]).toEqual({
       id: 'r',
+      createdAt: null,
       seq: 2,
       approvalId: 'apv-1',
       event: 'requested',
@@ -419,8 +424,20 @@ describe('applyFrame - chat.message', () => {
         groundingNotice: null,
         agent: null,
         attachments: [],
+        askable: false,
+        createdAt: null,
       },
     ]);
+  });
+
+  it('프레임이 실은 생성 시각을 남긴다(이슈 #417)', () => {
+    const frame = {
+      ...say('sujin', '안녕하세요', 'msg-t'),
+      createdAt: '2026-10-16T05:41:07Z',
+    } as WsFrame;
+    expect(fold([frame]).messages[0]).toMatchObject({
+      createdAt: '2026-10-16T05:41:07Z',
+    });
   });
 });
 
@@ -986,6 +1003,7 @@ describe('applyHistory - 방 진입 시 과거 대화(#190)', () => {
     expect(state.messages.map((entry) => entry.id)).toEqual(['a', 'j', 'b']);
     expect(state.messages[1]).toEqual({
       id: 'j',
+      createdAt: '2026-09-10T01:00:00Z',
       seq: 1,
       event: 'join',
       participant: person('minho'),
@@ -1023,6 +1041,7 @@ describe('applyHistory - 방 진입 시 과거 대화(#190)', () => {
     expect(state.messages.map((entry) => entry.id)).toEqual(['a', 'r', 'b']);
     expect(state.messages[1]).toEqual({
       id: 'r',
+      createdAt: '2026-09-10T01:00:00Z',
       seq: 1,
       approvalId: 'apv-1',
       event: 'requested',
@@ -1617,5 +1636,258 @@ describe('#413 답변 이어 받기', () => {
     expect(oldScreen).toBe('더');
     expect(oldScreen).not.toContain('지금까지지금까지');
     expect(content(fold(frames))).toBe('지금까지더');
+  });
+});
+
+describe('askedMsgId — 이 답변이 응한 사람 메시지(이슈 #486)', () => {
+  it('chat.answer의 askedMsgId를 답변 메시지에 남긴다', () => {
+    const frame = {
+      type: 'chat.answer' as const,
+      threadId: THREAD,
+      msgId: 'a1',
+      turnId: 't1',
+      model: 'm',
+      seq: 2,
+      delta: '답',
+      citations: [],
+      restrictedResultsOmitted: false,
+      status: 'streaming' as const,
+      groundingNotice: null,
+      agent: null,
+      askedMsgId: 'm1',
+    };
+    const state = applyFrame(initialRoomState, frame);
+    expect(chats(state)[0].askedMsgId).toBe('m1');
+  });
+});
+
+describe('askable — 나중에 그대로 AI에게 물을 수 있는 내 메시지(이슈 #486)', () => {
+  it('chat.message가 askable을 실어 오면 메시지에 남기고, 없으면 false다', () => {
+    const asked = { ...say('sujin', '이거 요약', 'm1', 1), askable: true };
+    const plain = say('sujin', '그냥 말', 'm2', 2);
+    const state = applyFrame(applyFrame(initialRoomState, asked), plain);
+    expect(chats(state).map((message) => message.askable)).toEqual([
+      true,
+      false,
+    ]);
+  });
+
+  it('이력의 askable을 복원하고, 옛 서버 응답(필드 없음)은 false로 본다', () => {
+    const human = (id: string, seq: number): ThreadMessageItem => ({
+      id,
+      seq,
+      athKind: 'HUMAN',
+      status: 'COMPLETE',
+      content: '말',
+      authorSubject: 'sujin',
+      authorDisplayName: 'sujin 님',
+      createdAt: '2026-09-10T01:00:00Z',
+      completedAt: '2026-09-10T01:00:00Z',
+      attachments: [],
+    });
+    const state = applyHistory(initialRoomState, [
+      { ...human('a', 1), askable: true },
+      human('b', 2),
+    ]);
+    expect(chats(state).map((message) => message.askable)).toEqual([
+      true,
+      false,
+    ]);
+  });
+});
+
+describe('이력 나눠 받기(이슈 #480)', () => {
+  const row = (
+    id: string,
+    seq: number,
+    overrides: Partial<ThreadMessageItem> = {},
+  ): ThreadMessageItem => ({
+    id,
+    seq,
+    athKind: 'HUMAN',
+    status: 'COMPLETE',
+    content: `내용 ${id}`,
+    authorSubject: 'sujin',
+    authorDisplayName: 'sujin 님',
+    createdAt: '2026-09-10T01:00:00Z',
+    completedAt: '2026-09-10T01:00:00Z',
+    attachments: [],
+    ...overrides,
+  });
+
+  it('요청한 건수를 꽉 채워 받았으면 더 있다고 기록하고, 가장 작은 seq를 커서로 남긴다', () => {
+    const state = applyHistoryPage(
+      initialRoomState,
+      [row('c', 7), row('d', 8)],
+      2,
+    );
+    expect(state.hasMoreHistory).toBe(true);
+    expect(state.oldestSeq).toBe(7);
+    expect(state.lastSeq).toBe(8);
+  });
+
+  it('건수를 못 채웠으면 더 없다고 본다', () => {
+    const state = applyHistoryPage(initialRoomState, [row('a', 0)], 50);
+    expect(state.hasMoreHistory).toBe(false);
+    expect(state.oldestSeq).toBe(0);
+  });
+
+  it('그리지 않는 줄만 온 분도 커서는 지나간다 — 화면 줄 수가 아니라 서버가 준 행 수로 센다', () => {
+    const state = applyHistoryPage(
+      initialRoomState,
+      [
+        row('s1', 3, { athKind: 'SYSTEM', content: '' }),
+        row('p1', 4, { athKind: 'AGENT', status: 'PENDING', content: '' }),
+      ],
+      2,
+    );
+    expect(state.messages).toEqual([]);
+    expect(state.oldestSeq).toBe(3);
+    expect(state.hasMoreHistory).toBe(true);
+  });
+
+  it('이전 분은 흐름 앞에 시간순으로 끼운다', () => {
+    const first = applyHistoryPage(
+      initialRoomState,
+      [row('c', 7), row('d', 8)],
+      2,
+    );
+    const next = applyOlderHistory(first, [row('a', 5), row('b', 6)], 2);
+    expect(chats(next).map((m) => m.id)).toEqual(['a', 'b', 'c', 'd']);
+    expect(next.oldestSeq).toBe(5);
+    expect(next.hasMoreHistory).toBe(true);
+  });
+
+  it('이전 분이 건수보다 적으면 처음에 닿은 것이다', () => {
+    const first = applyHistoryPage(initialRoomState, [row('c', 7)], 1);
+    const next = applyOlderHistory(first, [row('a', 5)], 2);
+    expect(next.hasMoreHistory).toBe(false);
+  });
+
+  it('이전 분은 따라잡기 커서와 만드는 중인 답변을 건드리지 않는다', () => {
+    const first = applyHistoryPage(
+      initialRoomState,
+      [row('c', 7), row('d', 8)],
+      2,
+    );
+    const next = applyOlderHistory(
+      first,
+      [row('p', 2, { athKind: 'AGENT', status: 'PENDING', content: '' })],
+      2,
+    );
+    expect(next.lastSeq).toBe(first.lastSeq);
+    expect(next.pendingAnswers).toEqual(first.pendingAnswers);
+    expect(catchUpCursor(next)).toBe(catchUpCursor(first));
+  });
+
+  it('이미 흐름에 있는 줄은 다시 끼우지 않는다', () => {
+    const first = applyHistoryPage(initialRoomState, [row('c', 7)], 1);
+    const next = applyOlderHistory(first, [row('c', 7), row('b', 6)], 2);
+    expect(chats(next).map((m) => m.id)).toEqual(['b', 'c']);
+  });
+});
+
+describe('생성 시각(이슈 #417)', () => {
+  const withTime = (frame: WsFrame, createdAt: string | null): WsFrame =>
+    ({ ...frame, createdAt }) as WsFrame;
+
+  it('AI 답변은 첫 프레임의 시각을 지키고 이후 프레임이 시각 없이 와도 지우지 않는다', () => {
+    const state = fold([
+      withTime(answer('제12조에 ', 'streaming'), '2026-10-16T05:41:07Z'),
+      withTime(answer('따르면', 'streaming'), null),
+      answer(' 그렇습니다', 'done'),
+    ]);
+    expect(chats(state)).toHaveLength(1);
+    expect(chats(state)[0].createdAt).toBe('2026-10-16T05:41:07Z');
+  });
+
+  it('시각 없이 시작한 답변은 뒤에 온 프레임의 시각을 받는다', () => {
+    const state = fold([
+      answer('제12조에 ', 'streaming'),
+      withTime(answer('따르면', 'streaming'), '2026-10-16T05:41:09Z'),
+    ]);
+    expect(chats(state)[0].createdAt).toBe('2026-10-16T05:41:09Z');
+  });
+
+  it('이력은 저장된 시각을 싣는다', () => {
+    const state = applyHistory(initialRoomState, [
+      {
+        id: 'a',
+        seq: 1,
+        athKind: 'HUMAN',
+        status: 'COMPLETE',
+        content: '안녕',
+        authorSubject: 'sujin',
+        authorDisplayName: 'sujin 님',
+        createdAt: '2026-10-16T05:41:07Z',
+        completedAt: '2026-10-16T05:41:07Z',
+        attachments: [],
+      },
+    ]);
+    expect(chats(state)[0].createdAt).toBe('2026-10-16T05:41:07Z');
+  });
+
+  it('이미 실시간으로 받은 메시지는 이력이 오면 저장된 시각으로 맞춘다', () => {
+    // 실시간 프레임의 시각은 저장 행을 만드는 때와 어긋날 수 있다 — 같은 메시지가 다른 분으로 보이면 안 된다.
+    const live = fold([
+      withTime(say('sujin', '안녕', 'msg-same'), '2026-10-16T05:41:59Z'),
+    ]);
+    const state = applyHistory(live, [
+      {
+        id: 'msg-same',
+        seq: 1,
+        athKind: 'HUMAN',
+        status: 'COMPLETE',
+        content: '안녕',
+        authorSubject: 'sujin',
+        authorDisplayName: 'sujin 님',
+        createdAt: '2026-10-16T05:42:00Z',
+        completedAt: '2026-10-16T05:42:00Z',
+        attachments: [],
+      },
+    ]);
+    expect(chats(state)).toHaveLength(1);
+    expect(chats(state)[0].createdAt).toBe('2026-10-16T05:42:00Z');
+  });
+});
+
+describe('입퇴장·승인 줄의 시각(이슈 #417)', () => {
+  const STORED = '2026-10-16T05:41:07Z';
+
+  it('프레임이 싣은 시각을 줄에 담는다', () => {
+    const state = fold([
+      { ...membershipChanged('INVITED', 'minho', 'j', 1), createdAt: STORED },
+      { ...approvalChanged('REQUESTED', 'r', 2), createdAt: STORED },
+    ] as WsFrame[]);
+    expect(state.messages.map((entry) => entry.createdAt)).toEqual([
+      STORED,
+      STORED,
+    ]);
+  });
+
+  it('이력을 불러오면 이미 있는 줄의 시각을 저장값으로 맞춘다', () => {
+    const live = fold([
+      { ...membershipChanged('INVITED', 'minho', 'j', 1), createdAt: null },
+    ] as WsFrame[]);
+    const aligned = applyHistory(live, [
+      {
+        id: 'j',
+        seq: 1,
+        athKind: 'SYSTEM',
+        status: 'COMPLETE',
+        content: '',
+        authorSubject: null,
+        authorDisplayName: null,
+        createdAt: STORED,
+        completedAt: STORED,
+        attachments: [],
+        membership: {
+          event: 'JOINED',
+          subject: 'minho',
+          displayName: 'minho 님',
+        },
+      },
+    ]);
+    expect(aligned.messages[0].createdAt).toBe(STORED);
   });
 });

@@ -2,7 +2,8 @@
 /********************************************************
  파일명 : approval-request-dialog.test.tsx (components/collab)
  설 명 : 승인 요청 모달의 후보 선별과, 고른 사람에게 요청을 보내는 흐름을 본다(이슈 #407). 고른 뒤 확인해야 보내는
- 것, 요청할 메시지 미리보기, 이미 대기 중인 요청이 있을 때 후보를 막는 것도 함께 본다(이슈 #416).
+ 것, 요청할 메시지 미리보기, 이미 대기 중인 요청이 있을 때 후보를 막는 것도 함께 본다(이슈 #416). 직급 때문에 고를 수
+ 없는 사람이 이유와 함께 비활성으로 보이는지도 본다(이슈 #418).
  *********************************************************/
 
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
@@ -14,6 +15,7 @@ import {
 } from '@/lib/api/collab';
 import {
   type ThreadApproval,
+  listApprovalTargets,
   requestThreadApproval,
 } from '@/lib/api/thread-approvals';
 import {
@@ -25,10 +27,12 @@ vi.mock('sonner', () => ({ toast: { success: vi.fn() } }));
 vi.mock('@/lib/api/collab', () => ({ fetchThreadParticipants: vi.fn() }));
 vi.mock('@/lib/api/thread-approvals', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/api/thread-approvals')>()),
+  listApprovalTargets: vi.fn(),
   requestThreadApproval: vi.fn(),
 }));
 
 const participants = vi.mocked(fetchThreadParticipants);
+const targets = vi.mocked(listApprovalTargets);
 const request = vi.mocked(requestThreadApproval);
 
 function person(
@@ -75,8 +79,10 @@ function renderDialog(
 
 beforeEach(() => {
   participants.mockReset();
+  targets.mockReset();
   request.mockReset();
   participants.mockResolvedValue(ROSTER);
+  targets.mockResolvedValue([{ subject: 'minho', blocked: null }]);
 });
 afterEach(cleanup);
 
@@ -173,6 +179,64 @@ describe('ApprovalRequestDialog', () => {
       (screen.getByRole('button', { name: '요청 보내기' }) as HTMLButtonElement)
         .disabled,
     ).toBe(true);
+  });
+
+  it('직급 때문에 고를 수 없는 사람은 이유와 함께 막고, 고를 수 있는 사람은 그대로 둔다', async () => {
+    participants.mockResolvedValue([
+      person('sujin', { self: true }),
+      person('minho'),
+      person('hana'),
+      person('guest'),
+    ]);
+    targets.mockResolvedValue([
+      { subject: 'minho', blocked: null },
+      { subject: 'hana', blocked: 'RANK_NOT_HIGHER' },
+      { subject: 'guest', blocked: 'NO_RANK' },
+    ]);
+    renderDialog();
+
+    const button = async (name: RegExp) =>
+      (await screen.findByRole('button', { name })) as HTMLButtonElement;
+    expect((await button(/^minho 님$/)).disabled).toBe(false);
+    const hana = await button(/^hana 님/);
+    expect(hana.disabled).toBe(true);
+    expect(hana.textContent).toContain('나보다 높은 직급이 아님');
+    const guest = await button(/^guest 님/);
+    expect(guest.disabled).toBe(true);
+    expect(guest.textContent).toContain('직급 없음');
+    expect(
+      screen.getByText(/나보다 직급이 높은 사람에게만 요청할 수 있습니다/),
+    ).toBeTruthy();
+  });
+
+  it('고를 수 있는 사람이 하나도 없으면 그 사실을 알린다', async () => {
+    targets.mockResolvedValue([
+      { subject: 'minho', blocked: 'RANK_NOT_HIGHER' },
+    ]);
+    renderDialog();
+
+    expect(
+      await screen.findByText(
+        /이 방에는 승인을 요청할 수 있는 사람이 없습니다/,
+      ),
+    ).toBeTruthy();
+  });
+
+  it('막힌 사람이 없으면 직급 안내를 보이지 않는다', async () => {
+    renderDialog();
+
+    await screen.findByRole('button', { name: 'minho 님' });
+    expect(screen.queryByText(/직급이 높은 사람에게만/)).toBeNull();
+  });
+
+  it('지정할 수 있는지 못 읽으면 아무도 고르게 하지 않는다', async () => {
+    targets.mockRejectedValue(new Error('x'));
+    renderDialog();
+
+    expect((await screen.findByRole('alert')).textContent).toContain(
+      '참여자 명단을 불러오지 못했어요.',
+    );
+    expect(screen.queryByRole('button', { name: 'minho 님' })).toBeNull();
   });
 
   it('고른 사람을 대상으로 메시지 승인을 요청하고 목록을 다시 읽게 한 뒤 닫는다', async () => {

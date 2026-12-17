@@ -1,8 +1,10 @@
 package com.onggijonggi.api.chat;
 
+import com.onggijonggi.api.web.WebLeakGuard;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import org.slf4j.Logger;
@@ -19,6 +21,7 @@ import org.springframework.ai.tool.metadata.ToolMetadata;
  *               감싼다 — 감싸도 모델이 보는 도구 정의(이름·설명·인자)는 원본 그대로다.
  *               턴마다 새로 만든다. 다른 턴의 실행이 섞이지 않고, 끝난 턴의 도구가 늦게 끝나도 그 턴의 기록에만 쌓인다.
  *               방 문서 도구의 출처·안내는 지금처럼 도구 안에서 쌓는다. 진행 표시(#397)가 리스너를 붙여 쓴다.
+ *               웹 검색·읽기가 사내 문서 내용을 밖으로 보내려 하면(WebLeakGuard, 이슈 #445) 도구도 알림도 거치지 않고 사유만 돌려준다.
  */
 public final class TurnToolExecutions {
 
@@ -27,13 +30,20 @@ public final class TurnToolExecutions {
 	private final UUID threadId;
 	private final String traceId;
 	private final List<ToolExecutionListener> listeners;
+	/** 웹 도구가 사내 문서 내용을 밖으로 보내려 하면 막는 검사(이슈 #445). 없으면 검사하지 않는다. */
+	private final WebLeakGuard webGuard;
 	/** 도구는 boundedElastic에서 실행되고 기록은 다른 스레드가 읽는다. */
 	private final List<ToolExecution> executions = new CopyOnWriteArrayList<>();
 
 	public TurnToolExecutions(UUID threadId, String traceId, List<ToolExecutionListener> listeners) {
+		this(threadId, traceId, listeners, null);
+	}
+
+	public TurnToolExecutions(UUID threadId, String traceId, List<ToolExecutionListener> listeners, WebLeakGuard webGuard) {
 		this.threadId = threadId;
 		this.traceId = traceId;
 		this.listeners = List.copyOf(listeners);
+		this.webGuard = webGuard;
 	}
 
 	/** 도구들을 이 턴의 공통 지점으로 감싼다. */
@@ -103,6 +113,15 @@ public final class TurnToolExecutions {
 		@Override
 		public String call(String toolInput, ToolContext toolContext) {
 			String toolName = delegate.getToolDefinition().name();
+			// 막힌 호출은 시작·끝 알림을 모두 건너뛴다 — 진행 표시가 인자에서 검색어를 꺼내 방 참여자에게 보내므로, 알림이 가면 막은 검색어가 화면에 뜬다.
+			// 인자는 기록하지 않고(ToolExecution.input null), 로그에도 규칙 이름만 남긴다.
+			Optional<WebLeakGuard.Refusal> refusal = webGuard == null ? Optional.empty() : webGuard.check(toolName, toolInput);
+			if (refusal.isPresent()) {
+				log.warn("사내 정보가 밖으로 나갈 수 있어 웹 도구 호출을 막았다 threadId={} traceId={} tool={} rule={}", threadId, traceId, toolName,
+						refusal.get().category());
+				executions.add(new ToolExecution(toolName, null, refusal.get().message().length(), "WebLeakBlocked", Duration.ZERO));
+				return refusal.get().message();
+			}
 			// 실행 직전 자리 — 권한 재확인·승인·끝난 턴의 도구 막기가 들어올 곳이다. 지금은 모두 통과시킨다.
 			notifyStarted(toolName, toolInput);
 			long started = System.nanoTime();

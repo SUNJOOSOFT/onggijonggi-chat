@@ -16,6 +16,7 @@ import {
   fetchThreadParticipants,
 } from '@/lib/api/collab';
 import { resolveChatError } from '@/lib/api/errors';
+import { useRateLimitRecovery } from '@/lib/api/rate-limit';
 import {
   type ThreadApproval,
   listThreadApprovals,
@@ -23,6 +24,10 @@ import {
 import { approvalToasts } from './approval-diff';
 
 export type RosterStatus = 'loading' | 'loaded' | 'error';
+
+/** 조회가 실패했을 때 다시 읽는 횟수와 첫 대기(ms). 대기는 두 배씩 늘어난다(3s, 6s, 12s). */
+const MAX_RETRIES = 3;
+const RETRY_BASE_MS = 3000;
 
 export interface ThreadApprovals {
   approvals: ThreadApproval[];
@@ -36,6 +41,8 @@ export interface ThreadApprovals {
   reloadRoster: () => void;
   /** subject의 표시 이름. 명단에 없으면 subject다. */
   nameOf: (subject: string) => string;
+  /** 나의 subject. 명단을 읽기 전에는 null이다. */
+  self: string | null;
   /** 목록을 다시 읽는다. 내가 요청하거나 처리한 직후 호출한다. */
   reload: () => void;
 }
@@ -94,18 +101,36 @@ export function useThreadApprovals(
     setSelf(null);
   }, [threadId]);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: participantsRevision은 재조회 신호다
+  // 참여자 명단·승인 목록을 못 읽으면(한도 429 등) 잠시 뒤 다시 읽는다(이슈 #442). 한도가 풀리는 순간에도 한 번 더 읽는다.
+  const rateLimitRecovery = useRateLimitRecovery();
+  const [participantsRetry, setParticipantsRetry] = useState(0);
+  const [approvalsRetry, setApprovalsRetry] = useState(0);
+  const participantsFailures = useRef(0);
+  const approvalsFailures = useRef(0);
+  /** 이 방에 들어온 시각. 첫 조회가 실패해 뒤늦게 성공하면, 이 시각 이후 만든 대기 요청은 알린다. */
+  const enteredAtRef = useRef(Date.now());
+  // biome-ignore lint/correctness/useExhaustiveDependencies: threadId가 바뀔 때만 다시 센다
+  useEffect(() => {
+    enteredAtRef.current = Date.now();
+    participantsFailures.current = 0;
+    approvalsFailures.current = 0;
+  }, [threadId]);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: participantsRevision·participantsRetry·rateLimitRecovery·rosterTick은 재조회 신호다
   useEffect(() => {
     let alive = true;
+    let retry: ReturnType<typeof setTimeout> | undefined;
     fetchThreadParticipants(threadId)
       .then((participants) => {
         if (!alive) return;
+        participantsFailures.current = 0;
         setRoster(participants);
         setRosterStatus('loaded');
         setNames(new Map(participants.map((p) => [p.subject, p.displayName])));
         setSelf(participants.find((p) => p.self)?.subject ?? null);
       })
-      // 이름은 부가 정보다 — 못 얻으면 subject로 보인다. 404만은 참가자가 아니라는 확정 사실이라 알린다.
+      // 이름은 부가 정보지만, 못 읽으면 요청자가 UUID로 보이고 처리 결과 토스트가 안 뜬다 — 다시 읽는다.
+      // 404만은 참가자가 아니라는 확정 사실이라 다시 읽지 않고 알린다. 명단을 한 번도 못 읽었으면 대화 상대 목록에 오류를 보인다.
       .catch((err) => {
         if (!alive) return;
         if (resolveChatError(err as Error).code === 'NOT_FOUND') {
@@ -113,22 +138,39 @@ export function useThreadApprovals(
           return;
         }
         setRosterStatus((status) => (status === 'loaded' ? status : 'error'));
+        if (participantsFailures.current >= MAX_RETRIES) return;
+        const wait = RETRY_BASE_MS * 2 ** participantsFailures.current;
+        participantsFailures.current += 1;
+        retry = setTimeout(
+          () => setParticipantsRetry((tick) => tick + 1),
+          wait,
+        );
       });
     return () => {
       alive = false;
+      if (retry) clearTimeout(retry);
     };
-  }, [threadId, participantsRevision, rosterTick]);
+  }, [
+    threadId,
+    participantsRevision,
+    participantsRetry,
+    rateLimitRecovery,
+    rosterTick,
+  ]);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: revision·reloadTick·open은 재조회 신호다
+  // biome-ignore lint/correctness/useExhaustiveDependencies: revision·reloadTick·open·approvalsRetry·rateLimitRecovery는 재조회 신호다
   useEffect(() => {
     if (!open) return;
     const controller = new AbortController();
+    let retry: ReturnType<typeof setTimeout> | undefined;
     listThreadApprovals(threadId, controller.signal)
       .then((next) => {
+        approvalsFailures.current = 0;
         const toasts = approvalToasts(
           previousRef.current,
           next,
           selfRef.current,
+          enteredAtRef.current,
         );
         previousRef.current = next;
         setApprovals(next);
@@ -153,10 +195,22 @@ export function useThreadApprovals(
           }
         }
       })
-      // 목록을 못 읽어도 방을 못 쓸 이유는 없다 — 다음 신호에서 다시 읽는다.
-      .catch(() => undefined);
-    return () => controller.abort();
-  }, [threadId, revision, reloadTick, open]);
+      // 목록을 못 읽어도 방을 못 쓸 이유는 없다 — 잠시 뒤, 그리고 다음 신호에서 다시 읽는다.
+      .catch(() => {
+        if (
+          controller.signal.aborted ||
+          approvalsFailures.current >= MAX_RETRIES
+        )
+          return;
+        const wait = RETRY_BASE_MS * 2 ** approvalsFailures.current;
+        approvalsFailures.current += 1;
+        retry = setTimeout(() => setApprovalsRetry((tick) => tick + 1), wait);
+      });
+    return () => {
+      controller.abort();
+      if (retry) clearTimeout(retry);
+    };
+  }, [threadId, revision, reloadTick, open, approvalsRetry, rateLimitRecovery]);
 
   const decidable = useMemo(
     () => approvals.filter((approval) => approval.canDecide),
@@ -164,6 +218,8 @@ export function useThreadApprovals(
   );
   const reload = useCallback(() => setReloadTick((tick) => tick + 1), []);
   const reloadRoster = useCallback(() => {
+    // "다시 시도"는 자동 재시도 횟수와 따로 센다 — 다 써 버렸어도 사람이 누르면 다시 읽는다.
+    participantsFailures.current = 0;
     setRosterStatus('loading');
     setRosterTick((tick) => tick + 1);
   }, []);
@@ -175,6 +231,7 @@ export function useThreadApprovals(
     rosterStatus,
     reloadRoster,
     nameOf,
+    self,
     reload,
   };
 }

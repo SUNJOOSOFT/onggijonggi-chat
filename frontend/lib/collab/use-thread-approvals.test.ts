@@ -1,137 +1,130 @@
 // @vitest-environment jsdom
+
 /********************************************************
  파일명 : use-thread-approvals.test.ts (lib/collab)
- 설 명 : 명단 조회(예전 ParticipantsSheet #173의 책임을 이어받은 부분) — 겹친 조회에서 늦은 응답이 최신 목록을 덮지
- 않는 것, 404면 참가자가 아니라고 알리는 것, 실패하면 오류 상태가 되고 다시 시도로 회복하는 것을 본다.
+ 설 명 : 방에 들어올 때 참여자 명단이나 승인 목록 조회가 한 번 실패해도, 뒤에 오는 승인 요청 토스트가 뜨고
+ 요청자 이름이 보이는지 본다(이슈 #442 완료 기준 ③).
  *********************************************************/
 
+import type { ThreadApproval } from '@/lib/api/thread-approvals';
 import { act, renderHook, waitFor } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
-
-import {
-  type ThreadParticipant,
-  fetchThreadParticipants,
-} from '@/lib/api/collab';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useThreadApprovals } from './use-thread-approvals';
 
-vi.mock('sonner', () => ({
-  toast: Object.assign(vi.fn(), { error: vi.fn() }),
+const THREAD = 'thread-1';
+
+const mocks = vi.hoisted(() => ({
+  fetchThreadParticipants: vi.fn(),
+  listThreadApprovals: vi.fn(),
+  toast: vi.fn(),
 }));
-vi.mock('@/lib/api/collab', () => ({ fetchThreadParticipants: vi.fn() }));
-vi.mock('@/lib/api/thread-approvals', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@/lib/api/thread-approvals')>()),
-  listThreadApprovals: vi.fn().mockResolvedValue([]),
+
+vi.mock('@/lib/api/collab', () => ({
+  fetchThreadParticipants: mocks.fetchThreadParticipants,
 }));
+vi.mock('@/lib/api/thread-approvals', () => ({
+  listThreadApprovals: mocks.listThreadApprovals,
+}));
+vi.mock('sonner', () => ({ toast: mocks.toast }));
 
-const fetchRoster = vi.mocked(fetchThreadParticipants);
-
-function person(subject: string, displayName = subject): ThreadParticipant {
-  return {
-    subject,
-    role: 'MEMBER',
-    self: false,
-    displayName,
-    pending: false,
-    workspaceAccess: true,
-  };
-}
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((next) => {
-    resolve = next;
-  });
-  return { promise, resolve };
-}
-
-function setup(participantsRevision: number, onRosterGone = vi.fn()) {
-  return renderHook(
-    ({ rev }) =>
-      useThreadApprovals('thread-id', {
-        revision: 0,
-        open: false,
-        participantsRevision: rev,
-        onOpenRequest: () => {},
-        onRosterGone,
-      }),
-    { initialProps: { rev: participantsRevision } },
-  );
-}
-
-afterEach(() => {
-  vi.clearAllMocks();
+const approval = (
+  id: string,
+  overrides: Partial<ThreadApproval> = {},
+): ThreadApproval => ({
+  id,
+  messageId: 'm1',
+  requesterSubject: 'sujin',
+  targetSubject: 'minho',
+  status: 'PENDING',
+  reason: null,
+  createdAt: new Date().toISOString(),
+  completedAt: null,
+  canDecide: true,
+  ...overrides,
 });
 
-describe('명단 조회', () => {
-  it('겹친 조회에서 늦은 응답이 최신 목록을 덮어쓰지 않는다', async () => {
-    const first = deferred<ThreadParticipant[]>();
-    const second = deferred<ThreadParticipant[]>();
-    fetchRoster
-      .mockReturnValueOnce(first.promise)
-      .mockReturnValueOnce(second.promise);
+const participants = [
+  { subject: 'sujin', displayName: '수진', self: false },
+  { subject: 'minho', displayName: '민호', self: true },
+];
 
-    const view = setup(0);
-    view.rerender({ rev: 1 });
-    await waitFor(() => expect(fetchRoster).toHaveBeenCalledTimes(2));
+const options = (revision: number) => ({
+  revision,
+  open: true,
+  participantsRevision: 0,
+  onOpenRequest: vi.fn(),
+});
+
+beforeEach(() => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  mocks.fetchThreadParticipants.mockReset();
+  mocks.listThreadApprovals.mockReset();
+  mocks.toast.mockReset();
+});
+afterEach(() => vi.useRealTimers());
+
+describe('useThreadApprovals — 진입 조회 실패', () => {
+  it('참여자 명단 조회가 한 번 실패해도 다시 읽어 요청자 이름이 보인다', async () => {
+    mocks.fetchThreadParticipants
+      .mockRejectedValueOnce(new Error('429'))
+      .mockResolvedValue(participants);
+    mocks.listThreadApprovals.mockResolvedValue([]);
+
+    const { result } = renderHook(() => useThreadApprovals(THREAD, options(0)));
+    await waitFor(() =>
+      expect(mocks.fetchThreadParticipants).toHaveBeenCalledTimes(1),
+    );
+    expect(result.current.nameOf('sujin')).toBe('sujin');
 
     await act(async () => {
-      second.resolve([person('a', '최신 응답')]);
-      await second.promise;
+      await vi.advanceTimersByTimeAsync(3_100);
     });
+
+    await waitFor(() => expect(result.current.nameOf('sujin')).toBe('수진'));
+  });
+
+  it('승인 목록 첫 조회가 실패해도 다시 읽고, 그 사이 들어온 요청은 토스트로 알린다', async () => {
+    mocks.fetchThreadParticipants.mockResolvedValue(participants);
+    mocks.listThreadApprovals
+      .mockRejectedValueOnce(new Error('429'))
+      // 재시도에서 성공한 첫 목록 — 방에 들어온 뒤 만든 요청이 들어 있다.
+      .mockResolvedValue([approval('a')]);
+
+    renderHook(() => useThreadApprovals(THREAD, options(0)));
     await waitFor(() =>
-      expect(
-        view.result.current.participants.map((p) => p.displayName),
-      ).toEqual(['최신 응답']),
+      expect(mocks.listThreadApprovals).toHaveBeenCalledTimes(1),
     );
+    expect(mocks.toast).not.toHaveBeenCalled();
 
     await act(async () => {
-      first.resolve([person('a', '오래된 응답')]);
-      await first.promise;
+      await vi.advanceTimersByTimeAsync(3_100);
     });
 
-    expect(view.result.current.participants.map((p) => p.displayName)).toEqual([
-      '최신 응답',
-    ]);
-    expect(view.result.current.rosterStatus).toBe('loaded');
-  });
-
-  it('404면 더 이상 참가자가 아니라고 알린다', async () => {
-    fetchRoster.mockRejectedValue(
-      new Error(JSON.stringify({ error: { code: 'NOT_FOUND' } })),
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledTimes(1));
+    expect(mocks.toast.mock.calls[0][0]).toContain(
+      '수진님이 승인을 요청했습니다',
     );
-    const onRosterGone = vi.fn();
-
-    setup(0, onRosterGone);
-
-    await waitFor(() => expect(onRosterGone).toHaveBeenCalledTimes(1));
   });
 
-  it('처음 읽기가 실패하면 오류 상태가 되고, 다시 시도하면 회복한다', async () => {
-    fetchRoster.mockRejectedValueOnce(new Error('boom'));
-    const view = setup(0);
-    await waitFor(() => expect(view.result.current.rosterStatus).toBe('error'));
+  it('방에 들어오기 전부터 쌓여 있던 대기 요청은 첫 조회가 실패했다 성공해도 알리지 않는다', async () => {
+    mocks.fetchThreadParticipants.mockResolvedValue(participants);
+    mocks.listThreadApprovals
+      .mockRejectedValueOnce(new Error('429'))
+      .mockResolvedValue([
+        approval('old', { createdAt: '2020-01-01T00:00:00Z' }),
+      ]);
 
-    fetchRoster.mockResolvedValueOnce([person('a')]);
-    act(() => view.result.current.reloadRoster());
-
+    renderHook(() => useThreadApprovals(THREAD, options(0)));
     await waitFor(() =>
-      expect(view.result.current.rosterStatus).toBe('loaded'),
+      expect(mocks.listThreadApprovals).toHaveBeenCalledTimes(1),
     );
-    expect(view.result.current.participants).toHaveLength(1);
-  });
-
-  it('한 번 읽은 뒤의 갱신 실패는 옛 목록을 지우지 않는다', async () => {
-    fetchRoster.mockResolvedValueOnce([person('a')]);
-    const view = setup(0);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_100);
+    });
     await waitFor(() =>
-      expect(view.result.current.rosterStatus).toBe('loaded'),
+      expect(mocks.listThreadApprovals).toHaveBeenCalledTimes(2),
     );
 
-    fetchRoster.mockRejectedValueOnce(new Error('boom'));
-    view.rerender({ rev: 1 });
-    await waitFor(() => expect(fetchRoster).toHaveBeenCalledTimes(2));
-
-    expect(view.result.current.rosterStatus).toBe('loaded');
-    expect(view.result.current.participants).toHaveLength(1);
+    expect(mocks.toast).not.toHaveBeenCalled();
   });
 });

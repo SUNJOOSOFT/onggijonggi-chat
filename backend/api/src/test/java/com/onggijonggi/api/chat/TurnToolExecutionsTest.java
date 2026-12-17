@@ -7,6 +7,8 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
+import com.onggijonggi.api.web.WebLeakGuard;
+import com.onggijonggi.api.web.WebTools;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -214,6 +216,86 @@ class TurnToolExecutionsTest {
 	}
 
 	/** 정의는 DEFINITION이고 실행은 body인 도구. */
+	/**
+	 * 웹 도구가 사내 문서 내용을 밖으로 보내려 하면 도구도 시작·끝 알림도 거치지 않고 사유만 돌려준다(이슈 #445).
+	 * 알림이 가면 진행 표시가 인자에서 검색어를 꺼내 방 참여자 화면에 띄우므로, 막은 검색어는 알림에도 기록에도 남지 않아야 한다.
+	 */
+	@Test
+	void aBlockedWebCallSkipsTheToolTheListenersAndTheRecordedInput() {
+		String clause = "임직원은 연간 15일의 유급휴가를 사용할 수 있으며 미사용 휴가는 다음 해 3월까지 소멸한다";
+		WebLeakGuard guard = new WebLeakGuard();
+		guard.addEvidence(clause);
+		List<String> notified = new ArrayList<>();
+		List<String> called = new ArrayList<>();
+		TurnToolExecutions executions = new TurnToolExecutions(UUID.randomUUID(), "trace", List.of(new ToolExecutionListener() {
+			@Override
+			public void started(String toolName, String input) {
+				notified.add("started:" + input);
+			}
+
+			@Override
+			public void finished(ToolExecution execution) {
+				notified.add("finished:" + execution.input());
+			}
+		}), guard);
+		ToolCallback search = executions.wrap(new ToolCallback[] { webTool(WebTools.SEARCH_NAME, input -> {
+			called.add(input);
+			return "검색 결과";
+		}) })[0];
+		ListAppender<ILoggingEvent> logs = new ListAppender<>();
+		logs.start();
+		Logger logger = (Logger) LoggerFactory.getLogger(TurnToolExecutions.class);
+		logger.addAppender(logs);
+		try {
+			String blocked = search.call("{\"query\":\"" + clause + "\"}");
+			String passed = search.call("{\"query\":\"근로기준법 연차 유급휴가\"}");
+
+			assertThat(blocked).contains("웹으로 보내지 않았다").doesNotContain("유급휴가");
+			assertThat(passed).isEqualTo("검색 결과");
+			// 막힌 호출은 도구에도, 시작·끝 알림에도 가지 않는다. 통과한 호출만 거친다.
+			assertThat(called).containsExactly("{\"query\":\"근로기준법 연차 유급휴가\"}");
+			assertThat(notified).containsExactly("started:{\"query\":\"근로기준법 연차 유급휴가\"}",
+					"finished:{\"query\":\"근로기준법 연차 유급휴가\"}");
+			// 기록에는 막힌 호출의 인자가 없다.
+			assertThat(executions.executions()).extracting(ToolExecution::failure, ToolExecution::input)
+					.containsExactly(org.assertj.core.groups.Tuple.tuple("WebLeakBlocked", null),
+							org.assertj.core.groups.Tuple.tuple(null, "{\"query\":\"근로기준법 연차 유급휴가\"}"));
+			// 로그에는 규칙 이름만 남고 검색어·근거는 남지 않는다.
+			assertThat(logs.list).extracting(ILoggingEvent::getFormattedMessage)
+					.anySatisfy(message -> assertThat(message).contains("rule=document-overlap").doesNotContain("유급휴가"));
+		} finally {
+			logger.detachAppender(logs);
+		}
+	}
+
+	@Test
+	void guardOnlyLooksAtWebToolsAndSkipsWhenThereIsNone() {
+		WebLeakGuard guard = new WebLeakGuard();
+		guard.addEvidence("임직원은 연간 15일의 유급휴가를 사용할 수 있으며 미사용 휴가는 다음 해 3월까지 소멸한다");
+		TurnToolExecutions guarded = new TurnToolExecutions(UUID.randomUUID(), "trace", List.of(), guard);
+		TurnToolExecutions unguarded = new TurnToolExecutions(UUID.randomUUID(), "trace", List.of());
+		String input = "{\"query\":\"임직원은 연간 15일의 유급휴가를 사용할 수 있으며 미사용 휴가는 다음 해 3월까지 소멸한다\"}";
+
+		// 웹 도구가 아니면 같은 글이어도 검사하지 않는다. 검사기가 없으면 어떤 도구도 막지 않는다.
+		assertThat(guarded.wrap(new ToolCallback[] { ECHO })[0].call(input)).isEqualTo("echo:" + input);
+		assertThat(unguarded.wrap(new ToolCallback[] { webTool(WebTools.SEARCH_NAME, in -> "ok") })[0].call(input)).isEqualTo("ok");
+	}
+
+	private static ToolCallback webTool(String name, Function<String, String> body) {
+		ToolDefinition definition = DefaultToolDefinition.builder().name(name).description("웹").inputSchema("{\"type\":\"object\"}").build();
+		return new ToolCallback() {
+			@Override
+			public ToolDefinition getToolDefinition() {
+				return definition;
+			}
+
+			@Override
+			public String call(String toolInput) {
+				return body.apply(toolInput);
+			}
+		};
+	}
+
 	private static ToolCallback tool(Function<String, String> body) {
 		return new ToolCallback() {
 			@Override

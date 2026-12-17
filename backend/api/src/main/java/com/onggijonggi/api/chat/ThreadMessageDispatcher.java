@@ -3,6 +3,7 @@ package com.onggijonggi.api.chat;
 import com.onggijonggi.api.auth.CurrentActor;
 import com.onggijonggi.api.rag.SearchResult;
 import com.onggijonggi.api.rag.ThreadDocumentSearch;
+import com.onggijonggi.api.web.WebLeakGuard;
 import com.onggijonggi.api.web.WebSources;
 import com.onggijonggi.api.web.WebTools;
 import com.onggijonggi.common.chat.domain.AthKind;
@@ -13,10 +14,12 @@ import com.onggijonggi.common.chat.domain.ThrKind;
 import com.openai.errors.OpenAIServiceException;
 import jakarta.annotation.PreDestroy;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -121,6 +124,12 @@ public class ThreadMessageDispatcher {
 	static final int SUMMARY_MAX_CHARS = 200;
 	/** 방 문서 검색 도구가 근거를 찾지 못했을 때 모델에 돌려주는 문장. 웹을 쓸지는 모델이 판단한다(이슈 #368). */
 	static final String NO_EVIDENCE_RESULT = "이 방에 고정된 문서에서 관련된 근거를 찾지 못했습니다. 문서에 있는 내용처럼 추측하지 마세요.";
+	/** 한 답변에서 개정본 만들기가 이만큼 실패하면 더 부르지 않는다(이슈 #438). 거절이 이어지면 턴 제한까지 도는 일이 있었다. */
+	static final int MAX_REVISION_FAILURES = 3;
+	/** 실패 상한에 닿은 뒤의 호출에 돌려주는 문장. 실패(FAILED)로 시작해 모델이 만들었다고 답하지 않게 한다. */
+	static final String REVISION_GAVE_UP = ThreadDocumentRevision.FAILED + "이번 답변에서 개정본 만들기가 여러 번 실패해 더 부르지 않습니다. "
+			+ "도구를 다시 부르지 마세요. 사용자에게는 개정본을 만들지 못했다는 사실과, 바꿀 문장을 문서에서 확인해 다시 요청해 달라는 말만 쉬운 말로 알리세요. "
+			+ "도구 이름·오류 코드 같은 내부 용어는 쓰지 말고, 실패 원인을 짐작해 말하지 마세요.";
 	/** 이 턴에서 이미 개정본을 등록한 뒤 다시 부르면 돌려주는 문장의 앞부분. 뒤에 앞서 등록한 결과 문장을 붙인다. */
 	static final String ALREADY_REVISED = "개정본은 한 답변에 하나만 등록합니다 — 이번 호출로는 아무 파일도 등록하지 않았습니다. "
 			+ "사용자에게는 앞서 등록한 개정본만 알리세요. 앞서 등록한 결과: ";
@@ -211,7 +220,13 @@ public class ThreadMessageDispatcher {
 		ErrorFrame malformed;
 		String prompt;
 		Agent agent;
-		if (command.kind() == ThrKind.DIRECT) {
+		if (command.askMsgId() != null) {
+			// 이미 올라온 메시지를 그대로 묻는다(이슈 #486) — 내용이 곧 프롬프트이고 멘션 파싱은 하지 않는다(멘션 없는 메시지만 온다).
+			malformed = command.kind() == ThrKind.COLLAB ? null
+					: new ErrorFrame(command.threadId(), "MALFORMED_REQUEST", "협업방에서만 쓸 수 있습니다.", command.traceId());
+			prompt = malformed == null ? command.content() : null;
+			agent = null;
+		} else if (command.kind() == ThrKind.DIRECT) {
 			// DIRECT는 멘션 여부와 무관하게 모든 정상 발화를 AI에 전달한다 — 파서를 아예 타지 않는다.
 			// 역할별 에이전트(이슈 #357)는 협업방 전용이라 DIRECT는 agent가 항상 null이다.
 			malformed = null;
@@ -243,6 +258,11 @@ public class ThreadMessageDispatcher {
 				}
 				// 워커가 꺼내기 전에 도착한 취소도 받을 수 있게 큐에 넣는 순간 등록한다(cancel 주석).
 				// 인바운드는 연결마다 순서대로 처리되므로, 같은 연결의 chat.cancel은 이 등록 뒤에 온다.
+				if (prompt != null && command.askMsgId() != null && !state.askedMsgIds.add(command.askMsgId())) {
+					// 같은 메시지를 이미 대기 중이거나 도는 턴이 있다 — 답변 행은 턴이 시작돼야 생겨 DB로는 아직 못 본다.
+					return Optional.of(new ErrorFrame(command.threadId(), "ALREADY_ASKED", "이미 AI에게 물은 메시지입니다.",
+							command.traceId()));
+				}
 				QueuedMessage queued = new QueuedMessage(command, prompt, agent, new AtomicBoolean());
 				TurnRef ref = prompt == null ? null : TurnRef.of(command.turnId(), command.fromSubject());
 				if (ref != null) {
@@ -251,6 +271,9 @@ public class ThreadMessageDispatcher {
 				if (state.inbox.tryEmitNext(queued).isFailure()) {
 					if (ref != null) {
 						state.inFlight.remove(ref);
+					}
+					if (command.askMsgId() != null) {
+						state.askedMsgIds.remove(command.askMsgId());
 					}
 					if (command.kind() == ThrKind.DIRECT && command.reservedTurn() != null) {
 						persistDirectReservedAgentTerminal(command.reservedTurn(), queued.terminalPersisted(),
@@ -305,15 +328,24 @@ public class ThreadMessageDispatcher {
 		ChatMessageCommand.ReservedTurn reserved = command.reservedTurn();
 		// DIRECT는 bootstrap 또는 비동기 저장이 HUMAN msgId·seq를 이미 예약해뒀다(이슈 #162) —
 		// 새로 만들면 이미 저장된 행과 어긋난다. COLLAB은 그대로 방송 시점에 새로 확정한다(이슈 #190).
-		UUID msgId = direct ? reserved.humanMsgId() : UUID.randomUUID();
-		long seq = direct ? reserved.humanSeq() : state.seqBlock.allocate();
-		try {
-			roomSessionRegistry.broadcastToRoom(command.threadId(),
-					new ChatMessageFrame(command.threadId(), msgId, command.clientMsgId(), command.turnId(), seq,
-							command.fromSubject(), command.fromDisplayName(), command.content(), command.fileViews()));
-		} catch (RuntimeException ignored) {
-			closeRoom(state, Closing.FAILURE);
-			return;
+		boolean ask = command.askMsgId() != null;
+		UUID msgId = ask ? command.askMsgId() : direct ? reserved.humanMsgId() : UUID.randomUUID();
+		long seq = ask ? 0 : direct ? reserved.humanSeq() : state.seqBlock.allocate();
+		// 이미 올라온 메시지를 묻는 발화(이슈 #486)는 사람 메시지를 새로 방송·저장하지 않는다 — 답변만 새로 생긴다.
+		if (!ask) {
+			// 멘션 없이 올라온 협업방 메시지는 작성자가 나중에 그대로 물을 수 있다고 알린다.
+			boolean askable = !direct && queued.prompt() == null && !AiMentionParser.parse(command.content()).mentioned();
+			try {
+				roomSessionRegistry.broadcastToRoom(command.threadId(),
+						new ChatMessageFrame(command.threadId(), msgId, command.clientMsgId(), command.turnId(), seq,
+								command.fromSubject(), command.fromDisplayName(), command.content(), command.fileViews(),
+								askable,
+								// 1:1은 이미 저장된 행의 시각을, 협업방은 방송하는 지금을 싣는다(이슈 #417).
+								direct ? reserved.humanCreatedAt() : Instant.now()));
+			} catch (RuntimeException ignored) {
+				closeRoom(state, Closing.FAILURE);
+				return;
+			}
 		}
 
 		if (queued.prompt() == null) {
@@ -322,14 +354,14 @@ public class ThreadMessageDispatcher {
 			return;
 		}
 
-		Mono<List<Msg>> context = direct
-				// HUMAN은 이미 DirectChatTurnService가 저장했다 — 문맥만 읽는다(중복 저장 방지).
+		Mono<List<Msg>> context = direct || ask
+				// DIRECT는 HUMAN을 이미 DirectChatTurnService가 저장했고, 묻는 발화(#486)의 메시지도 이미 저장돼 있다 — 문맥만 읽는다(중복 저장 방지).
 				? fetchContextOnlyBlocking(command.threadId())
 				: persistHumanMessageAndFetchContext(msgId, seq, command);
 		PendingTurn pendingTurn = new PendingTurn(command.threadId(), queued.prompt(),
 				msgId, command.files(), command.traceId(), command.from(), command.fromSubject(),
 				command.fromDisplayName(), TurnRef.of(command.turnId(), command.fromSubject()), command.model(),
-				command.timeZone(), context, direct ? reserved : null, queued.terminalPersisted(), queued.agent());
+				command.timeZone(), context, direct ? reserved : null, queued.terminalPersisted(), queued.agent(), direct ? null : msgId);
 		ActiveTurn turnToStart = null;
 		boolean admitted = false;
 		// 등록 해제와 대기열 추가를 한 락 안에서 한다 — 사이가 벌어지면 그 틈에 온 취소가 어디서도
@@ -371,7 +403,13 @@ public class ThreadMessageDispatcher {
 		}
 
 		if (!admitted) {
-			if (!direct) {
+			if (ask) {
+				// 턴이 서지 못했으니 다시 물을 수 있게 푼다.
+				synchronized (state) {
+					state.askedMsgIds.remove(msgId);
+				}
+			}
+			if (!direct && !ask) {
 				// 턴은 없어도 발화는 이미 방송됐으니 이력에 남긴다. DIRECT는 이미 저장돼 있어 불필요하다.
 				persistHumanMessageAsync(msgId, seq, command);
 			}
@@ -382,6 +420,25 @@ public class ThreadMessageDispatcher {
 		if (turnToStart != null) {
 			startTurn(state, turnToStart);
 		}
+	}
+
+	/**
+	* 문맥에서 AI가 답하지 못하고 끝난 요청을 뺀다(이슈 #482). 문맥을 읽을 때가 아니라 턴을 시작할 때 거른다 — 문맥은 대기열에
+	* 들 때 읽어서, 그때 아직 답하던 앞 요청이 그 뒤 실패했을 수 있다. 거르지 못하면 문맥을 그대로 쓴다(전처럼 답은 한다).
+	*/
+	private Mono<List<Msg>> withoutUnansweredRequests(UUID threadId, List<Msg> context) {
+		List<UUID> humans = context.stream().filter(msg -> msg.getAthKind() == AthKind.HUMAN).map(Msg::getId).toList();
+		if (humans.isEmpty()) {
+			return Mono.just(context);
+		}
+		return Mono.fromCallable(() -> msgPersistenceService.unansweredRequestIdsBlocking(threadId, humans))
+				.subscribeOn(Schedulers.boundedElastic())
+				.map(unanswered -> unanswered.isEmpty() ? context
+						: context.stream().filter(msg -> !unanswered.contains(msg.getId())).toList())
+				.onErrorResume(e -> {
+					log.warn("답 없이 끝난 요청 조회 실패 — 문맥을 그대로 쓴다 threadId={}", threadId, e);
+					return Mono.just(context);
+				});
 	}
 
 	/** DIRECT 전용 — HUMAN이 이미 저장돼 있으므로 최근 COMPLETE 문맥만 읽는다(이슈 #162). */
@@ -419,9 +476,9 @@ public class ThreadMessageDispatcher {
 		}
 		return started(Mono.<Void>fromRunnable(() -> {
 					if (terminalStatus == MsgStatus.CANCELLED) {
-						msgPersistenceService.cancelBlocking(reserved.agentMsgId(), "");
+						msgPersistenceService.cancelBlocking(reserved.agentMsgId(), "", null);
 					} else {
-						msgPersistenceService.failBlocking(reserved.agentMsgId(), terminalStatus);
+						msgPersistenceService.failBlocking(reserved.agentMsgId(), terminalStatus, null);
 					}
 				})
 				.subscribeOn(Schedulers.boundedElastic())
@@ -523,7 +580,8 @@ public class ThreadMessageDispatcher {
 		if (activeTurn.hasNonBlankOutput.get()) {
 			frames.add(new ChatAnswerFrame(threadId, activeTurn.msgId, turn.turnId(), modelIdFor(turn), activeTurn.seq, "",
 					List.of(), false, ChatAnswerStatus.STREAMING, activeTurn.groundingNotice, turn.agent(), null,
-					activeTurn.content.toString(), subject.equals(turn.fromSubject()), null));
+					activeTurn.content.toString(), subject.equals(turn.fromSubject()), null, turn.askedMsgId(),
+					activeTurn.startedAt));
 		}
 		ToolActivity activity = activeTurn.currentActivity.get();
 		if (activity != null) {
@@ -631,6 +689,7 @@ public class ThreadMessageDispatcher {
 					boolean matches = direct ? turnId.equals(candidate.turnId()) : ref.equals(candidate.ref());
 					if (matches) {
 						state.pending.remove(candidate);
+						releaseAsk(state, candidate);
 						if (direct) {
 							finishDirectReservedAgent(candidate, MsgStatus.CANCELLED, ChatAnswerStatus.CANCELLED);
 						} else {
@@ -667,7 +726,8 @@ public class ThreadMessageDispatcher {
 			List<Citation> citations) {
 		return new ChatAnswerFrame(activeTurn.turn.threadId(), activeTurn.msgId, activeTurn.turn.turnId(),
 				modelIdFor(activeTurn.turn), activeTurn.seq, "", citations, false, status, activeTurn.groundingNotice,
-				activeTurn.turn.agent(), null, content, null, activeTurn.turn.fromSubject());
+				activeTurn.turn.agent(), null, content, null, activeTurn.turn.fromSubject(),
+				activeTurn.turn.askedMsgId(), activeTurn.startedAt);
 	}
 
 	/**
@@ -694,6 +754,7 @@ public class ThreadMessageDispatcher {
 					PendingTurn candidate = iterator.next();
 					if (subject.equals(candidate.fromSubject())) {
 						iterator.remove();
+						releaseAsk(state, candidate);
 						cancelledPending.add(candidate);
 					}
 				}
@@ -766,7 +827,8 @@ public class ThreadMessageDispatcher {
 		// 턴 제한은 LLM 호출 앞 단계(문맥 조회·문서 목록)까지 덮는다 — 연결이 끊겨도 턴이 끝나지 않으므로(이슈 #413)
 		// 앞 단계가 멈추면 이 방의 다음 턴과 상태 정리가 영영 막힌다. 예전엔 방이 비면 세대를 닫아 끊겼다.
 		Disposable subscription = withTotalDeadline(activeTurn.turn.context()
-				.flatMap(context -> promptMessages(activeTurn.turn, context))
+				.flatMap(context -> withoutUnansweredRequests(activeTurn.turn.threadId(), context))
+				.flatMap(context -> promptMessages(activeTurn.turn, context, activeTurn.webGuard))
 				.flatMap(messages -> withDocumentTool(activeTurn, messages))
 				.flatMapMany(prompt -> {
 					if (abandoned(activeTurn)) {
@@ -854,7 +916,7 @@ public class ThreadMessageDispatcher {
 	* 문맥 메시지에 붙은 첨부를 읽어 프롬프트를 만든다. 첨부를 못 읽으면 첨부 없이 계속한다 — 문맥 조회
 	* 실패를 빈 문맥으로 넘기는 것(fetchContextOnlyBlocking)과 같은 결이다.
 	*/
-	private Mono<List<ChatMessage>> promptMessages(PendingTurn turn, List<Msg> context) {
+	private Mono<List<ChatMessage>> promptMessages(PendingTurn turn, List<Msg> context, WebLeakGuard webGuard) {
 		List<UUID> msgIds = context.stream().map(Msg::getId).toList();
 		return Mono.fromCallable(() -> msgPersistenceService.filesByMessageBlocking(msgIds))
 				.subscribeOn(Schedulers.boundedElastic())
@@ -862,7 +924,38 @@ public class ThreadMessageDispatcher {
 					log.error("문맥 첨부 조회 실패 threadId={} traceId={}", turn.threadId(), turn.traceId(), e);
 					return Mono.just(Map.of());
 				})
+				.doOnNext(files -> guardPromptTexts(webGuard, context, files, turn))
 				.map(files -> buildPromptMessages(context, files, turn));
+	}
+
+	/**
+	* 웹 가드(이슈 #445)에 이 프롬프트의 글을 둘로 나눠 넘긴다. 사용자가 직접 입력한 글은 웹 검색어에 들어가도
+	* 유출이 아니라 검사에서 뺀다. 첨부 파일 텍스트는 프롬프트에서 사용자 메시지 본문에 붙지만 사용자가 쓴 글이
+	* 아니라 사내 문서 내용이다 — 근거로 올려 문서 청크와 똑같이 검사한다. 메시지 본문(Msg.getContent)에는
+	* 첨부가 섞이지 않으므로 입력한 글만 그대로 가져올 수 있다.
+	*/
+	private static void guardPromptTexts(WebLeakGuard webGuard, List<Msg> context, Map<UUID, List<MsgFile>> files,
+			PendingTurn turn) {
+		List<String> typed = new ArrayList<>(context.size() + 1);
+		boolean humanInContext = false;
+		for (Msg msg : context) {
+			if (msg.getAthKind() == AthKind.HUMAN) {
+				typed.add(msg.getContent());
+			}
+			attachmentEvidence(webGuard, files.get(msg.getId()));
+			humanInContext |= msg.getId().equals(turn.humanMsgId());
+		}
+		typed.add(turn.prompt());
+		if (!humanInContext) {
+			attachmentEvidence(webGuard, turn.files());
+		}
+		webGuard.userTexts(typed);
+	}
+
+	private static void attachmentEvidence(WebLeakGuard webGuard, List<MsgFile> files) {
+		if (files != null) {
+			files.forEach(file -> webGuard.addEvidence(file.getFileText()));
+		}
 	}
 
 	/** 모델에 보낼 메시지와 이 턴의 방 문서 검색 도구(검색할 문서가 없으면 null). */
@@ -878,6 +971,11 @@ public class ThreadMessageDispatcher {
 	private Mono<TurnPrompt> withDocumentTool(ActiveTurn activeTurn, List<ChatMessage> messages) {
 		PendingTurn turn = activeTurn.turn;
 		return threadDocumentSearch.searchableDocuments(turn.threadId(), actorOf(turn))
+				.doOnNext(documents -> documents.forEach(document -> {
+					// 프롬프트에 처음부터 실리는 파일명·요약도 사내 내용이라, 웹 검색어·주소로 나가지 않게 검사기에 넣는다(이슈 #445).
+					activeTurn.webGuard.addFileName(document.fileName());
+					activeTurn.webGuard.addEvidence(document.summary());
+				}))
 				.map(documents -> documents.isEmpty()
 						? new TurnPrompt(messages, null)
 						: new TurnPrompt(withSystem(messages, documentsPrompt(documents)),
@@ -922,6 +1020,7 @@ public class ThreadMessageDispatcher {
 				result.chunks().stream().map(this::toCitation).filter(citation -> seen.add(citation.chunkId()))
 						.forEach(citations::add);
 				activeTurn.citations = List.copyOf(citations);
+				result.chunks().forEach(chunk -> activeTurn.webGuard.addEvidence(chunk.content()));
 				activeTurn.groundingNotice = null;
 				return groundingPrompt(result, webEnabled);
 			}
@@ -952,9 +1051,14 @@ public class ThreadMessageDispatcher {
 				log.info("이 턴에서 이미 개정본을 등록해 다시 만들지 않는다 threadId={} traceId={}", turn.threadId(), turn.traceId());
 				return ALREADY_REVISED + activeTurn.revisionResult;
 			}
+			if (activeTurn.revisionFailures >= MAX_REVISION_FAILURES) {
+				log.warn("이 턴에서 개정본 만들기가 {}번 실패해 더 부르지 않는다 threadId={} traceId={}", activeTurn.revisionFailures, turn.threadId(), turn.traceId());
+				return REVISION_GAVE_UP;
+			}
 			log.info("개정본 만들기 threadId={} traceId={} edits={}", turn.threadId(), turn.traceId(), edits == null ? 0 : edits.size());
 			String result = documentRevision.revise(turn.threadId(), actorOf(turn), fileName, edits);
-			if (!result.startsWith(ThreadDocumentRevision.FAILED)) activeTurn.revisionResult = result;
+			if (result.startsWith(ThreadDocumentRevision.FAILED)) activeTurn.revisionFailures++;
+			else activeTurn.revisionResult = result;
 			return result;
 		}
 	}
@@ -1116,7 +1220,8 @@ public class ThreadMessageDispatcher {
 					new ChatAnswerFrame(activeTurn.turn.threadId(), activeTurn.msgId, activeTurn.turn.turnId(),
 							modelIdFor(activeTurn.turn), activeTurn.seq, delta, List.of(), false,
 							ChatAnswerStatus.STREAMING, activeTurn.groundingNotice, activeTurn.turn.agent(), offset, null,
-							null, activeTurn.turn.fromSubject()));
+							null, activeTurn.turn.fromSubject(), activeTurn.turn.askedMsgId(),
+							activeTurn.startedAt));
 		} catch (RuntimeException error) {
 			throw new RoomBroadcastFailureException(error);
 		}
@@ -1188,6 +1293,24 @@ public class ThreadMessageDispatcher {
 			return;
 		}
 		advance(state, activeTurn);
+	}
+
+	/**
+	 * 시작하지 못하고 끝난 묻기 턴(이슈 #486)의 "묻는 중" 표시를 푼다 — 답변 행이 생기지 않았으니 다시 물을 수 있어야 한다.
+	 * 대기 중에 취소됐거나 권한이 회수됐거나 PENDING 답변 행을 만들지 못한 경우다. 호출자가 state 락을 잡고 있어야 한다.
+	 * 묻기 턴이 아니면 askedMsgId는 사람 메시지 id라 집합에 없어 아무 일도 없다.
+	 */
+	private static void releaseAsk(RoomAiState state, PendingTurn turn) {
+		if (turn.askedMsgId() != null) state.askedMsgIds.remove(turn.askedMsgId());
+	}
+
+	/** 락 밖에서 부르는 releaseAsk — PENDING 답변 행 생성이 실패한 비동기 경로에서 쓴다. */
+	private void releaseAsk(PendingTurn turn) {
+		RoomAiState state = states.get(turn.threadId());
+		if (state == null) return;
+		synchronized (state) {
+			releaseAsk(state, turn);
+		}
 	}
 
 	private void advance(RoomAiState state, ActiveTurn finishedTurn) {
@@ -1413,8 +1536,9 @@ public class ThreadMessageDispatcher {
 		if (!activeTurn.terminalPersisted.compareAndSet(false, true)) {
 			return Mono.empty();
 		}
+		String agentJson = Agent.toPylJson(json, activeTurn.turn.agent());
 		return started(activeTurn.pendingMsgId
-				.flatMap(msgId -> Mono.<Void>fromRunnable(() -> msgPersistenceService.failBlocking(msgId, terminalStatus))
+				.flatMap(msgId -> Mono.<Void>fromRunnable(() -> msgPersistenceService.failBlocking(msgId, terminalStatus, agentJson))
 						.subscribeOn(Schedulers.boundedElastic())
 						.doOnError(e -> log.error("agent 메시지 실패 저장 실패 msgId={}", msgId, e)))
 				.onErrorComplete());
@@ -1426,8 +1550,9 @@ public class ThreadMessageDispatcher {
 			return;
 		}
 		String partialContent = activeTurn.content.toString();
+		String agentJson = Agent.toPylJson(json, activeTurn.turn.agent());
 		activeTurn.pendingMsgId
-				.flatMap(msgId -> Mono.fromRunnable(() -> msgPersistenceService.cancelBlocking(msgId, partialContent))
+				.flatMap(msgId -> Mono.fromRunnable(() -> msgPersistenceService.cancelBlocking(msgId, partialContent, agentJson))
 						.subscribeOn(Schedulers.boundedElastic())
 						.doOnError(e -> log.error("agent 메시지 취소 저장 실패 msgId={}", msgId, e)))
 				.onErrorComplete()
@@ -1511,7 +1636,7 @@ public class ThreadMessageDispatcher {
 	private record PendingTurn(UUID threadId, String prompt, UUID humanMsgId,
 			List<MsgFile> files, String traceId, UUID fromUserId, String fromSubject, String fromDisplayName,
 			TurnRef ref, String model, String timeZone, Mono<List<Msg>> context,
-			ChatMessageCommand.ReservedTurn reservedTurn, AtomicBoolean terminalPersisted, Agent agent) {
+			ChatMessageCommand.ReservedTurn reservedTurn, AtomicBoolean terminalPersisted, Agent agent, UUID askedMsgId) {
 
 		UUID turnId() {
 			return ref == null ? null : ref.turnId();
@@ -1527,6 +1652,9 @@ public class ThreadMessageDispatcher {
 		private final AtomicBoolean hasNonBlankOutput = new AtomicBoolean();
 
 		private final AtomicBoolean terminalClaimed = new AtomicBoolean();
+
+		/** 이 답변의 PENDING 행을 만드는 때. 프레임이 화면에 생성 시각으로 싣는다(이슈 #417). 1:1은 이미 저장된 행의 시각이다. */
+		private final Instant startedAt;
 
 		private final Deque<Chunk> leadingWhitespace = new ArrayDeque<>();
 
@@ -1549,6 +1677,9 @@ public class ThreadMessageDispatcher {
 		 * 턴마다 새로 만들어 다른 턴과 섞이지 않는다. */
 		private final WebSources webSources = new WebSources();
 
+		/** 이 턴의 웹 도구 유출 검사(이슈 #445). 방 문서 근거가 생길 때마다 채우고, 웹 도구 호출 직전에 TurnToolExecutions가 쓴다. */
+		private final WebLeakGuard webGuard = new WebLeakGuard(webSources::searchedUrl);
+
 		/** 이 턴에서 방 문서 근거를 찾지 못했을 때 STREAMING·DONE 프레임에 함께 실을 안내(이슈 #353). 문서 목록 조회 실패면
 		 * LLM 호출 전에, 검색 도구가 근거를 못 찾으면 그 호출 뒤에 정해져 이후 프레임부터 실린다. citations와 같이 volatile이다. */
 		private volatile GroundingNotice groundingNotice;
@@ -1558,6 +1689,9 @@ public class ThreadMessageDispatcher {
 
 		/** 이 턴에서 등록에 성공한 개정본 만들기의 결과 문장. 없으면 아직 등록하지 않았다. */
 		private String revisionResult;
+
+		/** 이 턴에서 실패한 개정본 만들기 횟수. revisionLock 안에서만 읽고 쓴다. */
+		private int revisionFailures;
 
 		/**
 		* PENDING 행 생성 결과(성공 시 msgId, 실패 시 empty)를 캐시해 여러 번 구독해도 한 번만
@@ -1634,8 +1768,9 @@ public class ThreadMessageDispatcher {
 		ActiveTurn(PendingTurn turn, SeqBlock seqBlock) {
 			this.turn = turn;
 			this.terminalPersisted = turn.terminalPersisted();
+			this.startedAt = turn.reservedTurn() != null ? turn.reservedTurn().agentCreatedAt() : Instant.now();
 			this.toolExecutions = new TurnToolExecutions(turn.threadId(), turn.traceId(),
-					List.of(new ActivityBroadcaster()));
+					List.of(new ActivityBroadcaster()), webGuard);
 			if (turn.reservedTurn() != null) {
 				// DIRECT — PENDING AGENT는 DirectChatTurnService가 이미 만들어뒀다(이슈 #162).
 				// 새로 만들지 않고 그 msgId·seq를 그대로 쓴다.
@@ -1645,12 +1780,14 @@ public class ThreadMessageDispatcher {
 			} else {
 				this.msgId = UUID.randomUUID();
 				this.seq = seqBlock.allocate();
-				this.pendingMsgId = Mono.fromCallable(() -> msgPersistenceService.createPendingAgentMessageBlocking(
-							this.msgId, this.seq, turn.threadId()))
+				this.pendingMsgId = turn.context().then(Mono.fromCallable(() -> msgPersistenceService.createPendingAgentMessageBlocking(
+							this.msgId, this.seq, turn.threadId(), turn.humanMsgId())))
 						.subscribeOn(Schedulers.boundedElastic())
 						.map(Msg::getId)
 						.onErrorResume(e -> {
 							log.error("PENDING agent 메시지 생성 실패 threadId={}", turn.threadId(), e);
+							// 답변 행이 없으니 이 메시지는 다시 물을 수 있어야 한다(이력은 askable로 보인다).
+							releaseAsk(turn);
 							return Mono.empty();
 						})
 						.cache();
@@ -1687,6 +1824,8 @@ public class ThreadMessageDispatcher {
 		* (frames.ts) 그쪽만 보면 같은 구멍이 남는다.
 		*/
 		private int unprocessedAiTurns;
+		/** 이미 올라온 메시지를 묻는 턴(이슈 #486)이 대기 중이거나 도는 메시지 id — 방이 닫힐 때까지 든다. DB의 답변 행은 턴이 시작돼야 생겨서 그 전 틈을 막는다. */
+		private final Set<UUID> askedMsgIds = new HashSet<>();
 
 		/**
 		* 큐에 넣었지만 워커가 아직 처리를 끝내지 않은 메시지 수 — 일반 발화까지 센다(이슈 #413). 워커가 꺼내 처리해야

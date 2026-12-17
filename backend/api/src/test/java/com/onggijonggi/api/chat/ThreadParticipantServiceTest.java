@@ -242,7 +242,7 @@ class ThreadParticipantServiceTest {
 
 		verify(roomSessionRegistry).notifyIfListening(eq(threadId),
 				eq(new ParticipantChangedFrame(threadId, ParticipantChangeAction.INVITED, "invitee-sub",
-						"Invitee", NOTICE.getId(), NOTICE.getSeq())));
+						"Invitee", NOTICE.getId(), NOTICE.getSeq(), NOTICE.getCreatedAt())));
 		verify(membershipNoticeService).recordBlocking(threadId, MembershipNotice.Event.JOINED, "invitee-sub");
 	}
 
@@ -285,7 +285,7 @@ class ThreadParticipantServiceTest {
 
 		verify(roomSessionRegistry).notifyIfListening(eq(threadId),
 				eq(new ParticipantChangedFrame(threadId, ParticipantChangeAction.REMOVED, "target-sub",
-						"target-sub", NOTICE.getId(), NOTICE.getSeq())));
+						"target-sub", NOTICE.getId(), NOTICE.getSeq(), NOTICE.getCreatedAt())));
 		verify(membershipNoticeService).recordBlocking(threadId, MembershipNotice.Event.LEFT, "target-sub");
 	}
 
@@ -303,7 +303,7 @@ class ThreadParticipantServiceTest {
 
 		verify(roomSessionRegistry).notifyIfListening(eq(threadId),
 				eq(new ParticipantChangedFrame(threadId, ParticipantChangeAction.REMOVED, "actor-sub", "Actor",
-						NOTICE.getId(), NOTICE.getSeq())));
+						NOTICE.getId(), NOTICE.getSeq(), NOTICE.getCreatedAt())));
 		verify(membershipNoticeService).recordBlocking(threadId, MembershipNotice.Event.LEFT, "actor-sub");
 	}
 

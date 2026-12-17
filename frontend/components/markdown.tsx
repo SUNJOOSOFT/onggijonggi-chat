@@ -5,8 +5,15 @@
  2) safeUrlTransform으로 위험한 URL 스킴을 차단한다(링크·이미지 공통).
  *********************************************************/
 
-import { Component, type ReactNode, memo } from 'react';
+import {
+  Component,
+  type ReactNode,
+  createContext,
+  memo,
+  useContext,
+} from 'react';
 import ReactMarkdown, { type Components, type Options } from 'react-markdown';
+import rehypeHighlight from 'rehype-highlight';
 import rehypeKatex from 'rehype-katex';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
@@ -39,17 +46,28 @@ function safeUrlTransform(url: string): string {
   return SAFE_URL_SCHEMES.has(scheme) ? cleaned : '';
 }
 
+/** 펜스드 코드 블록의 code만 pre 안에 있다 — 언어를 적지 않은 블록(```)에는 language-xxx 클래스가 없어 클래스로는 가를 수 없다(이슈 #482). */
+const InsidePre = createContext(false);
+
+const MarkdownCode: Components['code'] = function MarkdownCode({
+  node,
+  className,
+  children,
+  ...props
+}) {
+  const isInline = !useContext(InsidePre);
+  return (
+    <CodeBlock {...props} className={className} inline={isInline}>
+      {children}
+    </CodeBlock>
+  );
+};
+
 const components: Components = {
-  code: ({ node, className, children, ...props }) => {
-    // 펜스드 코드블록만 remark가 language-xxx 클래스를 붙이므로, className 유무로 inline을 판별한다.
-    const isInline = !/language-(\w+)/.test(className ?? '');
-    return (
-      <CodeBlock {...props} className={className} inline={isInline}>
-        {children}
-      </CodeBlock>
-    );
-  },
-  pre: ({ children }) => <>{children}</>,
+  code: MarkdownCode,
+  pre: ({ children }) => (
+    <InsidePre.Provider value={true}>{children}</InsidePre.Provider>
+  ),
   ol: ({ node, children, ...props }) => {
     return (
       <ol className="list-decimal list-outside ml-4" {...props}>
@@ -93,7 +111,7 @@ const components: Components = {
     // href는 urlTransform을 이미 거친 값(차단 시 '').
     return (
       <a
-        className="text-blue-500 hover:underline"
+        className="text-blue-600 hover:underline dark:text-blue-500"
         target="_blank"
         rel="noopener noreferrer nofollow"
         href={href || undefined}
@@ -149,9 +167,21 @@ const components: Components = {
 
 const remarkPlugins = [remarkGfm, remarkMath];
 // trust: false → \href 등으로 임의 URL·스크립트 삽입 차단.
+// 문법 강조(이슈 #484). 펜스에 적힌 언어만 쓰고 추측하지 않는다(detect: false) — 틀리게 추측하면 오히려 읽기 어렵고
+// 스트리밍 중 매번 감지하느라 무겁다. 모르는 언어와 언어를 적지 않은 블록은 rehype-highlight가 원래 단색으로 둔다.
+// 이 플러그인은 코드 글자를 클래스 붙은 span으로 쪼갤 뿐 HTML을 파싱하지 않아 rehype-raw 금지 규칙과 부딪치지 않는다.
+// react-markdown은 렌더할 때마다 처리기를 새로 만들어 플러그인 설정 함수를 다시 부르고, rehype-highlight는 그때마다
+// 강조 엔진을 새로 만들어 문법을 다시 컴파일한다(스트리밍 조각마다, 메시지마다). 변환 함수는 상태가 없어 모듈에서
+// 한 번만 만들어 돌려쓴다.
+const highlightCodeBlocks = rehypeHighlight({ detect: false });
+function rehypeHighlightShared() {
+  return highlightCodeBlocks;
+}
+
 // throwOnError: false → $...$ 짝이 통화 표기와 잘못 묶여도 그 부분만 에러로 표시하고 나머지는 계속 렌더링한다.
 const rehypePlugins: Options['rehypePlugins'] = [
   [rehypeKatex, { throwOnError: false, trust: false }],
+  rehypeHighlightShared,
 ];
 
 /** throwOnError: false로도 못 거르는 KaTeX 렌더링 에러의 이중 안전망. 수식이 깨져도 메시지 전체가

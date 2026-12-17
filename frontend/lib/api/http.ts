@@ -3,10 +3,13 @@
  설 명 : BFF 호출용 얇은 fetch 계층. 액세스 토큰을 "매 요청 시점"에 fresh하게 주입해야 하므로
  정적 headers가 아니라 커스텀 fetch로 주입한다(getSession()은 호출마다 세션을 다시 조회).
  401은 세션을 다시 불러 1회 재시도 후 강제 재로그인, 429는 Retry-After 백오프 후 재시도(상한 있음).
+ 서버가 알려 준 대기 시간이 백오프 상한보다 길면 그 안에 다시 보내도 또 429라 재시도하지 않는다.
  이 전송 계층 재시도는 이력 조회를 비롯한 authFetch 호출부가 함께 누린다.
  *********************************************************/
 
 import { getSession, signIn } from 'next-auth/react';
+
+import { notifyRateLimited } from './rate-limit';
 
 interface AuthFetchDeps {
   fetch: typeof fetch;
@@ -33,6 +36,16 @@ export function retryAfterMs(header: string | null, attempt: number): number {
   const seconds = header ? Number.parseInt(header, 10) : Number.NaN;
   const base = Number.isFinite(seconds) ? seconds * 1000 : 2 ** attempt * 500;
   return Math.min(base, RATE_LIMIT_BACKOFF_CAP_MS);
+}
+
+/** 다시 보내 볼 만한 429인가. 서버 한도는 고정 창이라, 창이 끝나기 전(Retry-After 안)에 다시 보내면 또 429다.
+ * 기다림은 상한(CAP)으로 잘리므로, Retry-After가 상한보다 길면 재시도는 실패 표시만 늦춘다(이슈 #442).
+ * 헤더가 없거나 숫자가 아니면 지수 백오프로 한 번 더 확인해 본다. */
+export function worthRetrying(header: string | null): boolean {
+  const seconds = header ? Number.parseInt(header, 10) : Number.NaN;
+  return (
+    !Number.isFinite(seconds) || seconds * 1000 <= RATE_LIMIT_BACKOFF_CAP_MS
+  );
 }
 
 /** Authorization 헤더에 accessToken을 실어 deps.fetch로 전달하는 내부 헬퍼. */
@@ -91,8 +104,18 @@ export async function authFetchWithRetry(
       return response;
     }
 
+    // 429는 다시 시도하기 전에 바로 알린다(이슈 #442) — 재시도 대기가 최대 수십 초라, 그동안 화면이 이유 없이 비어 보이지 않게
+    // 배너가 먼저 뜬다. 여러 번 알려도 저장소는 더 늦게 풀리는 쪽만 따른다.
+    if (response.status === 429) {
+      notifyRateLimited(response.headers.get('Retry-After'));
+    }
+
     // 429 → Retry-After 백오프 재시도(상한까지). 초과하면 429 그대로 반환해 UI가 안내.
-    if (response.status === 429 && rateLimitRetries < MAX_RATE_LIMIT_RETRIES) {
+    if (
+      response.status === 429 &&
+      rateLimitRetries < MAX_RATE_LIMIT_RETRIES &&
+      worthRetrying(response.headers.get('Retry-After'))
+    ) {
       rateLimitRetries += 1;
       await deps.sleep(
         retryAfterMs(response.headers.get('Retry-After'), rateLimitRetries),
