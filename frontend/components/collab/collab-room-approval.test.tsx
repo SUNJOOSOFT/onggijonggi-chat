@@ -36,6 +36,7 @@ vi.mock('@/lib/api/thread-approvals', async (importOriginal) => ({
 }));
 // 승인 연결 말고는 이 테스트의 관심이 아닌 구성요소다.
 vi.mock('@/components/sidebar-toggle', () => ({ SidebarToggle: () => null }));
+vi.mock('@/components/theme-toggle', () => ({ ThemeToggle: () => null }));
 vi.mock('@/components/thread-documents', () => ({
   ThreadDocumentsProvider: ({ children }: { children: React.ReactNode }) =>
     children,
@@ -66,6 +67,7 @@ const message = {
   groundingNotice: null,
   agent: null,
   attachments: [],
+  createdAt: null,
 };
 
 const pendingForMe: ThreadApproval = {
@@ -85,6 +87,7 @@ function room(approvalsRevision = 0) {
     state: { ...initialRoomState, messages: [message] },
     connection: 'open' as const,
     send: vi.fn(),
+    ask: vi.fn(),
     cancel: vi.fn(),
     cancellableTurnId: null,
     dismissError: vi.fn(),
@@ -93,6 +96,9 @@ function room(approvalsRevision = 0) {
     approvalsRevision,
     typing: [],
     setTyping: vi.fn(),
+    loadOlder: vi.fn(),
+    loadingOlder: false,
+    olderFailed: false,
     historyFailed: false,
   };
 }

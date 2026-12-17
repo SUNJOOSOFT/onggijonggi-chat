@@ -15,6 +15,7 @@ const baseProps = {
   terminalStatusByMessageId: {},
   failedMessageIds: [],
   onResendFailedMessage: () => undefined,
+  onDiscardFailedMessage: () => undefined,
   onAppendTurn: () => undefined,
 };
 

@@ -1,0 +1,111 @@
+apiVersion: v1
+kind: Service
+metadata: {name: seaweedfs-master}
+spec:
+  selector: {app: seaweedfs-master}
+  ports: [{name: http, port: 9333}, {name: grpc, port: 19333}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: seaweedfs-master}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: seaweedfs-master}}
+  template:
+    metadata: {labels: {app: seaweedfs-master}}
+    spec:
+      containers:
+        - name: master
+          image: chrislusf/seaweedfs:3.80
+          imagePullPolicy: IfNotPresent
+          resources:
+            requests: {memory: 64Mi}
+            limits: {memory: 256Mi}
+          args: ["master", "-ip=seaweedfs-master", "-ip.bind=0.0.0.0"]
+          ports: [{containerPort: 9333}, {containerPort: 19333}]
+          readinessProbe:
+            httpGet: {path: /cluster/status, port: 9333}
+            periodSeconds: 10
+---
+apiVersion: v1
+kind: Service
+metadata: {name: seaweedfs-volume}
+spec:
+  selector: {app: seaweedfs-volume}
+  ports: [{name: http, port: 8080}, {name: grpc, port: 18080}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: seaweedfs-volume}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: seaweedfs-volume}}
+  template:
+    metadata: {labels: {app: seaweedfs-volume}}
+    spec:
+      containers:
+        - name: volume
+          image: chrislusf/seaweedfs:3.80
+          imagePullPolicy: IfNotPresent
+          resources:
+            requests: {memory: 64Mi}
+            limits: {memory: 256Mi}
+          args: ["volume", "-ip=seaweedfs-volume", "-ip.bind=0.0.0.0", "-mserver=seaweedfs-master:9333", "-dir=/data"]
+          ports: [{containerPort: 8080}, {containerPort: 18080}]
+          volumeMounts: [{name: data, mountPath: /data}]
+          readinessProbe:
+            httpGet: {path: /status, port: 8080}
+            periodSeconds: 10
+      volumes:
+        - name: data
+          persistentVolumeClaim: {claimName: seaweedfs-volume-data}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: seaweedfs-volume-data}
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 2Gi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: seaweedfs-filer}
+spec:
+  selector: {app: seaweedfs-filer}
+  ports: [{name: http, port: 8888}, {name: grpc, port: 18888}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: seaweedfs-filer}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: seaweedfs-filer}}
+  template:
+    metadata: {labels: {app: seaweedfs-filer}}
+    spec:
+      containers:
+        - name: filer
+          image: chrislusf/seaweedfs:3.80
+          imagePullPolicy: IfNotPresent
+          resources:
+            requests: {memory: 64Mi}
+            limits: {memory: 256Mi}
+          args: ["filer", "-ip=seaweedfs-filer", "-ip.bind=0.0.0.0", "-master=seaweedfs-master:9333", "-defaultStoreDir=/data"]
+          ports: [{containerPort: 8888}, {containerPort: 18888}]
+          volumeMounts: [{name: data, mountPath: /data}]
+          readinessProbe:
+            httpGet: {path: /, port: 8888}
+            periodSeconds: 10
+      volumes:
+        - name: data
+          persistentVolumeClaim: {claimName: seaweedfs-filer-data}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: seaweedfs-filer-data}
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 2Gi}}

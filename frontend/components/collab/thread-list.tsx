@@ -21,16 +21,17 @@ import { type FormEvent, useEffect, useRef, useState } from 'react';
 import { SidebarToggle } from '@/components/sidebar-toggle';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { buildWorkspaceTree, WorkspaceTree } from './workspace-tree';
+import { WorkspaceTree, buildWorkspaceTree } from './workspace-tree';
 
 import {
-  createCollabThread,
   type CollabThreadSummary,
+  type Workspace,
+  createCollabThread,
   fetchCollabThreads,
   fetchWorkspaces,
-  type Workspace,
 } from '@/lib/api/collab';
 import { resolveChatError } from '@/lib/api/errors';
+import { hoverScrollbar } from '@/lib/hover-scrollbar';
 
 /** 방 하나를 목록 칸으로 그린다. 트리 밖(워크스페이스가 없는 방)과 평평한 목록이 같이 쓴다. */
 function ThreadCard({ thread }: { thread: CollabThreadSummary }) {
@@ -145,7 +146,8 @@ export function ThreadList() {
       </header>
 
       <div
-        className={`flex w-full flex-1 flex-col gap-4 overflow-y-auto ${
+        {...hoverScrollbar}
+        className={`flex w-full flex-1 flex-col gap-4 overflow-y-auto scrollbar-hover ${
           workspaces.length > 0 ? 'px-4 py-4' : 'mx-auto max-w-2xl p-6'
         }`}
       >

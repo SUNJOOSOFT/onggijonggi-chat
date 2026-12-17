@@ -6,7 +6,8 @@
  들어와 받은 "생각 중"(THINKING)은 협업방에서 자리 표시를 만들지 않는지(이슈 #413 결정 9)를 본다. 방 훅과 REST는 목으로 대체한다.
  *********************************************************/
 
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { toast } from 'sonner';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { fetchThreadParticipants } from '@/lib/api/collab';
@@ -21,7 +22,7 @@ import { useCollabRoom } from '@/lib/collab/use-collab-room';
 import { CollabRoom } from './collab-room';
 
 vi.mock('sonner', () => ({
-  toast: Object.assign(vi.fn(), { success: vi.fn() }),
+  toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }),
 }));
 vi.mock('@/lib/collab/use-collab-room', () => ({ useCollabRoom: vi.fn() }));
 vi.mock('@/lib/api/collab', () => ({
@@ -33,6 +34,7 @@ vi.mock('@/lib/api/thread-approvals', async (importOriginal) => ({
   listThreadApprovals: vi.fn(),
 }));
 vi.mock('@/components/sidebar-toggle', () => ({ SidebarToggle: () => null }));
+vi.mock('@/components/theme-toggle', () => ({ ThemeToggle: () => null }));
 vi.mock('@/components/thread-documents', () => ({
   ThreadDocumentsProvider: ({ children }: { children: React.ReactNode }) =>
     children,
@@ -66,14 +68,20 @@ function aiAnswer(
     groundingNotice: null,
     agent: null,
     attachments: [],
+    createdAt: null,
   };
 }
 
-function room(messages: RoomMessage[], activity: RoomActivity | null = null) {
+function room(
+  messages: RoomMessage[],
+  activity: RoomActivity | null = null,
+  history: Partial<typeof initialRoomState> = {},
+) {
   return {
-    state: { ...initialRoomState, messages, activity },
+    state: { ...initialRoomState, messages, activity, ...history },
     connection: 'open' as const,
     send: vi.fn(),
+    ask: vi.fn(),
     cancel: vi.fn(),
     cancellableTurnId: null,
     dismissError: vi.fn(),
@@ -82,11 +90,15 @@ function room(messages: RoomMessage[], activity: RoomActivity | null = null) {
     approvalsRevision: 0,
     typing: [],
     setTyping: vi.fn(),
+    loadOlder: vi.fn(),
+    loadingOlder: false,
+    olderFailed: false,
     historyFailed: false,
   };
 }
 
 beforeEach(() => {
+  vi.mocked(toast.error).mockClear();
   vi.mocked(listThreadApprovals).mockResolvedValue([]);
   vi.mocked(fetchThreadParticipants).mockResolvedValue([]);
 });
@@ -133,5 +145,283 @@ describe('CollabRoom — AI 답변의 끝 상태(이슈 #413)', () => {
     );
     render(<CollabRoom threadId="room-1" />);
     expect(screen.getByText(/웹 검색 중…/)).toBeTruthy();
+  });
+});
+
+describe('CollabRoom — 이미 올린 메시지를 AI에게 묻기(이슈 #486)', () => {
+  function myMessage(id: string, askable: boolean): RoomMessage {
+    return {
+      ...aiAnswer(id, '나중에 묻는 말', null),
+      from: { subject: 'me', displayName: '나' },
+      askable,
+    };
+  }
+
+  it('물을 수 있는 메시지에만 버튼이 보이고, 누르면 그 메시지를 묻는다', () => {
+    const current = room([myMessage('m1', true), myMessage('m2', false)]);
+    useRoom.mockReturnValue(current);
+    render(<CollabRoom threadId="room-1" />);
+
+    const buttons = screen.getAllByRole('button', { name: 'AI에게 묻기' });
+    expect(buttons).toHaveLength(1);
+
+    current.ask.mockReturnValue({ turnId: 't1' });
+    fireEvent.click(buttons[0]);
+
+    expect(current.ask).toHaveBeenCalledWith('m1');
+  });
+
+  it('누른 뒤에는 같은 메시지의 버튼을 감춰 연달아 누르지 못하게 한다', () => {
+    const current = room([myMessage('m1', true)]);
+    current.ask.mockReturnValue({ turnId: 't1' });
+    useRoom.mockReturnValue(current);
+    render(<CollabRoom threadId="room-1" />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'AI에게 묻기' }));
+
+    expect(screen.queryByRole('button', { name: 'AI에게 묻기' })).toBeNull();
+  });
+
+  it('보내지 못했으면(끊김) 버튼을 그대로 둔다', () => {
+    const current = room([myMessage('m1', true)]);
+    current.ask.mockReturnValue(null);
+    useRoom.mockReturnValue(current);
+    render(<CollabRoom threadId="room-1" />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'AI에게 묻기' }));
+
+    expect(screen.getByRole('button', { name: 'AI에게 묻기' })).toBeTruthy();
+  });
+});
+
+describe('CollabRoom — "AI 질의됨" 표식(이슈 #486)', () => {
+  it('AI 답변이 응한 메시지에만 칩을 달고, 그 메시지의 묻기 버튼은 감춘다', () => {
+    const asked = { ...aiAnswer('m1', '물어본 말', null), askable: true };
+    const other = { ...aiAnswer('m2', '그냥 한 말', null), askable: true };
+    const answer = { ...aiAnswer('a1', '답', null), askedMsgId: 'm1' };
+    useRoom.mockReturnValue(
+      room([
+        { ...asked, from: { subject: 'me', displayName: '나' } },
+        { ...other, from: { subject: 'me', displayName: '나' } },
+        answer,
+      ]),
+    );
+
+    render(<CollabRoom threadId="room-1" />);
+
+    expect(screen.getAllByText('AI 질의됨')).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: 'AI에게 묻기' })).toHaveLength(
+      1,
+    );
+  });
+});
+
+describe('CollabRoom — 답변 위 원문 인용(이슈 #488)', () => {
+  const human = (
+    id: string,
+    content: string,
+    attachments = 0,
+  ): RoomMessage => ({
+    ...aiAnswer(id, content, null),
+    from: { subject: 'kim', displayName: '김' },
+    attachments: Array.from({ length: attachments }, (_, i) => ({
+      id: `f${i}`,
+      fileName: 'a.png',
+    })),
+  });
+  const answerTo = (id: string, askedMsgId: string | null) => ({
+    ...aiAnswer(id, '답', null),
+    askedMsgId,
+  });
+
+  it('응한 메시지의 작성자와 원문을 한 줄로 인용한다', () => {
+    useRoom.mockReturnValue(
+      room([
+        human('m1', '첫 질문'),
+        human('m2', '딴 이야기'),
+        answerTo('a1', 'm1'),
+      ]),
+    );
+    render(<CollabRoom threadId="room-1" />);
+    expect(screen.getByTestId('reply-quote').textContent).toBe('↩ 김: 첫 질문');
+  });
+
+  it('바로 위 메시지에 답했어도 인용한다', () => {
+    useRoom.mockReturnValue(room([human('m1', '질문'), answerTo('a1', 'm1')]));
+    render(<CollabRoom threadId="room-1" />);
+    expect(screen.getByTestId('reply-quote').textContent).toBe('↩ 김: 질문');
+  });
+
+  it('원문을 불러오지 않았으면 대체 문구를 보인다', () => {
+    useRoom.mockReturnValue(
+      room([human('m2', '딴 이야기'), answerTo('a1', 'old')]),
+    );
+    render(<CollabRoom threadId="room-1" />);
+    expect(screen.getByTestId('reply-quote').textContent).toBe(
+      '↩ 이전 메시지에 대한 답',
+    );
+  });
+
+  it('앞의 @AI는 떼고, 첨부만 있으면 (첨부)로 보인다', () => {
+    useRoom.mockReturnValue(
+      room([
+        human('m1', '@AI  요약해줘'),
+        human('m2', '', 1),
+        human('m3', '끼어들기'),
+        answerTo('a1', 'm1'),
+        answerTo('a2', 'm2'),
+      ]),
+    );
+    render(<CollabRoom threadId="room-1" />);
+    const quotes = screen
+      .getAllByTestId('reply-quote')
+      .map((q) => q.textContent);
+    expect(quotes).toEqual(['↩ 김: 요약해줘', '↩ 김: (첨부)']);
+  });
+
+  it('askedMsgId가 없는 답변과 사람 메시지에는 인용이 없다', () => {
+    useRoom.mockReturnValue(room([human('m1', '말'), answerTo('a1', null)]));
+    render(<CollabRoom threadId="room-1" />);
+    expect(screen.queryByTestId('reply-quote')).toBeNull();
+  });
+});
+
+describe('CollabRoom — 인용을 눌러 원 메시지로 이동(이슈 #488)', () => {
+  const human = (id: string, content: string): RoomMessage => ({
+    ...aiAnswer(id, content, null),
+    from: { subject: 'kim', displayName: '김' },
+  });
+  const answerTo = (id: string, askedMsgId: string): RoomMessage => ({
+    ...aiAnswer(id, '답', null),
+    askedMsgId,
+  });
+  const messages = [
+    human('m1', '첫 질문'),
+    human('m2', '딴 이야기'),
+    answerTo('a1', 'm1'),
+  ];
+
+  it('불러온 원 메시지면 그 메시지를 강조한다', () => {
+    useRoom.mockReturnValue(room(messages));
+    render(<CollabRoom threadId="room-1" />);
+
+    fireEvent.click(screen.getByTestId('reply-quote'));
+
+    expect(document.getElementById('entry-m1')?.className).toContain('ring-2');
+  });
+
+  it('불러오지 않은 과거면 이전 대화를 불러온다', () => {
+    const current = room(
+      [human('m2', '딴 이야기'), answerTo('a1', 'old')],
+      null,
+      { hasMoreHistory: true, oldestSeq: 10 },
+    );
+    useRoom.mockReturnValue(current);
+    render(<CollabRoom threadId="room-1" />);
+
+    fireEvent.click(screen.getByTestId('reply-quote'));
+
+    expect(current.loadOlder).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('reply-quote').textContent).toBe(
+      '↩ 원 메시지를 찾는 중…',
+    );
+  });
+
+  it('이어 받은 뒤 원 메시지가 나타나면 이동하고 찾기를 멈춘다', () => {
+    const before = room(
+      [human('m2', '딴 이야기'), answerTo('a1', 'm1')],
+      null,
+      {
+        hasMoreHistory: true,
+        oldestSeq: 10,
+      },
+    );
+    useRoom.mockReturnValue(before);
+    const { rerender } = render(<CollabRoom threadId="room-1" />);
+    fireEvent.click(screen.getByTestId('reply-quote'));
+
+    useRoom.mockReturnValue(
+      room(messages, null, { hasMoreHistory: true, oldestSeq: 1 }),
+    );
+    rerender(<CollabRoom threadId="room-1" />);
+
+    expect(screen.getByTestId('reply-quote').textContent).toBe('↩ 김: 첫 질문');
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it('더 받을 과거가 없는데도 없으면 알리고 멈춘다', () => {
+    const current = room(
+      [human('m2', '딴 이야기'), answerTo('a1', 'old')],
+      null,
+      { hasMoreHistory: false, oldestSeq: 0 },
+    );
+    useRoom.mockReturnValue(current);
+    render(<CollabRoom threadId="room-1" />);
+
+    fireEvent.click(screen.getByTestId('reply-quote'));
+
+    expect(toast.error).toHaveBeenCalledWith('원 메시지를 찾지 못했어요');
+    expect(current.loadOlder).not.toHaveBeenCalled();
+    expect(screen.getByTestId('reply-quote').textContent).toBe(
+      '↩ 이전 메시지에 대한 답',
+    );
+  });
+
+  it('이어 받았는데 가장 오래된 seq가 그대로면 실패로 보고 멈춘다', () => {
+    const state = { hasMoreHistory: true, oldestSeq: 10 };
+    const msgs = [human('m2', '딴 이야기'), answerTo('a1', 'old')];
+    const first = room(msgs, null, state);
+    useRoom.mockReturnValue(first);
+    const { rerender } = render(<CollabRoom threadId="room-1" />);
+    fireEvent.click(screen.getByTestId('reply-quote'));
+    expect(first.loadOlder).toHaveBeenCalledTimes(1);
+
+    // 받는 중 → 끝났는데 seq가 그대로(실패)
+    useRoom.mockReturnValue({ ...first, loadingOlder: true });
+    rerender(<CollabRoom threadId="room-1" />);
+    useRoom.mockReturnValue({ ...first, loadingOlder: false });
+    rerender(<CollabRoom threadId="room-1" />);
+
+    expect(toast.error).toHaveBeenCalledTimes(1);
+    expect(first.loadOlder).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('CollabRoom — "AI 질의됨" 칩을 눌러 답변으로 이동(이슈 #488)', () => {
+  const human = (id: string, content: string): RoomMessage => ({
+    ...aiAnswer(id, content, null),
+    from: { subject: 'kim', displayName: '김' },
+  });
+  const answerTo = (id: string, askedMsgId: string): RoomMessage => ({
+    ...aiAnswer(id, '답', null),
+    askedMsgId,
+  });
+
+  it('칩을 누르면 그 메시지에 대한 답변을 강조한다', () => {
+    useRoom.mockReturnValue(
+      room([
+        human('m1', '첫 질문'),
+        human('m2', '그냥 한 말'),
+        answerTo('a1', 'm1'),
+        human('m3', '또 한 말'),
+        answerTo('a2', 'm3'),
+      ]),
+    );
+    render(<CollabRoom threadId="room-1" />);
+
+    const chips = screen.getAllByRole('button', { name: 'AI 질의됨' });
+    expect(chips).toHaveLength(2);
+    fireEvent.click(chips[0]);
+
+    expect(document.getElementById('entry-a1')?.className).toContain('ring-2');
+    expect(document.getElementById('entry-a2')?.className).not.toContain(
+      'ring-2',
+    );
+  });
+
+  it('질의되지 않은 메시지에는 칩이 없다', () => {
+    useRoom.mockReturnValue(room([human('m1', '말')]));
+    render(<CollabRoom threadId="room-1" />);
+    expect(screen.queryByRole('button', { name: 'AI 질의됨' })).toBeNull();
   });
 });

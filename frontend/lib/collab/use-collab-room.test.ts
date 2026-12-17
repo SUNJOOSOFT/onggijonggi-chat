@@ -13,6 +13,7 @@
 import { notifyRateLimited, resetRateLimitForTest } from '@/lib/api/rate-limit';
 import type { ThreadMessageItem } from '@/lib/api/thread-history';
 import type { RoomListener } from '@/lib/api/ws-rooms';
+import { HISTORY_PAGE_SIZE } from '@/lib/chat/use-room';
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { StrictMode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -92,7 +93,14 @@ describe('useCollabRoom — 최초 연결 따라잡기(#208)', () => {
     mocks.fetchCollabMessages.mockReturnValueOnce(history.promise);
 
     renderHook(() => useCollabRoom(THREAD));
-    expect(mocks.fetchCollabMessages).toHaveBeenNthCalledWith(1, THREAD);
+    expect(mocks.fetchCollabMessages).toHaveBeenNthCalledWith(
+      1,
+      THREAD,
+      undefined,
+      {
+        limit: 50,
+      },
+    );
 
     history.resolve([item('m1', 5)]);
     await waitFor(() => {
@@ -160,6 +168,9 @@ describe('useCollabRoom — 최초 연결 따라잡기(#208)', () => {
       2,
       THREAD,
       undefined,
+      {
+        limit: 50,
+      },
     );
   });
 
@@ -219,8 +230,15 @@ describe('useCollabRoom — 최초 연결 따라잡기(#208)', () => {
     await waitFor(() => expect(result.current.historyFailed).toBe(false), {
       timeout: 3000,
     });
-    // 두 번째 호출(회복 재조회)은 커서(10)가 아니라 처음 진입처럼 커서 없이 나간다.
-    expect(mocks.fetchCollabMessages).toHaveBeenNthCalledWith(2, THREAD);
+    // 두 번째 호출(회복 재조회)은 커서(10)가 아니라 처음 진입처럼 커서 없이 최근 한 페이지(이슈 #480)로 나간다.
+    expect(mocks.fetchCollabMessages).toHaveBeenNthCalledWith(
+      2,
+      THREAD,
+      undefined,
+      {
+        limit: HISTORY_PAGE_SIZE,
+      },
+    );
     const ids = result.current.state.messages.map((entry) =>
       'id' in entry ? entry.id : '',
     );
@@ -280,7 +298,14 @@ describe('useCollabRoom — 최초 연결 따라잡기(#208)', () => {
     await waitFor(() => {
       expect(mocks.fetchCollabMessages).toHaveBeenCalledTimes(3);
     });
-    expect(mocks.fetchCollabMessages).toHaveBeenNthCalledWith(3, 'thread-b');
+    expect(mocks.fetchCollabMessages).toHaveBeenNthCalledWith(
+      3,
+      'thread-b',
+      undefined,
+      {
+        limit: 50,
+      },
+    );
 
     mocks.fetchCollabMessages.mockResolvedValueOnce([]); // 방 B 최초 따라잡기
     act(() => {

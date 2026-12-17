@@ -431,7 +431,7 @@ class ThreadWebSocketHandlerUnitTest {
 				Duration.ofSeconds(120), 20, 20, Schedulers.parallel());
 		ThreadWebSocketHandler handler = new ThreadWebSocketHandler(new JsonMapper(), registry, dispatcher,
 				new CollabAuthorizationRevoker(registry, dispatcher),
-				provisioning, membership, directChatTurnService, noRanks(), mock(MsgFileService.class), Clock.systemUTC(), WINDOW_SECONDS,
+				provisioning, membership, directChatTurnService, noRanks(), mock(MsgFileService.class), mock(MsgAskService.class), Clock.systemUTC(), WINDOW_SECONDS,
 				MESSAGES_PER_WINDOW);
 
 		try {
@@ -497,7 +497,7 @@ class ThreadWebSocketHandlerUnitTest {
 				Duration.ofSeconds(120), 20, 20, Schedulers.parallel());
 		ThreadWebSocketHandler handler = new ThreadWebSocketHandler(new JsonMapper(), registry, dispatcher,
 				new CollabAuthorizationRevoker(registry, dispatcher),
-				provisioning, membership, directChatTurnService, noRanks(), mock(MsgFileService.class), Clock.systemUTC(), WINDOW_SECONDS,
+				provisioning, membership, directChatTurnService, noRanks(), mock(MsgFileService.class), mock(MsgAskService.class), Clock.systemUTC(), WINDOW_SECONDS,
 				MESSAGES_PER_WINDOW);
 
 		handler.handle(session).block();
@@ -554,7 +554,7 @@ class ThreadWebSocketHandlerUnitTest {
 				Duration.ofSeconds(120), 20, 20, Schedulers.parallel());
 		ThreadWebSocketHandler handler = new ThreadWebSocketHandler(new JsonMapper(), registry, dispatcher,
 				new CollabAuthorizationRevoker(registry, dispatcher),
-				provisioning, membership, directChatTurnService, noRanks(), mock(MsgFileService.class), Clock.systemUTC(), WINDOW_SECONDS,
+				provisioning, membership, directChatTurnService, noRanks(), mock(MsgFileService.class), mock(MsgAskService.class), Clock.systemUTC(), WINDOW_SECONDS,
 				MESSAGES_PER_WINDOW);
 
 		handler.handle(session).block();
@@ -709,7 +709,7 @@ class ThreadWebSocketHandlerUnitTest {
 				Duration.ofSeconds(120), 20, 20, Schedulers.parallel());
 		ThreadWebSocketHandler handler = new ThreadWebSocketHandler(new JsonMapper(), registry, dispatcher,
 				new CollabAuthorizationRevoker(registry, dispatcher),
-				provisioning, membership, mock(DirectChatTurnService.class), noRanks(), mock(MsgFileService.class), Clock.systemUTC(), WINDOW_SECONDS,
+				provisioning, membership, mock(DirectChatTurnService.class), noRanks(), mock(MsgFileService.class), mock(MsgAskService.class), Clock.systemUTC(), WINDOW_SECONDS,
 				MESSAGES_PER_WINDOW);
 
 		handler.handle(session).block();
@@ -945,7 +945,7 @@ class ThreadWebSocketHandlerUnitTest {
 		when(session.close(any(CloseStatus.class))).thenReturn(Mono.empty());
 		reactor.core.Disposable running = new ThreadWebSocketHandler(new JsonMapper(), registry, dispatcher,
 				new CollabAuthorizationRevoker(registry, dispatcher), provisioning, admittingMembership(),
-				mock(DirectChatTurnService.class), noRanks(), mock(MsgFileService.class), Clock.systemUTC(), WINDOW_SECONDS,
+				mock(DirectChatTurnService.class), noRanks(), mock(MsgFileService.class), mock(MsgAskService.class), Clock.systemUTC(), WINDOW_SECONDS,
 				MESSAGES_PER_WINDOW)
 				.handle(session).subscribe();
 		long deadline = System.currentTimeMillis() + 3000;
@@ -1012,7 +1012,7 @@ class ThreadWebSocketHandlerUnitTest {
 		configure.accept(revoker);
 		Mono<Void> handling = new ThreadWebSocketHandler(new JsonMapper(), registry, dispatcher,
 				revoker, provisioning, membership,
-				mock(DirectChatTurnService.class), noRanks(), msgFileService, Clock.systemUTC(), WINDOW_SECONDS,
+				mock(DirectChatTurnService.class), noRanks(), msgFileService, mock(MsgAskService.class), Clock.systemUTC(), WINDOW_SECONDS,
 				MESSAGES_PER_WINDOW)
 				.handle(session);
 		if (done == null) {
@@ -1090,7 +1090,7 @@ class ThreadWebSocketHandlerUnitTest {
 				Duration.ofSeconds(120), 20, 20, Schedulers.parallel());
 		return new ThreadWebSocketHandler(new JsonMapper(), registry, dispatcher,
 				new CollabAuthorizationRevoker(registry, dispatcher), provisioning,
-				admittingMembership(), directChatTurnService, noRanks(), mock(MsgFileService.class), Clock.systemUTC(), WINDOW_SECONDS, messagesPerWindow);
+				admittingMembership(), directChatTurnService, noRanks(), mock(MsgFileService.class), mock(MsgAskService.class), Clock.systemUTC(), WINDOW_SECONDS, messagesPerWindow);
 	}
 
 	/** 이 파일의 테스트는 RAG 검색을 다루지 않는다 — 항상 근거 없음으로 답해서 messages를 안
