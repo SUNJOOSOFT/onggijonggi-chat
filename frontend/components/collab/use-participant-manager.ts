@@ -53,6 +53,8 @@ export interface ParticipantManager {
 export function useParticipantManager(
   threadId: string,
   roster: ThreadParticipant[],
+  /** 내가 스스로 나가는 데 성공했을 때, 방 목록으로 보내기 직전에 부른다. 그 뒤에 오는 명단 404를 "제거당했다"로 알리지 않게 한다. */
+  onLeave?: () => void,
 ): ParticipantManager {
   const router = useRouter();
   const [pending, setPending] = useState<PendingParticipantAction | null>(null);
@@ -139,6 +141,7 @@ export function useParticipantManager(
         await removeParticipant(threadId, action.target.subject);
         if (action.target.self) {
           // 나 자신을 제거해 성공했다 — 더 이상 참가자가 아니므로 방 목록으로 보낸다.
+          onLeave?.();
           router.push('/collab');
           return;
         }

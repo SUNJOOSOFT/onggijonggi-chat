@@ -63,7 +63,7 @@ export function useThreadApprovals(
     participantsRevision: number;
     /** 토스트의 "확인"을 눌렀을 때 그 요청을 연다. */
     onOpenRequest: (approval: ThreadApproval) => void;
-    /** 명단 조회가 404면 — 더 이상 이 방의 참가자가 아니다(남이 먼저 제거했든 내가 나갔든 같다). 방 목록으로 보낸다. */
+    /** 명단을 한 번 읽은 뒤 조회가 404면 — 더 이상 이 방의 참가자가 아니다(남이 먼저 제거했든 내가 나갔든 같다). 방 목록으로 보낸다. */
     onRosterGone?: () => void;
   },
 ): ThreadApprovals {
@@ -72,6 +72,9 @@ export function useThreadApprovals(
   const [roster, setRoster] = useState<ThreadParticipant[]>([]);
   const [rosterStatus, setRosterStatus] = useState<RosterStatus>('loading');
   const [rosterTick, setRosterTick] = useState(0);
+  /** 이 방 명단을 한 번이라도 읽었는지. 읽은 적이 없는데 404면 처음부터 참가자가 아니었던 것이라(남의 방·지운 방 링크)
+   * "더 이상 참가자가 아니다"로 알리지 않는다 — 그 경우는 방 화면이 들어갈 수 없다고 보인다. */
+  const rosterLoadedRef = useRef(false);
   const onRosterGoneRef = useRef(onRosterGone);
   onRosterGoneRef.current = onRosterGone;
   const [self, setSelf] = useState<string | null>(null);
@@ -97,6 +100,7 @@ export function useThreadApprovals(
     setApprovals([]);
     setRoster([]);
     setRosterStatus('loading');
+    rosterLoadedRef.current = false;
     setNames(new Map());
     setSelf(null);
   }, [threadId]);
@@ -124,17 +128,19 @@ export function useThreadApprovals(
       .then((participants) => {
         if (!alive) return;
         participantsFailures.current = 0;
+        rosterLoadedRef.current = true;
         setRoster(participants);
         setRosterStatus('loaded');
         setNames(new Map(participants.map((p) => [p.subject, p.displayName])));
         setSelf(participants.find((p) => p.self)?.subject ?? null);
       })
       // 이름은 부가 정보지만, 못 읽으면 요청자가 UUID로 보이고 처리 결과 토스트가 안 뜬다 — 다시 읽는다.
-      // 404만은 참가자가 아니라는 확정 사실이라 다시 읽지 않고 알린다. 명단을 한 번도 못 읽었으면 대화 상대 목록에 오류를 보인다.
+      // 404만은 참가자가 아니라는 확정 사실이라 다시 읽지 않는다. 명단을 읽은 뒤의 404만 "더 이상 참가자가 아니다"로 알린다. 명단을 한 번도 못 읽었으면 대화 상대 목록에 오류를 보인다.
       .catch((err) => {
         if (!alive) return;
         if (resolveChatError(err as Error).code === 'NOT_FOUND') {
-          onRosterGoneRef.current?.();
+          if (rosterLoadedRef.current) onRosterGoneRef.current?.();
+          else setRosterStatus('error');
           return;
         }
         setRosterStatus((status) => (status === 'loaded' ? status : 'error'));

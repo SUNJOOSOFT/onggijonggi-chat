@@ -96,7 +96,7 @@ export function mergeSpeakers(
   }
   const rank = (entry: SpeakerEntry) =>
     entry.status === 'pending' ? 2 : entry.online ? 0 : 1;
-  // 같은 순위 안에서는 들어온 순서(명단 순서)를 지킨다 — 목록이 접속할 때마다 뒤섞이지 않게.
+  // 같은 순위 안에서는 서버 명단 순서(초대 대기·역할·subject 순)를 지킨다 — 목록이 접속할 때마다 뒤섞이지 않게.
   return [...entries.values()]
     .map((entry, index) => ({ entry, index }))
     .sort((a, b) => rank(a.entry) - rank(b.entry) || a.index - b.index)

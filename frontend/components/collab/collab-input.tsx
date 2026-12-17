@@ -121,7 +121,7 @@ export function CollabInput({
 
   return (
     <div className="flex w-full flex-col gap-2">
-      <div className="flex items-center justify-between gap-2 text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
         {/* 다른 사람의 입력 중 표시는 따로 줄을 두지 않고 이 안내 자리를 빌린다. 내가 AI를 부르는 중이면
             그 안내를 지우지 않고 옆에 붙인다 — 보내기 전에 알아야 하는 것이라 줄이지도 않고, 폭이 모자라면
             입력 중 문구가 말줄임된다. */}

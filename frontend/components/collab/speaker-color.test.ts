@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { SPEAKER_COLORS, speakerColor } from './speaker-color';
+import {
+  SPEAKER_COLORS,
+  extendSpeakerOrder,
+  speakerColor,
+} from './speaker-color';
 
 const order = (...subjects: string[]) =>
   new Map(subjects.map((subject, index) => [subject, index]));
@@ -14,11 +18,20 @@ describe('speakerColor', () => {
     expect(new Set(bubbles).size).toBe(6);
   });
 
-  it('새로 들어온 사람이 명단 뒤에 붙어도 이미 있던 사람의 색은 그대로다', () => {
-    const before = speakerColor('b', order('a', 'b'));
-    const after = speakerColor('b', order('a', 'b', 'c'));
+  it('명단 순서가 바뀌거나(위임·새 사람이 앞에 끼어듦) 누가 빠져도 이미 정한 색은 그대로다', () => {
+    const first = extendSpeakerOrder(new Map(), ['a', 'b', 'c']);
+    const before = ['a', 'b', 'c'].map((s) => speakerColor(s, first));
 
-    expect(after).toEqual(before);
+    // 새 사람 z가 명단 맨 앞에 오고 a가 빠졌다.
+    const after = extendSpeakerOrder(first, ['z', 'b', 'c']);
+
+    expect(['a', 'b', 'c'].map((s) => speakerColor(s, after))).toEqual(before);
+    expect(after.get('z')).toBe(3);
+  });
+
+  it('새 사람이 없으면 같은 Map을 돌려준다', () => {
+    const first = extendSpeakerOrder(new Map(), ['a', 'b']);
+    expect(extendSpeakerOrder(first, ['b', 'a'])).toBe(first);
   });
 
   it('일곱 번째부터는 색을 다시 쓴다', () => {

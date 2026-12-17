@@ -95,15 +95,32 @@ describe('명단 조회', () => {
     expect(view.result.current.rosterStatus).toBe('loaded');
   });
 
-  it('404면 더 이상 참가자가 아니라고 알린다', async () => {
+  it('명단을 읽은 뒤 404면 더 이상 참가자가 아니라고 알린다', async () => {
+    fetchRoster.mockResolvedValueOnce([person('a')]);
+    const onRosterGone = vi.fn();
+    const view = setup(0, onRosterGone);
+    await waitFor(() =>
+      expect(view.result.current.rosterStatus).toBe('loaded'),
+    );
+
+    fetchRoster.mockRejectedValueOnce(
+      new Error(JSON.stringify({ error: { code: 'NOT_FOUND' } })),
+    );
+    view.rerender({ rev: 1 });
+
+    await waitFor(() => expect(onRosterGone).toHaveBeenCalledTimes(1));
+  });
+
+  it('처음부터 404면(참가자인 적 없는 방) 알리지 않고 다시 읽지도 않는다', async () => {
     fetchRoster.mockRejectedValue(
       new Error(JSON.stringify({ error: { code: 'NOT_FOUND' } })),
     );
     const onRosterGone = vi.fn();
+    const view = setup(0, onRosterGone);
 
-    setup(0, onRosterGone);
-
-    await waitFor(() => expect(onRosterGone).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(view.result.current.rosterStatus).toBe('error'));
+    expect(onRosterGone).not.toHaveBeenCalled();
+    expect(fetchRoster).toHaveBeenCalledTimes(1);
   });
 
   it('처음 읽기가 실패하면 오류 상태가 되고, 다시 시도하면 회복한다', async () => {

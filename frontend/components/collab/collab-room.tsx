@@ -100,7 +100,7 @@ import {
 } from './message-time';
 import { ParticipantActionDialog } from './participant-action-dialog';
 import { PresenceAvatars } from './presence-avatars';
-import { speakerColor } from './speaker-color';
+import { extendSpeakerOrder, speakerColor } from './speaker-color';
 import { SpeakerColumn, SpeakerDrawer } from './speaker-panel';
 import { useParticipantManager } from './use-participant-manager';
 import {
@@ -431,6 +431,7 @@ export function CollabRoom({ threadId }: { threadId: string }) {
     rejecting: boolean;
   } | null>(null);
   const router = useRouter();
+  const leavingRef = useRef(false);
   const {
     decidable,
     nameOf,
@@ -441,7 +442,8 @@ export function CollabRoom({ threadId }: { threadId: string }) {
     reloadRoster,
   } = useThreadApprovals(threadId, {
     onRosterGone: () => {
-      // 더 이상 이 방의 참가자가 아니다 — 남이 먼저 제거했든 내가 방금 나갔든 처리는 같다.
+      // 더 이상 이 방의 참가자가 아니다 — 남이 나를 제거했다. 내가 방금 나간 것이면 이미 방 목록으로 가는 중이라 알리지 않는다.
+      if (leavingRef.current) return;
       toast.error('더 이상 이 방의 참가자가 아니에요.');
       router.push('/collab');
     },
@@ -450,11 +452,19 @@ export function CollabRoom({ threadId }: { threadId: string }) {
     participantsRevision,
     onOpenRequest: (approval) => setReviewing({ approval, rejecting: false }),
   });
-  const manager = useParticipantManager(threadId, roster);
-  const speakerOrder = useMemo(
-    () => new Map(roster.map((person, index) => [person.subject, index])),
-    [roster],
-  );
+  const manager = useParticipantManager(threadId, roster, () => {
+    leavingRef.current = true;
+  });
+  // 사람마다의 색 순번. 한 번 정한 순번은 이 화면에 있는 동안 바꾸지 않는다 — 서버 명단은 들어온 순서가 아니라(초대 대기·역할·subject 순)
+  // 명단 순서를 그대로 쓰면 누가 들어오거나 위임할 때 이미 말한 사람의 색이 바뀐다. 새 사람은 다음 순번을 받는다.
+  const speakerOrderRef = useRef<ReadonlyMap<string, number>>(new Map());
+  const speakerOrder = useMemo(() => {
+    speakerOrderRef.current = extendSpeakerOrder(
+      speakerOrderRef.current,
+      roster.map((person) => person.subject),
+    );
+    return speakerOrderRef.current;
+  }, [roster]);
   const inputRef = useRef<CollabInputHandle>(null);
   const [containerRef, endRef, scroll] = useScrollToBottom<HTMLDivElement>();
   const away = scroll?.away ?? false;

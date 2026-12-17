@@ -361,6 +361,35 @@ describe('SpeakerList — 참여자 관리(#23·#172·#173)', () => {
     expect(mocks.fetchThreadParticipants).not.toHaveBeenCalled();
   });
 
+  it('나가기에 성공하면 알린 뒤 방 목록으로 보낸다 — 뒤따르는 명단 404를 제거당했다고 알리지 않게', async () => {
+    mocks.removeParticipant.mockResolvedValue(undefined);
+    const order: string[] = [];
+    mocks.router.push.mockImplementationOnce(() => order.push('push'));
+    function LeaveHarness() {
+      const manager = useParticipantManager('thread-id', [me, boss], () =>
+        order.push('leave'),
+      );
+      return (
+        <>
+          <button
+            type="button"
+            onClick={() => manager.request({ kind: 'remove', target: me })}
+          >
+            나가기 요청
+          </button>
+          <button type="button" onClick={() => manager.confirm()}>
+            나가기 확정
+          </button>
+        </>
+      );
+    }
+    render(<LeaveHarness />);
+    fireEvent.click(screen.getByRole('button', { name: '나가기 요청' }));
+    fireEvent.click(screen.getByRole('button', { name: '나가기 확정' }));
+
+    await waitFor(() => expect(order).toEqual(['leave', 'push']));
+  });
+
   it('나가기에 성공하면 방 목록으로 보낸다', async () => {
     mocks.removeParticipant.mockResolvedValue(undefined);
     render(<Harness roster={[me, boss]} />);
