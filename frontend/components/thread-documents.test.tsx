@@ -937,6 +937,16 @@ describe('방 문서·출력·채팅 첨부 탭', () => {
     expect(document.activeElement?.textContent).toBe('채팅 첨부 0');
   });
 
+  it('고정·처리 안내는 방 문서 탭에만 보인다', async () => {
+    render(room('room'));
+    open();
+    await screen.findByText('guide.txt');
+    expect(screen.getByText(/고정한 문서 중 처리가 끝난/)).toBeTruthy();
+
+    await showTab(/^채팅 첨부/);
+    expect(screen.queryByText(/고정한 문서 중 처리가 끝난/)).toBeNull();
+  });
+
   it('채팅 첨부가 없으면 무엇이 여기에 모이는지 안내한다', async () => {
     render(room('room'));
     open();

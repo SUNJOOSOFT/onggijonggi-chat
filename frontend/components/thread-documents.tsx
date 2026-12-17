@@ -486,6 +486,8 @@ export function ThreadDocumentsProvider({
       >
         {activeTab === 'documents' && (
           <>
+            {/* 고정·처리 상태에 대한 설명이라 방 문서 탭에만 둔다. */}
+            <p className="text-xs text-muted-foreground">{guide}</p>
             {listing && !listing.canUpload && (
               <p className="text-muted-foreground">이 방은 읽기 전용입니다.</p>
             )}
@@ -951,7 +953,10 @@ export function ThreadDocumentsButton({ className }: { className?: string }) {
             <SheetTitle>방 문서</SheetTitle>
             <Refresh />
           </div>
-          <SheetDescription>{guide}</SheetDescription>
+          {/* 안내는 방 문서 탭 안에 보인다. 시트 설명은 화면 낭독기용으로만 둔다. */}
+          <SheetDescription className="sr-only">
+            방 문서·출력·채팅 첨부를 탭으로 나눠 봅니다.
+          </SheetDescription>
         </SheetHeader>
         <div className="-mx-6 flex min-h-0 flex-1 flex-col overflow-y-auto px-6 pt-1 pb-2">
           {body}
@@ -988,7 +993,6 @@ export function ThreadDocumentsPanel() {
         <h2 className="flex-1 text-sm font-semibold">방 문서</h2>
         <Refresh />
       </div>
-      <p className="text-xs text-muted-foreground">{guide}</p>
       <div className="-mx-4 flex min-h-0 flex-1 flex-col overflow-y-auto scrollbar-slim px-4 pt-1 pb-2">
         {body}
       </div>
