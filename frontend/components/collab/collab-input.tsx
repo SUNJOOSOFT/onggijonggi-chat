@@ -2,7 +2,9 @@
 
 /********************************************************
  파일명 : collab-input.tsx (components/collab)
- 설 명 : 협업방 입력창과 `@AI` 안내(이슈 #19 완료 기준 ③).
+ 설 명 : 협업방 입력창과 `@AI`·`@SOL`·`@FIN`·`@LAW` 안내(이슈 #19 완료 기준 ③, #357). 부를 에이전트를 버튼으로
+ 고르면 입력 앞머리의 멘션을 그것 하나로 바꾼다(서버는 종류가 섞이면 거절한다). 대화 상대 목록처럼 바깥에서도 같은 일을
+ 할 수 있게 ref로 insertMention을 연다.
 
  협업방은 1:1 채팅과 달리 "보냈는데 AI가 답하지 않는" 것이 정상 동작이라, 지금 쓰는 문장이
  AI를 부르는지 아닌지를 보내기 전에 보여주는 것이 이 화면의 핵심 안내다. 판정은 어디까지나
@@ -13,7 +15,13 @@
  "완성된 발화 하나"라 합칠 여지가 생겼지만 이번 범위는 아니다.
  *********************************************************/
 
-import { useEffect, useRef, useState } from 'react';
+import {
+  type Ref,
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  useState,
+} from 'react';
 import { toast } from 'sonner';
 
 import { AttachButton, PendingAttachments } from '@/components/attachments';
@@ -22,7 +30,18 @@ import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { TYPING_RESEND_MS } from '@/lib/chat/typing';
 import { useAttachments } from '@/lib/chat/use-attachments';
-import { AI_MENTION, mentionsAi } from '@/lib/collab/mention';
+import { CALLABLE_AGENTS, callableInfo } from '@/lib/collab/agents';
+import { mentionedKinds, withMention } from '@/lib/collab/mention';
+import { cn } from '@/lib/utils';
+import { agentStyle } from './agent-style';
+
+/** 바깥(대화 상대 목록)이 입력창에 시키는 일. */
+export interface CollabInputHandle {
+  /** 입력 앞머리의 멘션을 이것 하나로 바꾸고 입력창에 포커스를 준다. */
+  insertMention: (mention: string) => void;
+  /** 입력창에 포커스를 준다. */
+  focus: () => void;
+}
 
 export function CollabInput({
   canSend,
@@ -30,6 +49,7 @@ export function CollabInput({
   onCancel,
   typingLabel,
   onTyping,
+  handleRef,
 }: {
   /** 연결이 열려 있는지. 닫혀 있으면 보내기를 막는다. */
   canSend: boolean;
@@ -42,11 +62,15 @@ export function CollabInput({
   /** 입력창에 글자가 있는지 바뀔 때마다(키를 누를 때마다) 부른다. 첨부가 올라가는 동안에도 부른다.
    * 얼마나 자주 알릴지는 받는 쪽이 정한다. */
   onTyping?: (active: boolean) => void;
+  /** insertMention·focus를 받는 ref. */
+  handleRef?: Ref<CollabInputHandle>;
 }) {
   const [input, setInput] = useState('');
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const attachments = useAttachments();
-  const callsAi = mentionsAi(input);
+  const kinds = mentionedKinds(input);
+  const callsAi = kinds.length > 0;
+  const ambiguous = kinds.length > 1;
   // 첨부만 있어도 보낼 수 있다(AI는 부르지 않는다 — 나중에 @AI로 물으면 문맥으로 읽는다).
   // 올라가는 중인 첨부가 있으면 기다린다 — 지금 보내면 그 파일이 빠진다.
   const hasContent = input.trim() !== '' || attachments.uploaded.length > 0;
@@ -85,25 +109,35 @@ export function CollabInput({
     attachments.clear();
   };
 
-  /** 입력창 맨 앞에 멘션을 넣어준다 — 표기를 외우지 않아도 AI를 부를 수 있게 하는 안내의 일부다.
-   * 뒤 공백을 지우지 않는 것은 곧바로 이어 칠 때 `@AI본문`으로 붙어버리기 때문이다. */
-  const prependMention = () => {
-    setInput((current) =>
-      mentionsAi(current) ? current : `${AI_MENTION} ${current}`,
-    );
+  /** 입력창 맨 앞에 멘션을 넣어준다 — 표기를 외우지 않아도 에이전트를 부를 수 있게 하는 안내의 일부다. */
+  const insertMention = (mention: string) => {
+    setInput((current) => withMention(current, mention));
     textareaRef.current?.focus();
   };
+  useImperativeHandle(handleRef, () => ({
+    insertMention,
+    focus: () => textareaRef.current?.focus(),
+  }));
 
   return (
     <div className="flex w-full flex-col gap-2">
-      <div className="flex items-center justify-between gap-2 text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
         {/* 다른 사람의 입력 중 표시는 따로 줄을 두지 않고 이 안내 자리를 빌린다. 내가 AI를 부르는 중이면
             그 안내를 지우지 않고 옆에 붙인다 — 보내기 전에 알아야 하는 것이라 줄이지도 않고, 폭이 모자라면
             입력 중 문구가 말줄임된다. */}
         <span className="flex min-w-0 items-center gap-1.5 text-muted-foreground">
           {callsAi && (
-            <span className="shrink-0 text-foreground">
-              AI가 이 메시지에 답합니다.
+            <span
+              className={cn(
+                'shrink-0',
+                ambiguous ? 'text-destructive' : 'text-foreground',
+              )}
+            >
+              {ambiguous
+                ? '한 메시지에는 에이전트를 하나만 멘션해 주세요.'
+                : kinds[0] === 'ai'
+                  ? 'AI가 이 메시지에 답합니다.'
+                  : `${callableInfo(kinds[0]).label} 에이전트가 이 메시지에 답합니다.`}
             </span>
           )}
           {typingLabel ? (
@@ -118,20 +152,31 @@ export function CollabInput({
           ) : (
             !callsAi && (
               <span>
-                참여자에게만 보입니다. {AI_MENTION} 를 붙이면 AI가 답합니다.
+                참여자에게만 보입니다. 에이전트를 멘션하면 그 역할로 답합니다.
               </span>
             )
           )}
         </span>
-        <Button
-          type="button"
-          variant="ghost"
-          className="h-7 px-2 text-xs"
-          onClick={prependMention}
-          disabled={callsAi}
-        >
-          {AI_MENTION} 부르기
-        </Button>
+        <div className="flex shrink-0 items-center gap-0.5">
+          {CALLABLE_AGENTS.map((agent) => (
+            <Button
+              key={agent.key}
+              type="button"
+              variant="ghost"
+              className="h-7 gap-1 px-1.5 text-xs"
+              title={`${agent.mention} — ${agent.role}`}
+              aria-label={`${agent.label} 부르기 — ${agent.role}`}
+              onClick={() => insertMention(agent.mention)}
+              disabled={!canSend}
+            >
+              <span
+                aria-hidden="true"
+                className={cn('size-2 rounded-full', agentStyle(agent.key).dot)}
+              />
+              {agent.mention}
+            </Button>
+          ))}
+        </div>
       </div>
 
       <PendingAttachments

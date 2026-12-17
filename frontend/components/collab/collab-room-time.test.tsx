@@ -40,7 +40,7 @@ vi.mock('@/components/thread-documents', () => ({
   ThreadDocumentsButton: () => null,
   ThreadDocumentsPanel: () => null,
 }));
-vi.mock('./participants-sheet', () => ({ ParticipantsSheet: () => null }));
+vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }));
 vi.mock('./collab-input', () => ({ CollabInput: () => null }));
 vi.mock('@/components/use-scroll-to-bottom', () => ({
   useScrollToBottom: () => [{ current: null }, { current: null }],

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { mentionsAi } from './mention';
+import { mentionedKinds, mentionsAi, withMention } from './mention';
 
 describe('mentionsAi', () => {
   it('대소문자를 가리지 않고 잡는다', () => {
@@ -23,5 +23,45 @@ describe('mentionsAi', () => {
     expect(mentionsAi('team@AI 알려줘')).toBe(false);
     expect(mentionsAi('@AIX 알려줘')).toBe(false);
     expect(mentionsAi('@AI_1 알려줘')).toBe(false);
+  });
+});
+
+describe('mentionedKinds (#357)', () => {
+  it('에이전트 멘션을 대소문자 없이 종류별로 모은다', () => {
+    expect(mentionedKinds('@FIN 비용 검토')).toEqual(['fin']);
+    expect(mentionedKinds('@law 이 조항은?')).toEqual(['law']);
+    expect(mentionedKinds('@Sol 정리해줘')).toEqual(['sol']);
+  });
+
+  it('같은 종류를 여러 번 써도 한 종류로 센다', () => {
+    expect(mentionedKinds('@AI 하나 @AI야 둘')).toEqual(['ai']);
+  });
+
+  it('서로 다른 종류가 섞이면 종류가 둘 이상이다(서버가 거절하는 경우)', () => {
+    expect(mentionedKinds('@FIN @LAW 같이 봐줘')).toEqual(['fin', 'law']);
+  });
+
+  it('서버와 같은 경계로 거른다', () => {
+    expect(mentionedKinds('team@FIN 알려줘')).toEqual([]);
+    expect(mentionedKinds('@FINAL 본')).toEqual([]);
+    expect(mentionedKinds('@LAW_2')).toEqual([]);
+    expect(mentionedKinds('@FIN야 비용은?')).toEqual(['fin']);
+  });
+});
+
+describe('withMention (#357)', () => {
+  it('멘션이 없으면 앞머리에 붙이고 곧바로 이어 칠 공백을 남긴다', () => {
+    expect(withMention('', '@FIN')).toBe('@FIN ');
+    expect(withMention('비용 검토', '@FIN')).toBe('@FIN 비용 검토');
+  });
+
+  it('이미 멘션이 있으면 쌓지 않고 바꾼다', () => {
+    expect(withMention('@AI 비용 검토', '@FIN')).toBe('@FIN 비용 검토');
+    expect(withMention('@FIN @LAW 같이', '@SOL')).toBe('@SOL 같이');
+    expect(mentionedKinds(withMention('@LAW 이건?', '@FIN'))).toEqual(['fin']);
+  });
+
+  it('문장 중간의 멘션도 지워 한 종류만 남긴다', () => {
+    expect(withMention('이거 @LAW 로 봐줘', '@FIN')).toBe('@FIN 이거  로 봐줘');
   });
 });

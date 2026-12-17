@@ -27,6 +27,7 @@ vi.mock('sonner', () => ({
 }));
 vi.mock('@/lib/collab/use-mark-read', () => ({ useMarkRead: vi.fn() }));
 vi.mock('@/lib/collab/use-collab-room', () => ({ useCollabRoom: vi.fn() }));
+vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }));
 vi.mock('@/lib/api/collab', () => ({
   fetchCollabThreads: vi.fn().mockResolvedValue([]),
   fetchThreadParticipants: vi.fn(),
@@ -45,7 +46,6 @@ vi.mock('@/components/thread-documents', () => ({
   ThreadDocumentsButton: () => null,
   ThreadDocumentsPanel: () => null,
 }));
-vi.mock('./participants-sheet', () => ({ ParticipantsSheet: () => null }));
 vi.mock('./collab-input', () => ({ CollabInput: () => null }));
 vi.mock('@/components/use-scroll-to-bottom', () => ({
   useScrollToBottom: () => [{ current: null }, { current: null }],

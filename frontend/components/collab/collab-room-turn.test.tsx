@@ -6,7 +6,14 @@
  들어와 받은 "생각 중"(THINKING)은 협업방에서 자리 표시를 만들지 않는지(이슈 #413 결정 9)를 본다. 방 훅과 REST는 목으로 대체한다.
  *********************************************************/
 
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react';
 import { toast } from 'sonner';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -20,6 +27,7 @@ import {
 } from '@/lib/chat/room-state';
 import { useCollabRoom } from '@/lib/collab/use-collab-room';
 import { CollabRoom } from './collab-room';
+import { SPEAKER_COLORS } from './speaker-color';
 
 vi.mock('sonner', () => ({
   toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }),
@@ -35,6 +43,7 @@ vi.mock('@/lib/api/thread-approvals', async (importOriginal) => ({
   listThreadApprovals: vi.fn(),
 }));
 vi.mock('@/components/sidebar-toggle', () => ({ SidebarToggle: () => null }));
+vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }));
 vi.mock('@/components/theme-toggle', () => ({ ThemeToggle: () => null }));
 vi.mock('@/components/thread-documents', () => ({
   ThreadDocumentsProvider: ({ children }: { children: React.ReactNode }) =>
@@ -42,7 +51,6 @@ vi.mock('@/components/thread-documents', () => ({
   ThreadDocumentsButton: () => null,
   ThreadDocumentsPanel: () => null,
 }));
-vi.mock('./participants-sheet', () => ({ ParticipantsSheet: () => null }));
 vi.mock('./collab-input', () => ({ CollabInput: () => null }));
 vi.mock('@/components/use-scroll-to-bottom', () => ({
   useScrollToBottom: () => [{ current: null }, { current: null }],
@@ -425,5 +433,99 @@ describe('CollabRoom — "AI 질의됨" 칩을 눌러 답변으로 이동(이슈
     useRoom.mockReturnValue(room([human('m1', '말')]));
     render(<CollabRoom threadId="room-1" />);
     expect(screen.queryByRole('button', { name: 'AI 질의됨' })).toBeNull();
+  });
+});
+
+describe('CollabRoom — 에이전트 구분(#357)', () => {
+  it('답한 에이전트를 이름 배지와 색 띠로 구분한다', () => {
+    useRoom.mockReturnValue(
+      room([
+        { ...aiAnswer('a1', '재무 의견', null), agent: 'fin' },
+        { ...aiAnswer('a2', '법률 의견', null), agent: 'law' },
+        aiAnswer('a3', '기본 답', null),
+      ]),
+    );
+
+    render(<CollabRoom threadId="room-1" />);
+
+    // 대화 상대 목록에도 같은 배지가 있으므로 말풍선 안에서만 찾는다.
+    const bubble = (text: string) =>
+      screen.getByText(text).closest('div[id]') as HTMLElement;
+    const fin = within(bubble('재무 의견')).getByText('FIN');
+    expect(fin.getAttribute('title')).toBe('재무 분석');
+    expect(fin.className).toContain('emerald');
+    expect(bubble('재무 의견').className).toContain('border-l-emerald-500');
+    expect(within(bubble('법률 의견')).getByText('LAW')).toBeTruthy();
+    expect(within(bubble('기본 답')).getByText('AI')).toBeTruthy();
+  });
+
+  it('대화 상대 목록은 명단을 따로 읽지 않고 입장 때 읽은 결과를 접속자와 합쳐 보인다', async () => {
+    vi.mocked(fetchThreadParticipants).mockClear();
+    vi.mocked(fetchThreadParticipants).mockResolvedValue([
+      {
+        subject: 'me',
+        role: 'OWNER',
+        self: true,
+        displayName: '나',
+        pending: false,
+        workspaceAccess: true,
+      },
+      {
+        subject: 'other',
+        role: 'MEMBER',
+        self: false,
+        displayName: '남',
+        pending: false,
+        workspaceAccess: true,
+      },
+    ]);
+    const base = room([]);
+    useRoom.mockReturnValue({
+      ...base,
+      state: {
+        ...base.state,
+        participants: [{ subject: 'me', displayName: '나' }],
+      },
+    });
+
+    render(<CollabRoom threadId="room-1" />);
+
+    expect(await screen.findByText('참여자 2명 · 접속 1')).toBeTruthy();
+    expect(fetchThreadParticipants).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('CollabRoom — 사람마다 다른 말풍선 색', () => {
+  it('참여자 명단 순서대로 색을 나눠 주어 여섯 명의 말풍선 배경이 모두 다르다', async () => {
+    const people = ['p0', 'p1', 'p2', 'p3', 'p4', 'p5'];
+    vi.mocked(fetchThreadParticipants).mockResolvedValue(
+      people.map((subject) => ({
+        subject,
+        role: 'MEMBER' as const,
+        self: false,
+        displayName: `이름${subject}`,
+        pending: false,
+        workspaceAccess: true,
+      })),
+    );
+    useRoom.mockReturnValue(
+      room(
+        people.map((subject) => ({
+          ...aiAnswer(`m-${subject}`, `${subject}의 말`, null),
+          from: { subject, displayName: `이름${subject}` },
+        })),
+      ),
+    );
+
+    render(<CollabRoom threadId="room-1" />);
+
+    await waitFor(() => {
+      people.forEach((subject, index) => {
+        const bubble = screen
+          .getByText(`${subject}의 말`)
+          .closest('div[id]') as HTMLElement;
+        expect(bubble.className).toContain(SPEAKER_COLORS[index].bubble);
+      });
+    });
   });
 });

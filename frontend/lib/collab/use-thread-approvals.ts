@@ -11,13 +11,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
-import { fetchThreadParticipants } from '@/lib/api/collab';
+import {
+  type ThreadParticipant,
+  fetchThreadParticipants,
+} from '@/lib/api/collab';
+import { resolveChatError } from '@/lib/api/errors';
 import { useRateLimitRecovery } from '@/lib/api/rate-limit';
 import {
   type ThreadApproval,
   listThreadApprovals,
 } from '@/lib/api/thread-approvals';
 import { approvalToasts } from './approval-diff';
+
+export type RosterStatus = 'loading' | 'loaded' | 'error';
 
 /** 조회가 실패했을 때 다시 읽는 횟수와 첫 대기(ms). 대기는 두 배씩 늘어난다(3s, 6s, 12s). */
 const MAX_RETRIES = 3;
@@ -27,6 +33,12 @@ export interface ThreadApprovals {
   approvals: ThreadApproval[];
   /** 내가 지금 승인·반려할 수 있는 요청. 오래된 것부터다. */
   decidable: ThreadApproval[];
+  /** 방 참여자 명단(대기 초대 포함). 방에 들어올 때와 participant.changed 때 읽은 마지막 결과다. 화자 목록이 같은 조회를 재사용한다. */
+  participants: ThreadParticipant[];
+  /** 명단 조회 상태. 한 번이라도 읽었으면 이후 갱신이 실패해도 loaded로 남는다(옛 목록을 지우지 않는다). */
+  rosterStatus: RosterStatus;
+  /** 명단을 다시 읽는다(조회가 실패했을 때의 "다시 시도"). */
+  reloadRoster: () => void;
   /** subject의 표시 이름. 명단에 없으면 subject다. */
   nameOf: (subject: string) => string;
   /** 나의 subject. 명단을 읽기 전에는 null이다. */
@@ -42,6 +54,7 @@ export function useThreadApprovals(
     open,
     participantsRevision,
     onOpenRequest,
+    onRosterGone,
   }: {
     /** approval.changed를 받을 때마다 오르는 눈금(Room.approvalsRevision). */
     revision: number;
@@ -50,10 +63,20 @@ export function useThreadApprovals(
     participantsRevision: number;
     /** 토스트의 "확인"을 눌렀을 때 그 요청을 연다. */
     onOpenRequest: (approval: ThreadApproval) => void;
+    /** 명단을 한 번 읽은 뒤 조회가 404면 — 더 이상 이 방의 참가자가 아니다(남이 먼저 제거했든 내가 나갔든 같다). 방 목록으로 보낸다. */
+    onRosterGone?: () => void;
   },
 ): ThreadApprovals {
   const [approvals, setApprovals] = useState<ThreadApproval[]>([]);
   const [names, setNames] = useState<Map<string, string>>(new Map());
+  const [roster, setRoster] = useState<ThreadParticipant[]>([]);
+  const [rosterStatus, setRosterStatus] = useState<RosterStatus>('loading');
+  const [rosterTick, setRosterTick] = useState(0);
+  /** 이 방 명단을 한 번이라도 읽었는지. 읽은 적이 없는데 404면 처음부터 참가자가 아니었던 것이라(남의 방·지운 방 링크)
+   * "더 이상 참가자가 아니다"로 알리지 않는다 — 그 경우는 방 화면이 들어갈 수 없다고 보인다. */
+  const rosterLoadedRef = useRef(false);
+  const onRosterGoneRef = useRef(onRosterGone);
+  onRosterGoneRef.current = onRosterGone;
   const [self, setSelf] = useState<string | null>(null);
   const [reloadTick, setReloadTick] = useState(0);
   /** 마지막으로 읽은 목록. null이면 아직 한 번도 못 읽어 첫 조회에서 토스트를 띄우지 않는다. */
@@ -75,6 +98,9 @@ export function useThreadApprovals(
   useEffect(() => {
     previousRef.current = null;
     setApprovals([]);
+    setRoster([]);
+    setRosterStatus('loading');
+    rosterLoadedRef.current = false;
     setNames(new Map());
     setSelf(null);
   }, [threadId]);
@@ -94,7 +120,7 @@ export function useThreadApprovals(
     approvalsFailures.current = 0;
   }, [threadId]);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: participantsRevision·participantsRetry·rateLimitRecovery는 재조회 신호다
+  // biome-ignore lint/correctness/useExhaustiveDependencies: participantsRevision·participantsRetry·rateLimitRecovery·rosterTick은 재조회 신호다
   useEffect(() => {
     let alive = true;
     let retry: ReturnType<typeof setTimeout> | undefined;
@@ -102,12 +128,23 @@ export function useThreadApprovals(
       .then((participants) => {
         if (!alive) return;
         participantsFailures.current = 0;
+        rosterLoadedRef.current = true;
+        setRoster(participants);
+        setRosterStatus('loaded');
         setNames(new Map(participants.map((p) => [p.subject, p.displayName])));
         setSelf(participants.find((p) => p.self)?.subject ?? null);
       })
       // 이름은 부가 정보지만, 못 읽으면 요청자가 UUID로 보이고 처리 결과 토스트가 안 뜬다 — 다시 읽는다.
-      .catch(() => {
-        if (!alive || participantsFailures.current >= MAX_RETRIES) return;
+      // 404만은 참가자가 아니라는 확정 사실이라 다시 읽지 않는다. 명단을 읽은 뒤의 404만 "더 이상 참가자가 아니다"로 알린다. 명단을 한 번도 못 읽었으면 대화 상대 목록에 오류를 보인다.
+      .catch((err) => {
+        if (!alive) return;
+        if (resolveChatError(err as Error).code === 'NOT_FOUND') {
+          if (rosterLoadedRef.current) onRosterGoneRef.current?.();
+          else setRosterStatus('error');
+          return;
+        }
+        setRosterStatus((status) => (status === 'loaded' ? status : 'error'));
+        if (participantsFailures.current >= MAX_RETRIES) return;
         const wait = RETRY_BASE_MS * 2 ** participantsFailures.current;
         participantsFailures.current += 1;
         retry = setTimeout(
@@ -119,7 +156,13 @@ export function useThreadApprovals(
       alive = false;
       if (retry) clearTimeout(retry);
     };
-  }, [threadId, participantsRevision, participantsRetry, rateLimitRecovery]);
+  }, [
+    threadId,
+    participantsRevision,
+    participantsRetry,
+    rateLimitRecovery,
+    rosterTick,
+  ]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: revision·reloadTick·open·approvalsRetry·rateLimitRecovery는 재조회 신호다
   useEffect(() => {
@@ -180,6 +223,21 @@ export function useThreadApprovals(
     [approvals],
   );
   const reload = useCallback(() => setReloadTick((tick) => tick + 1), []);
+  const reloadRoster = useCallback(() => {
+    // "다시 시도"는 자동 재시도 횟수와 따로 센다 — 다 써 버렸어도 사람이 누르면 다시 읽는다.
+    participantsFailures.current = 0;
+    setRosterStatus('loading');
+    setRosterTick((tick) => tick + 1);
+  }, []);
 
-  return { approvals, decidable, nameOf, self, reload };
+  return {
+    approvals,
+    decidable,
+    participants: roster,
+    rosterStatus,
+    reloadRoster,
+    nameOf,
+    self,
+    reload,
+  };
 }
