@@ -46,6 +46,7 @@ import {
   SheetTitle,
   SheetTrigger,
 } from '@/components/ui/sheet';
+import { hoverScrollbar } from '@/lib/hover-scrollbar';
 import { cn } from '@/lib/utils';
 import {
   changeThreadDocument,
@@ -621,13 +622,14 @@ export function ThreadDocumentsProvider({
               </p>
             )}
             {/* 처리 상태가 바뀌면 화면 낭독기가 알린다. 같은 내용의 폴링은 DOM이 바뀌지 않아 다시 읽지 않는다. */}
-            {/* 파일이 많아도 업로드 영역은 위에 그대로 있고, 목록만 이 안에서 스크롤한다. */}
+            {/* 파일이 많아도 업로드 영역은 위에 그대로 있고, 목록만 이 안에서 스크롤한다. 탭 안의 세 목록은 대화 영역처럼 마우스를 올릴 때만 스크롤바를 보인다(이슈 #479). */}
             <ul
               className={cn(
-                'min-h-0 space-y-2 overflow-y-auto overscroll-contain pr-1',
+                'min-h-0 space-y-2 overflow-y-auto scrollbar-hover overscroll-contain pr-1',
                 total > 0 && 'min-h-24',
               )}
               aria-live="polite"
+              {...hoverScrollbar}
             >
               {listing?.documents.map((doc) => (
                 <li
@@ -751,8 +753,9 @@ export function ThreadDocumentsProvider({
               </p>
             )}
             <ul
-              className="min-h-0 space-y-2 overflow-y-auto overscroll-contain pr-1"
+              className="min-h-0 space-y-2 overflow-y-auto scrollbar-hover overscroll-contain pr-1"
               aria-live="polite"
+              {...hoverScrollbar}
             >
               {outputs.map((output) => (
                 <li
@@ -814,8 +817,9 @@ export function ThreadDocumentsProvider({
               </p>
             )}
             <ul
-              className="min-h-0 space-y-2 overflow-y-auto overscroll-contain pr-1"
+              className="min-h-0 space-y-2 overflow-y-auto scrollbar-hover overscroll-contain pr-1"
               aria-live="polite"
+              {...hoverScrollbar}
             >
               {listing.attachments.map((attachment) => (
                 <li
