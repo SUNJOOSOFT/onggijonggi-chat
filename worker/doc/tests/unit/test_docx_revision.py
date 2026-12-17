@@ -159,3 +159,52 @@ def test_a_change_that_itself_spans_paragraphs_is_still_refused() -> None:
 
     assert error.value.code == "EDIT_NOT_FOUND"
     assert "spans several paragraphs" in error.value.message
+
+
+def bylaw() -> bytes:
+    document = Document()
+    document.add_paragraph("제4조(회비) 회원은 매월 회비를 납부한다.")
+    document.add_paragraph("제5조(탈퇴)")
+    document.add_paragraph("회원은 언제든지 탈퇴할 수 있다.")
+    output = BytesIO()
+    document.save(output)
+    return output.getvalue()
+
+
+def test_a_sentence_added_at_the_end_of_a_paragraph_stays_in_that_paragraph() -> None:
+    # #464 리뷰: 문단 끝에 덧붙인 문장이 다음 문단(조 제목) 앞에 들어가면 안 된다.
+    revised = revise(bylaw(), [DocumentEdit(
+        before="회원은 매월 회비를 납부한다.\n\n제5조(탈퇴)",
+        after="회원은 매월 회비를 납부한다. 단, 신입은 면제한다.\n\n제5조(탈퇴)")])
+
+    texts = [paragraph.text for paragraph in paragraphs(revised)]
+    assert texts[:3] == ["제4조(회비) 회원은 매월 회비를 납부한다. 단, 신입은 면제한다.", "제5조(탈퇴)", "회원은 언제든지 탈퇴할 수 있다."]
+    rows = [[cell.text for cell in row.cells] for row in Document(BytesIO(revised)).tables[-1].rows]
+    assert rows[1:] == [["제4조(회비) 회원은 매월 회비를 납부한다.", "제4조(회비) 회원은 매월 회비를 납부한다. 단, 신입은 면제한다."]]
+
+
+def test_text_added_before_the_next_paragraph_goes_to_that_paragraph() -> None:
+    revised = revise(bylaw(), [DocumentEdit(before="회비를 납부한다.\n제5조(탈퇴)", after="회비를 납부한다.\n(개정) 제5조(탈퇴)")])
+
+    texts = [paragraph.text for paragraph in paragraphs(revised)]
+    assert texts[:2] == ["제4조(회비) 회원은 매월 회비를 납부한다.", "(개정) 제5조(탈퇴)"]
+
+
+@pytest.mark.parametrize(
+    "after",
+    ["회원은 매월 회비를 납부한다. 단, 신입은 면제한다. 제5조(탈퇴)", "회원은 매월 회비를 납부한다. (개정) 제5조(탈퇴)"],
+)
+def test_text_inserted_at_a_paragraph_boundary_without_a_line_break_is_refused(after: str) -> None:
+    # 줄바꿈 없이 이어 쓰면 앞 문단 끝인지 다음 문단 앞인지 알 수 없다 — 엉뚱한 문단을 고치지 않게 거절한다.
+    with pytest.raises(WorkerError) as error:
+        revise(bylaw(), [DocumentEdit(before="회원은 매월 회비를 납부한다. 제5조(탈퇴)", after=after)])
+
+    assert error.value.code == "EDIT_AT_PARAGRAPH_BOUNDARY"
+
+
+def test_paragraphs_split_by_line_breaks_that_both_change_are_refused() -> None:
+    with pytest.raises(WorkerError) as error:
+        revise(bylaw(), [DocumentEdit(before="회비를 납부한다.\n제5조(탈퇴)", after="회비를 낸다.\n제5조(퇴회)")])
+
+    assert error.value.code == "EDIT_NOT_FOUND"
+    assert "spans several paragraphs" in error.value.message
