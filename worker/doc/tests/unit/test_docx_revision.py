@@ -161,6 +161,16 @@ def test_a_change_that_itself_spans_paragraphs_is_still_refused() -> None:
     assert "spans several paragraphs" in error.value.message
 
 
+def test_a_replacement_in_one_of_the_paragraphs_split_by_line_breaks_keeps_the_others() -> None:
+    # 모델이 조 제목과 본문을 줄바꿈으로 나눠 옮긴 경우 — 바뀐 본문만 고치고 서식과 제목은 그대로 둔다.
+    revised = revise(source(), [DocumentEdit(before="취업규칙\n연장근로는 1주 12시간을", after="취업규칙\n연장근로는 1주 18시간을")])
+
+    rule = paragraphs(revised)[1]
+    assert rule.text == "연장근로는 1주 18시간을 초과할 수 없다."
+    assert rule.style.name == "List Number"
+    assert paragraphs(revised)[0].text == "취업규칙"
+
+
 def bylaw() -> bytes:
     document = Document()
     document.add_paragraph("제4조(회비) 회원은 매월 회비를 납부한다.")
