@@ -2,6 +2,7 @@
 
 import {
   createContext,
+  type KeyboardEvent,
   type ReactNode,
   useCallback,
   useContext,
@@ -60,7 +61,7 @@ import {
   type ThreadDocumentsListing,
   type ThreadOutput,
 } from '@/lib/api/thread-documents';
-import { useRateLimitRecovery } from '@/lib/api/rate-limit';
+import { useRateLimit, useRateLimitRecovery } from '@/lib/api/rate-limit';
 
 /** 창 폭 때문에 패널이 켜지거나 꺼지는 전환이 직전 조회로부터 이 시간 안이면 목록을 다시 읽지 않는다. */
 const PANEL_REREAD_GAP_MS = 5_000;
@@ -95,6 +96,10 @@ function revoked(cause: unknown): boolean {
   const status = (cause as { status?: unknown } | null)?.status;
   return status === 401 || status === 403 || status === 404;
 }
+/** 요청 한도(429)다. 위쪽 배너가 이미 알리므로 패널에는 오류 문구를 띄우지 않는다. */
+function rateLimited(cause: unknown): boolean {
+  return (cause as { status?: unknown } | null)?.status === 429;
+}
 function aborted(cause: unknown): boolean {
   return cause instanceof DOMException && cause.name === 'AbortError';
 }
@@ -117,6 +122,8 @@ type ThreadDocumentsContext = {
 };
 const Context = createContext<ThreadDocumentsContext | null>(null);
 
+type DocumentsTab = 'documents' | 'outputs' | 'attachments';
+
 function useDocuments(): ThreadDocumentsContext {
   const value = useContext(Context);
   if (!value) throw new Error('ThreadDocumentsProvider 안에서 써야 합니다.');
@@ -128,7 +135,7 @@ function useDocuments(): ThreadDocumentsContext {
  * 상태는 방마다 한 곳에 두고, 좁은 화면은 헤더 버튼의 시트(ThreadDocumentsButton)로,
  * 넓은 화면은 오른쪽 패널(ThreadDocumentsPanel)로 같은 목록을 보여 준다. 폴링은 둘 중 하나가 보일 때만 한다.
  * 이 방에 보낸 채팅 첨부도 같은 목록 응답에 실려 오고, 원본 내려받기와 방 문서 등록을 여기서 한다.
- * AI가 만든 문서(출력)는 별도 API로 읽어 같은 패널의 "출력" 구역에 보이고 내려받기만 한다.
+ * AI가 만든 문서(출력)는 별도 API로 읽어 같은 패널의 "출력" 탭에 보이고 내려받기만 한다. 방 문서·출력·채팅 첨부는 탭으로 나눠 한 번에 하나만 보인다.
  * attachmentCount는 화면에 받은 메시지의 첨부 수다. 바뀌면 폴링을 기다리지 않고 바로 다시 읽는다.
  * senderNames는 subject → 표시 이름이다. 첨부를 보낸 사람 이름을 화면이 이미 받은 메시지 작성자에서 찾는다.
  */
@@ -152,13 +159,20 @@ export function ThreadDocumentsProvider({
   // 출력은 방 문서와 따로 읽는다. 출력 조회가 실패해도 방 문서 목록은 그대로 보여 준다.
   const [outputs, setOutputs] = useState<ThreadOutput[] | null>(null);
   const [outputError, setOutputError] = useState('');
+  // 출력을 볼 권한이 없다는 응답(401·403·404)을 받았을 때만 출력 탭을 숨긴다. 한도(429)·네트워크 오류로 못 읽은 것은 탭을 남겨 둔다.
+  const [outputsDenied, setOutputsDenied] = useState(false);
   const [file, setFile] = useState<File | null>(null);
   const [dragging, setDragging] = useState(false);
   // 조회 오류는 다음 조회 성공이 지우고, 변경·내려받기 오류는 사용자가 다음 작업을 할 때까지 남긴다.
   const [listError, setListError] = useState('');
+  // 목록·출력 조회가 요청 한도(429)로 실패했다. 다음 조회가 성공하면 지운다.
+  const [listLimited, setListLimited] = useState(false);
+  const [outputsLimited, setOutputsLimited] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [confirmation, setConfirmation] = useState<string | null>(null);
+  // 방 문서·출력·채팅 첨부를 탭으로 나눠 한 번에 하나만 보인다. 좁은 패널에 셋을 쌓아 높이를 쪼개면 어느 것도 제대로 안 보여서다.
+  const [tab, setTab] = useState<DocumentsTab>('documents');
   const sequence = useRef(0);
   // 마지막으로 읽기 시작한 시각. 패널이 보이게 되는 전환이 곧바로 같은 목록을 또 읽지 않게 하는 데 쓴다.
   const lastRead = useRef(0);
@@ -199,10 +213,19 @@ export function ThreadDocumentsProvider({
         setListing(next);
         if ('value' in read) {
           setOutputs(read.value);
+          setOutputsDenied(false);
+          setOutputsLimited(false);
           setOutputError('');
         } else if (!aborted(read.cause)) {
-          if (revoked(read.cause)) setOutputs(null);
-          setOutputError(messageOf(read.cause, '출력을 불러오지 못했어요.'));
+          if (revoked(read.cause)) {
+            setOutputs(null);
+            setOutputsDenied(true);
+          }
+          const limited = rateLimited(read.cause);
+          setOutputsLimited(limited);
+          setOutputError(
+            limited ? '' : messageOf(read.cause, '출력을 불러오지 못했어요.'),
+          );
         }
         setConfirmation((id) =>
           id && next.documents.some((doc) => doc.id === id && doc.canDelete)
@@ -210,6 +233,7 @@ export function ThreadDocumentsProvider({
             : null,
         );
         setListError('');
+        setListLimited(false);
         // 조회가 보여 준 최신 상태를 기준으로 다시 고르게 한다. 실패 뒤 재시도용으로 남긴 요청 UUID를 오래 두면,
         // 그사이 남이 반대로 바꾼 뒤 같은 버튼을 눌렀을 때 서버가 옛 요청의 재전송으로 보고 아무것도 바꾸지 않는다.
         changes.current.clear();
@@ -219,9 +243,14 @@ export function ThreadDocumentsProvider({
         if (revoked(cause)) {
           setListing(null);
           setOutputs(null);
+          setOutputsDenied(true);
           setConfirmation(null);
         }
-        setListError(messageOf(cause, '목록을 불러오지 못했어요.'));
+        const limited = rateLimited(cause);
+        setListLimited(limited);
+        setListError(
+          limited ? '' : messageOf(cause, '목록을 불러오지 못했어요.'),
+        );
       }
       throw cause;
     } finally {
@@ -235,10 +264,14 @@ export function ThreadDocumentsProvider({
     setListing(null);
     setOutputs(null);
     setOutputError('');
+    setOutputsDenied(false);
+    setOutputsLimited(false);
     setFile(null);
+    setTab('documents');
     setConfirmation(null);
     setListError('');
     setError('');
+    setListLimited(false);
     setBusy(false);
     writing.current = false;
     uploadId.current = null;
@@ -393,6 +426,60 @@ export function ThreadDocumentsProvider({
   ].filter((entry) => entry.message);
   const total = listing?.documents.length ?? 0;
   const pinned = listing?.documents.filter((doc) => doc.pinned).length ?? 0;
+  // 출력을 볼 권한이 없어지면 출력 탭이 사라지므로 방 문서 탭으로 돌아간다.
+  const activeTab: DocumentsTab =
+    tab === 'outputs' && outputsDenied ? 'documents' : tab;
+  // 요청 한도(429)로 한 번도 못 읽은 목록의 탭은 흐리게 두고 누를 수 없게 한다. 설명은 위쪽 배너가 맡으므로 패널에는 문구를 두지 않는다.
+  // 이미 읽어 둔 목록이 있으면 다시 읽기가 한도에 걸려도 그대로 보이고 탭도 누를 수 있다. 목록 조회가 먼저 실패하면 출력 결과는 반영되지 않으므로 출력은 목록 쪽 한도도 같이 본다.
+  const listUnread = !listing && listLimited;
+  const tabs: {
+    key: DocumentsTab;
+    label: string;
+    count?: number;
+    disabled: boolean;
+  }[] = [
+    {
+      key: 'documents',
+      label: '방 문서',
+      count: listing?.documents.length,
+      disabled: listUnread,
+    },
+    ...(outputsDenied
+      ? []
+      : [
+          {
+            key: 'outputs' as const,
+            label: '출력',
+            count: outputs?.length,
+            disabled: !outputs && (outputsLimited || listLimited),
+          },
+        ]),
+    {
+      key: 'attachments',
+      label: '채팅 첨부',
+      count: listing?.attachments.length,
+      disabled: listUnread,
+    },
+  ];
+  /** 좌우 화살표·Home·End로 탭을 옮긴다(WAI-ARIA 탭 패턴). 옮기면 바로 그 탭을 보인다. 누를 수 없는 탭은 건너뛴다. */
+  function moveTab(event: KeyboardEvent<HTMLDivElement>) {
+    const enabled = tabs.filter((entry) => !entry.disabled);
+    if (enabled.length === 0) return;
+    const index = enabled.findIndex((entry) => entry.key === activeTab);
+    const last = enabled.length - 1;
+    let next = -1;
+    if (event.key === 'ArrowRight') next = index === last ? 0 : index + 1;
+    else if (event.key === 'ArrowLeft') next = index <= 0 ? last : index - 1;
+    else if (event.key === 'Home') next = 0;
+    else if (event.key === 'End') next = last;
+    if (next < 0) return;
+    event.preventDefault();
+    const key = enabled[next].key;
+    setTab(key);
+    event.currentTarget
+      .querySelector<HTMLButtonElement>(`#thread-documents-tab-${key}`)
+      ?.focus();
+  }
 
   const body = !available ? (
     <p className="text-sm text-muted-foreground">
@@ -400,292 +487,217 @@ export function ThreadDocumentsProvider({
       사용해주세요.
     </p>
   ) : (
-    <div className="flex flex-col gap-3 text-sm">
+    <div className="flex min-h-0 flex-1 flex-col gap-3 text-sm">
       {errors.map(({ key, message }) => (
         <p key={key} role="alert" className="text-destructive">
           {message}
         </p>
       ))}
-      {listing && !listing.canUpload && (
-        <p className="text-muted-foreground">이 방은 읽기 전용입니다.</p>
-      )}
-      {listing?.canUpload && (
-        <label
-          className={cn(
-            'flex cursor-pointer flex-col items-center gap-1 rounded-lg border border-dashed p-4 text-center text-muted-foreground transition-colors hover:bg-muted/50 [&:has(:focus-visible)]:ring-2 [&:has(:focus-visible)]:ring-ring',
-            dragging && 'border-primary bg-muted/50',
-            busy && 'pointer-events-none opacity-60',
-          )}
-          onDragOver={(event) => {
-            event.preventDefault();
-            setDragging(true);
-          }}
-          onDragLeave={() => setDragging(false)}
-          onDrop={(event) => {
-            event.preventDefault();
-            setDragging(false);
-            const dropped = event.dataTransfer.files?.[0];
-            if (dropped && !busy) upload(dropped);
-          }}
-        >
-          <Upload className="size-5" />
-          <span className="text-foreground">
-            파일을 끌어다 놓거나 눌러서 선택
-          </span>
-          <span className="text-xs">최대 10MB · TXT/MD/CSV/PDF/DOCX</span>
-          <input
-            ref={input}
-            type="file"
-            aria-label="등록할 방 문서"
-            accept=".txt,.md,.csv,.pdf,.docx"
-            disabled={busy}
-            className="sr-only"
-            onChange={(event) => {
-              const chosen = event.target.files?.[0];
-              if (chosen) upload(chosen);
-            }}
-          />
-        </label>
-      )}
-      {file && (
-        <div className="flex items-center gap-2 rounded-lg border p-3">
-          <FileText className="size-4 shrink-0 text-muted-foreground" />
-          <span className="min-w-0 flex-1 truncate" title={file.name}>
-            {file.name}
-          </span>
-          {busy ? (
-            <span className="text-xs text-muted-foreground">올리는 중…</span>
-          ) : (
-            <>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => upload(file, true)}
-              >
-                다시 시도
-              </Button>
-              <Button type="button" variant="ghost" size="sm" onClick={discard}>
-                취소
-              </Button>
-            </>
-          )}
-        </div>
-      )}
-      {listing?.documents.length === 0 && (
-        <p className="py-6 text-center text-muted-foreground">
-          등록된 문서가 없습니다.
-        </p>
-      )}
-      {/* 처리 상태가 바뀌면 화면 낭독기가 알린다. 같은 내용의 폴링은 DOM이 바뀌지 않아 다시 읽지 않는다. */}
-      <ul className="space-y-2" aria-live="polite">
-        {listing?.documents.map((doc) => (
-          <li
-            key={doc.id}
-            className="flex items-start gap-2 rounded-lg border p-3"
-          >
-            <FileText className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-            <div className="min-w-0 flex-1">
-              {/* 버튼 이름은 짧게 두고, 어느 문서의 버튼인지는 설명으로 붙인다. */}
-              <p
-                id={`thread-document-${doc.id}`}
-                className="truncate font-medium"
-                title={doc.fileName}
-              >
-                {doc.fileName}
-              </p>
-              <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
-                <StatusBadge doc={doc} />
-                <span className="text-muted-foreground">
-                  {Math.ceil(doc.size / 1024)}KB
-                  {doc.pinned && doc.status !== 'READY' ? ' · 고정됨' : ''}
+      <div
+        role="tablist"
+        aria-label="방 문서 구분"
+        className="flex shrink-0 gap-1 border-b"
+        onKeyDown={moveTab}
+      >
+        {tabs.map((entry) => {
+          const selected = entry.key === activeTab;
+          return (
+            <button
+              key={entry.key}
+              type="button"
+              role="tab"
+              id={`thread-documents-tab-${entry.key}`}
+              aria-selected={selected}
+              aria-controls="thread-documents-tabpanel"
+              tabIndex={selected && !entry.disabled ? 0 : -1}
+              disabled={entry.disabled}
+              onClick={() => setTab(entry.key)}
+              className={cn(
+                '-mb-px flex items-center gap-1 whitespace-nowrap border-b-2 px-2 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50',
+                selected
+                  ? 'border-primary text-foreground'
+                  : 'border-transparent text-muted-foreground hover:text-foreground',
+              )}
+            >
+              {entry.label}
+              {entry.count !== undefined && ' '}
+              {entry.count !== undefined && (
+                <span className="rounded bg-muted px-1 tabular-nums">
+                  {entry.count}
                 </span>
-              </div>
-              {doc.status === 'FAILED' && doc.pinned && (
-                // 검색 준비가 됐던 문서도 원본에서 다시 만들지 못하면 실패가 된다(#348). 고정돼 있어도 답변에서 빠진다는 것을 알린다.
-                <p className="mt-1 text-xs text-destructive">
-                  {doc.canReprocess
-                    ? '답변에 쓰이지 않습니다. 다시 처리해 주세요.'
-                    : '답변에 쓰이지 않습니다. 올린 사람이나 방장이 다시 처리할 수 있어요.'}
-                </p>
               )}
-              {doc.canReprocess && (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  className="mt-2 h-7"
-                  aria-describedby={`thread-document-${doc.id}`}
-                  disabled={busy}
-                  onClick={() => change(doc.id, 'reprocess')}
-                >
-                  다시 처리
-                </Button>
-              )}
-            </div>
-            {(doc.pinned ? doc.canUnpin : doc.canPin) && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                className={cn(
-                  'size-8 shrink-0',
-                  doc.pinned ? 'text-primary' : 'text-muted-foreground',
-                )}
-                aria-label={doc.pinned ? '고정 해제' : '고정'}
-                title={doc.pinned ? '고정 해제' : '고정'}
-                aria-describedby={`thread-document-${doc.id}`}
-                disabled={busy}
-                onClick={() => change(doc.id, doc.pinned ? 'unpin' : 'pin')}
-              >
-                <Pin className={cn('size-4', doc.pinned && 'fill-current')} />
-              </Button>
+            </button>
+          );
+        })}
+      </div>
+      <div
+        role="tabpanel"
+        id="thread-documents-tabpanel"
+        aria-labelledby={`thread-documents-tab-${activeTab}`}
+        className="flex min-h-0 flex-1 flex-col gap-3"
+      >
+        {activeTab === 'documents' && (
+          <>
+            {/* 고정·처리 상태에 대한 설명이라 방 문서 탭에만 두고, 목록을 읽은 뒤에 보인다. */}
+            {listing && (
+              <p className="text-xs text-muted-foreground">{guide}</p>
             )}
-            {/* 메뉴에서 삭제 확인창을 열므로 모달로 두지 않는다(닫히는 메뉴가 확인창의 포커스를 빼앗지 않게). */}
-            <DropdownMenu modal={false}>
-              <DropdownMenuTrigger asChild>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  className="size-8 shrink-0 text-muted-foreground"
-                  aria-label="문서 작업"
-                  aria-describedby={`thread-document-${doc.id}`}
-                >
-                  <MoreHorizontal className="size-4" />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
-                <DropdownMenuItem
-                  disabled={busy || !doc.canReadOriginal}
-                  onSelect={() =>
-                    void download(doc.fileName, () =>
-                      downloadThreadDocument(threadId, doc.id),
-                    )
-                  }
-                >
-                  원본 내려받기
-                </DropdownMenuItem>
-                {doc.canDelete && (
+            {listing && !listing.canUpload && (
+              <p className="text-muted-foreground">이 방은 읽기 전용입니다.</p>
+            )}
+            {listing?.canUpload && (
+              <label
+                className={cn(
+                  'flex cursor-pointer flex-col items-center gap-1 rounded-lg border border-dashed p-4 text-center text-muted-foreground transition-colors hover:bg-muted/50 [&:has(:focus-visible)]:ring-2 [&:has(:focus-visible)]:ring-ring',
+                  dragging && 'border-primary bg-muted/50',
+                  busy && 'pointer-events-none opacity-60',
+                )}
+                onDragOver={(event) => {
+                  event.preventDefault();
+                  setDragging(true);
+                }}
+                onDragLeave={() => setDragging(false)}
+                onDrop={(event) => {
+                  event.preventDefault();
+                  setDragging(false);
+                  const dropped = event.dataTransfer.files?.[0];
+                  if (dropped && !busy) upload(dropped);
+                }}
+              >
+                <Upload className="size-5" />
+                <span className="text-foreground">
+                  파일을 끌어다 놓거나 눌러서 선택
+                </span>
+                <span className="text-xs">최대 10MB · TXT/MD/CSV/PDF/DOCX</span>
+                <input
+                  ref={input}
+                  type="file"
+                  aria-label="등록할 방 문서"
+                  accept=".txt,.md,.csv,.pdf,.docx"
+                  disabled={busy}
+                  className="sr-only"
+                  onChange={(event) => {
+                    const chosen = event.target.files?.[0];
+                    if (chosen) upload(chosen);
+                  }}
+                />
+              </label>
+            )}
+            {file && (
+              <div className="flex items-center gap-2 rounded-lg border p-3">
+                <FileText className="size-4 shrink-0 text-muted-foreground" />
+                <span className="min-w-0 flex-1 truncate" title={file.name}>
+                  {file.name}
+                </span>
+                {busy ? (
+                  <span className="text-xs text-muted-foreground">
+                    올리는 중…
+                  </span>
+                ) : (
                   <>
-                    <DropdownMenuSeparator />
-                    <DropdownMenuItem
-                      className="text-destructive focus:text-destructive"
-                      disabled={busy}
-                      onSelect={() => setConfirmation(doc.id)}
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => upload(file, true)}
                     >
-                      삭제
-                    </DropdownMenuItem>
+                      다시 시도
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={discard}
+                    >
+                      취소
+                    </Button>
                   </>
                 )}
-              </DropdownMenuContent>
-            </DropdownMenu>
-          </li>
-        ))}
-      </ul>
-      {listing && outputs && (
-        <section aria-labelledby="thread-outputs" className="space-y-2">
-          <h3
-            id="thread-outputs"
-            className="pt-2 text-xs font-semibold text-muted-foreground"
-          >
-            출력 {outputs.length}
-          </h3>
-          {outputs.length === 0 && (
-            <p className="py-2 text-center text-muted-foreground">
-              AI가 만든 문서가 없습니다.
-            </p>
-          )}
-          <ul className="space-y-2" aria-live="polite">
-            {outputs.map((output) => (
-              <li
-                key={output.id}
-                className="flex items-start gap-2 rounded-lg border p-3"
-              >
-                <FileDown className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-                <div className="min-w-0 flex-1">
-                  <p
-                    id={`thread-output-${output.id}`}
-                    className="truncate font-medium"
-                    title={output.fileName}
-                  >
-                    {output.fileName}
-                  </p>
-                  <p className="mt-1 text-xs text-muted-foreground">
-                    {[
-                      output.fileKind,
-                      `${Math.ceil(output.fileSize / 1024)}KB`,
-                      senderNames?.get(output.authorSubject) ?? null,
-                      new Date(output.createdAt).toLocaleString('ko-KR', {
-                        dateStyle: 'short',
-                        timeStyle: 'short',
-                      }),
-                    ]
-                      .filter(Boolean)
-                      .join(' · ')}
-                  </p>
-                </div>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  className="size-8 shrink-0 text-muted-foreground"
-                  aria-label="출력 내려받기"
-                  title="내려받기"
-                  aria-describedby={`thread-output-${output.id}`}
-                  disabled={busy}
-                  onClick={() =>
-                    void download(output.fileName, () =>
-                      downloadThreadOutput(threadId, output.id),
-                    )
-                  }
+              </div>
+            )}
+            {listing?.documents.length === 0 && (
+              <p className="py-6 text-center text-muted-foreground">
+                등록된 문서가 없습니다.
+              </p>
+            )}
+            {/* 처리 상태가 바뀌면 화면 낭독기가 알린다. 같은 내용의 폴링은 DOM이 바뀌지 않아 다시 읽지 않는다. */}
+            {/* 파일이 많아도 업로드 영역은 위에 그대로 있고, 목록만 이 안에서 스크롤한다. */}
+            <ul
+              className={cn(
+                'min-h-0 space-y-2 overflow-y-auto overscroll-contain pr-1',
+                total > 0 && 'min-h-24',
+              )}
+              aria-live="polite"
+            >
+              {listing?.documents.map((doc) => (
+                <li
+                  key={doc.id}
+                  className="flex items-start gap-2 rounded-lg border p-3"
                 >
-                  <FileDown className="size-4" />
-                </Button>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
-      {listing && listing.attachments.length > 0 && (
-        <section aria-labelledby="thread-attachments" className="space-y-2">
-          <h3
-            id="thread-attachments"
-            className="pt-2 text-xs font-semibold text-muted-foreground"
-          >
-            채팅 첨부 {listing.attachments.length}
-          </h3>
-          <ul className="space-y-2" aria-live="polite">
-            {listing.attachments.map((attachment) => (
-              <li
-                key={attachment.id}
-                className="flex items-start gap-2 rounded-lg border p-3"
-              >
-                <Paperclip className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-                <div className="min-w-0 flex-1">
-                  <p
-                    id={`thread-attachment-${attachment.id}`}
-                    className="truncate font-medium"
-                    title={attachment.fileName}
-                  >
-                    {attachment.fileName}
-                  </p>
-                  <p className="mt-1 text-xs text-muted-foreground">
-                    {[
-                      attachment.size === null
-                        ? null
-                        : `${Math.ceil(attachment.size / 1024)}KB`,
-                      attachment.own
-                        ? '내가 보냄'
-                        : (senderNames?.get(attachment.senderSubject) ?? null),
-                      attachment.registered ? '방 문서로 등록됨' : null,
-                      attachment.canReadOriginal ? null : '원본 없음',
-                    ]
-                      .filter(Boolean)
-                      .join(' · ')}
-                  </p>
-                </div>
-                {(attachment.canReadOriginal || attachment.canRegister) && (
+                  <FileText className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+                  <div className="min-w-0 flex-1">
+                    {/* 버튼 이름은 짧게 두고, 어느 문서의 버튼인지는 설명으로 붙인다. */}
+                    <p
+                      id={`thread-document-${doc.id}`}
+                      className="truncate font-medium"
+                      title={doc.fileName}
+                    >
+                      {doc.fileName}
+                    </p>
+                    <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+                      <StatusBadge doc={doc} />
+                      <span className="text-muted-foreground">
+                        {Math.ceil(doc.size / 1024)}KB
+                        {doc.pinned && doc.status !== 'READY'
+                          ? ' · 고정됨'
+                          : ''}
+                      </span>
+                    </div>
+                    {doc.status === 'FAILED' && doc.pinned && (
+                      // 검색 준비가 됐던 문서도 원본에서 다시 만들지 못하면 실패가 된다(#348). 고정돼 있어도 답변에서 빠진다는 것을 알린다.
+                      <p className="mt-1 text-xs text-destructive">
+                        {doc.canReprocess
+                          ? '답변에 쓰이지 않습니다. 다시 처리해 주세요.'
+                          : '답변에 쓰이지 않습니다. 올린 사람이나 방장이 다시 처리할 수 있어요.'}
+                      </p>
+                    )}
+                    {doc.canReprocess && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="mt-2 h-7"
+                        aria-describedby={`thread-document-${doc.id}`}
+                        disabled={busy}
+                        onClick={() => change(doc.id, 'reprocess')}
+                      >
+                        다시 처리
+                      </Button>
+                    )}
+                  </div>
+                  {(doc.pinned ? doc.canUnpin : doc.canPin) && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      className={cn(
+                        'size-8 shrink-0',
+                        doc.pinned ? 'text-primary' : 'text-muted-foreground',
+                      )}
+                      aria-label={doc.pinned ? '고정 해제' : '고정'}
+                      title={doc.pinned ? '고정 해제' : '고정'}
+                      aria-describedby={`thread-document-${doc.id}`}
+                      disabled={busy}
+                      onClick={() =>
+                        change(doc.id, doc.pinned ? 'unpin' : 'pin')
+                      }
+                    >
+                      <Pin
+                        className={cn('size-4', doc.pinned && 'fill-current')}
+                      />
+                    </Button>
+                  )}
+                  {/* 메뉴에서 삭제 확인창을 열므로 모달로 두지 않는다(닫히는 메뉴가 확인창의 포커스를 빼앗지 않게). */}
                   <DropdownMenu modal={false}>
                     <DropdownMenuTrigger asChild>
                       <Button
@@ -693,43 +705,197 @@ export function ThreadDocumentsProvider({
                         variant="ghost"
                         size="icon"
                         className="size-8 shrink-0 text-muted-foreground"
-                        aria-label="첨부 작업"
-                        aria-describedby={`thread-attachment-${attachment.id}`}
+                        aria-label="문서 작업"
+                        aria-describedby={`thread-document-${doc.id}`}
                       >
                         <MoreHorizontal className="size-4" />
                       </Button>
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end">
                       <DropdownMenuItem
-                        disabled={busy || !attachment.canReadOriginal}
+                        disabled={busy || !doc.canReadOriginal}
                         onSelect={() =>
-                          void download(attachment.fileName, () =>
-                            downloadThreadAttachment(threadId, attachment.id),
+                          void download(doc.fileName, () =>
+                            downloadThreadDocument(threadId, doc.id),
                           )
                         }
                       >
                         원본 내려받기
                       </DropdownMenuItem>
-                      {attachment.canRegister && (
-                        <DropdownMenuItem
-                          disabled={busy}
-                          onSelect={() =>
-                            void mutate(() =>
-                              registerThreadAttachment(threadId, attachment.id),
-                            )
-                          }
-                        >
-                          방 문서로 등록
-                        </DropdownMenuItem>
+                      {doc.canDelete && (
+                        <>
+                          <DropdownMenuSeparator />
+                          <DropdownMenuItem
+                            className="text-destructive focus:text-destructive"
+                            disabled={busy}
+                            onSelect={() => setConfirmation(doc.id)}
+                          >
+                            삭제
+                          </DropdownMenuItem>
+                        </>
                       )}
                     </DropdownMenuContent>
                   </DropdownMenu>
-                )}
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+        {activeTab === 'outputs' && outputs && (
+          <>
+            {outputs.length === 0 && (
+              <p className="text-xs text-muted-foreground">
+                <FileDown className="inline size-3.5 align-[-2px]" /> AI가 만든
+                문서가 없습니다. AI에게 문서를 만들어 달라고 하면 여기에
+                모입니다.
+              </p>
+            )}
+            <ul
+              className="min-h-0 space-y-2 overflow-y-auto overscroll-contain pr-1"
+              aria-live="polite"
+            >
+              {outputs.map((output) => (
+                <li
+                  key={output.id}
+                  className="flex items-start gap-2 rounded-lg border p-3"
+                >
+                  <FileDown className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+                  <div className="min-w-0 flex-1">
+                    <p
+                      id={`thread-output-${output.id}`}
+                      className="truncate font-medium"
+                      title={output.fileName}
+                    >
+                      {output.fileName}
+                    </p>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      {[
+                        output.fileKind,
+                        `${Math.ceil(output.fileSize / 1024)}KB`,
+                        senderNames?.get(output.authorSubject) ?? null,
+                        new Date(output.createdAt).toLocaleString('ko-KR', {
+                          dateStyle: 'short',
+                          timeStyle: 'short',
+                        }),
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </p>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="size-8 shrink-0 text-muted-foreground"
+                    aria-label="출력 내려받기"
+                    title="내려받기"
+                    aria-describedby={`thread-output-${output.id}`}
+                    disabled={busy}
+                    onClick={() =>
+                      void download(output.fileName, () =>
+                        downloadThreadOutput(threadId, output.id),
+                      )
+                    }
+                  >
+                    <FileDown className="size-4" />
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+        {activeTab === 'attachments' && listing && (
+          <>
+            {listing.attachments.length === 0 && (
+              <p className="text-xs text-muted-foreground">
+                <Paperclip className="inline size-3.5 align-[-2px]" /> 보낸 채팅
+                첨부가 없습니다. 입력창의 클립 버튼으로 메시지에 붙인 파일이
+                여기에 모입니다.
+              </p>
+            )}
+            <ul
+              className="min-h-0 space-y-2 overflow-y-auto overscroll-contain pr-1"
+              aria-live="polite"
+            >
+              {listing.attachments.map((attachment) => (
+                <li
+                  key={attachment.id}
+                  className="flex items-start gap-2 rounded-lg border p-3"
+                >
+                  <Paperclip className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+                  <div className="min-w-0 flex-1">
+                    <p
+                      id={`thread-attachment-${attachment.id}`}
+                      className="truncate font-medium"
+                      title={attachment.fileName}
+                    >
+                      {attachment.fileName}
+                    </p>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      {[
+                        attachment.size === null
+                          ? null
+                          : `${Math.ceil(attachment.size / 1024)}KB`,
+                        attachment.own
+                          ? '내가 보냄'
+                          : (senderNames?.get(attachment.senderSubject) ??
+                            null),
+                        attachment.registered ? '방 문서로 등록됨' : null,
+                        attachment.canReadOriginal ? null : '원본 없음',
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </p>
+                  </div>
+                  {(attachment.canReadOriginal || attachment.canRegister) && (
+                    <DropdownMenu modal={false}>
+                      <DropdownMenuTrigger asChild>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          className="size-8 shrink-0 text-muted-foreground"
+                          aria-label="첨부 작업"
+                          aria-describedby={`thread-attachment-${attachment.id}`}
+                        >
+                          <MoreHorizontal className="size-4" />
+                        </Button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end">
+                        <DropdownMenuItem
+                          disabled={busy || !attachment.canReadOriginal}
+                          onSelect={() =>
+                            void download(attachment.fileName, () =>
+                              downloadThreadAttachment(threadId, attachment.id),
+                            )
+                          }
+                        >
+                          원본 내려받기
+                        </DropdownMenuItem>
+                        {attachment.canRegister && (
+                          <DropdownMenuItem
+                            disabled={busy}
+                            onSelect={() =>
+                              void mutate(() =>
+                                registerThreadAttachment(
+                                  threadId,
+                                  attachment.id,
+                                ),
+                              )
+                            }
+                          >
+                            방 문서로 등록
+                          </DropdownMenuItem>
+                        )}
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+      </div>
     </div>
   );
 
@@ -790,6 +956,8 @@ export function ThreadDocumentsProvider({
 /** 목록 다시 조회 버튼과 고정 안내. 시트와 패널 머리말에 같이 쓴다. */
 function Refresh() {
   const { available, busy, refresh } = useDocuments();
+  // 요청 한도(429)에 걸려 있는 동안은 눌러도 또 429라 잠근다. 한도가 풀리면 목록은 저절로 다시 읽힌다(이슈 #442).
+  const limited = useRateLimit().limitedUntil !== null;
   if (!available) return null;
   return (
     <Button
@@ -798,8 +966,12 @@ function Refresh() {
       size="icon"
       className="size-7"
       aria-label="목록 다시 조회"
-      title="목록 다시 조회"
-      disabled={busy}
+      title={
+        limited
+          ? '요청이 많아 잠시 뒤 다시 조회할 수 있어요. 한도가 풀리면 저절로 다시 불러옵니다.'
+          : '목록 다시 조회'
+      }
+      disabled={busy || limited}
       onClick={() => void refresh().catch(() => {})}
     >
       <RefreshCw className="size-3.5" />
@@ -844,9 +1016,12 @@ export function ThreadDocumentsButton({ className }: { className?: string }) {
             <SheetTitle>방 문서</SheetTitle>
             <Refresh />
           </div>
-          <SheetDescription>{guide}</SheetDescription>
+          {/* 안내는 방 문서 탭 안에 보인다. 시트 설명은 화면 낭독기용으로만 둔다. */}
+          <SheetDescription className="sr-only">
+            방 문서·출력·채팅 첨부를 탭으로 나눠 봅니다.
+          </SheetDescription>
         </SheetHeader>
-        <div className="-mx-6 min-h-0 flex-1 overflow-y-auto px-6 pt-1 pb-2">
+        <div className="-mx-6 flex min-h-0 flex-1 flex-col overflow-y-auto px-6 pt-1 pb-2">
           {body}
         </div>
       </SheetContent>
@@ -881,8 +1056,7 @@ export function ThreadDocumentsPanel() {
         <h2 className="flex-1 text-sm font-semibold">방 문서</h2>
         <Refresh />
       </div>
-      <p className="text-xs text-muted-foreground">{guide}</p>
-      <div className="-mx-4 min-h-0 flex-1 overflow-y-auto scrollbar-slim px-4 pt-1 pb-2">
+      <div className="-mx-4 flex min-h-0 flex-1 flex-col overflow-y-auto scrollbar-slim px-4 pt-1 pb-2">
         {body}
       </div>
     </aside>
