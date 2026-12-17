@@ -100,6 +100,7 @@
 | `size` | 크기 |
 | `question` | 질문 |
 | `rank` | 직급 |
+| `read` | 읽음 |
 | `reason` | 사유 |
 | `rebuild` | 다시 만들기 |
 | `reply` | 답글 |
