@@ -5,7 +5,13 @@
  2) safeUrlTransform으로 위험한 URL 스킴을 차단한다(링크·이미지 공통).
  *********************************************************/
 
-import { Component, type ReactNode, memo } from 'react';
+import {
+  Component,
+  type ReactNode,
+  createContext,
+  memo,
+  useContext,
+} from 'react';
 import ReactMarkdown, { type Components, type Options } from 'react-markdown';
 import rehypeHighlight from 'rehype-highlight';
 import rehypeKatex from 'rehype-katex';
@@ -40,17 +46,28 @@ function safeUrlTransform(url: string): string {
   return SAFE_URL_SCHEMES.has(scheme) ? cleaned : '';
 }
 
+/** 펜스드 코드 블록의 code만 pre 안에 있다 — 언어를 적지 않은 블록(```)에는 language-xxx 클래스가 없어 클래스로는 가를 수 없다(이슈 #482). */
+const InsidePre = createContext(false);
+
+const MarkdownCode: Components['code'] = function MarkdownCode({
+  node,
+  className,
+  children,
+  ...props
+}) {
+  const isInline = !useContext(InsidePre);
+  return (
+    <CodeBlock {...props} className={className} inline={isInline}>
+      {children}
+    </CodeBlock>
+  );
+};
+
 const components: Components = {
-  code: ({ node, className, children, ...props }) => {
-    // 펜스드 코드블록만 remark가 language-xxx 클래스를 붙이므로, className 유무로 inline을 판별한다.
-    const isInline = !/language-(\w+)/.test(className ?? '');
-    return (
-      <CodeBlock {...props} className={className} inline={isInline}>
-        {children}
-      </CodeBlock>
-    );
-  },
-  pre: ({ children }) => <>{children}</>,
+  code: MarkdownCode,
+  pre: ({ children }) => (
+    <InsidePre.Provider value={true}>{children}</InsidePre.Provider>
+  ),
   ol: ({ node, children, ...props }) => {
     return (
       <ol className="list-decimal list-outside ml-4" {...props}>

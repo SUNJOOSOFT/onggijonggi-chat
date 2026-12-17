@@ -16,6 +16,7 @@ import {
   useState,
 } from 'react';
 import type { ExtraProps } from 'react-markdown';
+import { toast } from 'sonner';
 
 import { cn } from '@/lib/utils';
 
@@ -41,7 +42,7 @@ function textOf(node: ReactNode): string {
   return '';
 }
 
-/** 코드를 클립보드에 복사하고 잠깐 "복사됨"으로 바뀌는 버튼. 클립보드를 못 쓰면 상태를 바꾸지 않는다. */
+/** 코드를 클립보드에 복사하고 잠깐 "복사됨"으로 바뀌는 버튼. 클립보드를 못 쓰면(HTTPS가 아닌 주소 등) 상태는 그대로 두고 알린다. */
 function CopyCodeButton({ code }: { code: string }) {
   const [copied, setCopied] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -57,6 +58,9 @@ function CopyCodeButton({ code }: { code: string }) {
     try {
       await navigator.clipboard.writeText(code);
     } catch {
+      toast.error(
+        '코드를 복사하지 못했습니다. 브라우저가 클립보드를 막았을 수 있습니다.',
+      );
       return;
     }
     setCopied(true);

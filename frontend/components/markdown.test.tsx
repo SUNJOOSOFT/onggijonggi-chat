@@ -52,6 +52,14 @@ describe('Markdown 코드 블록 문법 강조(이슈 #484)', () => {
     expect(container.textContent).toContain('foo bar');
   });
 
+  it('언어를 적지 않은 블록에도 복사 버튼이 붙고, 인라인 코드에는 붙지 않는다(이슈 #482)', () => {
+    const { container } = render(
+      <Markdown>{'`npm run dev`로 띄운다\n\n```\nplain text\n```'}</Markdown>,
+    );
+    expect(container.querySelectorAll('button')).toHaveLength(1);
+    expect(container.querySelector('pre')?.textContent).toContain('plain text');
+  });
+
   it('인라인 코드에는 강조가 붙지 않는다', () => {
     const { container } = render(<Markdown>{'`go build`로 만든다'}</Markdown>);
     expect(container.querySelectorAll('[class*="hljs-"]')).toHaveLength(0);

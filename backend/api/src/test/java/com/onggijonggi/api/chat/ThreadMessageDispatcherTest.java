@@ -14,6 +14,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -712,6 +713,43 @@ class ThreadMessageDispatcherTest {
 		assertThat(request.getValue().messages()).containsExactly(
 				new ChatMessage("user", "이전 질문"),
 				new ChatMessage("user", "이어서"));
+	}
+
+	/**
+	 * 답하지 못하고 끝난 예전 요청은 턴을 시작할 때 문맥에서 뺀다(이슈 #482) — 남겨 두면 모델이 그 요청까지 한꺼번에 처리했다.
+	 * 거르는 조회가 실패하면 문맥을 그대로 쓰고 답은 한다.
+	 */
+	@Test
+	void leavesRequestsThatEndedUnansweredOutOfThePromptAndKeepsTheContextIfThatCheckFails() {
+		TestRoom room = new TestRoom();
+		Msg failedRequest = Msg.human(UUID.randomUUID(), room.threadId, 0, UUID.randomUUID(), "어제 파일 확인해줘");
+		Msg chat = Msg.human(UUID.randomUUID(), room.threadId, 2, UUID.randomUUID(), "점심 뭐 먹지");
+		LlmChatStreamService llm = mock(LlmChatStreamService.class);
+		when(llm.streamChat(any())).thenReturn(Flux.just("답변"));
+		MsgPersistenceService msgPersistenceService = mock(MsgPersistenceService.class);
+		when(msgPersistenceService.persistHumanMessageAndFetchContextBlocking(any(), anyLong(), eq(room.threadId), eq(room.userId),
+				any(), anyList(), anyInt())).thenReturn(List.of(failedRequest, chat));
+		when(msgPersistenceService.unansweredRequestIdsBlocking(room.threadId, List.of(failedRequest.getId(), chat.getId())))
+				.thenReturn(Set.of(failedRequest.getId()))
+				.thenThrow(new IllegalStateException("db down"));
+		when(msgPersistenceService.createPendingAgentMessageBlocking(any(), anyLong(), eq(room.threadId), any()))
+				.thenAnswer(invocation -> Msg.pendingAgent(invocation.getArgument(0), room.threadId, invocation.getArgument(1)));
+		ThreadMessageDispatcher dispatcher = dispatcher(room.registry, llm, msgPersistenceService);
+
+		dispatcher.dispatch(command(room, "@AI 테스트 메시지"));
+		ArgumentCaptor<ChatStreamRequest> request = ArgumentCaptor.forClass(ChatStreamRequest.class);
+		verify(llm, timeout(1000)).streamChat(request.capture());
+		assertThat(request.getValue().messages()).containsExactly(
+				new ChatMessage("user", "점심 뭐 먹지"),
+				new ChatMessage("user", "테스트 메시지"));
+
+		awaitDone(room);
+		dispatcher.dispatch(command(room, "@AI 다시"));
+		verify(llm, timeout(1000).times(2)).streamChat(request.capture());
+		assertThat(request.getValue().messages()).containsExactly(
+				new ChatMessage("user", "어제 파일 확인해줘"),
+				new ChatMessage("user", "점심 뭐 먹지"),
+				new ChatMessage("user", "다시"));
 	}
 
 	/**

@@ -7,6 +7,7 @@ import static org.mockito.Mockito.when;
 
 import com.onggijonggi.api.authz.RbacBootstrapService;
 import com.onggijonggi.api.authz.WorkspaceAuthorizer;
+import com.onggijonggi.common.chat.domain.AthKind;
 import com.onggijonggi.common.chat.domain.Msg;
 import com.onggijonggi.common.chat.domain.MsgStatus;
 import com.onggijonggi.common.chat.domain.Thr;
@@ -33,8 +34,8 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 
 /**
  * Class Name : UnansweredRequestContextPostgresTest.java
- * Description : 실제 최신 Flyway·PostgreSQL에서 AI 문맥 조회가 답하지 못하고 끝난 요청(응한 답변이 모두 실패·거절·취소)을
- *               빼는지 검증한다(이슈 #482). 답변과 요청의 연결(rpl_msg_id)과 답변 상태를 실제 저장 경로로 만든다.
+ * Description : 실제 최신 Flyway·PostgreSQL에서 AI가 답하지 못하고 끝난 요청(응한 답변이 모두 실패·거절·취소)을
+ *               골라내는지 검증한다(이슈 #482). 답변과 요청의 연결(rpl_msg_id)과 답변 상태를 실제 저장 경로로 만든다.
  */
 @SpringBootTest
 @ActiveProfiles("test")
@@ -80,28 +81,26 @@ class UnansweredRequestContextPostgresTest {
 		member = members.saveAndFlush(new ThrMbr(room, user, ThrMbrRole.OWNER, user)).getId();
 	}
 
-	@Test void requestsThatEndedUnansweredAreLeftOutOfTheContext() {
+	@Test void findsOnlyRequestsWhoseAnswersEndedUnanswered() {
 		Msg failed = human("어제 파일 확인해줘");
 		ended(failed, MsgStatus.FAILED);
 		Msg cancelled = human("중단한 요청");
-		UUID partial = agent(cancelled);
-		service.cancelBlocking(partial, "중단 전까지의 답", null);
-		Msg retried = human("실패 뒤 다시 물은 요청");
-		ended(retried, MsgStatus.FAILED);
+		service.cancelBlocking(agent(cancelled), "중단 전까지의 답", null);
 		Msg answered = human("답을 받은 요청");
-		UUID answer = agent(answered);
-		service.completeBlocking(answer, "답", null, null);
-		human("AI에게 묻지 않은 대화");
-		UUID second = agent(retried);
-		service.completeBlocking(second, "다시 물은 답", null, null);
+		service.completeBlocking(agent(answered), "답", null, null);
+		Msg chat = human("AI에게 묻지 않은 대화");
 		Msg current = human("테스트 메시지");
 		agent(current);
 
 		var context = service.recentCompleteContextBlocking(room, 20);
+		var humans = context.stream().filter(msg -> msg.getAthKind() == AthKind.HUMAN).map(Msg::getId).toList();
 
-		// 실패·중단으로 끝난 요청만 빠진다. 다시 물어 답을 받은 요청, 답변, 묻지 않은 대화, 지금 답하는 요청은 남는다.
-		assertThat(context).extracting(Msg::getContent)
-				.containsExactly("실패 뒤 다시 물은 요청", "답을 받은 요청", "답", "AI에게 묻지 않은 대화", "다시 물은 답", "테스트 메시지");
+		// 실패·중단으로 끝난 요청만 고른다. 답을 받은 요청, 묻지 않은 대화, 지금 답하는 요청은 고르지 않는다.
+		assertThat(service.unansweredRequestIdsBlocking(room, humans))
+				.containsExactlyInAnyOrder(failed.getId(), cancelled.getId());
+		assertThat(humans).contains(chat.getId(), current.getId());
+		// 다른 방의 행은 보지 않는다.
+		assertThat(service.unansweredRequestIdsBlocking(UUID.randomUUID(), humans)).isEmpty();
 	}
 
 	private Msg human(String content) {

@@ -9,7 +9,11 @@ import {
 } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { toast } from 'sonner';
+
 import { CodeBlock } from './code-block';
+
+vi.mock('sonner', () => ({ toast: { error: vi.fn() } }));
 
 const writeText = vi.fn();
 
@@ -58,12 +62,14 @@ describe('CodeBlock', () => {
     expect(screen.getByRole('button', { name: '코드 복사' })).toBeTruthy();
   });
 
-  it('클립보드를 쓸 수 없으면 복사됨으로 바꾸지 않는다', async () => {
+  it('클립보드를 쓸 수 없으면 복사됨으로 바꾸지 않고 알린다', async () => {
+    vi.mocked(toast.error).mockClear();
     writeText.mockRejectedValue(new Error('denied'));
     render(<CodeBlock inline={false}>{'x = 1'}</CodeBlock>);
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: '코드 복사' }));
     });
     expect(screen.getByRole('button', { name: '코드 복사' })).toBeTruthy();
+    expect(toast.error).toHaveBeenCalledTimes(1);
   });
 });
