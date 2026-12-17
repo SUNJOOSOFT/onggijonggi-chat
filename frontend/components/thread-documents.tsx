@@ -61,7 +61,7 @@ import {
   type ThreadDocumentsListing,
   type ThreadOutput,
 } from '@/lib/api/thread-documents';
-import { useRateLimitRecovery } from '@/lib/api/rate-limit';
+import { useRateLimit, useRateLimitRecovery } from '@/lib/api/rate-limit';
 
 /** 창 폭 때문에 패널이 켜지거나 꺼지는 전환이 직전 조회로부터 이 시간 안이면 목록을 다시 읽지 않는다. */
 const PANEL_REREAD_GAP_MS = 5_000;
@@ -956,6 +956,8 @@ export function ThreadDocumentsProvider({
 /** 목록 다시 조회 버튼과 고정 안내. 시트와 패널 머리말에 같이 쓴다. */
 function Refresh() {
   const { available, busy, refresh } = useDocuments();
+  // 요청 한도(429)에 걸려 있는 동안은 눌러도 또 429라 잠근다. 한도가 풀리면 목록은 저절로 다시 읽힌다(이슈 #442).
+  const limited = useRateLimit().limitedUntil !== null;
   if (!available) return null;
   return (
     <Button
@@ -964,8 +966,12 @@ function Refresh() {
       size="icon"
       className="size-7"
       aria-label="목록 다시 조회"
-      title="목록 다시 조회"
-      disabled={busy}
+      title={
+        limited
+          ? '요청이 많아 잠시 뒤 다시 조회할 수 있어요. 한도가 풀리면 저절로 다시 불러옵니다.'
+          : '목록 다시 조회'
+      }
+      disabled={busy || limited}
       onClick={() => void refresh().catch(() => {})}
     >
       <RefreshCw className="size-3.5" />

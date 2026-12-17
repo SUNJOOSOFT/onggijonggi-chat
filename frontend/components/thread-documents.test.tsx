@@ -1108,6 +1108,24 @@ describe('창 폭이 기준선을 넘나들 때', () => {
 });
 
 describe('요청 한도가 풀린 뒤(이슈 #442)', () => {
+  it('한도에 걸려 있는 동안은 목록 다시 조회 버튼을 잠그고, 풀리면 다시 누를 수 있다', async () => {
+    render(room('room'));
+    open();
+    await screen.findByText('guide.txt');
+    const button = () =>
+      screen.getByRole('button', {
+        name: '목록 다시 조회',
+      }) as HTMLButtonElement;
+    expect(button().disabled).toBe(false);
+
+    act(() => notifyRateLimited('0'));
+    expect(button().disabled).toBe(true);
+
+    await waitFor(() => expect(button().disabled).toBe(false), {
+      timeout: 3000,
+    });
+  });
+
   it('닫힌 채 진입 조회가 실패했으면 한도가 풀릴 때 다시 읽어 헤더 개수를 되찾는다', async () => {
     vi.mocked(api.listThreadDocuments).mockRejectedValueOnce(new Error('429'));
     render(room('thr1'));
