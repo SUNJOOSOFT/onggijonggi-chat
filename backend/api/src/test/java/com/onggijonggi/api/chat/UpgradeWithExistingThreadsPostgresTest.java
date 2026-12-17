@@ -109,6 +109,8 @@ class UpgradeWithExistingThreadsPostgresTest {
 		assertThat(jdbc.queryForObject("select tnn_id from thr_mbr where thr_id = ? limit 1", UUID.class, DIRECT)).isEqualTo(tenant);
 		assertThat(jdbc.queryForObject("select count(*) from msg where tnn_id = ?", Integer.class, tenant)).isEqualTo(messages);
 		assertThat(jdbc.queryForObject("select count(*) from msg where content = 'legacy question'", Integer.class)).isEqualTo(1);
+		// 배포 전의 대화는 모두 읽은 것으로 채운다(#236).
+		assertThat(jdbc.queryForObject("select last_read_seq from thr_mbr where thr_id = ?", Long.class, DIRECT)).isEqualTo(1);
 		assertThat(jdbc.queryForObject("select is_nullable from information_schema.columns where table_name = 'thr' and column_name = 'tnn_id'",
 				String.class)).isEqualTo("NO");
 	}
