@@ -71,9 +71,7 @@ class RoomHistoryError extends Error {
  * 이력 조회 실패를 사용자에게 알릴 문구. 상태 코드를 BFF 에러 코드로 옮겨 기존 문구 표를
  * 그대로 쓴다 — 실패 응답의 봉투는 fetchThreadMessages가 이미 버린 뒤라 코드를 못 읽는다.
  */
-function historyErrorMessage(error: unknown): string {
-  const status = error instanceof RoomHistoryError ? error.status : undefined;
-  if (status === 429) return friendlyMessageForCode('RATE_LIMITED');
+function historyErrorMessage(): string {
   return friendlyMessageForCode(undefined);
 }
 
@@ -165,14 +163,15 @@ function ChatSession({
    *
    * 조용히 넘기면 안 된다 — 과거 대화가 하나도 없는 빈 방이 뜨는데, 사용자에게는 대화가
    * 사라진 것처럼 보인다. 방 자체는 열려 있고 새 발화는 보낼 수 있으므로 화면을 막지는 않고
-   * 토스트로만 알린다.
+   * 토스트로만 알린다. 요청 한도(429)는 위쪽 배너가 같은 내용을 남은 시간과 함께 알리므로 토스트를 겹쳐 띄우지 않는다(이슈 #442).
    */
   const handleHistoryError = useCallback((error: unknown) => {
     if (error instanceof RoomInaccessibleError) {
       setIsInaccessible(true);
       return;
     }
-    toast.error(historyErrorMessage(error));
+    if (error instanceof RoomHistoryError && error.status === 429) return;
+    toast.error(historyErrorMessage());
   }, []);
 
   const room = useRoom(id, {

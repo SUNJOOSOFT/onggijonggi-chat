@@ -15,6 +15,7 @@ import { SidebarToggle } from '@/components/sidebar-toggle';
 import { ThemeToggle } from '@/components/theme-toggle';
 import { ThreadDocumentsButton } from '@/components/thread-documents';
 import { Button } from '@/components/ui/button';
+import { useRateLimit } from '@/lib/api/rate-limit';
 import { PencilEditIcon, PlusIcon } from './icons';
 import { useSidebar } from './ui/sidebar';
 import { Tooltip, TooltipContent, TooltipTrigger } from './ui/tooltip';
@@ -36,6 +37,8 @@ function EditableTitle({
   // blur가 그 결과를 되돌리게 두지 않고 편집을 시작할 때마다 새로 내린다 — 남은 표시가 다음 편집의 저장을 막거나,
   // Enter 저장 뒤의 blur가 한 번 더 저장하지 않게 한다.
   const finishedRef = useRef(false);
+  // 요청 한도(429)에 걸려 있는 동안은 저장이 반드시 실패하므로 편집을 시작하지 못하게 잠근다(이슈 #442).
+  const limited = useRateLimit().limitedUntil !== null;
 
   useEffect(() => {
     if (editing) {
@@ -87,8 +90,13 @@ function EditableTitle({
     <h1 className="min-w-0 flex-1 text-sm font-semibold">
       <button
         type="button"
-        className="group/title -ml-1 inline-flex max-w-full items-center gap-1.5 rounded px-1 text-left hover:bg-accent"
-        title="대화 제목 바꾸기"
+        className="group/title -ml-1 inline-flex max-w-full items-center gap-1.5 rounded px-1 text-left hover:bg-accent disabled:cursor-not-allowed disabled:hover:bg-transparent"
+        title={
+          limited
+            ? '요청이 많아 잠시 뒤 제목을 바꿀 수 있어요.'
+            : '대화 제목 바꾸기'
+        }
+        disabled={limited}
         onClick={() => {
           finishedRef.current = false;
           setDraft(title);

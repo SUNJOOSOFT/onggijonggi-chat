@@ -48,7 +48,7 @@ import {
   renameSessionOnServer,
 } from '@/lib/api/chat';
 import { managementAccess } from '@/lib/api/rbac-management';
-import { useRateLimitRecovery } from '@/lib/api/rate-limit';
+import { useRateLimit, useRateLimitRecovery } from '@/lib/api/rate-limit';
 import {
   TITLE_MAX_LENGTH,
   useChatSessionsHydrated,
@@ -90,6 +90,8 @@ export function AppSidebar({
   // 요청 한도(429)가 풀릴 때 다시 읽는다(이슈 #442).
   const hasSyncedRef = useRef(false);
   const rateLimitRecovery = useRateLimitRecovery();
+  // 한도에 걸려 있는 동안은 이름 저장·삭제가 반드시 실패하므로 이름 수정·삭제 버튼을 잠근다(이슈 #442).
+  const rateLimited = useRateLimit().limitedUntil !== null;
   // biome-ignore lint/correctness/useExhaustiveDependencies: 한도가 풀릴 때(눈금)도 다시 읽는다
   useEffect(() => {
     if (!hydrated || hasSyncedRef.current) return;
@@ -317,15 +319,28 @@ export function AppSidebar({
                     </SidebarMenuButton>
                     <SidebarMenuAction
                       showOnHover
-                      className="right-7"
+                      className="right-7 disabled:cursor-not-allowed disabled:opacity-50"
                       aria-label={`${session.title} 이름 수정`}
+                      title={
+                        rateLimited
+                          ? '요청이 많아 잠시 뒤 이름을 바꿀 수 있어요.'
+                          : undefined
+                      }
+                      disabled={rateLimited}
                       onClick={() => startRename(session)}
                     >
                       <PencilEditIcon size={14} />
                     </SidebarMenuAction>
                     <SidebarMenuAction
                       showOnHover
+                      className="disabled:cursor-not-allowed disabled:opacity-50"
                       aria-label={`${session.title} 대화 삭제`}
+                      title={
+                        rateLimited
+                          ? '요청이 많아 잠시 뒤 삭제할 수 있어요.'
+                          : undefined
+                      }
+                      disabled={rateLimited}
                       onClick={() => setPendingDeleteId(session.id)}
                     >
                       <TrashIcon size={14} />
@@ -360,7 +375,16 @@ export function AppSidebar({
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>취소</AlertDialogCancel>
-            <AlertDialogAction onClick={confirmDeleteSession}>
+            {/* 확인창이 열린 채 한도에 걸릴 수도 있다 — 목록에서 먼저 지우는 낙관적 삭제라, 서버 삭제가 실패하면 목록과 서버가 어긋난다. */}
+            <AlertDialogAction
+              onClick={confirmDeleteSession}
+              disabled={rateLimited}
+              title={
+                rateLimited
+                  ? '요청이 많아 잠시 뒤 삭제할 수 있어요.'
+                  : undefined
+              }
+            >
               삭제
             </AlertDialogAction>
           </AlertDialogFooter>
