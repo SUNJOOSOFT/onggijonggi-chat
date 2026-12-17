@@ -109,10 +109,13 @@ class ThreadDocumentRevisionTest {
 				.revise(room, actor, "취업규칙.docx", edits);
 		String ambiguous = revision(HttpStatus.UNPROCESSABLE_CONTENT, "{\"code\":\"EDIT_AMBIGUOUS\",\"message\":\"edit 1: 2 times\",\"requestId\":\"r\"}")
 				.revise(room, actor, "취업규칙.docx", edits);
+		String boundary = revision(HttpStatus.UNPROCESSABLE_CONTENT, "{\"code\":\"EDIT_AT_PARAGRAPH_BOUNDARY\",\"message\":\"edit 1: boundary\",\"requestId\":\"r\"}")
+				.revise(room, actor, "취업규칙.docx", edits);
 
 		// 실패는 모두 같은 문장으로 시작한다 — 모델이 거절을 성공으로 읽지 않게.
-		assertThat(missing).startsWith(ThreadDocumentRevision.FAILED).contains("찾지 못했습니다").contains("edit 1").contains(ThreadDocumentTool.NAME);
+		assertThat(missing).startsWith(ThreadDocumentRevision.FAILED).contains("찾지 못했습니다").contains("edit 1").contains(ThreadDocumentTool.NAME).contains("한 문단 안에 있어야");
 		assertThat(ambiguous).startsWith(ThreadDocumentRevision.FAILED).contains("여러 번");
+		assertThat(boundary).startsWith(ThreadDocumentRevision.FAILED).contains("문단 경계").contains("edit 1").contains("줄바꿈");
 		verify(documents, never()).upload(any(), any(), any(), any(), any());
 	}
 

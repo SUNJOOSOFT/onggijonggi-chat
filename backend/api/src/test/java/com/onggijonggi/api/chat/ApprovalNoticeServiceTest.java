@@ -63,7 +63,7 @@ class ApprovalNoticeServiceTest {
 		ArgumentCaptor<WsFrame> sent = ArgumentCaptor.forClass(WsFrame.class);
 		verify(registry).notifyIfListening(eq(THREAD), sent.capture());
 		assertThat(sent.getValue()).isEqualTo(new ApprovalChangedFrame(THREAD, notice.approvalId(),
-				ApprovalNotice.Event.REQUESTED, "kc-1", "주성민", "kc-2", "이한결", line.getId(), 7L, ORIGIN, null));
+				ApprovalNotice.Event.REQUESTED, "kc-1", "주성민", "kc-2", "이한결", line.getId(), 7L, ORIGIN, null, line.getCreatedAt()));
 	}
 
 	@Test
