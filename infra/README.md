@@ -22,3 +22,4 @@ elasticsearch는 인증·TLS를 끈 채라 호스트의 `127.0.0.1:9200`에만 �
 `caddy-local-root.crt`만 커밋되지 않는다 — caddy 프로필을 켤 때 인증서를 추출해 만든다(브라우저 신뢰 등록용).
 
 전체 스택 기동 절차는 루트 [`INSTALL.md`](../INSTALL.md), 기본 말고 다른 모델 구성은 [`INSTALL_models.md`](../INSTALL_models.md), 리버스 프록시·HTTPS 구성은 [`INSTALL_r-proxy.md`](../INSTALL_r-proxy.md) 참조.
+dev 서버 자동 배포(CD)가 러너 대기로 멈췄을 때는 [`CD_RUNNER.md`](CD_RUNNER.md) 참조.
