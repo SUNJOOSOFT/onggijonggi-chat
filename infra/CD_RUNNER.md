@@ -27,7 +27,7 @@ docker logs --tail 40 gh-runner-dev-server
 
 | 보이는 것 | 할 일 |
 |---|---|
-| `Up`이고 로그 끝이 `Listening for Jobs`나 `Running job` | 정상이다. CD가 승인 대기인지 Actions 탭에서 확인한다 |
+| `Up`이고 로그 끝이 `Listening for Jobs`, `Running job`, `Job … completed` 중 하나 | 정상이다. CD가 승인 대기인지 Actions 탭에서 확인한다 |
 | `Runner update in progress` | 업데이트 중이다. 몇 분 뒤 다시 본다 |
 | `Exited` | [2. 다시 켜기](#2-다시-켜기) |
 | 컨테이너가 없음 | [3. 컨테이너 다시 만들기](#3-컨테이너-다시-만들기) |
@@ -90,7 +90,7 @@ docker run -d --name gh-runner-dev-server \
    unset RUNNER_TOKEN
    ```
 
-`Listening for Jobs`가 보이면 끝이다. 토큰은 채팅·이슈·PR에 붙이지 않는다. 정상으로 도는 것을 확인한 뒤 `gh-runner-data-old`를 지운다.
+`Listening for Jobs`가 보이면 끝이다. 토큰은 채팅·이슈·PR에 붙이지 않는다. 정상으로 도는 것을 확인한 뒤 `gh-runner-data-old`를 지운다. 컨테이너가 폴더 주인을 바꿔 두므로 권한 오류가 나면 `sudo`로 지운다.
 
 ## 멈춘 것을 아는 방법
 
