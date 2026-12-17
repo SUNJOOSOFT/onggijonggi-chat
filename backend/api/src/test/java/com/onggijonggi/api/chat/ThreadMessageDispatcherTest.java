@@ -1322,7 +1322,7 @@ class ThreadMessageDispatcherTest {
 		MsgPersistenceService msgPersistenceService = mock(MsgPersistenceService.class);
 		when(msgPersistenceService.persistHumanMessageAndFetchContextBlocking(any(), anyLong(), eq(room.threadId),
 				eq(room.userId), any(), any(), anyInt())).thenReturn(List.of());
-		when(msgPersistenceService.createPendingAgentMessageBlocking(any(), anyLong(), eq(room.threadId)))
+		when(msgPersistenceService.createPendingAgentMessageBlocking(any(), anyLong(), eq(room.threadId), any()))
 				.thenReturn(Msg.pendingAgent(UUID.randomUUID(), room.threadId, 1));
 		ThreadMessageDispatcher dispatcher = dispatcher(room.registry, llm, msgPersistenceService);
 
@@ -1336,7 +1336,7 @@ class ThreadMessageDispatcherTest {
 		TestRoom typingRoom = new TestRoom();
 		when(msgPersistenceService.persistHumanMessageAndFetchContextBlocking(any(), anyLong(), eq(typingRoom.threadId),
 				eq(typingRoom.userId), any(), any(), anyInt())).thenReturn(List.of());
-		when(msgPersistenceService.createPendingAgentMessageBlocking(any(), anyLong(), eq(typingRoom.threadId)))
+		when(msgPersistenceService.createPendingAgentMessageBlocking(any(), anyLong(), eq(typingRoom.threadId), any()))
 				.thenReturn(Msg.pendingAgent(UUID.randomUUID(), typingRoom.threadId, 1));
 		ThreadMessageDispatcher typingDispatcher = dispatcher(typingRoom.registry, llm, msgPersistenceService);
 
@@ -1480,7 +1480,7 @@ class ThreadMessageDispatcherTest {
 			return Flux.just("답");
 		});
 		MsgPersistenceService msgPersistenceService = mock(MsgPersistenceService.class);
-		when(msgPersistenceService.createPendingAgentMessageBlocking(any(), anyLong(), eq(room.threadId)))
+		when(msgPersistenceService.createPendingAgentMessageBlocking(any(), anyLong(), eq(room.threadId), any()))
 				.thenReturn(Msg.pendingAgent(UUID.randomUUID(), room.threadId, 1));
 		ThreadDocumentSearch documents = mock(ThreadDocumentSearch.class);
 		when(documents.searchableDocuments(eq(room.threadId), any())).thenReturn(Mono.just(List.of(SearchableDocument.untagged("휴가규정.docx"))));
@@ -1515,7 +1515,7 @@ class ThreadMessageDispatcherTest {
 			return Flux.just("답");
 		});
 		MsgPersistenceService msgPersistenceService = mock(MsgPersistenceService.class);
-		when(msgPersistenceService.createPendingAgentMessageBlocking(any(), anyLong(), eq(room.threadId)))
+		when(msgPersistenceService.createPendingAgentMessageBlocking(any(), anyLong(), eq(room.threadId), any()))
 				.thenReturn(Msg.pendingAgent(UUID.randomUUID(), room.threadId, 1));
 		ThreadDocumentSearch documents = mock(ThreadDocumentSearch.class);
 		when(documents.searchableDocuments(eq(room.threadId), any())).thenReturn(Mono.just(List.of(
