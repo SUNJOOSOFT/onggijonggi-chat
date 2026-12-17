@@ -66,8 +66,11 @@ describe('authFetchWithRetry의 429', () => {
     signIn: vi.fn() as never,
     sleep: vi.fn(async () => undefined),
   });
+  // 서버 한도는 고정 창이다. 20초 남았으면 백오프 상한(10초) 안에 풀리지 않는다.
   const limited = () =>
     new Response(null, { status: 429, headers: { 'Retry-After': '20' } });
+  const shortLimited = () =>
+    new Response(null, { status: 429, headers: { 'Retry-After': '3' } });
 
   it('재시도까지 429이면 한도에 걸렸다고 알리고 429를 그대로 돌려준다', async () => {
     const response = await authFetchWithRetry(
@@ -81,7 +84,10 @@ describe('authFetchWithRetry의 429', () => {
   });
 
   it('429를 받으면 다시 시도하기 전에 바로 알린다 — 재시도 대기 동안 화면이 이유 없이 비어 보이지 않게', async () => {
-    const injected = deps([limited(), new Response('{}', { status: 200 })]);
+    const injected = deps([
+      shortLimited(),
+      new Response('{}', { status: 200 }),
+    ]);
     let notifiedBeforeRetry = false;
     injected.sleep.mockImplementation(async () => {
       notifiedBeforeRetry = getRateLimitSnapshot().limitedUntil !== null;
@@ -91,5 +97,39 @@ describe('authFetchWithRetry의 429', () => {
 
     expect(response.status).toBe(200);
     expect(notifiedBeforeRetry).toBe(true);
+  });
+
+  it('Retry-After가 백오프 상한보다 길면 다시 보내지 않고 바로 429를 돌려준다 — 고정 창 안의 재시도는 실패 표시만 늦춘다', async () => {
+    const injected = deps([limited(), new Response('{}', { status: 200 })]);
+
+    const response = await authFetchWithRetry('/x', undefined, injected);
+
+    expect(response.status).toBe(429);
+    expect(injected.fetch).toHaveBeenCalledTimes(1);
+    expect(injected.sleep).not.toHaveBeenCalled();
+  });
+
+  it('Retry-After가 상한 안이면 그만큼 기다렸다 다시 보낸다', async () => {
+    const injected = deps([
+      shortLimited(),
+      new Response('{}', { status: 200 }),
+    ]);
+
+    const response = await authFetchWithRetry('/x', undefined, injected);
+
+    expect(response.status).toBe(200);
+    expect(injected.sleep).toHaveBeenCalledWith(3000);
+  });
+
+  it('Retry-After가 없으면 지수 백오프로 다시 확인해 본다', async () => {
+    const injected = deps([
+      new Response(null, { status: 429 }),
+      new Response('{}', { status: 200 }),
+    ]);
+
+    const response = await authFetchWithRetry('/x', undefined, injected);
+
+    expect(response.status).toBe(200);
+    expect(injected.fetch).toHaveBeenCalledTimes(2);
   });
 });

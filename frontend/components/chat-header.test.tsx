@@ -1,9 +1,16 @@
 // @vitest-environment jsdom
 
 // 1:1 헤더의 대화 제목 — 보여 주고, 눌러서 바꾸고, 바꿀 수 없는 대화는 글자로만 둔다.
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ChatHeader } from './chat-header';
+import { notifyRateLimited, resetRateLimitForTest } from '@/lib/api/rate-limit';
 
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: vi.fn(), refresh: vi.fn() }),
@@ -19,7 +26,10 @@ vi.mock('@/components/thread-documents', () => ({
   ThreadDocumentsButton: () => null,
 }));
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  resetRateLimitForTest();
+});
 
 const renderHeader = (props: {
   canRename?: boolean;
@@ -106,5 +116,17 @@ describe('ChatHeader 대화 제목', () => {
     fireEvent.blur(input);
 
     expect(onRename).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('요청 한도에 걸려 있는 동안(이슈 #442)', () => {
+  it('제목 바꾸기를 잠근다 — 저장이 반드시 실패하므로', () => {
+    renderHeader({ canRename: true, onRename: vi.fn() });
+    act(() => notifyRateLimited('30'));
+
+    const button = screen.getByRole('button', { name: /주간 보고/ });
+    expect((button as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(button);
+    expect(screen.queryByRole('textbox', { name: '대화 제목' })).toBeNull();
   });
 });
