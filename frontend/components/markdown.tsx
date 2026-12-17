@@ -7,6 +7,7 @@
 
 import { Component, type ReactNode, memo } from 'react';
 import ReactMarkdown, { type Components, type Options } from 'react-markdown';
+import rehypeHighlight from 'rehype-highlight';
 import rehypeKatex from 'rehype-katex';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
@@ -149,9 +150,21 @@ const components: Components = {
 
 const remarkPlugins = [remarkGfm, remarkMath];
 // trust: false → \href 등으로 임의 URL·스크립트 삽입 차단.
+// 문법 강조(이슈 #484). 펜스에 적힌 언어만 쓰고 추측하지 않는다(detect: false) — 틀리게 추측하면 오히려 읽기 어렵고
+// 스트리밍 중 매번 감지하느라 무겁다. 모르는 언어와 언어를 적지 않은 블록은 rehype-highlight가 원래 단색으로 둔다.
+// 이 플러그인은 코드 글자를 클래스 붙은 span으로 쪼갤 뿐 HTML을 파싱하지 않아 rehype-raw 금지 규칙과 부딪치지 않는다.
+// react-markdown은 렌더할 때마다 처리기를 새로 만들어 플러그인 설정 함수를 다시 부르고, rehype-highlight는 그때마다
+// 강조 엔진을 새로 만들어 문법을 다시 컴파일한다(스트리밍 조각마다, 메시지마다). 변환 함수는 상태가 없어 모듈에서
+// 한 번만 만들어 돌려쓴다.
+const highlightCodeBlocks = rehypeHighlight({ detect: false });
+function rehypeHighlightShared() {
+  return highlightCodeBlocks;
+}
+
 // throwOnError: false → $...$ 짝이 통화 표기와 잘못 묶여도 그 부분만 에러로 표시하고 나머지는 계속 렌더링한다.
 const rehypePlugins: Options['rehypePlugins'] = [
   [rehypeKatex, { throwOnError: false, trust: false }],
+  rehypeHighlightShared,
 ];
 
 /** throwOnError: false로도 못 거르는 KaTeX 렌더링 에러의 이중 안전망. 수식이 깨져도 메시지 전체가
