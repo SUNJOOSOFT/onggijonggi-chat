@@ -30,7 +30,7 @@ public interface MsgRepository extends JpaRepository<Msg, UUID> {
 		MsgStatus getStatus();
 	}
 
-	/** 이 방에서 ids 가운데 어느 사람 메시지에 응한 답변들의 상태(이슈 #482). 본문은 읽지 않는다. 방으로 좁혀 ux_msg_thr_seq를 탄다. */
+	/** 이 방에서 ids 가운데 어느 사람 메시지에 응한 답변들의 상태(이슈 #482). 본문은 읽지 않는다. 테이블 전체가 아니라 그 방 안에서 찾게 방으로 좁힌다. */
 	List<ReplyStatus> findByThrIdAndRplMsgIdIn(UUID thrId, java.util.Collection<UUID> ids);
 
 	List<Msg> findByThrIdOrderBySeqAsc(UUID thrId);
