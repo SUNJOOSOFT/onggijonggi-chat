@@ -78,6 +78,7 @@ import {
 } from '@/lib/collab/approval-status';
 import { agentInfo } from '@/lib/collab/agents';
 import { agentStyle } from './agent-style';
+import { useMarkRead } from '@/lib/collab/use-mark-read';
 import { useThreadApprovals } from '@/lib/collab/use-thread-approvals';
 import {
   type RoomConnection,
@@ -378,6 +379,7 @@ export function CollabRoom({ threadId }: { threadId: string }) {
     loadingOlder,
     olderFailed,
   } = useCollabRoom(threadId);
+  useMarkRead(threadId, state.messages);
   // 이 화면에서 "AI에게 묻기"를 눌러 보낸 메시지. 서버가 답변을 만들기까지 버튼을 감춰 연달아 누르는 것을 막는다 — 판정은 서버가 한다(이슈 #486).
   const [askedIds, setAskedIds] = useState<ReadonlySet<string>>(new Set());
   // 서버가 알려 준 "AI 답변이 응한 메시지 → 그 답변" — 새로고침·다른 참여자 화면에서도 표식이 남는 근거이고, 칩을 누르면 그 답변으로 간다(이슈 #488).

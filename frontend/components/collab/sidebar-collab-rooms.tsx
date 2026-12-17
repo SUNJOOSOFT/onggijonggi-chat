@@ -6,6 +6,7 @@
  돌아가 트리에서 다시 찾지 않아도 되게 하려는 것이다. 보기·이동만 하고, 방 만들기는 "협업 채널" 화면에서 한다.
  지금 보는 방은 강조한다. 목록은 화면을 옮길 때마다 다시 불러 새로 만든 방이 보이게 하고, 방 목록을 못 불러오면
  아무것도 그리지 않고(협업 채널 링크는 그대로 있다), 워크스페이스가 없거나 못 불러오면 방을 평면으로 그린다.
+ 방마다 안 읽은 메시지 수를 붙이고(이슈 #236), 접은 폴더에는 그 안의 합을 붙인다.
  *********************************************************/
 
 import { ChevronDown, ChevronRight, Folder, MessageCircle } from 'lucide-react';
@@ -26,8 +27,21 @@ import {
   fetchWorkspaces,
 } from '@/lib/api/collab';
 import { useRateLimitRecovery } from '@/lib/api/rate-limit';
+import { useUnreadCounts } from '@/lib/collab/use-unread-counts';
 
 import { type WorkspaceTreeNode, buildWorkspaceTree } from './workspace-tree';
+
+const MAX_SHOWN = 99;
+
+function UnreadBadge({ count }: { count: number }) {
+  if (count === 0) return null;
+  return (
+    <span className="ml-auto shrink-0 rounded-full bg-red-600 px-1.5 text-xs font-medium tabular-nums text-white">
+      <span className="sr-only">안 읽은 메시지 </span>
+      {count > MAX_SHOWN ? `${MAX_SHOWN}+` : count}
+    </span>
+  );
+}
 
 export function SidebarCollabRooms() {
   const pathname = usePathname();
@@ -57,6 +71,8 @@ export function SidebarCollabRooms() {
     };
   }, [pathname, rateLimitRecovery]);
 
+  const unread = useUnreadCounts(pathname);
+
   if (threads.length === 0) return null;
   const { roots, unplaced } = buildWorkspaceTree(workspaces, threads);
 
@@ -67,6 +83,20 @@ export function SidebarCollabRooms() {
       else next.add(id);
       return next;
     });
+  }
+
+  /** 지금 보는 방은 읽는 중이라 세지 않는다. */
+  function unreadOf(thread: CollabThreadSummary): number {
+    return pathname === `/collab/${thread.id}`
+      ? 0
+      : (unread.get(thread.id) ?? 0);
+  }
+
+  function unreadIn(item: WorkspaceTreeNode): number {
+    return (
+      item.threads.reduce((sum, thread) => sum + unreadOf(thread), 0) +
+      item.children.reduce((sum, child) => sum + unreadIn(child), 0)
+    );
   }
 
   function room(thread: CollabThreadSummary) {
@@ -87,6 +117,7 @@ export function SidebarCollabRooms() {
           >
             <MessageCircle className="size-4 shrink-0 text-muted-foreground" />
             <span className="truncate">{thread.title}</span>
+            <UnreadBadge count={unreadOf(thread)} />
           </Link>
         </SidebarMenuButton>
       </SidebarMenuItem>
@@ -115,6 +146,7 @@ export function SidebarCollabRooms() {
           )}
           <Folder className="size-4 shrink-0 text-muted-foreground" />
           <span className="truncate">{item.workspace.name}</span>
+          {!open && <UnreadBadge count={unreadIn(item)} />}
         </SidebarMenuButton>
         {/* 방 아이콘이 폴더 아이콘과 같은 세로줄에, 안내선이 펼침 화살표 아래에 오게 들여쓴다. */}
         {open && (
