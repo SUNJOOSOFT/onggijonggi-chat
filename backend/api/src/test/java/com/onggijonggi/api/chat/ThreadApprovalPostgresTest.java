@@ -9,6 +9,7 @@ import static org.mockito.Mockito.when;
 import com.onggijonggi.api.auth.CurrentActor;
 import com.onggijonggi.api.authz.RbacBootstrapService;
 import com.onggijonggi.api.authz.WorkspaceAuthorizer;
+import com.onggijonggi.common.authz.Rank;
 import com.onggijonggi.common.chat.domain.Msg;
 import com.onggijonggi.common.chat.domain.Thr;
 import com.onggijonggi.common.chat.domain.ThrMbr;
@@ -37,10 +38,12 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 /**
  * Class Name : ThreadApprovalPostgresTest.java
  * Description : 실제 최신 Flyway·PostgreSQL에서 협업방 승인 요청의 생성·재전송·처리·가시성·방 상태·삭제 연쇄를 검증한다(#407).
+ *               직급 규칙(#418)은 권한 기능을 켠 것으로 둔 테스트에서만 보고, 나머지는 꺼진 배포로 돈다.
  */
 @SpringBootTest
 @ActiveProfiles("test")
-@Import({FakeChatModelConfig.class, FakeJwtDecoderConfig.class, FakeKeycloakAdminConfig.class})
+@Import({FakeChatModelConfig.class, FakeJwtDecoderConfig.class, FakeKeycloakAdminConfig.class,
+		FakeMemberAttributesConfig.class})
 @Testcontainers(disabledWithoutDocker = true)
 class ThreadApprovalPostgresTest {
 	@Container static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>("postgres:16-alpine")
@@ -62,6 +65,7 @@ class ThreadApprovalPostgresTest {
 	@Autowired ThrMbrRepository members;
 	@Autowired MsgRepository messages;
 	@Autowired RbacBootstrapService bootstrap;
+	@Autowired FakeMemberAttributesConfig.FakeMemberAttributes ranks;
 	@MockitoBean ThreadSourceStorage storage;
 	@MockitoBean WorkspaceAuthorizer authorizer;
 	CurrentActor requester;
@@ -74,6 +78,8 @@ class ThreadApprovalPostgresTest {
 
 	@BeforeEach void setup() {
 		reset(storage, authorizer);
+		ranks.active(false);
+		ranks.unavailable(false);
 		when(authorizer.canViewBlocking(anyString(), any())).thenReturn(true);
 		bootstrap.runCurrentConfiguration();
 		jdbc.update("delete from thr");
@@ -271,6 +277,53 @@ class ThreadApprovalPostgresTest {
 		assertThat(lineField("reason")).containsExactly(null, "기준 금액을 다시 확인해 주세요");
 	}
 
+	@Test void aTargetWhoseRankIsNotHigherIsRefusedAndNothingIsLeft() {
+		rank(requester, Rank.K); rank(target, Rank.TL); rank(bystander, Rank.D);
+		ranks.active(true);
+		refused(() -> service.request(room, UUID.randomUUID(), message, bystander.subject(), requester),
+				HttpStatus.CONFLICT, "APPROVER_NOT_ALLOWED");
+		assertThat(jdbc.queryForObject("select count(*) from thr_apv", Integer.class)).isZero();
+		assertThat(lineEvents()).isEmpty();
+		// 거절된 요청이 대기로 남지 않아 같은 글을 바로 다른 사람에게 요청할 수 있다.
+		assertThat(service.request(room, UUID.randomUUID(), message, target.subject(), requester).status()).isEqualTo("PENDING");
+	}
+
+	@Test void aPendingRequestCanStillBeResentAndDecidedAfterTheRankChanges() {
+		rank(requester, Rank.K); rank(target, Rank.TL);
+		ranks.active(true);
+		UUID id = UUID.randomUUID();
+		var created = service.request(room, id, message, target.subject(), requester);
+		rank(target, Rank.S);
+		assertThat(service.request(room, id, message, target.subject(), requester)).isEqualTo(created);
+		assertThat(service.decide(room, id, true, null, target).status()).isEqualTo("APPROVED");
+	}
+
+	@Test void targetsListEveryOtherActiveParticipantWithTheReason() {
+		CurrentActor left = actor();
+		members.saveAndFlush(new ThrMbr(room, left.userId(), ThrMbrRole.MEMBER, requester.userId()));
+		jdbc.update("update thr_mbr set status='LEFT',ended_at=now(),end_rsn='LEFT' where thr_id=? and user_id=?", room, left.userId());
+		rank(requester, Rank.K); rank(target, Rank.TL);
+		ranks.active(true);
+		assertThat(service.targets(room, requester)).containsExactlyInAnyOrder(
+				new ApprovalTargetView(target.subject(), null),
+				new ApprovalTargetView(bystander.subject(), ApproverRule.Blocked.NO_RANK));
+		assertThat(service.targets(room, target)).containsExactlyInAnyOrder(
+				new ApprovalTargetView(requester.subject(), ApproverRule.Blocked.RANK_NOT_HIGHER),
+				new ApprovalTargetView(bystander.subject(), ApproverRule.Blocked.NO_RANK));
+		ranks.active(false);
+		assertThat(service.targets(room, target)).extracting(ApprovalTargetView::blocked).containsOnlyNulls();
+		status(() -> service.targets(room, actor()), HttpStatus.NOT_FOUND);
+	}
+
+	@Test void anUnreadableRankRefusesTheRequestAsTemporary() {
+		ranks.active(true);
+		ranks.unavailable(true);
+		refused(() -> service.request(room, UUID.randomUUID(), message, target.subject(), requester),
+				HttpStatus.SERVICE_UNAVAILABLE, "APPROVER_CHECK_UNAVAILABLE");
+		refused(() -> service.targets(room, requester), HttpStatus.SERVICE_UNAVAILABLE, "APPROVER_CHECK_UNAVAILABLE");
+		assertThat(jdbc.queryForObject("select count(*) from thr_apv", Integer.class)).isZero();
+	}
+
 	@Test void deletingTheRoomRemovesItsRequests() {
 		service.request(room, UUID.randomUUID(), message, target.subject(), requester);
 		assertThat(jdbc.queryForObject("select count(*) from thr_apv where thr_id=?", Integer.class, room)).isEqualTo(1);
@@ -301,6 +354,17 @@ class ThreadApprovalPostgresTest {
 		UUID id = UUID.randomUUID(); String subject = "apv-" + id;
 		jdbc.update("insert into app_user(id,keycloak_subj) values (?,?)", id, subject);
 		return new CurrentActor(id, subject, subject);
+	}
+
+	private void rank(CurrentActor who, Rank rank) {
+		ranks.assign(who.subject(), tenant, UUID.randomUUID(), rank);
+	}
+
+	private void refused(Runnable action, HttpStatus expected, String code) {
+		assertThatThrownBy(action::run).isInstanceOfSatisfying(ThreadApprovalException.class, error -> {
+			assertThat(error.getStatusCode()).isEqualTo(expected);
+			assertThat(error.getCode()).isEqualTo(code);
+		});
 	}
 
 	private void status(Runnable action, HttpStatus expected) {

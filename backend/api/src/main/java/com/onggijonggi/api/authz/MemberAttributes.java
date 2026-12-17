@@ -34,6 +34,11 @@ public class MemberAttributes {
 		this.orgUnits = orgUnits;
 	}
 
+	/** 사람 속성을 쓰는 배포인가(casbin 프로필). 꺼져 있으면 빈 결과가 "배정되지 않은 사람"이 아니라 "알 수 없음"이다. */
+	public boolean isActive() {
+		return loader.isActive();
+	}
+
 	/** 그 사람의 속성. 겸직이 없어 지금은 많아야 하나지만 목록으로 돌려준다 — 겸직이 생겨도 판정 코드가 목록을 도는 모양 그대로 쓴다. */
 	public List<MemberAttribute> findBySubject(String subject) {
 		return read(() -> client.memberRowsBySubject(subject));

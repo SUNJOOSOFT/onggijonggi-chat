@@ -110,7 +110,8 @@ public class GlobalExceptionHandler {
 				.body(ErrorResponse.of(ex.getCode(), ex.getMessage(), traceId(exchange)));
 	}
 
-	/** 승인 요청이 승인 고유의 이유로 거절된 경우(#423). 같은 원글에 처리 전 요청이 있다는 것을 화면이 알려 줄 수 있게 코드를 붙인다. */
+	/** 승인 요청이 승인 고유의 이유로 거절된 경우(#423·#418). 같은 원글에 처리 전 요청이 있거나 승인권자 규칙에 맞지 않는다는 것을 화면이
+	 * 알려 줄 수 있게 코드를 붙인다. */
 	@ExceptionHandler(ThreadApprovalException.class)
 	public ResponseEntity<ErrorResponse> handleThreadApproval(ThreadApprovalException ex, ServerWebExchange exchange) {
 		return ResponseEntity.status(ex.getStatusCode())

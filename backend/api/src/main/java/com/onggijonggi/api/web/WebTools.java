@@ -87,11 +87,16 @@ public class WebTools {
 		if (results.isEmpty()) return "검색 결과가 없다.";
 		record(() -> sources(toolContext).addSearch(query.strip(), results));
 		Set<String> allowed = allowed(toolContext);
+		WebSources sources = sources(toolContext);
 		StringBuilder out = new StringBuilder();
 		for (int i = 0; i < results.size(); i++) {
 			WebSearchProvider.Result result = results.get(i);
 			String key = key(result.url());
-			if (key != null) allowed.add(key);
+			if (key != null) {
+				allowed.add(key);
+				// 웹 가드가 이 주소를 읽을 때 개인정보 형태 검사에서 뺀다 — 허락 목록과 같은 값을 넘겨 주소 모양이 어긋나지 않게 한다(#468 리뷰).
+				sources.addSearchedUrl(key);
+			}
 			out.append(i + 1).append(". ").append(result.title()).append('\n')
 					.append("   주소: ").append(result.url()).append('\n');
 			if (!result.snippet().isBlank()) out.append("   요약: ").append(result.snippet()).append('\n');
