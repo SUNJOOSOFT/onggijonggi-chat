@@ -82,7 +82,12 @@ import {
 import { ApprovalDialog } from './approval-dialog';
 import { ApprovalRequestDialog } from './approval-request-dialog';
 import { CollabInput } from './collab-input';
-import { DateDivider, MessageTime, dateLabelBefore } from './message-time';
+import {
+  DateDivider,
+  MessageTime,
+  dateLabelBefore,
+  showsTime,
+} from './message-time';
 import { ParticipantsSheet } from './participants-sheet';
 import { PresenceAvatars } from './presence-avatars';
 import {
@@ -159,6 +164,7 @@ function MessageRow({
   seekingOriginal = false,
   activity = null,
   mine = false,
+  timeVisible = true,
 }: {
   message: RoomMessage;
   /** 이 메시지에 대한 지금의 승인 상태. 승인 흐름에 없으면 null이다(이슈 #416). */
@@ -180,6 +186,8 @@ function MessageRow({
   activity?: string | null;
   /** 내가 쓴 메시지인지. 이름 옆에 "(나)"를 달고 옅은 배경을 준다. */
   mine?: boolean;
+  /** 보낸 시각을 보일지. 같은 사람이 같은 분에 이어 말한 앞쪽 메시지는 숨긴다(이슈 #417). */
+  timeVisible?: boolean;
 }) {
   const isAi = message.from === null;
   const speaker = message.from ? speakerColor(message.from.subject) : null;
@@ -219,7 +227,7 @@ function MessageRow({
               (나)
             </span>
           )}
-          <MessageTime iso={message.createdAt} />
+          {timeVisible && <MessageTime iso={message.createdAt} />}
         </span>
         {isAi ? (
           <>
@@ -627,6 +635,7 @@ export function CollabRoom({ threadId }: { threadId: string }) {
                     />
                   ) : (
                     <MessageRow
+                      timeVisible={showsTime(state.messages, index)}
                       message={entry}
                       mine={self !== null && entry.from?.subject === self}
                       approval={approvalByOrigin.get(entry.id) ?? null}

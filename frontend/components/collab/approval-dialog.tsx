@@ -28,7 +28,9 @@ import {
   type ThreadApproval,
   decideThreadApproval,
 } from '@/lib/api/thread-approvals';
+import { formatDayLabel } from '@/lib/chat/message-time';
 import { hoverScrollbar } from '@/lib/hover-scrollbar';
+import { MessageTime } from './message-time';
 
 export function ApprovalDialog({
   threadId,
@@ -61,6 +63,8 @@ export function ApprovalDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const approvalId = approval?.id ?? null;
+  // 며칠 지난 대기 요청도 여기서 열리고 모달에는 날짜 구분선이 없어, 시각만이 아니라 날짜도 보인다(이슈 #417).
+  const requestedDay = formatDayLabel(approval?.createdAt);
   // 큐에 없으면(이미 처리돼 목록에서 빠진 요청) 번호를 보이지 않는다.
   const position =
     approval === null ? -1 : queue.findIndex((item) => item.id === approval.id);
@@ -103,6 +107,12 @@ export function ApprovalDialog({
           <AlertDialogDescription>
             {requesterName}님이 아래 메시지의 승인을 요청했습니다.
           </AlertDialogDescription>
+          {approval !== null && requestedDay !== null && (
+            <p className="text-xs text-muted-foreground">
+              요청 시각 {requestedDay}
+              <MessageTime iso={approval.createdAt} className="ml-1" />
+            </p>
+          )}
         </AlertDialogHeader>
 
         {position >= 0 && (

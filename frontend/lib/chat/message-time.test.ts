@@ -3,6 +3,7 @@ import {
   dayDividerLabel,
   formatClockTime,
   formatDayLabel,
+  isSameMinute,
 } from './message-time';
 
 const KST = 'Asia/Seoul';
@@ -21,6 +22,29 @@ describe('formatClockTime', () => {
 
   it('보는 사람의 시간대로 바꾼다', () => {
     expect(formatClockTime('2026-10-16T05:41:07Z', 'UTC')).toBe('오전 5:41');
+  });
+});
+
+describe('isSameMinute', () => {
+  it('초가 달라도 같은 분이면 참이다', () => {
+    expect(isSameMinute('2026-10-16T05:41:00Z', '2026-10-16T05:41:59Z')).toBe(
+      true,
+    );
+  });
+
+  it('몇 초 차이라도 분이 바뀌거나, 시각만 같고 날짜가 다르면 거짓이다', () => {
+    expect(isSameMinute('2026-10-16T05:41:59Z', '2026-10-16T05:42:00Z')).toBe(
+      false,
+    );
+    expect(isSameMinute('2026-10-15T05:41:00Z', '2026-10-16T05:41:00Z')).toBe(
+      false,
+    );
+  });
+
+  it('하나라도 시각을 모르면 거짓이다', () => {
+    expect(isSameMinute(null, '2026-10-16T05:41:00Z')).toBe(false);
+    expect(isSameMinute(null, null)).toBe(false);
+    expect(isSameMinute('어제', '어제')).toBe(false);
   });
 });
 
