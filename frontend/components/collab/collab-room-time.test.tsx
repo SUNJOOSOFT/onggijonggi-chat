@@ -11,7 +11,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { fetchThreadParticipants } from '@/lib/api/collab';
 import { listThreadApprovals } from '@/lib/api/thread-approvals';
-import { type RoomMessage, initialRoomState } from '@/lib/chat/room-state';
+import {
+  type RoomEntry,
+  type RoomMessage,
+  initialRoomState,
+} from '@/lib/chat/room-state';
 import { useCollabRoom } from '@/lib/collab/use-collab-room';
 import { CollabRoom } from './collab-room';
 
@@ -71,7 +75,7 @@ function said(
   };
 }
 
-function room(messages: RoomMessage[]) {
+function room(messages: RoomEntry[]) {
   return {
     state: { ...initialRoomState, messages },
     connection: 'open' as const,
@@ -139,6 +143,78 @@ describe('CollabRoom — 보낸 시각과 날짜 구분선(이슈 #417)', () => 
     expect(screen.getByText('시각 없는 말')).toBeTruthy();
     expect(screen.queryAllByText(CLOCK)).toHaveLength(0);
     expect(screen.queryAllByText(DAY)).toHaveLength(0);
+  });
+});
+
+describe('CollabRoom — 같은 사람이 같은 분에 이어 보낸 메시지의 시각(이슈 #417)', () => {
+  const MINHO = { subject: 'minho', displayName: '민호' };
+  /** 메시지마다 시각이 보이는지. */
+  const timeShown = (container: HTMLElement, ids: string[]) =>
+    ids.map((id) => container.querySelector(`[id$="${id}"] time`) !== null);
+
+  it('마지막 메시지에만 보인다', () => {
+    useRoom.mockReturnValue(
+      room([
+        said('m1', 1, '하나', '2026-10-16T05:41:01Z'),
+        said('m2', 2, '둘', '2026-10-16T05:41:20Z'),
+        said('m3', 3, '셋', '2026-10-16T05:41:59Z'),
+      ]),
+    );
+
+    const { container } = render(<CollabRoom threadId="room-1" />);
+
+    expect(timeShown(container, ['m1', 'm2', 'm3'])).toEqual([
+      false,
+      false,
+      true,
+    ]);
+  });
+
+  it('분이 바뀌거나 다른 사람이 말하면 각각 보인다', () => {
+    useRoom.mockReturnValue(
+      room([
+        said('m1', 1, '하나', '2026-10-16T05:41:59Z'),
+        said('m2', 2, '둘', '2026-10-16T05:42:00Z'),
+        said('m3', 3, '셋', '2026-10-16T05:42:10Z', MINHO),
+      ]),
+    );
+
+    const { container } = render(<CollabRoom threadId="room-1" />);
+
+    expect(timeShown(container, ['m1', 'm2', 'm3'])).toEqual([
+      true,
+      true,
+      true,
+    ]);
+  });
+
+  it('사이에 AI 답변이나 입퇴장 줄이 끼면 이어 말한 것으로 보지 않는다', () => {
+    const at = '2026-10-16T05:41:10Z';
+    useRoom.mockReturnValue(
+      room([
+        said('m1', 1, '하나', at),
+        { ...said('m2', 2, '답변', at), from: null },
+        said('m3', 3, '둘', at),
+        {
+          id: 'm4',
+          seq: 4,
+          event: 'join',
+          participant: MINHO,
+          createdAt: at,
+        },
+        said('m5', 5, '셋', at),
+      ]),
+    );
+
+    const { container } = render(<CollabRoom threadId="room-1" />);
+
+    expect(timeShown(container, ['m1', 'm2', 'm3', 'm4', 'm5'])).toEqual([
+      true,
+      true,
+      true,
+      true,
+      true,
+    ]);
   });
 });
 

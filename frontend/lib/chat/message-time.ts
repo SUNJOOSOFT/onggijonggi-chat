@@ -29,6 +29,19 @@ export function formatClockTime(
   }).format(date);
 }
 
+/** 두 시각이 같은 분인지. 하나라도 모르거나 읽을 수 없으면 false다. */
+export function isSameMinute(
+  leftIso: string | null | undefined,
+  rightIso: string | null | undefined,
+): boolean {
+  const left = parse(leftIso);
+  const right = parse(rightIso);
+  if (left === null || right === null) return false;
+  return (
+    Math.floor(left.getTime() / 60_000) === Math.floor(right.getTime() / 60_000)
+  );
+}
+
 /** 같은 날인지 가르는 키. 보는 사람의 시간대 기준 날짜다. */
 function dayKey(date: Date, timeZone?: string): string {
   return new Intl.DateTimeFormat('en-CA', {
