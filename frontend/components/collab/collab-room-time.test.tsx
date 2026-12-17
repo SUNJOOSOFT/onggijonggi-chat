@@ -72,6 +72,7 @@ function room(messages: RoomMessage[]) {
     state: { ...initialRoomState, messages },
     connection: 'open' as const,
     send: vi.fn(),
+    ask: vi.fn(),
     cancel: vi.fn(),
     cancellableTurnId: null,
     dismissError: vi.fn(),
@@ -80,6 +81,9 @@ function room(messages: RoomMessage[]) {
     approvalsRevision: 0,
     typing: [],
     setTyping: vi.fn(),
+    loadOlder: vi.fn(),
+    loadingOlder: false,
+    olderFailed: false,
   };
 }
 

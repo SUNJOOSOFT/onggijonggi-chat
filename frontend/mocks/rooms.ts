@@ -148,6 +148,12 @@ export function parseInboundMessage(raw: string): InboundParseResult {
         ? { kind: 'ignore' }
         : { kind: 'malformed' };
     }
+    // 목업은 이미 올린 메시지를 되짚어 AI에 물을 수 없다(이슈 #486) — 형식만 보고 흘린다.
+    if (value.type === 'chat.ask') {
+      return threadIdValue(value.threadId) && nonEmptyString(value.msgId)
+        ? { kind: 'ignore' }
+        : { kind: 'malformed' };
+    }
     if (value.type === 'chat.cancel') {
       return threadIdValue(value.threadId) && nonEmptyString(value.turnId)
         ? { kind: 'cancel', threadId: value.threadId, turnId: value.turnId }
@@ -242,6 +248,7 @@ export function answerFrame(
     offset: position.offset ?? null,
     content: position.content ?? null,
     mine: null,
+    askedMsgId: null,
     createdAt: new Date().toISOString(),
   };
 }

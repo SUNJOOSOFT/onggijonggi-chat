@@ -61,6 +61,9 @@ import {
   type ThreadOutput,
 } from '@/lib/api/thread-documents';
 
+/** 창 폭 때문에 패널이 켜지거나 꺼지는 전환이 직전 조회로부터 이 시간 안이면 목록을 다시 읽지 않는다. */
+const PANEL_REREAD_GAP_MS = 5_000;
+
 const statuses: Record<string, string> = {
   UPLOADING: '원본 저장 중',
   PENDING: '처리 대기',
@@ -156,6 +159,14 @@ export function ThreadDocumentsProvider({
   const [busy, setBusy] = useState(false);
   const [confirmation, setConfirmation] = useState<string | null>(null);
   const sequence = useRef(0);
+  // 마지막으로 읽기 시작한 시각. 패널이 보이게 되는 전환이 곧바로 같은 목록을 또 읽지 않게 하는 데 쓴다.
+  const lastRead = useRef(0);
+  // 효과가 open 변화만으로 다시 돌 때 패널 때문인지 시트 때문인지 가리려고 최신 값을 담아 둔다.
+  const panelActiveRef = useRef(false);
+  panelActiveRef.current = panelActive;
+  const sheetOpenRef = useRef(false);
+  sheetOpenRef.current = sheetOpen;
+  const prevPanelActive = useRef(false);
   const alive = useRef(true);
   const writing = useRef(false);
   const uploadId = useRef<string | null>(null);
@@ -169,6 +180,7 @@ export function ThreadDocumentsProvider({
 
   const refresh = useCallback(async () => {
     const version = ++sequence.current;
+    lastRead.current = Date.now();
     request.current?.abort();
     const controller = new AbortController();
     request.current = controller;
@@ -218,6 +230,7 @@ export function ThreadDocumentsProvider({
 
   useEffect(() => {
     alive.current = true;
+    lastRead.current = 0;
     setListing(null);
     setOutputs(null);
     setOutputError('');
@@ -240,7 +253,14 @@ export function ThreadDocumentsProvider({
   useEffect(() => {
     if (!available) return;
     // 닫힌 동안에도 헤더 버튼의 개수를 위해 한 번 읽는다. 열고 닫을 때마다 다시 읽는다.
-    void refresh().catch(() => {});
+    // 다만 창 폭이 기준선을 넘나들어 패널이 켜지거나 꺼진 것만이 이유라면, 방금 읽은 목록을 또 읽지 않는다 —
+    // 방을 열 때 한 번, 패널이 켜질 때 한 번, 줄일 때 한 번씩 나가던 요청이다. 사용자가 시트를 여닫는 경우는 그대로 읽는다.
+    const panelChanged = prevPanelActive.current !== panelActiveRef.current;
+    prevPanelActive.current = panelActiveRef.current;
+    const panelOnly = panelChanged && !sheetOpenRef.current;
+    if (!(panelOnly && Date.now() - lastRead.current < PANEL_REREAD_GAP_MS)) {
+      void refresh().catch(() => {});
+    }
     if (!open) return;
     // 다른 참여자의 등록·처리 상태를 따라가는 폴링이다. 탭이 가려진 동안은 쉬고 돌아오면 바로 갱신한다.
     const poll = () => {
@@ -384,7 +404,7 @@ export function ThreadDocumentsProvider({
       {listing?.canUpload && (
         <label
           className={cn(
-            'flex cursor-pointer flex-col items-center gap-1 rounded-lg border border-dashed p-4 text-center text-muted-foreground transition-colors hover:bg-muted/50 focus-within:ring-2 focus-within:ring-ring',
+            'flex cursor-pointer flex-col items-center gap-1 rounded-lg border border-dashed p-4 text-center text-muted-foreground transition-colors hover:bg-muted/50 [&:has(:focus-visible)]:ring-2 [&:has(:focus-visible)]:ring-ring',
             dragging && 'border-primary bg-muted/50',
             busy && 'pointer-events-none opacity-60',
           )}
@@ -818,7 +838,7 @@ export function ThreadDocumentsButton({ className }: { className?: string }) {
           </div>
           <SheetDescription>{guide}</SheetDescription>
         </SheetHeader>
-        <div className="-mx-6 min-h-0 flex-1 overflow-y-auto px-6 pb-2">
+        <div className="-mx-6 min-h-0 flex-1 overflow-y-auto px-6 pt-1 pb-2">
           {body}
         </div>
       </SheetContent>
@@ -854,7 +874,7 @@ export function ThreadDocumentsPanel() {
         <Refresh />
       </div>
       <p className="text-xs text-muted-foreground">{guide}</p>
-      <div className="-mx-4 min-h-0 flex-1 overflow-y-auto px-4 pb-2">
+      <div className="-mx-4 min-h-0 flex-1 overflow-y-auto scrollbar-slim px-4 pt-1 pb-2">
         {body}
       </div>
     </aside>

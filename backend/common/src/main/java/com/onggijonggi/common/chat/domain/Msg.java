@@ -108,6 +108,13 @@ public class Msg {
 		return new Msg(id, thrId, seq, AthKind.AGENT, null, MsgStatus.PENDING, "");
 	}
 
+	/** 어느 사람 메시지에 응한 답변인지(이슈 #486)를 INSERT 때 함께 남긴다 — 완료된 행은 바꿀 수 없어 나중에 채울 수 없다. */
+	public static Msg pendingAgent(UUID id, UUID thrId, long seq, UUID rplMsgId) {
+		Msg msg = pendingAgent(id, thrId, seq);
+		msg.rplMsgId = rplMsgId;
+		return msg;
+	}
+
 	/** HTTP 1:1 응답은 스트림이 정상 완료된 뒤에만 COMPLETE AGENT 행으로 저장한다. */
 	public static Msg completedAgent(UUID id, UUID thrId, long seq, String content) {
 		return new Msg(id, thrId, seq, AthKind.AGENT, null, MsgStatus.COMPLETE, content);
@@ -144,6 +151,12 @@ public class Msg {
 	}
 
 	public void fail(MsgStatus terminalStatus) {
+		fail(terminalStatus, null);
+	}
+
+	/** agentJson은 협업방 역할별 에이전트 표시다(이슈 #357) — 실패해도 어느 에이전트의 답이었는지는 이력에 남긴다. `@AI`면 null. */
+	public void fail(MsgStatus terminalStatus, String agentJson) {
+		this.pylJson = agentJson;
 		this.status = terminalStatus;
 		this.completedAt = Instant.now();
 	}
@@ -153,6 +166,12 @@ public class Msg {
 	* 사라지면 손실로 느낀다. 문맥 조회는 COMPLETE만 읽으므로 잘린 답변이 다음 LLM 문맥에 끼지 않는다.
 	*/
 	public void cancel(String partialContent) {
+		cancel(partialContent, null);
+	}
+
+	/** agentJson은 협업방 역할별 에이전트 표시다(이슈 #357) — 중단돼도 어느 에이전트의 답이었는지는 이력에 남긴다. */
+	public void cancel(String partialContent, String agentJson) {
+		this.pylJson = agentJson;
 		this.content = partialContent;
 		this.status = MsgStatus.CANCELLED;
 		this.completedAt = Instant.now();

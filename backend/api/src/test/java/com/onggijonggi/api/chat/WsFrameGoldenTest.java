@@ -70,10 +70,10 @@ class WsFrameGoldenTest {
 						Citation.web("https://example.com/a", "웹 제목", "웹 요약", "검색어", true)), false,
 				// offset·mine은 이슈 #413 — 이 조각이 답변의 12번째 글자부터이고, 받는 사람이 요청자다. content(전체 내용)는
 				// 끝 프레임·들어올 때 프레임에만 실려 조각에서는 null이다. 요청자 subject는 직렬화하지 않아 샘플에서 비운다.
-				ChatAnswerStatus.STREAMING, GroundingNotice.NO_EVIDENCE, Agent.FIN, 12, null, true, null, CREATED_AT));
+				ChatAnswerStatus.STREAMING, GroundingNotice.NO_EVIDENCE, Agent.FIN, 12, null, true, null, MSG_ID, CREATED_AT));
 		samples.put("chat.message", new ChatMessageFrame(THREAD_ID, MSG_ID, CLIENT_MSG_ID, TURN_ID, 3L,
 				participant.subject(), participant.displayName(), "@AI 요약해줘",
-				List.of(new MsgFileView(FILE_ID, "보고서.pdf")), CREATED_AT));
+				List.of(new MsgFileView(FILE_ID, "보고서.pdf")), true, CREATED_AT));
 		samples.put("presence.join", new PresenceJoinFrame(THREAD_ID, participant.subject(),
 				participant.displayName()));
 		samples.put("presence.leave", new PresenceLeaveFrame(THREAD_ID, participant.subject(),
@@ -102,6 +102,7 @@ class WsFrameGoldenTest {
 		Map<String, InboundFrame> samples = new LinkedHashMap<>();
 		samples.put("chat.message", new InboundChatMessage(THREAD_ID, "@AI 요약해줘", "gemini-3.6-flash", CLIENT_MSG_ID,
 				TURN_ID, List.of(FILE_ID), "Asia/Seoul"));
+		samples.put("chat.ask", new InboundChatAsk(THREAD_ID, MSG_ID, "gemini-3.6-flash", TURN_ID, "Asia/Seoul"));
 		samples.put("chat.cancel", new InboundChatCancel(THREAD_ID, TURN_ID));
 		samples.put("room.subscribe", new InboundRoomSubscribe(THREAD_ID));
 		samples.put("room.unsubscribe", new InboundRoomUnsubscribe(THREAD_ID));

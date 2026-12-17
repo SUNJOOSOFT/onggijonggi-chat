@@ -98,6 +98,20 @@ class LlmChatStreamServiceTest {
 		assertThat(received.get().getInstructions()).last().isInstanceOf(UserMessage.class);
 	}
 
+	/** 이 턴에 붙은 도구 이름이 toolContext로 간다 — 모델이 없는 이름을 부르면 UnknownToolResolver가 이 목록을 보여 준다(이슈 #440). */
+	@Test
+	void theNamesOfThisTurnsToolsTravelInTheToolContext() {
+		LlmChatStreamService service = new LlmChatStreamService(ChatClient.builder(model), new CurrentTimeTool("Asia/Seoul"),
+				mock(WebTools.class));
+
+		service.streamChat(new ChatStreamRequest(UUID.randomUUID(), "test-model", List.of(new ChatMessage("user", "연차")), null,
+				new ThreadDocumentTool(query -> "근거", (fileName, edits) -> "등록함"))).blockLast();
+
+		assertThat(((ToolCallingChatOptions) received.get().getOptions()).getToolContext())
+				.extractingByKey(UnknownToolResolver.AVAILABLE_TOOLS).asInstanceOf(org.assertj.core.api.InstanceOfAssertFactories.LIST)
+				.containsExactlyInAnyOrder(CurrentTimeTool.NAME, ThreadDocumentTool.NAME, ThreadDocumentTool.REVISE_NAME);
+	}
+
 	/** 요청에 방 문서 검색 도구가 있으면 모델에 싣고, 모델이 부르면 그 검색어로 턴의 검색을 실행한다. 없으면 싣지 않는다. */
 	@Test
 	void attachesTheDocumentToolOnlyWhenTheTurnHasOne() {

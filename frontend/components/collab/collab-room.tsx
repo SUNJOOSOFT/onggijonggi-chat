@@ -31,23 +31,21 @@
  넘겨주지 않아(#4) 서버 장애와 구분되지 않으므로, 그쪽은 단정하지 않는 문구로 안내한다.
  *********************************************************/
 
-import { Fragment, useEffect, useMemo, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
+import { toast } from 'sonner';
 
 import { MessageAttachments } from '@/components/attachments';
 import { CitationsPanel } from '@/components/citations-panel';
+import { CollapsibleAnswer } from '@/components/collapsible-answer';
 import { Markdown } from '@/components/markdown';
 import { ActivityLine } from '@/components/message';
 import { NoticeBanner } from '@/components/notice-banner';
+import { OlderHistoryBar } from '@/components/older-history-bar';
 import { SidebarToggle } from '@/components/sidebar-toggle';
 import { ThemeToggle } from '@/components/theme-toggle';
 import { TerminalStatusNote } from '@/components/terminal-status-note';
-import {
-  ThreadDocumentsButton,
-  ThreadDocumentsPanel,
-  ThreadDocumentsProvider,
-} from '@/components/thread-documents';
-import { Button } from '@/components/ui/button';
 import { useScrollToBottom } from '@/components/use-scroll-to-bottom';
+import { Button } from '@/components/ui/button';
 import { fetchCollabThreads } from '@/lib/api/collab';
 import type { ThreadApproval } from '@/lib/api/thread-approvals';
 import { activityLabel } from '@/lib/chat/activity';
@@ -59,20 +57,21 @@ import {
   isMembershipNotice,
   isNotice,
 } from '@/lib/chat/room-state';
-import { typingLabel } from '@/lib/chat/typing';
 import { useLingeringActivity } from '@/lib/chat/use-lingering-activity';
+import { typingLabel } from '@/lib/chat/typing';
 import {
   type OriginApproval,
   latestApprovalByOrigin,
 } from '@/lib/collab/approval-status';
+import { useThreadApprovals } from '@/lib/collab/use-thread-approvals';
 import {
   type RoomConnection,
   useCollabRoom,
 } from '@/lib/collab/use-collab-room';
-import { useThreadApprovals } from '@/lib/collab/use-thread-approvals';
 import {
   ApprovalCard,
   OriginStatusButton,
+  jumpToEntry,
   entryAnchorId,
 } from './approval-card';
 import { ApprovalDialog } from './approval-dialog';
@@ -81,6 +80,17 @@ import { CollabInput } from './collab-input';
 import { DateDivider, MessageTime, dateLabelBefore } from './message-time';
 import { ParticipantsSheet } from './participants-sheet';
 import { PresenceAvatars } from './presence-avatars';
+import {
+  type ReplyQuote,
+  ReplyQuoteLine,
+  resolveReplyQuote,
+} from './reply-quote';
+import { useJumpToMessage } from './use-jump-to-message';
+import {
+  ThreadDocumentsButton,
+  ThreadDocumentsPanel,
+  ThreadDocumentsProvider,
+} from '@/components/thread-documents';
 
 const CONNECTION_LABEL: Record<RoomConnection, string> = {
   connecting: '연결 중…',
@@ -135,6 +145,12 @@ function MessageRow({
   message,
   approval,
   onRequestApproval,
+  onAsk,
+  asked = false,
+  onJumpToAnswer,
+  quote,
+  onJumpToOriginal,
+  seekingOriginal = false,
   activity = null,
   mine = false,
 }: {
@@ -142,6 +158,18 @@ function MessageRow({
   /** 이 메시지에 대한 지금의 승인 상태. 승인 흐름에 없으면 null이다(이슈 #416). */
   approval: OriginApproval | null;
   onRequestApproval: (messageId: string) => void;
+  /** "AI에게 묻기"를 눌렀을 때. 생략하면 버튼을 보이지 않는다(이슈 #486). */
+  onAsk?: (messageId: string) => void;
+  /** 이 메시지에 AI가 답했는지(이슈 #486). true면 메시지 아래에 "AI 질의됨" 칩을 보인다. */
+  asked?: boolean;
+  /** "AI 질의됨" 칩을 눌러 그 답변으로 이동한다(이슈 #488). 생략하면 칩은 눌러지지 않는다. */
+  onJumpToAnswer?: () => void;
+  /** AI 답변이 응한 원 메시지의 한 줄 인용(이슈 #488). undefined면 보이지 않고, null이면 원문을 불러오지 않은 것이다. */
+  quote?: ReplyQuote | undefined;
+  /** 인용을 눌렀을 때 원 메시지로 이동한다(이슈 #488). */
+  onJumpToOriginal?: (messageId: string) => void;
+  /** 이 답변의 원 메시지를 찾는 중인지. */
+  seekingOriginal?: boolean;
   /** 이 답변의 턴이 지금 실행 중인 도구의 문구(이슈 #397). */
   activity?: string | null;
   /** 내가 쓴 메시지인지. 이름 옆에 "(나)"를 달고 옅은 배경을 준다. */
@@ -155,6 +183,8 @@ function MessageRow({
     !message.streaming &&
     message.content !== '' &&
     (approval === null || approval.status === 'rejected');
+  // 내가 AI 멘션 없이 올렸고 아직 묻지 않은 메시지(서버가 askable로 알린다). 누르면 서버가 한 번 더 확인한다(이슈 #486).
+  const canAsk = onAsk !== undefined && message.askable === true && !isAi;
   return (
     <div
       id={entryAnchorId(message.id)}
@@ -187,7 +217,22 @@ function MessageRow({
         </span>
         {isAi ? (
           <>
-            {message.content !== '' && <Markdown>{message.content}</Markdown>}
+            {quote !== undefined && (
+              <ReplyQuoteLine
+                quote={quote}
+                seeking={seekingOriginal}
+                onJump={
+                  message.askedMsgId && onJumpToOriginal
+                    ? () => onJumpToOriginal(message.askedMsgId as string)
+                    : undefined
+                }
+              />
+            )}
+            {message.content !== '' && (
+              <CollapsibleAnswer streaming={message.streaming}>
+                <Markdown>{message.content}</Markdown>
+              </CollapsibleAnswer>
+            )}
             {(message.citations.length > 0 ||
               message.restrictedResultsOmitted ||
               message.groundingNotice !== null) && (
@@ -217,6 +262,26 @@ function MessageRow({
             approverName={approval.notice.target.displayName}
             noticeId={approval.notice.id}
           />
+        )}
+        {asked && (
+          <button
+            type="button"
+            className="w-fit rounded-full bg-violet-100 px-2 py-0.5 text-xs font-medium text-violet-900 transition-colors enabled:hover:bg-violet-200 dark:bg-violet-500/20 dark:text-violet-200 dark:enabled:hover:bg-violet-500/30"
+            title="AI 답변으로 이동"
+            disabled={onJumpToAnswer === undefined}
+            onClick={onJumpToAnswer}
+          >
+            AI 질의됨
+          </button>
+        )}
+        {canAsk && (
+          <Button
+            variant="ghost"
+            className="h-auto w-fit self-start px-1 py-0 text-xs text-muted-foreground opacity-0 transition-opacity focus-visible:opacity-100 group-hover:opacity-100"
+            onClick={() => onAsk?.(message.id)}
+          >
+            AI에게 묻기
+          </Button>
         )}
         {canRequestApproval && (
           <Button
@@ -271,6 +336,7 @@ export function CollabRoom({ threadId }: { threadId: string }) {
     state,
     connection,
     send,
+    ask,
     cancel,
     cancellableTurnId,
     dismissError,
@@ -279,7 +345,54 @@ export function CollabRoom({ threadId }: { threadId: string }) {
     approvalsRevision,
     typing,
     setTyping,
+    loadOlder,
+    loadingOlder,
+    olderFailed,
   } = useCollabRoom(threadId);
+  // 이 화면에서 "AI에게 묻기"를 눌러 보낸 메시지. 서버가 답변을 만들기까지 버튼을 감춰 연달아 누르는 것을 막는다 — 판정은 서버가 한다(이슈 #486).
+  const [askedIds, setAskedIds] = useState<ReadonlySet<string>>(new Set());
+  // 서버가 알려 준 "AI 답변이 응한 메시지 → 그 답변" — 새로고침·다른 참여자 화면에서도 표식이 남는 근거이고, 칩을 누르면 그 답변으로 간다(이슈 #488).
+  const askedMessageIds = useMemo(() => {
+    const ids = new Map<string, string>();
+    for (const entry of state.messages) {
+      if (!isNotice(entry) && entry.askedMsgId) {
+        ids.set(entry.askedMsgId, entry.id);
+      }
+    }
+    return ids;
+  }, [state.messages]);
+  const messageById = useMemo(() => {
+    const byId = new Map<string, RoomMessage>();
+    for (const entry of state.messages) {
+      if (!isNotice(entry)) byId.set(entry.id, entry);
+    }
+    return byId;
+  }, [state.messages]);
+  // 답변 위 인용을 누르면 원 메시지로 이동한다 — 아직 불러오지 않은 과거면 이전 대화를 이어 불러오며 찾는다(이슈 #488).
+  const hasMessage = useCallback(
+    (messageId: string) => messageById.has(messageId),
+    [messageById],
+  );
+  const notifyOriginalNotFound = useCallback(
+    () => toast.error('원 메시지를 찾지 못했어요'),
+    [],
+  );
+  const { seekingId, jump: jumpToOriginal } = useJumpToMessage({
+    has: hasMessage,
+    hasMore: state.hasMoreHistory,
+    loading: loadingOlder,
+    oldestSeq: state.oldestSeq,
+    loadOlder,
+    onNotFound: notifyOriginalNotFound,
+  });
+  const askAboutMessage = useCallback(
+    (messageId: string) => {
+      if (ask(messageId) !== null) {
+        setAskedIds((previous) => new Set(previous).add(messageId));
+      }
+    },
+    [ask],
+  );
   const [requestingMessageId, setRequestingMessageId] = useState<string | null>(
     null,
   );
@@ -377,7 +490,7 @@ export function CollabRoom({ threadId }: { threadId: string }) {
       <div className="flex h-dvh flex-col">
         {/* 패딩·정렬을 chat-header.tsx와 같은 값으로 둔다 — 1:1 채팅과 오갈 때 사이드바 토글이
           같은 자리에 있어야 한다. */}
-        <header className="flex sticky top-0 items-center gap-2 border-b bg-background px-2 py-1.5">
+        <header className="flex sticky top-0 items-center gap-2 border-b bg-background px-2 py-1.5 h-[49px]">
           <SidebarToggle />
           <ThemeToggle />
           <h1 className="min-w-0 truncate text-sm font-semibold" title={title}>
@@ -437,8 +550,16 @@ export function CollabRoom({ threadId }: { threadId: string }) {
 
             <div
               ref={containerRef}
-              className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-4"
+              className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-4 [overflow-anchor:none]"
             >
+              <OlderHistoryBar
+                containerRef={containerRef}
+                firstEntryId={state.messages[0]?.id ?? null}
+                hasMore={state.hasMoreHistory}
+                loading={loadingOlder}
+                failed={olderFailed}
+                onLoad={loadOlder}
+              />
               {state.messages.length === 0 && (
                 <p className="text-sm text-muted-foreground">
                   아직 메시지가 없습니다.
@@ -480,6 +601,27 @@ export function CollabRoom({ threadId }: { threadId: string }) {
                       mine={self !== null && entry.from?.subject === self}
                       approval={approvalByOrigin.get(entry.id) ?? null}
                       onRequestApproval={setRequestingMessageId}
+                      asked={askedMessageIds.has(entry.id)}
+                      onJumpToAnswer={
+                        askedMessageIds.has(entry.id)
+                          ? () =>
+                              jumpToEntry(
+                                askedMessageIds.get(entry.id) as string,
+                              )
+                          : undefined
+                      }
+                      onJumpToOriginal={jumpToOriginal}
+                      seekingOriginal={
+                        seekingId !== null && entry.askedMsgId === seekingId
+                      }
+                      quote={resolveReplyQuote(entry, messageById)}
+                      onAsk={
+                        connection === 'open' &&
+                        !askedIds.has(entry.id) &&
+                        !askedMessageIds.has(entry.id)
+                          ? askAboutMessage
+                          : undefined
+                      }
                       activity={
                         activity?.msgId === entry.id
                           ? activityLabel(activity.kind, activity.target)

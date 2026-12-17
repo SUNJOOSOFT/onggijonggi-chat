@@ -62,6 +62,18 @@ class MsgTest {
 	}
 
 	@Test
+	void failAndCancelKeepTheAgentThatWasAnswering() {
+		Msg failed = Msg.pendingAgent(UUID.randomUUID(), thrId, 1);
+		Msg cancelled = Msg.pendingAgent(UUID.randomUUID(), thrId, 2);
+
+		failed.fail(MsgStatus.FAILED, "{\"agent\":\"SOL\"}");
+		cancelled.cancel("부분", "{\"agent\":\"FIN\"}");
+
+		assertThat(failed.getPylJson()).isEqualTo("{\"agent\":\"SOL\"}");
+		assertThat(cancelled.getPylJson()).isEqualTo("{\"agent\":\"FIN\"}");
+	}
+
+	@Test
 	void cancelKeepsThePartialContent() {
 		Msg msg = Msg.pendingAgent(UUID.randomUUID(), thrId, 1);
 

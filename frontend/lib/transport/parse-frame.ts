@@ -63,6 +63,8 @@ const chatAnswerFrameSchema = z.object({
   offset: z.number().nullable().optional(),
   content: z.string().nullable().optional(),
   mine: z.boolean().nullable().optional(),
+  // 이슈 #486 — 옛 서버는 보내지 않는다. 모르는 키는 zod가 버리므로 여기 적어야 화면까지 간다.
+  askedMsgId: z.string().nullable().optional(),
   // 이슈 #417 — 옛 서버·1:1은 보내지 않거나 null이다.
   createdAt: z.string().nullable().optional(),
 });
@@ -78,6 +80,8 @@ const chatMessageFrameSchema = z.object({
   fromDisplayName: z.string(),
   content: z.string(),
   attachments: z.array(z.object({ id: z.string(), fileName: z.string() })),
+  // 이슈 #486 — 옛 서버는 보내지 않는다. 모르는 키는 zod가 버리므로 여기 적어야 화면까지 간다.
+  askable: z.boolean().optional(),
   createdAt: z.string().nullable().optional(),
 });
 
