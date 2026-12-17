@@ -10,10 +10,12 @@ import org.springframework.ai.chat.messages.SystemMessage;
 import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.prompt.ChatOptions;
 import org.springframework.ai.support.ToolCallbacks;
+import org.springframework.ai.tool.ToolCallback;
 import org.springframework.stereotype.Service;
 import reactor.core.publisher.Flux;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -69,13 +71,17 @@ public class LlmChatStreamService {
 		// 도구 루프(ToolCallingAdvisor)·스트림은 손대지 않는다.
 		TurnToolExecutions toolExecutions = request.toolExecutions() != null ? request.toolExecutions()
 				: new TurnToolExecutions(request.sessionId(), null, List.of());
+		ToolCallback[] callbacks = toolExecutions.wrap(ToolCallbacks.from(tools.toArray()));
+		// 모델이 이 턴에 없는 도구 이름을 부르면 UnknownToolResolver가 이 목록을 보여 주며 다시 고르게 한다(이슈 #440).
+		toolContext.put(UnknownToolResolver.AVAILABLE_TOOLS,
+				Arrays.stream(callbacks).map(callback -> callback.getToolDefinition().name()).toList());
 		return chatClient.prompt()
 				// 모델이 도구를 부르지 않아도 오늘 날짜를 알게 한다(이슈 #444). 방 문서·역할 지시 같은 다른 system 메시지는 messages에 그대로 있다.
 				.system(currentTimeTool.todayInstruction(request.timeZone()))
 				.messages(messages)
 				.options(ChatOptions.builder().model(request.modelId()))
 				// toolCallbacks(…)는 Spring AI 2.0에서 제거 예정이라 tools(…)로 넘긴다 — 감싼 ToolCallback은 그대로 담긴다.
-				.tools((Object[]) toolExecutions.wrap(ToolCallbacks.from(tools.toArray())))
+				.tools((Object[]) callbacks)
 				.toolContext(toolContext)
 				.advisors()
 				.stream()

@@ -10,11 +10,13 @@
  나온 버그라, 여기서 닫는다.
  *********************************************************/
 
-import { act, renderHook, waitFor } from '@testing-library/react';
-import { StrictMode } from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { notifyRateLimited, resetRateLimitForTest } from '@/lib/api/rate-limit';
 import type { ThreadMessageItem } from '@/lib/api/thread-history';
 import type { RoomListener } from '@/lib/api/ws-rooms';
+import { HISTORY_PAGE_SIZE } from '@/lib/chat/use-room';
+import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
+import { StrictMode } from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { useCollabRoom } from './use-collab-room';
 
 const THREAD = 'thread-1';
@@ -91,7 +93,14 @@ describe('useCollabRoom — 최초 연결 따라잡기(#208)', () => {
     mocks.fetchCollabMessages.mockReturnValueOnce(history.promise);
 
     renderHook(() => useCollabRoom(THREAD));
-    expect(mocks.fetchCollabMessages).toHaveBeenNthCalledWith(1, THREAD);
+    expect(mocks.fetchCollabMessages).toHaveBeenNthCalledWith(
+      1,
+      THREAD,
+      undefined,
+      {
+        limit: 50,
+      },
+    );
 
     history.resolve([item('m1', 5)]);
     await waitFor(() => {
@@ -159,7 +168,110 @@ describe('useCollabRoom — 최초 연결 따라잡기(#208)', () => {
       2,
       THREAD,
       undefined,
+      {
+        limit: 50,
+      },
     );
+  });
+
+  it('진입 이력을 읽는 동안만 historyPending이 켜진다 — 성공해도 실패해도 끝나면 꺼진다(이슈 #442)', async () => {
+    cleanup();
+    mocks.fetchCollabMessages.mockReset();
+    const ok = deferred<ThreadMessageItem[]>();
+    mocks.fetchCollabMessages.mockReturnValueOnce(ok.promise);
+    const first = renderHook(() => useCollabRoom(THREAD));
+    expect(first.result.current.historyPending).toBe(true);
+    await act(async () => {
+      ok.resolve([]);
+    });
+    await waitFor(() =>
+      expect(first.result.current.historyPending).toBe(false),
+    );
+    first.unmount();
+
+    const fail = deferred<ThreadMessageItem[]>();
+    mocks.fetchCollabMessages.mockReturnValueOnce(fail.promise);
+    const second = renderHook(() => useCollabRoom(THREAD));
+    expect(second.result.current.historyPending).toBe(true);
+    await act(async () => {
+      fail.reject(new Error('429'));
+    });
+    await waitFor(() =>
+      expect(second.result.current.historyPending).toBe(false),
+    );
+    expect(second.result.current.historyFailed).toBe(true);
+  });
+
+  it('진입 이력을 못 읽으면 historyFailed로 표시하고, 요청 한도가 풀리면 다시 읽어 회복한다(이슈 #442)', async () => {
+    // 앞선 테스트가 마운트해 둔 훅(이력 실패 상태인 것)도 한도 신호를 듣는다 — 이 테스트의 응답을 가로채지 않게 치우고 비운다.
+    cleanup();
+    mocks.fetchCollabMessages.mockReset();
+    mocks.fetchCollabMessages
+      .mockRejectedValueOnce(new Error('429'))
+      .mockResolvedValueOnce([item('m1', 1)]);
+
+    const { result } = renderHook(() => useCollabRoom(THREAD));
+    await waitFor(() => expect(result.current.historyFailed).toBe(true));
+    expect(result.current.state.messages).toHaveLength(0);
+
+    act(() => {
+      notifyRateLimited('0');
+    });
+
+    await waitFor(() => expect(result.current.historyFailed).toBe(false), {
+      timeout: 3000,
+    });
+    expect(result.current.state.messages).toHaveLength(1);
+    resetRateLimitForTest();
+  });
+
+  it('이력을 못 읽은 사이 실시간 메시지가 와도, 한도가 풀린 뒤에는 커서 없이 다시 읽어 이전 대화를 되찾는다(이슈 #442)', async () => {
+    cleanup();
+    mocks.fetchCollabMessages.mockReset();
+    mocks.fetchCollabMessages
+      .mockRejectedValueOnce(new Error('429'))
+      .mockResolvedValueOnce([item('old-1', 1), item('old-2', 2)])
+      .mockResolvedValue([]);
+
+    const { result } = renderHook(() => useCollabRoom(THREAD));
+    await waitFor(() => expect(result.current.historyFailed).toBe(true));
+
+    // 한도에 걸린 사이 새 메시지가 실시간으로 도착해 마지막으로 본 seq가 올라간다.
+    await act(async () => {
+      latestListener().onFrame({
+        type: 'chat.message' as const,
+        threadId: THREAD,
+        msgId: 'live-1',
+        clientMsgId: null,
+        seq: 10,
+        from: { subject: 'user-1', displayName: '사용자' },
+        content: '실시간',
+        attachments: [],
+        createdAt: new Date(10_000).toISOString(),
+      } as never);
+    });
+
+    act(() => {
+      notifyRateLimited('0');
+    });
+
+    await waitFor(() => expect(result.current.historyFailed).toBe(false), {
+      timeout: 3000,
+    });
+    // 두 번째 호출(회복 재조회)은 커서(10)가 아니라 처음 진입처럼 커서 없이 최근 한 페이지(이슈 #480)로 나간다.
+    expect(mocks.fetchCollabMessages).toHaveBeenNthCalledWith(
+      2,
+      THREAD,
+      undefined,
+      {
+        limit: HISTORY_PAGE_SIZE,
+      },
+    );
+    const ids = result.current.state.messages.map((entry) =>
+      'id' in entry ? entry.id : '',
+    );
+    expect(ids).toEqual(expect.arrayContaining(['old-1', 'old-2']));
+    resetRateLimitForTest();
   });
 
   it('최초 따라잡기 이후의 재연결은 기존 재연결 따라잡기로 그대로 동작하고, 최초 따라잡기가 중복 발동하지 않는다', async () => {
@@ -214,7 +326,14 @@ describe('useCollabRoom — 최초 연결 따라잡기(#208)', () => {
     await waitFor(() => {
       expect(mocks.fetchCollabMessages).toHaveBeenCalledTimes(3);
     });
-    expect(mocks.fetchCollabMessages).toHaveBeenNthCalledWith(3, 'thread-b');
+    expect(mocks.fetchCollabMessages).toHaveBeenNthCalledWith(
+      3,
+      'thread-b',
+      undefined,
+      {
+        limit: 50,
+      },
+    );
 
     mocks.fetchCollabMessages.mockResolvedValueOnce([]); // 방 B 최초 따라잡기
     act(() => {
