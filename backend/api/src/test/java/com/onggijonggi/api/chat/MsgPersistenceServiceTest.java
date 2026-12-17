@@ -29,7 +29,8 @@ import org.springframework.data.domain.Pageable;
 /**
  * Class Name : MsgPersistenceServiceTest.java
  * Description : 문맥 조회(이슈 #100)가 현재 발화 저장보다 먼저 일어나 방금 보낸 메시지가 문맥에
- *               중복으로 끼지 않는지, 최근 메시지가 시간순으로 뒤집혀 반환되는지를 검증한다.
+ *               중복으로 끼지 않는지, 최근 메시지가 시간순으로 뒤집혀 반환되는지, AI가 답하지 못하고 끝난 요청을
+ *               골라내는지(이슈 #482)를 검증한다.
  */
 @ExtendWith(MockitoExtension.class)
 class MsgPersistenceServiceTest {
@@ -80,6 +81,43 @@ class MsgPersistenceServiceTest {
 		List<Msg> context = service.recentCompleteContextBlocking(thrId, 20);
 
 		assertThat(context).extracting(Msg::getContent).containsExactly("oldest", "newest");
+	}
+
+	@Test
+	void findsRequestsWhoseAnswersAllEndedUnanswered() {
+		UUID failed = UUID.randomUUID();
+		UUID denied = UUID.randomUUID();
+		UUID cancelled = UUID.randomUUID();
+		UUID answered = UUID.randomUUID();
+		UUID current = UUID.randomUUID();
+		UUID chat = UUID.randomUUID();
+		List<UUID> humans = List.of(failed, denied, cancelled, answered, current, chat);
+		when(msgRepository.findByThrIdAndRplMsgIdIn(thrId, humans)).thenReturn(List.of(reply(failed, MsgStatus.FAILED),
+				reply(denied, MsgStatus.DENIED), reply(cancelled, MsgStatus.CANCELLED), reply(answered, MsgStatus.COMPLETE),
+				reply(current, MsgStatus.PENDING)));
+
+		// 답을 받은 요청, 지금 답하는 요청, 응한 답변이 없는 대화는 넣지 않는다.
+		assertThat(service.unansweredRequestIdsBlocking(thrId, humans)).containsExactlyInAnyOrder(failed, denied, cancelled);
+	}
+
+	@Test
+	void findsNoUnansweredRequestsWithoutQueryingWhenThereAreNoHumanMessages() {
+		assertThat(service.unansweredRequestIdsBlocking(thrId, List.of())).isEmpty();
+		verifyNoInteractions(msgRepository);
+	}
+
+	private static MsgRepository.ReplyStatus reply(UUID request, MsgStatus status) {
+		return new MsgRepository.ReplyStatus() {
+			@Override
+			public UUID getRplMsgId() {
+				return request;
+			}
+
+			@Override
+			public MsgStatus getStatus() {
+				return status;
+			}
+		};
 	}
 
 	@Test
