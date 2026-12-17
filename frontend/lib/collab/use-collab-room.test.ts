@@ -174,6 +174,34 @@ describe('useCollabRoom — 최초 연결 따라잡기(#208)', () => {
     );
   });
 
+  it('진입 이력을 읽는 동안만 historyPending이 켜진다 — 성공해도 실패해도 끝나면 꺼진다(이슈 #442)', async () => {
+    cleanup();
+    mocks.fetchCollabMessages.mockReset();
+    const ok = deferred<ThreadMessageItem[]>();
+    mocks.fetchCollabMessages.mockReturnValueOnce(ok.promise);
+    const first = renderHook(() => useCollabRoom(THREAD));
+    expect(first.result.current.historyPending).toBe(true);
+    await act(async () => {
+      ok.resolve([]);
+    });
+    await waitFor(() =>
+      expect(first.result.current.historyPending).toBe(false),
+    );
+    first.unmount();
+
+    const fail = deferred<ThreadMessageItem[]>();
+    mocks.fetchCollabMessages.mockReturnValueOnce(fail.promise);
+    const second = renderHook(() => useCollabRoom(THREAD));
+    expect(second.result.current.historyPending).toBe(true);
+    await act(async () => {
+      fail.reject(new Error('429'));
+    });
+    await waitFor(() =>
+      expect(second.result.current.historyPending).toBe(false),
+    );
+    expect(second.result.current.historyFailed).toBe(true);
+  });
+
   it('진입 이력을 못 읽으면 historyFailed로 표시하고, 요청 한도가 풀리면 다시 읽어 회복한다(이슈 #442)', async () => {
     // 앞선 테스트가 마운트해 둔 훅(이력 실패 상태인 것)도 한도 신호를 듣는다 — 이 테스트의 응답을 가로채지 않게 치우고 비운다.
     cleanup();
