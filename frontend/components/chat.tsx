@@ -23,6 +23,7 @@ import { toast } from 'sonner';
 
 import { saveModelId } from '@/app/(chat)/actions';
 import { ChatHeader } from '@/components/chat-header';
+import { renameSessionOnServer } from '@/lib/api/chat';
 import { LoaderIcon } from '@/components/icons';
 import { NoticeBanner } from '@/components/notice-banner';
 import {
@@ -199,6 +200,25 @@ function ChatSession({
       state.sessions.find((session) => session.id === id)?.failedMessages ??
       EMPTY_FAILED_MESSAGES,
   );
+  // 헤더에 보일 대화 제목. 사이드바 목록이 채운 세션 제목을 따르고, 아직 세션이 없는 새 대화는 기본 제목이다.
+  const title = useChatSessionsStore(
+    (state) =>
+      state.sessions.find((session) => session.id === id)?.title ?? '새 대화',
+  );
+  // 서버에 방이 생긴(세션이 있는) 대화만 제목을 바꿀 수 있다.
+  const hasSession = useChatSessionsStore((state) =>
+    state.sessions.some((session) => session.id === id),
+  );
+  // 사이드바의 이름 바꾸기와 같은 경로다 — 화면(스토어)을 먼저 바꾸고 서버에 저장하며, 실패하면 알린다.
+  const handleRenameTitle = useCallback(
+    (nextTitle: string) => {
+      useChatSessionsStore.getState().renameSession(id, nextTitle);
+      renameSessionOnServer(id, nextTitle).catch(() => {
+        toast.error('이름을 저장하지 못했습니다. 다시 시도해 주세요.');
+      });
+    },
+    [id],
+  );
   // 서버에 아직 없는 draft에는 세션을 만들지 않되, 미전송 본문은 화면에서 재전송할 수 있게 보존한다.
   const [draftFailedMessages, setDraftFailedMessages] = useState<
     Array<{ id: string; content: string; afterSeq?: number }>
@@ -228,6 +248,7 @@ function ChatSession({
                 role: entry.message.from === null ? 'assistant' : 'user',
                 content: entry.message.content,
                 attachments: entry.message.attachments,
+                createdAt: entry.message.createdAt,
               }
             : {
                 id: entry.failed.id,
@@ -535,6 +556,9 @@ function ChatSession({
             availableModels={availableModels}
             selectedModelId={modelId}
             onModelChange={handleModelChange}
+            title={title}
+            canRename={hasSession && !isInaccessible}
+            onRename={handleRenameTitle}
             showDocuments={!isInaccessible}
           />
 
@@ -575,7 +599,7 @@ function ChatSession({
               </div>
             )}
 
-            <form className="flex mx-auto px-4 bg-background pb-4 md:pb-6 gap-2 w-full md:max-w-3xl">
+            <form className="flex w-full gap-2 border-t bg-background p-4">
               <MultimodalInput
                 chatId={id}
                 onSend={handleSend}

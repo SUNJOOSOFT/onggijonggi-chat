@@ -44,7 +44,7 @@ public class ApprovalNoticeService {
 					notice.event(), notice.requesterSubject(), displayName(notice.requesterSubject()),
 					notice.targetSubject(), displayName(notice.targetSubject()),
 					line == null ? null : line.getId(), line == null ? null : line.getSeq(),
-						notice.originMsgId(), notice.reason()));
+						notice.originMsgId(), notice.reason(), line == null ? null : line.getCreatedAt()));
 		} catch (RuntimeException failure) {
 			log.error("승인 알림 전송 실패 threadId={} approvalId={}", threadId, notice.approvalId(), failure);
 		}

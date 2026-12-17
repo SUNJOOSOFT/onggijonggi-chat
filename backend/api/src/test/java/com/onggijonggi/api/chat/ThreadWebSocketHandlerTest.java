@@ -304,11 +304,14 @@ class ThreadWebSocketHandlerTest {
 			ChatMessageFrame firstFrame = (ChatMessageFrame) objectMapper.readValue(firstReceived.get(0), WsFrame.class);
 			ChatMessageFrame secondFrame = (ChatMessageFrame) objectMapper.readValue(secondReceived.get(0), WsFrame.class);
 			// askable은 받는 사람마다 다르다(이슈 #486) — 쓴 사람(1번)에게만 켜진다. 그 밖의 내용은 같다.
+			// 생성 시각은 받는 사람별 복사본에도 그대로 남는다(이슈 #417).
+			assertThat(secondFrame.createdAt()).isNotNull();
 			assertThat(firstFrame.askable()).isTrue();
 			assertThat(secondFrame.askable()).isFalse();
 			assertThat(firstFrame).isEqualTo(new ChatMessageFrame(secondFrame.threadId(), secondFrame.msgId(),
 					secondFrame.clientMsgId(), secondFrame.turnId(), secondFrame.seq(), secondFrame.from(),
-					secondFrame.fromDisplayName(), secondFrame.content(), secondFrame.attachments(), true));
+					secondFrame.fromDisplayName(), secondFrame.content(), secondFrame.attachments(), true,
+					secondFrame.createdAt()));
 			assertThat(firstFrame.threadId()).isEqualTo(threadId);
 		} finally {
 			firstOutbound.tryEmitComplete();

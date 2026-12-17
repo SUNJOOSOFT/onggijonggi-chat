@@ -31,7 +31,7 @@
  넘겨주지 않아(#4) 서버 장애와 구분되지 않으므로, 그쪽은 단정하지 않는 문구로 안내한다.
  *********************************************************/
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
 
 import { MessageAttachments } from '@/components/attachments';
@@ -42,6 +42,7 @@ import { ActivityLine } from '@/components/message';
 import { NoticeBanner } from '@/components/notice-banner';
 import { OlderHistoryBar } from '@/components/older-history-bar';
 import { SidebarToggle } from '@/components/sidebar-toggle';
+import { ThemeToggle } from '@/components/theme-toggle';
 import { TerminalStatusNote } from '@/components/terminal-status-note';
 import {
   ScrollToBottomButton,
@@ -80,6 +81,7 @@ import {
 import { ApprovalDialog } from './approval-dialog';
 import { ApprovalRequestDialog } from './approval-request-dialog';
 import { CollabInput } from './collab-input';
+import { DateDivider, MessageTime, dateLabelBefore } from './message-time';
 import { ParticipantsSheet } from './participants-sheet';
 import { PresenceAvatars } from './presence-avatars';
 import {
@@ -112,6 +114,7 @@ function MembershipRow({ notice }: { notice: RoomMembershipNotice }) {
     >
       {notice.participant.displayName}님이{' '}
       {notice.event === 'join' ? '입장했습니다' : '퇴장했습니다'}
+      <MessageTime iso={notice.createdAt ?? null} />
     </p>
   );
 }
@@ -119,6 +122,26 @@ function MembershipRow({ notice }: { notice: RoomMembershipNotice }) {
 /** `@SOL`·`@FIN`·`@LAW`로 답했으면 그 이름을, `@AI`로 답했으면 "AI"를 보여준다(이슈 #357). */
 function agentLabel(agent: RoomMessage['agent']): string {
   return agent === null ? 'AI' : agent.toUpperCase();
+}
+
+/** 사람마다 이름·아바타 색을 달리한다. subject를 해시해 같은 사람은 늘 같은 색이다. 의미는 없고 구분용이다.
+ * 라이트는 -700을 쓴다 — -600은 흰 배경에서도 글자 대비 4.5:1에 못 미치는 색이 있다. */
+const SPEAKER_COLORS = [
+  { name: 'text-blue-700 dark:text-blue-400', avatar: 'bg-blue-500/15' },
+  {
+    name: 'text-emerald-700 dark:text-emerald-400',
+    avatar: 'bg-emerald-500/15',
+  },
+  { name: 'text-orange-700 dark:text-orange-400', avatar: 'bg-orange-500/15' },
+  { name: 'text-purple-700 dark:text-purple-400', avatar: 'bg-purple-500/15' },
+  { name: 'text-pink-700 dark:text-pink-400', avatar: 'bg-pink-500/15' },
+  { name: 'text-cyan-700 dark:text-cyan-400', avatar: 'bg-cyan-500/15' },
+];
+
+function speakerColor(subject: string) {
+  let hash = 0;
+  for (const char of subject) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
+  return SPEAKER_COLORS[hash % SPEAKER_COLORS.length];
 }
 
 /** 사람 메시지는 보낸 사람 이름을, AI 답변은 "AI" 또는 역할별 에이전트 이름을 머리에 달고
@@ -134,6 +157,7 @@ function MessageRow({
   onJumpToOriginal,
   seekingOriginal = false,
   activity = null,
+  mine = false,
 }: {
   message: RoomMessage;
   /** 이 메시지에 대한 지금의 승인 상태. 승인 흐름에 없으면 null이다(이슈 #416). */
@@ -153,8 +177,11 @@ function MessageRow({
   seekingOriginal?: boolean;
   /** 이 답변의 턴이 지금 실행 중인 도구의 문구(이슈 #397). */
   activity?: string | null;
+  /** 내가 쓴 메시지인지. 이름 옆에 "(나)"를 달고 옅은 배경을 준다. */
+  mine?: boolean;
 }) {
   const isAi = message.from === null;
+  const speaker = message.from ? speakerColor(message.from.subject) : null;
   // 쓰는 중인 답변은 서버가 승인 대상에서 제외하고, 본문 없는 메시지는 보여 줄 내용이 없어 요청하지 않는다.
   // 대기 중이거나 이미 승인된 글에는 요청을 또 보내지 않고, 반려된 글만 다시 요청할 수 있다.
   const canRequestApproval =
@@ -166,93 +193,111 @@ function MessageRow({
   return (
     <div
       id={entryAnchorId(message.id)}
-      className={`group flex flex-col gap-1 transition-shadow ${
-        isAi ? 'rounded-lg bg-muted/60 px-3 py-2' : 'px-3 py-2'
+      className={`group flex gap-3 transition-shadow ${
+        isAi
+          ? 'rounded-lg bg-muted/60 px-3 py-2'
+          : `px-3 py-2 ${mine ? 'rounded-lg bg-primary/5' : ''}`
       }`}
     >
-      <span
-        className="text-xs font-medium text-muted-foreground"
-        title={message.from?.subject}
-      >
-        {isAi ? agentLabel(message.agent) : message.from?.displayName}
-      </span>
-      {isAi ? (
-        <>
-          {quote !== undefined && (
-            <ReplyQuoteLine
-              quote={quote}
-              seeking={seekingOriginal}
-              onJump={
-                message.askedMsgId && onJumpToOriginal
-                  ? () => onJumpToOriginal(message.askedMsgId as string)
-                  : undefined
-              }
-            />
-          )}
-          {message.content !== '' && (
-            <CollapsibleAnswer streaming={message.streaming}>
-              <Markdown>{message.content}</Markdown>
-            </CollapsibleAnswer>
-          )}
-          {(message.citations.length > 0 ||
-            message.restrictedResultsOmitted ||
-            message.groundingNotice !== null) && (
-            <CitationsPanel
-              state={{
-                status: 'success',
-                citations: message.citations,
-                restrictedResultsOmitted: message.restrictedResultsOmitted,
-                groundingNotice: message.groundingNotice,
-              }}
-            />
-          )}
-          {activity && <ActivityLine label={activity} className="" />}
-          <TerminalStatusNote status={message.terminalStatus} />
-        </>
-      ) : (
-        <>
-          <MessageAttachments attachments={message.attachments} />
-          {message.content !== '' && (
-            <p className="whitespace-pre-wrap text-sm">{message.content}</p>
-          )}
-        </>
-      )}
-      {approval !== null && (
-        <OriginStatusButton
-          status={approval.status}
-          approverName={approval.notice.target.displayName}
-          noticeId={approval.notice.id}
-        />
-      )}
-      {asked && (
-        <button
-          type="button"
-          className="w-fit rounded-full bg-violet-100 px-2 py-0.5 text-xs font-medium text-violet-900 transition-colors enabled:hover:bg-violet-200 dark:bg-violet-500/20 dark:text-violet-200 dark:enabled:hover:bg-violet-500/30"
-          title="AI 답변으로 이동"
-          disabled={onJumpToAnswer === undefined}
-          onClick={onJumpToAnswer}
+      {!isAi && (
+        <span
+          aria-hidden="true"
+          className={`flex size-8 shrink-0 items-center justify-center rounded-full text-sm font-semibold ${speaker?.avatar} ${speaker?.name}`}
         >
-          AI 질의됨
-        </button>
+          {(message.from?.displayName ?? '?').slice(0, 1)}
+        </span>
       )}
-      {canAsk && (
-        <Button
-          variant="ghost"
-          className="h-auto w-fit self-start px-1 py-0 text-xs text-muted-foreground opacity-0 transition-opacity focus-visible:opacity-100 group-hover:opacity-100"
-          onClick={() => onAsk?.(message.id)}
+      <div className="flex min-w-0 flex-1 flex-col gap-1">
+        <span
+          className={`text-sm font-semibold ${isAi ? 'text-muted-foreground' : speaker?.name}`}
+          title={message.from?.subject}
         >
-          AI에게 묻기
-        </Button>
-      )}
-      {canRequestApproval && (
-        <Button
-          variant="ghost"
-          className="h-auto w-fit self-start px-1 py-0 text-xs text-muted-foreground opacity-0 transition-opacity focus-visible:opacity-100 group-hover:opacity-100"
-          onClick={() => onRequestApproval(message.id)}
-        >
-          {approval === null ? '승인 요청' : '다시 요청'}
-        </Button>
-      )}
+          {isAi ? agentLabel(message.agent) : message.from?.displayName}
+          {mine && (
+            <span className="ml-1.5 text-xs font-normal text-muted-foreground">
+              (나)
+            </span>
+          )}
+          <MessageTime iso={message.createdAt} />
+        </span>
+        {isAi ? (
+          <>
+            {quote !== undefined && (
+              <ReplyQuoteLine
+                quote={quote}
+                seeking={seekingOriginal}
+                onJump={
+                  message.askedMsgId && onJumpToOriginal
+                    ? () => onJumpToOriginal(message.askedMsgId as string)
+                    : undefined
+                }
+              />
+            )}
+            {message.content !== '' && (
+              <CollapsibleAnswer streaming={message.streaming}>
+                <Markdown>{message.content}</Markdown>
+              </CollapsibleAnswer>
+            )}
+            {(message.citations.length > 0 ||
+              message.restrictedResultsOmitted ||
+              message.groundingNotice !== null) && (
+              <CitationsPanel
+                state={{
+                  status: 'success',
+                  citations: message.citations,
+                  restrictedResultsOmitted: message.restrictedResultsOmitted,
+                  groundingNotice: message.groundingNotice,
+                }}
+              />
+            )}
+            {activity && <ActivityLine label={activity} className="" />}
+            <TerminalStatusNote status={message.terminalStatus} />
+          </>
+        ) : (
+          <>
+            <MessageAttachments attachments={message.attachments} />
+            {message.content !== '' && (
+              <p className="whitespace-pre-wrap text-sm">{message.content}</p>
+            )}
+          </>
+        )}
+        {approval !== null && (
+          <OriginStatusButton
+            status={approval.status}
+            approverName={approval.notice.target.displayName}
+            noticeId={approval.notice.id}
+          />
+        )}
+        {asked && (
+          <button
+            type="button"
+            className="w-fit rounded-full bg-violet-100 px-2 py-0.5 text-xs font-medium text-violet-900 transition-colors enabled:hover:bg-violet-200 dark:bg-violet-500/20 dark:text-violet-200 dark:enabled:hover:bg-violet-500/30"
+            title="AI 답변으로 이동"
+            disabled={onJumpToAnswer === undefined}
+            onClick={onJumpToAnswer}
+          >
+            AI 질의됨
+          </button>
+        )}
+        {canAsk && (
+          <Button
+            variant="ghost"
+            className="h-auto w-fit self-start px-1 py-0 text-xs text-muted-foreground opacity-0 transition-opacity focus-visible:opacity-100 group-hover:opacity-100"
+            onClick={() => onAsk?.(message.id)}
+          >
+            AI에게 묻기
+          </Button>
+        )}
+        {canRequestApproval && (
+          <Button
+            variant="ghost"
+            className="h-auto w-fit self-start px-1 py-0 text-xs text-muted-foreground opacity-0 transition-opacity focus-visible:opacity-100 group-hover:opacity-100"
+            onClick={() => onRequestApproval(message.id)}
+          >
+            {approval === null ? '승인 요청' : '다시 요청'}
+          </Button>
+        )}
+      </div>
     </div>
   );
 }
@@ -361,7 +406,7 @@ export function CollabRoom({ threadId }: { threadId: string }) {
     approval: ThreadApproval;
     rejecting: boolean;
   } | null>(null);
-  const { decidable, nameOf, reload } = useThreadApprovals(threadId, {
+  const { decidable, nameOf, self, reload } = useThreadApprovals(threadId, {
     revision: approvalsRevision,
     open: connection === 'open',
     participantsRevision,
@@ -455,8 +500,9 @@ export function CollabRoom({ threadId }: { threadId: string }) {
       <div className="flex h-dvh flex-col">
         {/* 패딩·정렬을 chat-header.tsx와 같은 값으로 둔다 — 1:1 채팅과 오갈 때 사이드바 토글이
           같은 자리에 있어야 한다. */}
-        <header className="flex sticky top-0 items-center gap-2 border-b bg-background px-2 py-1.5">
+        <header className="flex sticky top-0 items-center gap-2 border-b bg-background px-2 py-1.5 h-[49px]">
           <SidebarToggle />
+          <ThemeToggle />
           <h1 className="min-w-0 truncate text-sm font-semibold" title={title}>
             {title}
           </h1>
@@ -535,62 +581,72 @@ export function CollabRoom({ threadId }: { threadId: string }) {
                   아직 메시지가 없습니다.
                 </p>
               )}
-              {state.messages.map((entry, index) =>
-                isMembershipNotice(entry) ? (
-                  <MembershipRow key={entry.id} notice={entry} />
-                ) : isApprovalNotice(entry) ? (
-                  <ApprovalCard
-                    key={entry.id}
-                    notice={entry}
-                    origin={
-                      entry.originMsgId === null
-                        ? null
-                        : (originById.get(entry.originMsgId) ?? null)
-                    }
-                    decidable={
-                      entry.event === 'requested'
-                        ? (decidable.find(
-                            (approval) => approval.id === entry.approvalId,
-                          ) ?? null)
-                        : null
-                    }
-                    onReview={(approval, rejecting) =>
-                      setReviewing({ approval, rejecting })
-                    }
-                  />
-                ) : (
-                  <MessageRow
-                    key={entry.id}
-                    message={entry}
-                    approval={approvalByOrigin.get(entry.id) ?? null}
-                    onRequestApproval={setRequestingMessageId}
-                    asked={askedMessageIds.has(entry.id)}
-                    onJumpToAnswer={
-                      askedMessageIds.has(entry.id)
-                        ? () =>
-                            jumpToEntry(askedMessageIds.get(entry.id) as string)
-                        : undefined
-                    }
-                    onJumpToOriginal={jumpToOriginal}
-                    seekingOriginal={
-                      seekingId !== null && entry.askedMsgId === seekingId
-                    }
-                    quote={resolveReplyQuote(entry, messageById)}
-                    onAsk={
-                      connection === 'open' &&
-                      !askedIds.has(entry.id) &&
-                      !askedMessageIds.has(entry.id)
-                        ? askAboutMessage
-                        : undefined
-                    }
-                    activity={
-                      activity?.msgId === entry.id
-                        ? activityLabel(activity.kind, activity.target)
-                        : null
-                    }
-                  />
-                ),
-              )}
+              {state.messages.map((entry, index) => (
+                <Fragment key={entry.id}>
+                  {/* 날짜가 바뀌는 지점에만 구분선이 들어간다(이슈 #417). */}
+                  {(() => {
+                    const label = dateLabelBefore(state.messages, index);
+                    return label === null ? null : (
+                      <DateDivider label={label} />
+                    );
+                  })()}
+                  {isMembershipNotice(entry) ? (
+                    <MembershipRow notice={entry} />
+                  ) : isApprovalNotice(entry) ? (
+                    <ApprovalCard
+                      notice={entry}
+                      origin={
+                        entry.originMsgId === null
+                          ? null
+                          : (originById.get(entry.originMsgId) ?? null)
+                      }
+                      decidable={
+                        entry.event === 'requested'
+                          ? (decidable.find(
+                              (approval) => approval.id === entry.approvalId,
+                            ) ?? null)
+                          : null
+                      }
+                      onReview={(approval, rejecting) =>
+                        setReviewing({ approval, rejecting })
+                      }
+                    />
+                  ) : (
+                    <MessageRow
+                      message={entry}
+                      mine={self !== null && entry.from?.subject === self}
+                      approval={approvalByOrigin.get(entry.id) ?? null}
+                      onRequestApproval={setRequestingMessageId}
+                      asked={askedMessageIds.has(entry.id)}
+                      onJumpToAnswer={
+                        askedMessageIds.has(entry.id)
+                          ? () =>
+                              jumpToEntry(
+                                askedMessageIds.get(entry.id) as string,
+                              )
+                          : undefined
+                      }
+                      onJumpToOriginal={jumpToOriginal}
+                      seekingOriginal={
+                        seekingId !== null && entry.askedMsgId === seekingId
+                      }
+                      quote={resolveReplyQuote(entry, messageById)}
+                      onAsk={
+                        connection === 'open' &&
+                        !askedIds.has(entry.id) &&
+                        !askedMessageIds.has(entry.id)
+                          ? askAboutMessage
+                          : undefined
+                      }
+                      activity={
+                        activity?.msgId === entry.id
+                          ? activityLabel(activity.kind, activity.target)
+                          : null
+                      }
+                    />
+                  )}
+                </Fragment>
+              ))}
               {/* 답변 말풍선이 생기기 전에 도구가 돌면 AI 자리를 만들어 문구를 보인다(이슈 #397). "생각 중"(THINKING)은
                * 그리지 않는다 — 협업방은 질문한 화면에도 첫 글자 전 자리 표시가 없어 지금 동작을 따른다(이슈 #413 결정 9). */}
               {activity &&
