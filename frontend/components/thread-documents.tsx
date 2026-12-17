@@ -590,12 +590,24 @@ export function ThreadDocumentsProvider({
           </li>
         ))}
       </ul>
-      {/* 출력·첨부는 남는 공간을 나눠 쓰고, 제목은 고정한 채 제목 아래 목록만 스크롤한다. 창이 아주 낮아 최소 높이도 안 나오면 패널 전체가 스크롤된다. */}
-      <div className="flex min-h-32 flex-1 flex-col gap-3">
+      {/* 출력·첨부는 남는 공간을 나눠 쓰고, 제목은 고정한 채 제목 아래 목록만 스크롤한다. 창이 아주 낮아 최소 높이도 안 나오면 패널 전체가 스크롤된다.
+          구역마다 제목과 한 줄은 보이는 최소 높이를 둔다 — 첨부가 많아도 출력이 0에 가깝게 찌그러지지 않게. 감싸는 쪽의 최소 높이는 두 구역의 최소 높이를 합한 값이다. */}
+      <div
+        className={cn(
+          'flex flex-1 flex-col gap-3',
+          listing && outputs && listing.attachments.length > 0
+            ? 'min-h-52'
+            : 'min-h-24',
+        )}
+      >
         {listing && outputs && (
           <section
             aria-labelledby="thread-outputs"
-            className="flex min-h-0 flex-col gap-2"
+            className={cn(
+              'flex flex-col gap-2',
+              // 비어 있으면 안내만 있어 줄어들 것이 없다 — 줄이면 안내가 아래 제목과 겹친다.
+              outputs.length > 0 ? 'min-h-24' : 'shrink-0',
+            )}
           >
             <h3
               id="thread-outputs"
@@ -665,7 +677,7 @@ export function ThreadDocumentsProvider({
         {listing && listing.attachments.length > 0 && (
           <section
             aria-labelledby="thread-attachments"
-            className="flex min-h-0 flex-col gap-2"
+            className="flex min-h-24 flex-col gap-2"
           >
             <h3
               id="thread-attachments"

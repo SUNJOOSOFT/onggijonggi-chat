@@ -910,6 +910,54 @@ describe('출력·첨부 구역 제목', () => {
   });
 });
 
+describe('채팅 첨부가 많은 방의 출력 구역(리뷰 반영)', () => {
+  const attachments = Array.from({ length: 10 }, (_, index) => ({
+    ...attachment,
+    id: `a${index}`,
+    fileName: `첨부${index}.pdf`,
+  }));
+
+  it('첨부가 많아도 출력 구역은 제목과 한 줄이 보이는 최소 높이를 지킨다', async () => {
+    vi.mocked(api.listThreadDocuments).mockResolvedValue({
+      ...listing,
+      attachments,
+    });
+    vi.mocked(api.listThreadOutputs).mockResolvedValue([
+      {
+        id: 'o1',
+        fileName: 'report.docx',
+        fileKind: 'DOCX',
+        fileSize: 2048,
+        authorSubject: 'sub-kim',
+        createdAt: '2026-10-19T01:00:00Z',
+      },
+    ]);
+    render(room('room'));
+    open();
+    const outputs = (await screen.findByText('출력 1')).closest('section');
+    const chat = screen.getByText('채팅 첨부 10').closest('section');
+
+    expect(outputs?.className).toContain('min-h-24');
+    expect(outputs?.className).not.toContain('min-h-0');
+    expect(chat?.className).toContain('min-h-24');
+    // 감싸는 쪽은 두 구역의 최소 높이를 합한 만큼은 남겨 둔다.
+    expect(outputs?.parentElement?.className).toContain('min-h-52');
+  });
+
+  it('출력이 없으면 안내가 아래 "채팅 첨부" 제목과 겹치지 않게 출력 구역을 줄이지 않는다', async () => {
+    vi.mocked(api.listThreadDocuments).mockResolvedValue({
+      ...listing,
+      attachments,
+    });
+    vi.mocked(api.listThreadOutputs).mockResolvedValue([]);
+    render(room('room'));
+    open();
+    const empty = await screen.findByText('AI가 만든 문서가 없습니다.');
+
+    expect(empty.closest('section')?.className).toContain('shrink-0');
+  });
+});
+
 describe('창 폭이 기준선을 넘나들 때', () => {
   let wide = true;
   let listeners: Array<() => void> = [];
