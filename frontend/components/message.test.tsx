@@ -126,3 +126,40 @@ describe('PreviewMessage 끝 안내와 실패한 발화', () => {
     expect(onDiscard).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('PreviewMessage 수정 버튼', () => {
+  it('수정 버튼은 내 말풍선 밖, 아래에 있다 — 말풍선 안 본문 앞에 빈칸을 만들지 않는다', () => {
+    render1('user');
+
+    const button = screen.getByRole('button', { name: '메시지 수정' });
+    expect(button.closest('.rounded-2xl')).toBeNull();
+    const bubble = screen
+      .getByText('현재 서울 날씨 알려줘')
+      .closest('.rounded-2xl');
+    expect(bubble?.querySelector('button')).toBeNull();
+  });
+
+  it('넓은 화면에서는 마우스를 올리거나 키보드로 들어올 때만, 좁은(터치) 화면에서는 늘 보인다', () => {
+    render1('user');
+
+    const { className } = screen.getByRole('button', { name: '메시지 수정' });
+    expect(className).toContain('md:opacity-0');
+    expect(className).toContain('group-hover/message:opacity-100');
+    expect(className).toContain('group-focus-within/message:opacity-100');
+    expect(className).not.toMatch(/(^|\s)opacity-0/);
+  });
+
+  it('누르면 수정 모드로 바뀐다', () => {
+    render1('user');
+
+    fireEvent.click(screen.getByRole('button', { name: '메시지 수정' }));
+    expect(screen.queryByText('현재 서울 날씨 알려줘')).toBeNull();
+    expect(screen.queryByRole('button', { name: '메시지 수정' })).toBeNull();
+  });
+
+  it('AI 답변에는 수정 버튼이 없다', () => {
+    render1('assistant');
+
+    expect(screen.queryByRole('button', { name: '메시지 수정' })).toBeNull();
+  });
+});
