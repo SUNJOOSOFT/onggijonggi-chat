@@ -9,13 +9,15 @@
 import { useRef } from 'react';
 
 import { ACCEPTED_FILE_TYPES } from '@/lib/api/attachments';
+import { useRateLimit } from '@/lib/api/rate-limit';
 import type { PendingAttachment } from '@/lib/chat/use-attachments';
 import type { MessageAttachment } from '@/lib/transport/frames';
 import { cn } from '@/lib/utils';
 import { CrossSmallIcon, FileIcon, LoaderIcon, PaperclipIcon } from './icons';
 import { Button } from './ui/button';
 
-/** 파일을 고르는 클립 버튼. 고른 파일은 onPick으로 넘기고 바로 비워 같은 파일을 다시 고를 수 있게 한다. */
+/** 파일을 고르는 클립 버튼. 고른 파일은 onPick으로 넘기고 바로 비워 같은 파일을 다시 고를 수 있게 한다.
+ * 요청 한도에 걸려 있는 동안은 잠근다(이슈 #509) — 고른 뒤에 올리기가 실패하면 다시 골라야 해서다. */
 export function AttachButton({
   onPick,
   disabled,
@@ -24,6 +26,7 @@ export function AttachButton({
   disabled?: boolean;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
+  const limited = useRateLimit().limitedUntil !== null;
   return (
     <>
       <input
@@ -44,8 +47,12 @@ export function AttachButton({
         variant="ghost"
         className="h-fit rounded-md p-[7px] hover:bg-zinc-200 dark:border-zinc-700 hover:dark:bg-zinc-900"
         aria-label="파일 첨부"
-        title="파일 첨부 (txt·md·csv·pdf·docx)"
-        disabled={disabled}
+        title={
+          limited
+            ? '요청이 많아 잠시 뒤 첨부할 수 있어요.'
+            : '파일 첨부 (txt·md·csv·pdf·docx)'
+        }
+        disabled={disabled || limited}
         onClick={(event) => {
           event.preventDefault();
           inputRef.current?.click();
@@ -111,7 +118,10 @@ export function MessageAttachments({
 }) {
   if (attachments.length === 0) return null;
   return (
-    <ul className={cn('flex flex-wrap gap-2', className)} aria-label="첨부 파일">
+    <ul
+      className={cn('flex flex-wrap gap-2', className)}
+      aria-label="첨부 파일"
+    >
       {attachments.map((attachment) => (
         <li
           key={attachment.id}

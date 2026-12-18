@@ -23,7 +23,7 @@ import { toast } from 'sonner';
 
 import { saveModelId } from '@/app/(chat)/actions';
 import { ChatHeader } from '@/components/chat-header';
-import { renameSessionOnServer } from '@/lib/api/chat';
+import { renameChatSession } from '@/lib/chat/rename-session';
 import { LoaderIcon } from '@/components/icons';
 import { NoticeBanner } from '@/components/notice-banner';
 import {
@@ -208,14 +208,9 @@ function ChatSession({
   const hasSession = useChatSessionsStore((state) =>
     state.sessions.some((session) => session.id === id),
   );
-  // 사이드바의 이름 바꾸기와 같은 경로다 — 화면(스토어)을 먼저 바꾸고 서버에 저장하며, 실패하면 알린다.
+  // 사이드바의 이름 바꾸기와 같은 경로다 — 화면을 먼저 바꾸고 서버에 저장하며, 실패하면 되돌리고 알린다(이슈 #509).
   const handleRenameTitle = useCallback(
-    (nextTitle: string) => {
-      useChatSessionsStore.getState().renameSession(id, nextTitle);
-      renameSessionOnServer(id, nextTitle).catch(() => {
-        toast.error('이름을 저장하지 못했습니다. 다시 시도해 주세요.');
-      });
-    },
+    (nextTitle: string) => renameChatSession(id, nextTitle),
     [id],
   );
   // 서버에 아직 없는 draft에는 세션을 만들지 않되, 미전송 본문은 화면에서 재전송할 수 있게 보존한다.
