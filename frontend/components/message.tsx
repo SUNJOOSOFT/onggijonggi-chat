@@ -116,24 +116,6 @@ const PurePreviewMessage = ({
                     isUser && 'justify-end',
                   )}
                 >
-                  {isUser && (
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <Button
-                          variant="ghost"
-                          className="px-2 h-fit rounded-full text-muted-foreground opacity-0 group-hover/message:opacity-100"
-                          aria-label="메시지 수정"
-                          onClick={() => {
-                            setMode('edit');
-                          }}
-                        >
-                          <PencilEditIcon />
-                        </Button>
-                      </TooltipTrigger>
-                      <TooltipContent>Edit message</TooltipContent>
-                    </Tooltip>
-                  )}
-
                   <div
                     className={cn(
                       'flex min-w-0 flex-col gap-4',
@@ -157,9 +139,32 @@ const PurePreviewMessage = ({
             </div>
           )}
 
-          {message.content && mode === 'view' && (
-            <MessageTime iso={message.createdAt ?? null} className="px-1" />
-          )}
+          {/* 수정 버튼은 풍선 밖, 보낸 시각 옆에 둔다 — 풍선 안에 숨겨 두면 보이지 않을 때도 자리를 차지해 본문 앞에 늘 빈칸이 생겼다.
+           * 넓은 화면에서는 메시지에 마우스를 올리거나 키보드로 들어왔을 때만, 마우스를 올릴 수 없는 좁은(터치) 화면에서는 늘 보인다(사이드바와 같은 방식). */}
+          {message.content &&
+            mode === 'view' &&
+            (isUser ? (
+              <div className="flex items-center gap-1 px-1">
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Button
+                      variant="ghost"
+                      className="size-5 rounded-full p-0 text-muted-foreground [&_svg]:size-3.5 group-focus-within/message:opacity-100 group-hover/message:opacity-100 md:opacity-0"
+                      aria-label="메시지 수정"
+                      onClick={() => {
+                        setMode('edit');
+                      }}
+                    >
+                      <PencilEditIcon />
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent>메시지 수정</TooltipContent>
+                </Tooltip>
+                <MessageTime iso={message.createdAt ?? null} className="" />
+              </div>
+            ) : (
+              <MessageTime iso={message.createdAt ?? null} className="px-1" />
+            ))}
 
           {isUser && citations && (
             <CitationsPanel state={citations} align="end" />
