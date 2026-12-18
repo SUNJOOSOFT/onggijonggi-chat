@@ -783,7 +783,8 @@ class ThreadMessageDispatcherTest {
 
 		dispatcher.dispatch(command(room, "@AI 질문"));
 
-		eventually(() -> assertThat(snapshot.get()).isNotNull());
+		// 방송 안에서 snapshot을 먼저, replay를 나중에 채운다 — 나중 것을 기다려야 둘 다 채워진 뒤에 읽는다.
+		eventually(() -> assertThat(replay.get()).isNotNull());
 		assertThat(snapshot.get()).singleElement().isInstanceOfSatisfying(ChatAnswerFrame.class, frame -> {
 			assertThat(frame.status()).isEqualTo(ChatAnswerStatus.DONE);
 			assertThat(frame.content()).isEqualTo("끝난 답");
