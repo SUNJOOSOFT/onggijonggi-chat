@@ -34,7 +34,8 @@ import org.testcontainers.junit.jupiter.Testcontainers;
  *               model.conf·정책 식·JSON 요청 방식이 실제 서버에서 맞물리는지, p2가 판정에 끼어들지 않는지, 서버 재시작으로
  *               규칙과 사람 속성을 잃었을 때 다시 넣고 복구하는지 확인한다.
  *               재시작 뒤에도 같은 주소로 닿아야 해서 호스트 포트를 고정한다. 주소의 호스트는 Testcontainers가 알려 주는 값을 쓴다 —
- *               테스트가 컨테이너 안에서 돌면(도커 안 gradle) localhost는 그 컨테이너 자신이라 서버에 닿지 않는다. Docker가 없으면 건너뛴다.
+ *               테스트가 컨테이너 안에서 돌면(도커 안 gradle) localhost는 그 컨테이너 자신이라 서버에 닿지 않는다.
+ *               데드라인은 첫 gRPC 호출의 준비 시간을 넘도록 넉넉히 준다. Docker가 없으면 건너뛴다.
  */
 @Testcontainers(disabledWithoutDocker = true)
 class CasbinServerContainerTest {
@@ -68,6 +69,9 @@ class CasbinServerContainerTest {
 	void setUp() {
 		CasbinProperties properties = new CasbinProperties();
 		properties.setAddress(CASBIN.getHost() + ":" + HOST_PORT);
+		// 기본 2초는 JVM의 첫 gRPC 호출이 Netty를 준비하는 사이에 지나갈 수 있다(느린 환경에서는 연결 전에 끝난다).
+		// 이 테스트는 응답 속도가 아니라 판정·복구를 보므로 넉넉히 준다.
+		properties.setDeadline(Duration.ofSeconds(10));
 		client = new CasbinClient(properties);
 		WorkspaceGrantRepository workspaceGrants = mock(WorkspaceGrantRepository.class);
 		when(workspaceGrants.findAll()).thenReturn(List.of(
