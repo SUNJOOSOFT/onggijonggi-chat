@@ -416,7 +416,7 @@ public class ThreadMessageDispatcher {
 			}
 			if (!direct && !ask) {
 				// 턴은 없어도 발화는 이미 방송됐으니 이력에 남긴다. DIRECT는 이미 저장돼 있어 불필요하다.
-				// 답변 행이 남지 않으니 시작 전에 끝났다고 함께 적는다 — 다음 @AI 턴 문맥에서 빠진다(이슈 #505).
+				// 답변 행이 남지 않으니 저장한 뒤 시작 전에 끝났다고 적는다 — 다음 @AI 턴 문맥에서 빠진다(이슈 #505).
 				persistEndedRequestAsync(msgId, seq, command, endedStatus);
 			} else if (ask) {
 				// 묻기(#486)는 메시지가 이미 저장돼 있어 기록만 남긴다. DIRECT는 묻기를 받지 않는다(dispatch).
@@ -1472,15 +1472,17 @@ public class ThreadMessageDispatcher {
 				.subscribe();
 	}
 
-	/** persistHumanMessageAsync와 같되, 답변을 시작하지 못하고 끝난 @AI 발화라고 같은 트랜잭션에서 함께 적는다(이슈 #505). */
+	/**
+	* persistHumanMessageAsync와 같되, 저장이 끝나면 답변을 시작하지 못하고 끝난 @AI 발화라고 적는다(이슈 #505). 기록은 따로
+	* 커밋한다 — 이미 방송된 발화이므로, 기록을 못 적더라도 메시지는 남아야 한다(못 적으면 그 요청이 문맥에서 빠지지 않을 뿐이다).
+	*/
 	private void persistEndedRequestAsync(UUID msgId, long seq, ChatMessageCommand command, MsgStatus status) {
-		Mono.fromCallable(() -> msgPersistenceService.persistEndedRequestBlocking(msgId, seq, command.threadId(),
-					command.from(), command.content(), command.fileIds(), status))
+		Mono<Optional<Msg>> saved = Mono.fromCallable(() -> msgPersistenceService.persistHumanMessageBlocking(msgId, seq,
+					command.threadId(), command.from(), command.content(), command.fileIds()))
 				.subscribeOn(Schedulers.boundedElastic())
 				.doOnError(e -> log.error("HUMAN 메시지 저장 실패 threadId={} traceId={}", command.threadId(),
-						command.traceId(), e))
-				.onErrorComplete()
-				.subscribe();
+						command.traceId(), e));
+		recordEndedBeforeStart(command.threadId(), msgId, saved, status);
 	}
 
 	/** 대기열에 들었던 협업방 턴이 시작 전에 끝났다 — 사람 메시지는 문맥 조회와 함께 저장되므로 그 뒤에 적는다(이슈 #505). */

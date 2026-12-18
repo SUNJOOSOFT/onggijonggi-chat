@@ -1,13 +1,10 @@
 package com.onggijonggi.api.chat;
 
-import com.onggijonggi.common.chat.domain.AthKind;
 import com.onggijonggi.common.chat.domain.Msg;
-import com.onggijonggi.common.chat.domain.MsgAnsEnd;
 import com.onggijonggi.common.chat.domain.MsgFile;
 import com.onggijonggi.common.chat.domain.MsgStatus;
 import com.onggijonggi.common.chat.domain.ThrMbr;
 import com.onggijonggi.common.chat.domain.ThrMbrStatus;
-import com.onggijonggi.common.chat.persistence.MsgAnsEndRepository;
 import com.onggijonggi.common.chat.persistence.MsgRepository;
 import com.onggijonggi.common.chat.persistence.ThrMbrRepository;
 import com.onggijonggi.common.chat.persistence.ThrRepository;
@@ -21,6 +18,10 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import org.springframework.data.domain.PageRequest;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataAccessException;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -37,19 +38,24 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class MsgPersistenceService {
 
+	private static final Logger log = LoggerFactory.getLogger(MsgPersistenceService.class);
+
+	/** 1:1 방이 닫힌 답변 행에 남기는 것과 같은 상태 — 대기열 초과 DENIED, 취소 CANCELLED, 방 닫힘 FAILED(이슈 #505). */
+	private static final Set<MsgStatus> ENDED_BEFORE_START = Set.of(MsgStatus.DENIED, MsgStatus.CANCELLED, MsgStatus.FAILED);
+
 	private final MsgRepository msgRepository;
 	private final ThrRepository thrRepository;
 	private final ThrMbrRepository thrMbrRepository;
 	private final MsgFileService msgFileService;
-	private final MsgAnsEndRepository msgAnsEndRepository;
+	private final JdbcTemplate jdbc;
 
 	public MsgPersistenceService(MsgRepository msgRepository, ThrRepository thrRepository,
-			ThrMbrRepository thrMbrRepository, MsgFileService msgFileService, MsgAnsEndRepository msgAnsEndRepository) {
+			ThrMbrRepository thrMbrRepository, MsgFileService msgFileService, JdbcTemplate jdbc) {
 		this.msgRepository = msgRepository;
 		this.thrRepository = thrRepository;
 		this.thrMbrRepository = thrMbrRepository;
 		this.msgFileService = msgFileService;
-		this.msgAnsEndRepository = msgAnsEndRepository;
+		this.jdbc = jdbc;
 	}
 
 	/**
@@ -122,13 +128,15 @@ public class MsgPersistenceService {
 	*
 	* 협업방에서 답변이 시작되기 전에 끝난 요청은 답변 행 대신 msg_ans_end에 적혀 있어 그것도 넣는다(이슈 #505).
 	* 그 뒤 "AI에게 묻기"(#486)로 다시 물어 답을 받았거나 지금 답하는 중이면 마찬가지로 넣지 않는다.
+	*
+	* 두 조회를 한 트랜잭션으로 묶지 않는다 — 기록 조회가 실패해도(기록 표가 아직 없는 DB 등) 답변 행 기준의 거르기는 그대로
+	* 하려는 것이다. PostgreSQL은 트랜잭션 안의 실패가 그 뒤 조회까지 막는다.
 	*/
-	@Transactional(readOnly = true)
 	public Set<UUID> unansweredRequestIdsBlocking(UUID thrId, Collection<UUID> humanMsgIds) {
 		if (humanMsgIds.isEmpty()) {
 			return Set.of();
 		}
-		Set<UUID> ended = new HashSet<>(msgAnsEndRepository.findEndedMsgIds(thrId, humanMsgIds));
+		Set<UUID> ended = new HashSet<>(endedBeforeStartIds(thrId, humanMsgIds));
 		Set<UUID> answeredOrRunning = new HashSet<>();
 		for (MsgRepository.ReplyStatus reply : msgRepository.findByThrIdAndRplMsgIdIn(thrId, humanMsgIds)) {
 			if (reply.getStatus() == MsgStatus.COMPLETE || reply.getStatus() == MsgStatus.PENDING) {
@@ -141,37 +149,36 @@ public class MsgPersistenceService {
 		return ended;
 	}
 
-	/**
-	* 협업방 AI 요청이 답변을 시작하기 전에 끝났다고 적는다(이슈 #505). 이미 저장된 사람 메시지에만 적는다 — 저장이
-	* 건너뛰어졌거나(보낸 사람이 그 사이 방을 나감) 다른 방의 메시지면 조용히 넘어간다. 이미 적혀 있으면 이번 결과로 바꾼다.
-	*/
-	@Transactional
-	public void markRequestEndedBlocking(UUID thrId, UUID msgId, MsgStatus status) {
-		boolean request = msgRepository.findById(msgId)
-				.filter(msg -> thrId.equals(msg.getThrId()) && msg.getAthKind() == AthKind.HUMAN)
-				.isPresent();
-		if (!request) {
-			return;
-		}
-		MsgAnsEnd row = msgAnsEndRepository.findById(msgId).orElse(null);
-		if (row == null) {
-			msgAnsEndRepository.save(new MsgAnsEnd(msgId, thrId, status));
-		} else {
-			row.end(status);
-			msgAnsEndRepository.save(row);
+	/** ids 가운데 답변이 시작되기 전에 끝났다고 적힌 요청(이슈 #505). 테이블 전체가 아니라 그 방 안에서 찾게 방으로 좁힌다. */
+	private List<UUID> endedBeforeStartIds(UUID thrId, Collection<UUID> humanMsgIds) {
+		List<Object> args = new ArrayList<>();
+		args.add(thrId);
+		args.addAll(humanMsgIds);
+		String placeholders = String.join(",", Collections.nCopies(humanMsgIds.size(), "?"));
+		try {
+			return jdbc.queryForList("select msg_id from msg_ans_end where thr_id = ? and msg_id in (" + placeholders + ")",
+					UUID.class, args.toArray());
+		} catch (DataAccessException e) {
+			log.warn("시작 전에 끝난 요청 조회 실패 — 답변 행만으로 거른다 thrId={}", thrId, e);
+			return List.of();
 		}
 	}
 
 	/**
-	* 답변을 시작하지 못하고 끝난 협업방 @AI 발화의 사람 메시지를 저장하면서, 시작 전에 끝났다고 함께 적는다(이슈 #505).
-	* 한 트랜잭션이라 메시지만 남고 기록이 빠지는 일이 없다. 저장 규칙은 persistHumanMessageBlocking과 같다.
+	* 협업방 AI 요청이 답변을 시작하기 전에 끝났다고 적는다(이슈 #505). 이 방에 이미 저장된 사람 메시지에만 적는다 — 저장이
+	* 건너뛰어졌거나(보낸 사람이 그 사이 방을 나감) 다른 방·AI의 메시지면 아무것도 넣지 않는다. 이미 적혀 있으면(다시 물은
+	* 요청이 또 시작 전에 끝남) 이번 결과로 바꾼다 — 한 문장의 upsert라 같은 요청의 기록이 겹쳐도 키가 충돌하지 않는다.
 	*/
 	@Transactional
-	public Optional<Msg> persistEndedRequestBlocking(UUID msgId, long seq, UUID thrId, UUID userId, String content,
-			List<UUID> fileIds, MsgStatus status) {
-		Optional<Msg> saved = persistHumanMessageBlocking(msgId, seq, thrId, userId, content, fileIds);
-		saved.ifPresent(msg -> markRequestEndedBlocking(thrId, msgId, status));
-		return saved;
+	public void markRequestEndedBlocking(UUID thrId, UUID msgId, MsgStatus status) {
+		if (!ENDED_BEFORE_START.contains(status)) {
+			throw new IllegalArgumentException("시작 전에 끝난 요청의 상태가 아니다: " + status);
+		}
+		jdbc.update("""
+				insert into msg_ans_end(msg_id, tnn_id, thr_id, status)
+				select m.id, m.tnn_id, m.thr_id, ? from msg m where m.id = ? and m.thr_id = ? and m.ath_kind = 'HUMAN'
+				on conflict (msg_id) do update set status = excluded.status, ended_at = now()""",
+				status.name(), msgId, thrId);
 	}
 
 	/** 문맥 메시지들에 붙은 첨부 — AI 프롬프트에 텍스트를 끼우는 데 쓴다. */

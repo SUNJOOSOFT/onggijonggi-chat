@@ -115,8 +115,8 @@ class UnansweredRequestContextPostgresTest {
 		Msg cancelled = human("@AI 대기 중 취소한 요청");
 		service.markRequestEndedBlocking(room, cancelled.getId(), MsgStatus.CANCELLED);
 		UUID stored = UUID.randomUUID();
-		service.persistEndedRequestBlocking(stored, nextSeq(), room, user, "@AI 방이 닫히는 중 요청", List.of(),
-				MsgStatus.FAILED);
+		service.persistHumanMessageBlocking(stored, nextSeq(), room, user, "@AI 방이 닫히는 중 요청", List.of());
+		service.markRequestEndedBlocking(room, stored, MsgStatus.FAILED);
 		Msg chat = human("AI에게 묻지 않은 대화");
 		List<UUID> humans = List.of(denied.getId(), cancelled.getId(), stored, chat.getId());
 

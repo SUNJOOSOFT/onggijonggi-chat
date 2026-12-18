@@ -54,6 +54,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -2328,7 +2329,7 @@ class ThreadMessageDispatcherTest {
 		verify(llm, times(1)).streamChat(any());
 	}
 
-	/** AI 대기열이 차서 거절된 협업방 요청은 답변 행이 없으니, 사람 메시지와 함께 시작 전에 끝났다고 적는다(이슈 #505). */
+	/** AI 대기열이 차서 거절된 협업방 요청은 답변 행이 없으니, 사람 메시지를 저장한 뒤 시작 전에 끝났다고 적는다(이슈 #505). */
 	@Test
 	void aCollabRequestRejectedByAFullAiQueueIsStoredAsDenied() {
 		TestRoom room = new TestRoom();
@@ -2341,9 +2342,13 @@ class ThreadMessageDispatcherTest {
 		verify(llm, timeout(1000)).streamChat(any());
 		dispatcher.dispatch(command(room, "@AI second"));
 
-		verify(msgPersistenceService, timeout(1000)).persistEndedRequestBlocking(any(), anyLong(), eq(room.threadId),
-				eq(room.userId), eq("@AI second"), anyList(), eq(MsgStatus.DENIED));
-		verify(msgPersistenceService, never()).persistHumanMessageBlocking(any(), anyLong(), any(), any(), any(), anyList());
+		verify(msgPersistenceService, timeout(1000)).markRequestEndedBlocking(eq(room.threadId), any(), eq(MsgStatus.DENIED));
+		UUID second = messageId(room, "@AI second");
+		// 메시지를 먼저 저장하고 기록한다 — 기록은 메시지 행이 있어야 남는다.
+		InOrder order = inOrder(msgPersistenceService);
+		order.verify(msgPersistenceService).persistHumanMessageBlocking(eq(second), anyLong(), eq(room.threadId),
+				eq(room.userId), eq("@AI second"), anyList());
+		order.verify(msgPersistenceService).markRequestEndedBlocking(room.threadId, second, MsgStatus.DENIED);
 	}
 
 	/** 대기 중에 취소된 협업방 요청은 사람 메시지 저장(문맥 조회와 한 트랜잭션)이 끝난 뒤에 적는다 — 먼저 적으면 메시지가 없어 건너뛴다(이슈 #505). */
@@ -2416,6 +2421,13 @@ class ThreadMessageDispatcherTest {
 		LlmChatStreamService llm = mock(LlmChatStreamService.class);
 		when(llm.streamChat(any())).thenReturn(Flux.never());
 		MsgPersistenceService msgPersistenceService = mock(MsgPersistenceService.class);
+		// 기록을 일부러 늦게 끝낸다 — 종료가 기다리지 않으면 closeAll이 돌아온 뒤에야 끝난다.
+		AtomicBoolean recorded = new AtomicBoolean();
+		doAnswer(invocation -> {
+			Thread.sleep(300);
+			recorded.set(true);
+			return null;
+		}).when(msgPersistenceService).markRequestEndedBlocking(any(), any(), any());
 		ThreadMessageDispatcher dispatcher = dispatcher(room.registry, llm, msgPersistenceService);
 		UUID queuedTurnId = UUID.randomUUID();
 
@@ -2428,6 +2440,7 @@ class ThreadMessageDispatcherTest {
 		dispatcher.closeAll();
 
 		// 타임아웃 없이 바로 확인한다 — closeAll이 돌아왔으면 기록도 끝나 있어야 한다.
+		assertThat(recorded).isTrue();
 		verify(msgPersistenceService).markRequestEndedBlocking(room.threadId, messageId(room, "@AI queued"),
 				MsgStatus.FAILED);
 		verify(msgPersistenceService, never()).markRequestEndedBlocking(eq(room.threadId),
@@ -2450,8 +2463,7 @@ class ThreadMessageDispatcherTest {
 
 		verify(msgPersistenceService, timeout(1000)).markRequestEndedBlocking(room.threadId, askedMsgId,
 				MsgStatus.DENIED);
-		verify(msgPersistenceService, never()).persistEndedRequestBlocking(any(), anyLong(), any(), any(), any(),
-				anyList(), any());
+		verify(msgPersistenceService, never()).persistHumanMessageBlocking(any(), anyLong(), any(), any(), any(), anyList());
 	}
 
 	/** 워커가 발화를 꺼내기 전에 온 취소도 받는다 — 그래서 에코를 기다리지 않고 중단할 수 있다. */
@@ -2481,9 +2493,11 @@ class ThreadMessageDispatcherTest {
 
 		awaitFrameCount(room.frames, 2);
 		assertThat(room.frames.get(1)).isEqualTo(new ChatQueuedFrame(room.threadId, turnId, ChatQueuedStatus.CANCELLED));
-		// 발화 자체는 받은 것이라 저장한다 — 턴만 만들지 않는다. 답변 행이 없으니 시작 전에 취소됐다고 함께 적는다(이슈 #505).
-		verify(msgPersistenceService, timeout(1000)).persistEndedRequestBlocking(any(), anyLong(), eq(room.threadId),
-				eq(room.userId), eq("@AI stop me"), anyList(), eq(MsgStatus.CANCELLED));
+		// 발화 자체는 받은 것이라 저장한다 — 턴만 만들지 않는다. 답변 행이 없으니 저장한 뒤 시작 전에 취소됐다고 적는다(이슈 #505).
+		verify(msgPersistenceService, timeout(1000)).persistHumanMessageBlocking(any(), anyLong(), eq(room.threadId),
+				eq(room.userId), eq("@AI stop me"), anyList());
+		verify(msgPersistenceService, timeout(1000)).markRequestEndedBlocking(room.threadId, messageId(room, "@AI stop me"),
+				MsgStatus.CANCELLED);
 		verify(llm, never()).streamChat(any());
 	}
 
@@ -2644,6 +2658,9 @@ class ThreadMessageDispatcherTest {
 		awaitIdle(room.registry, room.threadId);
 		assertThat(room.frames).filteredOn(ChatQueuedFrame.class::isInstance)
 				.noneMatch(frame -> ((ChatQueuedFrame) frame).status() == ChatQueuedStatus.CANCELLED);
+		// 1:1은 닫힌 답변 행이 남아 따로 적지 않는다(이슈 #505).
+		dispatcher.closeAll();
+		verify(msgPersistenceService, never()).markRequestEndedBlocking(any(), any(), any());
 	}
 
 	/**

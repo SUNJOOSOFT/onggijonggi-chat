@@ -6,7 +6,7 @@
 //
 // <이름>은 이 파일 옆 폴더(infra/scripts/<이름>/)다. import가 끝나면 방 주소·로그인할 계정·대화 순서를 출력한다.
 //
-// 담는 것: 방·참여자·초대·메시지·첨부(원본 포함)·승인·출력·방 문서 상태·위험 커서(앱 DB)와
+// 담는 것: 방·참여자·초대·메시지·첨부(원본 포함)·시작 전에 끝난 AI 요청 기록·승인·출력·방 문서 상태·위험 커서(앱 DB)와
 //          생성 파일·방 문서 원본(SeaweedFS). ES 색인은 담지 않는다 — 근거 검색은 되살아나지 않는다.
 //
 // tenant·워크스페이스 노드·사용자 ID와 Keycloak subject는 환경마다 다르다. 덤프 안의 이 UUID들을
@@ -37,6 +37,7 @@ const TABLES = [
 	['msg', 'thr_id = $1'],
 	['msg_file', 'msg_id in (select id from msg where thr_id = $1)'],
 	['msg_file_org', 'file_id in (select f.id from msg_file f join msg m on m.id = f.msg_id where m.thr_id = $1)'],
+	['msg_ans_end', 'thr_id = $1'],
 	['thr_risk_crs', 'thr_id = $1'],
 	['thr_apv', 'thr_id = $1'],
 	['thr_out', 'thr_id = $1'],
@@ -197,7 +198,7 @@ function importThread(dir) {
 		`delete from thr_doc_run where thr_id = '${seed.threadId}';`,
 		`delete from thr_doc_tag where thr_id = '${seed.threadId}';`,
 		`delete from thr where id = '${seed.threadId}';`,
-		...TABLES.filter(([table]) => replaced.tables[table].length).map(([table]) =>
+		...TABLES.filter(([table]) => replaced.tables[table]?.length).map(([table]) =>
 			`insert into ${table} select * from json_populate_recordset(null::${table}, ${lit(JSON.stringify(replaced.tables[table]))});`),
 		`delete from thr_doc_end where doc_id = any(${uuidList(docIds)});`,
 		'commit;',
