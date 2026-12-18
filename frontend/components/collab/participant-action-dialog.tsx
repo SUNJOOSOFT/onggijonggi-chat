@@ -16,6 +16,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
+import { useEffect, useRef } from 'react';
 import type { ParticipantManager } from './use-participant-manager';
 
 export function ParticipantActionDialog({
@@ -24,6 +25,11 @@ export function ParticipantActionDialog({
   manager: ParticipantManager;
 }) {
   const { pending } = manager;
+  // 닫히는 순간에는 pending이 이미 null이라, 열려 있던 동안의 돌아갈 자리를 따로 둔다.
+  const returnFocusRef = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    if (pending) returnFocusRef.current = pending.returnFocus ?? null;
+  }, [pending]);
   return (
     <AlertDialog
       open={pending !== null}
@@ -31,7 +37,18 @@ export function ParticipantActionDialog({
         if (!next) manager.cancel();
       }}
     >
-      <AlertDialogContent>
+      <AlertDialogContent
+        onCloseAutoFocus={(event) => {
+          // 메뉴에서 연 대화상자는 스스로는 돌아갈 자리를 잃는다 — 그 줄의 메뉴 버튼으로 돌려준다. 제거해 그 줄이
+          // 사라졌으면 기본 동작에 맡긴다.
+          const back = returnFocusRef.current;
+          returnFocusRef.current = null;
+          if (back?.isConnected) {
+            event.preventDefault();
+            back.focus();
+          }
+        }}
+      >
         <AlertDialogHeader>
           <AlertDialogTitle>
             {pending?.kind === 'transfer'

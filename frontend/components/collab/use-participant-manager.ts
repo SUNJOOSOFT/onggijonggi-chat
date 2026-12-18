@@ -28,6 +28,9 @@ import { resolveChatError } from '@/lib/api/errors';
 export interface PendingParticipantAction {
   kind: 'remove' | 'transfer';
   target: ThreadParticipant;
+  /** 확인 대화상자를 닫은 뒤 포커스를 돌려줄 자리(그 줄의 메뉴 버튼). 메뉴 항목에서 연 대화상자는 스스로
+   * 돌아갈 자리를 잃는다 — 대화상자가 열릴 때 포커스가 있던 메뉴 항목이 메뉴와 함께 사라지기 때문이다. */
+  returnFocus?: HTMLElement | null;
 }
 
 export interface ParticipantManager {

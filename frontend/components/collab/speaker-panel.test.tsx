@@ -6,6 +6,7 @@
  *********************************************************/
 
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -85,12 +86,16 @@ function Harness({
   onCall = () => {},
   rosterStatus = 'loaded',
   onReloadRoster = () => {},
+  rosterError = null,
+  canCall = true,
 }: {
   roster: ThreadParticipant[];
   presence?: Presence;
   onCall?: (mention: string) => void;
   rosterStatus?: 'loading' | 'loaded' | 'error';
   onReloadRoster?: () => void;
+  rosterError?: string | null;
+  canCall?: boolean;
 }) {
   const manager = useParticipantManager('thread-id', roster);
   return (
@@ -98,10 +103,12 @@ function Harness({
       <SpeakerList
         roster={roster}
         rosterStatus={rosterStatus}
+        rosterError={rosterError}
         onReloadRoster={onReloadRoster}
         presence={presence}
         manager={manager}
         onCall={onCall}
+        canCall={canCall}
       />
       <ParticipantActionDialog manager={manager} />
     </>
@@ -245,6 +252,32 @@ describe('SpeakerList — 에이전트와 명단', () => {
     expect(onReloadRoster).toHaveBeenCalledTimes(1);
   });
 
+  it('명단을 못 읽은 까닭(서버 오류 문구)을 함께 보인다', () => {
+    render(
+      <Harness
+        roster={[]}
+        rosterStatus="error"
+        rosterError="요청이 너무 많아요. 잠시 후 다시 시도해 주세요."
+      />,
+    );
+
+    expect(
+      screen.getByText(
+        '명단을 불러오지 못했어요. 요청이 너무 많아요. 잠시 후 다시 시도해 주세요.',
+      ),
+    ).toBeTruthy();
+  });
+
+  it('연결이 끊겨 부를 수 없는 동안은 에이전트 항목을 끈다', () => {
+    const onCall = vi.fn();
+    render(<Harness roster={[]} canCall={false} onCall={onCall} />);
+
+    const fin = screen.getByLabelText('FIN 부르기 — 재무 분석');
+    expect((fin as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(fin);
+    expect(onCall).not.toHaveBeenCalled();
+  });
+
   it('명단을 읽는 중에는 그렇게 알린다', () => {
     render(<Harness roster={[]} rosterStatus="loading" />);
 
@@ -340,6 +373,21 @@ describe('SpeakerList — 참여자 관리(#23·#172·#173)', () => {
       ),
     );
     expect(mocks.fetchThreadParticipants).not.toHaveBeenCalled();
+  });
+
+  it('확인 대화상자를 취소하면 그 줄의 메뉴 버튼으로 포커스가 돌아간다', async () => {
+    render(<Harness roster={[owner, member]} />);
+    const trigger = screen.getByRole('button', { name: '참가자 관리' });
+
+    openMenu('참가자');
+    fireEvent.click(await screen.findByRole('menuitem', { name: '제거' }));
+    expect(await screen.findByText('참여자를 제거할까요?')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '취소' }));
+
+    await waitFor(() =>
+      expect(screen.queryByText('참여자를 제거할까요?')).toBeNull(),
+    );
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
   });
 
   it('소유권 위임: 확인 뒤 위임한다', async () => {
@@ -459,14 +507,50 @@ describe('SpeakerDrawer', () => {
     expect(screen.queryByLabelText(/^FIN 부르기/)).toBeNull();
   });
 
-  it('제거를 고르면 서랍을 먼저 닫고 확인 대화상자를 띄운다', async () => {
+  it('제거를 고르면 서랍을 연 채 확인 대화상자를 띄우고, 취소하면 서랍 안의 그 줄 메뉴 버튼으로 포커스가 돌아간다', async () => {
     renderDrawer();
 
     fireEvent.click(screen.getByLabelText('대화 상대 열기'));
+    const trigger = screen.getByRole('button', { name: '참가자 관리' });
     openMenu('참가자');
     fireEvent.click(await screen.findByRole('menuitem', { name: '제거' }));
 
     expect(await screen.findByText('참여자를 제거할까요?')).toBeTruthy();
-    expect(screen.queryByLabelText(/^FIN 부르기/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '취소' }));
+
+    await waitFor(() =>
+      expect(screen.queryByText('참여자를 제거할까요?')).toBeNull(),
+    );
+    expect(screen.getByLabelText('FIN 부르기 — 재무 분석')).toBeTruthy();
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+  });
+
+  it('서랍을 연 채 창이 넓어져 고정 열이 나타나면 서랍을 닫는다', () => {
+    const listeners = new Set<() => void>();
+    const media = {
+      matches: false,
+      addEventListener: (_: string, listener: () => void) =>
+        listeners.add(listener),
+      removeEventListener: (_: string, listener: () => void) =>
+        listeners.delete(listener),
+    };
+    const original = window.matchMedia;
+    window.matchMedia = vi.fn(
+      () => media,
+    ) as unknown as typeof window.matchMedia;
+    try {
+      renderDrawer();
+      fireEvent.click(screen.getByLabelText('대화 상대 열기'));
+      expect(screen.getByLabelText('FIN 부르기 — 재무 분석')).toBeTruthy();
+
+      act(() => {
+        media.matches = true;
+        for (const listener of listeners) listener();
+      });
+
+      expect(screen.queryByLabelText(/^FIN 부르기/)).toBeNull();
+    } finally {
+      window.matchMedia = original;
+    }
   });
 });

@@ -441,6 +441,7 @@ export function CollabRoom({ threadId }: { threadId: string }) {
     reload,
     participants: roster,
     rosterStatus,
+    rosterError,
     reloadRoster,
   } = useThreadApprovals(threadId, {
     onRosterGone: () => {
@@ -585,10 +586,12 @@ export function CollabRoom({ threadId }: { threadId: string }) {
           <SpeakerDrawer
             roster={roster}
             rosterStatus={rosterStatus}
+            rosterError={rosterError}
             onReloadRoster={reloadRoster}
             manager={manager}
             presence={state.participants}
             onCall={(mention) => inputRef.current?.insertMention(mention)}
+            canCall={connection === 'open'}
             onAfterClose={() => inputRef.current?.focus()}
           />
           <ThreadDocumentsButton className="md:hidden" />
@@ -598,10 +601,12 @@ export function CollabRoom({ threadId }: { threadId: string }) {
           <SpeakerColumn
             roster={roster}
             rosterStatus={rosterStatus}
+            rosterError={rosterError}
             onReloadRoster={reloadRoster}
             manager={manager}
             presence={state.participants}
             onCall={(mention) => inputRef.current?.insertMention(mention)}
+            canCall={connection === 'open'}
           />
           <main className="flex min-h-0 flex-1 flex-col">
             {/* 접근 거부가 아닌 오류는 방을 닫을 이유가 아니라 위에 얹어 알린다. */}
