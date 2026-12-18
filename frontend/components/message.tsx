@@ -149,13 +149,13 @@ const PurePreviewMessage = ({
                   <TooltipTrigger asChild>
                     <Button
                       variant="ghost"
-                      className="h-fit rounded-full p-1 text-muted-foreground group-focus-within/message:opacity-100 group-hover/message:opacity-100 md:opacity-0"
+                      className="size-5 rounded-full p-0 text-muted-foreground [&_svg]:size-3.5 group-focus-within/message:opacity-100 group-hover/message:opacity-100 md:opacity-0"
                       aria-label="메시지 수정"
                       onClick={() => {
                         setMode('edit');
                       }}
                     >
-                      <PencilEditIcon size={14} />
+                      <PencilEditIcon />
                     </Button>
                   </TooltipTrigger>
                   <TooltipContent>메시지 수정</TooltipContent>
