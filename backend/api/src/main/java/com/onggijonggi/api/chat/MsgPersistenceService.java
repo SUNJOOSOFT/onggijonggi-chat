@@ -1,10 +1,13 @@
 package com.onggijonggi.api.chat;
 
+import com.onggijonggi.common.chat.domain.AthKind;
 import com.onggijonggi.common.chat.domain.Msg;
+import com.onggijonggi.common.chat.domain.MsgAnsEnd;
 import com.onggijonggi.common.chat.domain.MsgFile;
 import com.onggijonggi.common.chat.domain.MsgStatus;
 import com.onggijonggi.common.chat.domain.ThrMbr;
 import com.onggijonggi.common.chat.domain.ThrMbrStatus;
+import com.onggijonggi.common.chat.persistence.MsgAnsEndRepository;
 import com.onggijonggi.common.chat.persistence.MsgRepository;
 import com.onggijonggi.common.chat.persistence.ThrMbrRepository;
 import com.onggijonggi.common.chat.persistence.ThrRepository;
@@ -38,13 +41,15 @@ public class MsgPersistenceService {
 	private final ThrRepository thrRepository;
 	private final ThrMbrRepository thrMbrRepository;
 	private final MsgFileService msgFileService;
+	private final MsgAnsEndRepository msgAnsEndRepository;
 
 	public MsgPersistenceService(MsgRepository msgRepository, ThrRepository thrRepository,
-			ThrMbrRepository thrMbrRepository, MsgFileService msgFileService) {
+			ThrMbrRepository thrMbrRepository, MsgFileService msgFileService, MsgAnsEndRepository msgAnsEndRepository) {
 		this.msgRepository = msgRepository;
 		this.thrRepository = thrRepository;
 		this.thrMbrRepository = thrMbrRepository;
 		this.msgFileService = msgFileService;
+		this.msgAnsEndRepository = msgAnsEndRepository;
 	}
 
 	/**
@@ -114,13 +119,16 @@ public class MsgPersistenceService {
 	* DENIED·FAILED·CANCELLED인 것(이슈 #482). 짝 답변은 COMPLETE가 아니라 문맥에서 빠지는데 요청만 남으면, 다음 턴의 모델이
 	* 그 예전 요청까지 한꺼번에 처리하려 했다. 답변이 하나라도 COMPLETE이거나 아직 PENDING(지금 턴)이면 넣지 않는다.
 	* 응한 답변이 없는 메시지(AI에게 묻지 않은 대화, 답변이 요청을 가리키기 전에 쌓인 메시지)도 넣지 않는다.
+	*
+	* 협업방에서 답변이 시작되기 전에 끝난 요청은 답변 행 대신 msg_ans_end에 적혀 있어 그것도 넣는다(이슈 #505).
+	* 그 뒤 "AI에게 묻기"(#486)로 다시 물어 답을 받았거나 지금 답하는 중이면 마찬가지로 넣지 않는다.
 	*/
 	@Transactional(readOnly = true)
 	public Set<UUID> unansweredRequestIdsBlocking(UUID thrId, Collection<UUID> humanMsgIds) {
 		if (humanMsgIds.isEmpty()) {
 			return Set.of();
 		}
-		Set<UUID> ended = new HashSet<>();
+		Set<UUID> ended = new HashSet<>(msgAnsEndRepository.findEndedMsgIds(thrId, humanMsgIds));
 		Set<UUID> answeredOrRunning = new HashSet<>();
 		for (MsgRepository.ReplyStatus reply : msgRepository.findByThrIdAndRplMsgIdIn(thrId, humanMsgIds)) {
 			if (reply.getStatus() == MsgStatus.COMPLETE || reply.getStatus() == MsgStatus.PENDING) {
@@ -131,6 +139,39 @@ public class MsgPersistenceService {
 		}
 		ended.removeAll(answeredOrRunning);
 		return ended;
+	}
+
+	/**
+	* 협업방 AI 요청이 답변을 시작하기 전에 끝났다고 적는다(이슈 #505). 이미 저장된 사람 메시지에만 적는다 — 저장이
+	* 건너뛰어졌거나(보낸 사람이 그 사이 방을 나감) 다른 방의 메시지면 조용히 넘어간다. 이미 적혀 있으면 이번 결과로 바꾼다.
+	*/
+	@Transactional
+	public void markRequestEndedBlocking(UUID thrId, UUID msgId, MsgStatus status) {
+		boolean request = msgRepository.findById(msgId)
+				.filter(msg -> thrId.equals(msg.getThrId()) && msg.getAthKind() == AthKind.HUMAN)
+				.isPresent();
+		if (!request) {
+			return;
+		}
+		MsgAnsEnd row = msgAnsEndRepository.findById(msgId).orElse(null);
+		if (row == null) {
+			msgAnsEndRepository.save(new MsgAnsEnd(msgId, thrId, status));
+		} else {
+			row.end(status);
+			msgAnsEndRepository.save(row);
+		}
+	}
+
+	/**
+	* 답변을 시작하지 못하고 끝난 협업방 @AI 발화의 사람 메시지를 저장하면서, 시작 전에 끝났다고 함께 적는다(이슈 #505).
+	* 한 트랜잭션이라 메시지만 남고 기록이 빠지는 일이 없다. 저장 규칙은 persistHumanMessageBlocking과 같다.
+	*/
+	@Transactional
+	public Optional<Msg> persistEndedRequestBlocking(UUID msgId, long seq, UUID thrId, UUID userId, String content,
+			List<UUID> fileIds, MsgStatus status) {
+		Optional<Msg> saved = persistHumanMessageBlocking(msgId, seq, thrId, userId, content, fileIds);
+		saved.ifPresent(msg -> markRequestEndedBlocking(thrId, msgId, status));
+		return saved;
 	}
 
 	/** 문맥 메시지들에 붙은 첨부 — AI 프롬프트에 텍스트를 끼우는 데 쓴다. */

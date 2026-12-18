@@ -12,6 +12,7 @@ import com.onggijonggi.common.chat.domain.MsgStatus;
 import com.onggijonggi.common.chat.domain.ThrMbr;
 import com.onggijonggi.common.chat.domain.ThrMbrRole;
 import com.onggijonggi.common.chat.domain.ThrMbrStatus;
+import com.onggijonggi.common.chat.persistence.MsgAnsEndRepository;
 import com.onggijonggi.common.chat.persistence.MsgRepository;
 import com.onggijonggi.common.chat.persistence.ThrMbrRepository;
 import com.onggijonggi.common.chat.persistence.ThrRepository;
@@ -43,6 +44,8 @@ class MsgPersistenceServiceTest {
 	private ThrMbrRepository thrMbrRepository;
 	@Mock
 	private MsgFileService msgFileService;
+	@Mock
+	private MsgAnsEndRepository msgAnsEndRepository;
 
 	private MsgPersistenceService service;
 
@@ -51,7 +54,8 @@ class MsgPersistenceServiceTest {
 
 	@BeforeEach
 	void setUp() {
-		service = new MsgPersistenceService(msgRepository, thrRepository, thrMbrRepository, msgFileService);
+		service = new MsgPersistenceService(msgRepository, thrRepository, thrMbrRepository, msgFileService,
+				msgAnsEndRepository);
 	}
 
 	@Test
@@ -101,9 +105,25 @@ class MsgPersistenceServiceTest {
 	}
 
 	@Test
+	void alsoFindsRequestsThatEndedBeforeTheAnswerStartedUnlessAskedAgainAndAnswered() {
+		UUID denied = UUID.randomUUID();
+		UUID askedAgainAndAnswered = UUID.randomUUID();
+		UUID askedAgainAndRunning = UUID.randomUUID();
+		UUID chat = UUID.randomUUID();
+		List<UUID> humans = List.of(denied, askedAgainAndAnswered, askedAgainAndRunning, chat);
+		when(msgAnsEndRepository.findEndedMsgIds(thrId, humans))
+				.thenReturn(List.of(denied, askedAgainAndAnswered, askedAgainAndRunning));
+		when(msgRepository.findByThrIdAndRplMsgIdIn(thrId, humans)).thenReturn(List.of(
+				reply(askedAgainAndAnswered, MsgStatus.COMPLETE), reply(askedAgainAndRunning, MsgStatus.PENDING)));
+
+		// 시작 전에 끝난 요청(이슈 #505)도 넣되, 다시 물어 답을 받았거나 지금 답하는 중이면 넣지 않는다.
+		assertThat(service.unansweredRequestIdsBlocking(thrId, humans)).containsExactly(denied);
+	}
+
+	@Test
 	void findsNoUnansweredRequestsWithoutQueryingWhenThereAreNoHumanMessages() {
 		assertThat(service.unansweredRequestIdsBlocking(thrId, List.of())).isEmpty();
-		verifyNoInteractions(msgRepository);
+		verifyNoInteractions(msgRepository, msgAnsEndRepository);
 	}
 
 	private static MsgRepository.ReplyStatus reply(UUID request, MsgStatus status) {

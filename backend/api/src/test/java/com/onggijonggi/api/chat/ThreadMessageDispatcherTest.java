@@ -26,6 +26,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
+import org.mockito.InOrder;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 import org.mockito.stubbing.OngoingStubbing;
@@ -53,6 +54,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.timeout;
@@ -2326,6 +2328,132 @@ class ThreadMessageDispatcherTest {
 		verify(llm, times(1)).streamChat(any());
 	}
 
+	/** AI 대기열이 차서 거절된 협업방 요청은 답변 행이 없으니, 사람 메시지와 함께 시작 전에 끝났다고 적는다(이슈 #505). */
+	@Test
+	void aCollabRequestRejectedByAFullAiQueueIsStoredAsDenied() {
+		TestRoom room = new TestRoom();
+		LlmChatStreamService llm = mock(LlmChatStreamService.class);
+		when(llm.streamChat(any())).thenReturn(Flux.never());
+		MsgPersistenceService msgPersistenceService = mock(MsgPersistenceService.class);
+		ThreadMessageDispatcher dispatcher = dispatcher(room.registry, llm, msgPersistenceService, 0);
+
+		dispatcher.dispatch(command(room, "@AI first"));
+		verify(llm, timeout(1000)).streamChat(any());
+		dispatcher.dispatch(command(room, "@AI second"));
+
+		verify(msgPersistenceService, timeout(1000)).persistEndedRequestBlocking(any(), anyLong(), eq(room.threadId),
+				eq(room.userId), eq("@AI second"), anyList(), eq(MsgStatus.DENIED));
+		verify(msgPersistenceService, never()).persistHumanMessageBlocking(any(), anyLong(), any(), any(), any(), anyList());
+	}
+
+	/** 대기 중에 취소된 협업방 요청은 사람 메시지 저장(문맥 조회와 한 트랜잭션)이 끝난 뒤에 적는다 — 먼저 적으면 메시지가 없어 건너뛴다(이슈 #505). */
+	@Test
+	void aCollabRequestCancelledWhileQueuedIsMarkedOnlyAfterItsMessageIsStored() throws InterruptedException {
+		TestRoom room = new TestRoom();
+		LlmChatStreamService llm = mock(LlmChatStreamService.class);
+		when(llm.streamChat(any())).thenReturn(Flux.never());
+		MsgPersistenceService msgPersistenceService = mock(MsgPersistenceService.class);
+		CountDownLatch storing = new CountDownLatch(1);
+		CountDownLatch releaseStore = new CountDownLatch(1);
+		when(msgPersistenceService.persistHumanMessageAndFetchContextBlocking(any(), anyLong(), any(), any(),
+				eq("@AI queued"), anyList(), anyInt())).thenAnswer(invocation -> {
+					storing.countDown();
+					releaseStore.await(2, TimeUnit.SECONDS);
+					return List.of();
+				});
+		ThreadMessageDispatcher dispatcher = dispatcher(room.registry, llm, msgPersistenceService);
+		UUID queuedTurnId = UUID.randomUUID();
+
+		try {
+			dispatcher.dispatch(command(room, "@AI first", UUID.randomUUID()));
+			verify(llm, timeout(1000)).streamChat(any());
+			dispatcher.dispatch(command(room, "@AI queued", queuedTurnId));
+			assertThat(storing.await(1, TimeUnit.SECONDS)).isTrue();
+			dispatcher.cancel(room.threadId, queuedTurnId, room.participant.subject());
+			eventually(() -> assertThat(room.frames)
+					.contains(new ChatQueuedFrame(room.threadId, queuedTurnId, ChatQueuedStatus.CANCELLED)));
+			Thread.sleep(100);
+			verify(msgPersistenceService, never()).markRequestEndedBlocking(any(), any(), any());
+		} finally {
+			releaseStore.countDown();
+		}
+
+		UUID queuedMsgId = messageId(room, "@AI queued");
+		verify(msgPersistenceService, timeout(1000)).markRequestEndedBlocking(room.threadId, queuedMsgId,
+				MsgStatus.CANCELLED);
+		InOrder order = inOrder(msgPersistenceService);
+		order.verify(msgPersistenceService).persistHumanMessageAndFetchContextBlocking(eq(queuedMsgId), anyLong(), any(),
+				any(), eq("@AI queued"), anyList(), anyInt());
+		order.verify(msgPersistenceService).markRequestEndedBlocking(room.threadId, queuedMsgId, MsgStatus.CANCELLED);
+	}
+
+	/** 권한 회수로 대기열에서 빠진 협업방 요청도 시작 전에 취소됐다고 적는다(이슈 #505). */
+	@Test
+	void aCollabRequestDroppedFromTheQueueByRevocationIsMarkedCancelled() {
+		TestRoom room = new TestRoom();
+		LlmChatStreamService llm = mock(LlmChatStreamService.class);
+		when(llm.streamChat(any())).thenReturn(Flux.never());
+		MsgPersistenceService msgPersistenceService = mock(MsgPersistenceService.class);
+		ThreadMessageDispatcher dispatcher = dispatcher(room.registry, llm, msgPersistenceService);
+		UUID queuedTurnId = UUID.randomUUID();
+
+		dispatcher.dispatch(command(room, "@AI first", UUID.randomUUID()));
+		verify(llm, timeout(1000)).streamChat(any());
+		dispatcher.dispatch(command(room, "@AI queued", queuedTurnId));
+		eventually(() -> assertThat(room.frames)
+				.contains(new ChatQueuedFrame(room.threadId, queuedTurnId, ChatQueuedStatus.QUEUED)));
+
+		dispatcher.cancelCollabTurnsFrom(room.participant.subject());
+
+		verify(msgPersistenceService, timeout(1000)).markRequestEndedBlocking(room.threadId,
+				messageId(room, "@AI queued"), MsgStatus.CANCELLED);
+	}
+
+	/** 서버가 꺼질 때 버려지는 협업방 대기 요청은 실패로 적고, 종료가 그 기록을 기다린다(이슈 #505). */
+	@Test
+	void shutdownMarksQueuedCollabRequestsFailedBeforeReturning() {
+		TestRoom room = new TestRoom();
+		LlmChatStreamService llm = mock(LlmChatStreamService.class);
+		when(llm.streamChat(any())).thenReturn(Flux.never());
+		MsgPersistenceService msgPersistenceService = mock(MsgPersistenceService.class);
+		ThreadMessageDispatcher dispatcher = dispatcher(room.registry, llm, msgPersistenceService);
+		UUID queuedTurnId = UUID.randomUUID();
+
+		dispatcher.dispatch(command(room, "@AI first", UUID.randomUUID()));
+		verify(llm, timeout(1000)).streamChat(any());
+		dispatcher.dispatch(command(room, "@AI queued", queuedTurnId));
+		eventually(() -> assertThat(room.frames)
+				.contains(new ChatQueuedFrame(room.threadId, queuedTurnId, ChatQueuedStatus.QUEUED)));
+
+		dispatcher.closeAll();
+
+		// 타임아웃 없이 바로 확인한다 — closeAll이 돌아왔으면 기록도 끝나 있어야 한다.
+		verify(msgPersistenceService).markRequestEndedBlocking(room.threadId, messageId(room, "@AI queued"),
+				MsgStatus.FAILED);
+		verify(msgPersistenceService, never()).markRequestEndedBlocking(eq(room.threadId),
+				eq(messageId(room, "@AI first")), any());
+	}
+
+	/** 대기열이 차서 거절된 묻기(#486)는 메시지를 새로 저장하지 않고, 그 메시지에 기록만 남긴다(이슈 #505). */
+	@Test
+	void anAskRejectedByAFullAiQueueIsMarkedDeniedWithoutStoringAMessage() {
+		TestRoom room = new TestRoom();
+		LlmChatStreamService llm = mock(LlmChatStreamService.class);
+		when(llm.streamChat(any())).thenReturn(Flux.never());
+		MsgPersistenceService msgPersistenceService = mock(MsgPersistenceService.class);
+		ThreadMessageDispatcher dispatcher = dispatcher(room.registry, llm, msgPersistenceService, 0);
+		UUID askedMsgId = UUID.randomUUID();
+
+		dispatcher.dispatch(command(room, "@AI first"));
+		verify(llm, timeout(1000)).streamChat(any());
+		dispatcher.dispatch(askCommand(room, "묻는 말", askedMsgId, UUID.randomUUID()));
+
+		verify(msgPersistenceService, timeout(1000)).markRequestEndedBlocking(room.threadId, askedMsgId,
+				MsgStatus.DENIED);
+		verify(msgPersistenceService, never()).persistEndedRequestBlocking(any(), anyLong(), any(), any(), any(),
+				anyList(), any());
+	}
+
 	/** 워커가 발화를 꺼내기 전에 온 취소도 받는다 — 그래서 에코를 기다리지 않고 중단할 수 있다. */
 	@Test
 	void cancelArrivingBeforeTheWorkerProcessesTheMessagePreventsTheTurn() throws InterruptedException {
@@ -2353,9 +2481,9 @@ class ThreadMessageDispatcherTest {
 
 		awaitFrameCount(room.frames, 2);
 		assertThat(room.frames.get(1)).isEqualTo(new ChatQueuedFrame(room.threadId, turnId, ChatQueuedStatus.CANCELLED));
-		// 발화 자체는 받은 것이라 저장한다 — 턴만 만들지 않는다.
-		verify(msgPersistenceService, timeout(1000)).persistHumanMessageBlocking(any(), anyLong(), eq(room.threadId),
-				eq(room.userId), eq("@AI stop me"), anyList());
+		// 발화 자체는 받은 것이라 저장한다 — 턴만 만들지 않는다. 답변 행이 없으니 시작 전에 취소됐다고 함께 적는다(이슈 #505).
+		verify(msgPersistenceService, timeout(1000)).persistEndedRequestBlocking(any(), anyLong(), eq(room.threadId),
+				eq(room.userId), eq("@AI stop me"), anyList(), eq(MsgStatus.CANCELLED));
 		verify(llm, never()).streamChat(any());
 	}
 
@@ -2884,6 +3012,12 @@ class ThreadMessageDispatcherTest {
 		return new ChatMessageCommand(room.threadId, ThrKind.DIRECT, room.userId, room.participant.subject(),
 				room.participant.displayName(), content, List.of(), null, null, null, turnId, room.connectionId,
 				"trace", reserved);
+	}
+
+	/** 방송된 사람 메시지 가운데 이 내용의 id — 워커가 방송 때 정한다. */
+	private static UUID messageId(TestRoom room, String content) {
+		return room.frames.stream().filter(ChatMessageFrame.class::isInstance).map(ChatMessageFrame.class::cast)
+				.filter(frame -> frame.content().equals(content)).findFirst().orElseThrow().msgId();
 	}
 
 	/** 이미 올라온 메시지를 그대로 묻는 발화(이슈 #486). */
