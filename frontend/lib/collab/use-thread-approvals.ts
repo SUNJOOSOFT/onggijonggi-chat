@@ -37,6 +37,8 @@ export interface ThreadApprovals {
   participants: ThreadParticipant[];
   /** 명단 조회 상태. 한 번이라도 읽었으면 이후 갱신이 실패해도 loaded로 남는다(옛 목록을 지우지 않는다). */
   rosterStatus: RosterStatus;
+  /** 명단 조회가 마지막으로 실패한 까닭(사용자에게 보일 문구). 읽는 데 성공하면 null이다. */
+  rosterError: string | null;
   /** 명단을 다시 읽는다(조회가 실패했을 때의 "다시 시도"). */
   reloadRoster: () => void;
   /** subject의 표시 이름. 명단에 없으면 subject다. */
@@ -71,6 +73,7 @@ export function useThreadApprovals(
   const [names, setNames] = useState<Map<string, string>>(new Map());
   const [roster, setRoster] = useState<ThreadParticipant[]>([]);
   const [rosterStatus, setRosterStatus] = useState<RosterStatus>('loading');
+  const [rosterError, setRosterError] = useState<string | null>(null);
   const [rosterTick, setRosterTick] = useState(0);
   /** 이 방 명단을 한 번이라도 읽었는지. 읽은 적이 없는데 404면 처음부터 참가자가 아니었던 것이라(남의 방·지운 방 링크)
    * "더 이상 참가자가 아니다"로 알리지 않는다 — 그 경우는 방 화면이 들어갈 수 없다고 보인다. */
@@ -101,6 +104,7 @@ export function useThreadApprovals(
     setRoster([]);
     setRosterStatus('loading');
     rosterLoadedRef.current = false;
+    setRosterError(null);
     setNames(new Map());
     setSelf(null);
   }, [threadId]);
@@ -131,6 +135,7 @@ export function useThreadApprovals(
         rosterLoadedRef.current = true;
         setRoster(participants);
         setRosterStatus('loaded');
+        setRosterError(null);
         setNames(new Map(participants.map((p) => [p.subject, p.displayName])));
         setSelf(participants.find((p) => p.self)?.subject ?? null);
       })
@@ -138,7 +143,9 @@ export function useThreadApprovals(
       // 404만은 참가자가 아니라는 확정 사실이라 다시 읽지 않는다. 명단을 읽은 뒤의 404만 "더 이상 참가자가 아니다"로 알린다. 명단을 한 번도 못 읽었으면 대화 상대 목록에 오류를 보인다.
       .catch((err) => {
         if (!alive) return;
-        if (resolveChatError(err as Error).code === 'NOT_FOUND') {
+        const { code, message } = resolveChatError(err as Error);
+        setRosterError(message);
+        if (code === 'NOT_FOUND') {
           if (rosterLoadedRef.current) onRosterGoneRef.current?.();
           else setRosterStatus('error');
           return;
@@ -227,6 +234,7 @@ export function useThreadApprovals(
     // "다시 시도"는 자동 재시도 횟수와 따로 센다 — 다 써 버렸어도 사람이 누르면 다시 읽는다.
     participantsFailures.current = 0;
     setRosterStatus('loading');
+    setRosterError(null);
     setRosterTick((tick) => tick + 1);
   }, []);
 
@@ -235,6 +243,7 @@ export function useThreadApprovals(
     decidable,
     participants: roster,
     rosterStatus,
+    rosterError,
     reloadRoster,
     nameOf,
     self,

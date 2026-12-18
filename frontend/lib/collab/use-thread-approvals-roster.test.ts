@@ -123,6 +123,25 @@ describe('명단 조회', () => {
     expect(fetchRoster).toHaveBeenCalledTimes(1);
   });
 
+  it('못 읽은 까닭을 사용자 문구로 알리고, 다시 읽으면 지운다', async () => {
+    fetchRoster.mockRejectedValueOnce(
+      new Error(JSON.stringify({ error: { code: 'RATE_LIMITED' } })),
+    );
+    const view = setup(0);
+    await waitFor(() =>
+      expect(view.result.current.rosterError).toBe(
+        '요청이 너무 많아요. 잠시 후 다시 시도해 주세요.',
+      ),
+    );
+
+    fetchRoster.mockResolvedValueOnce([person('a')]);
+    act(() => view.result.current.reloadRoster());
+    await waitFor(() =>
+      expect(view.result.current.rosterStatus).toBe('loaded'),
+    );
+    expect(view.result.current.rosterError).toBeNull();
+  });
+
   it('처음 읽기가 실패하면 오류 상태가 되고, 다시 시도하면 회복한다', async () => {
     fetchRoster.mockRejectedValueOnce(new Error('boom'));
     const view = setup(0);

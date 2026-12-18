@@ -20,7 +20,7 @@
  *********************************************************/
 
 import { MoreHorizontal, Users, X } from 'lucide-react';
-import { useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 
 import { Button } from '@/components/ui/button';
 import {
@@ -106,16 +106,22 @@ export function mergeSpeakers(
 function AgentRow({
   agent,
   onCall,
+  disabled,
 }: {
   agent: AgentInfo;
   onCall: (mention: string) => void;
+  disabled: boolean;
 }) {
   return (
     <li>
       <button
         type="button"
-        onClick={() => onCall(agent.mention)}
-        className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        // disabled 대신 aria-disabled — 포커스가 있던 항목이 연결이 끊겨 꺼져도 포커스를 잃지 않게.
+        onClick={() => {
+          if (!disabled) onCall(agent.mention);
+        }}
+        aria-disabled={disabled}
+        className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring aria-disabled:cursor-not-allowed aria-disabled:opacity-50 aria-disabled:hover:bg-transparent"
         aria-label={`${agent.label} 부르기 — ${agent.role}`}
       >
         <span
@@ -138,9 +144,13 @@ function AgentRow({
 function rowActions(
   entry: SpeakerEntry,
   manager: ParticipantManager,
+  /** 확인 대화상자를 닫은 뒤 돌아올 자리(이 줄의 메뉴 버튼). */
+  menuButton: () => HTMLElement | null,
 ): { label: string; run: () => void }[] {
   const person = entry.person;
   if (!person) return [];
+  const request = (kind: 'remove' | 'transfer') =>
+    manager.request({ kind, target: person, returnFocus: menuButton() });
   const owner = manager.callerRole === 'OWNER';
   if (person.pending) {
     return owner
@@ -151,7 +161,7 @@ function rowActions(
     return [
       {
         label: '나가기',
-        run: () => manager.request({ kind: 'remove', target: person }),
+        run: () => request('remove'),
       },
     ];
   }
@@ -159,11 +169,11 @@ function rowActions(
     ? [
         {
           label: '제거',
-          run: () => manager.request({ kind: 'remove', target: person }),
+          run: () => request('remove'),
         },
         {
           label: '소유권 위임',
-          run: () => manager.request({ kind: 'transfer', target: person }),
+          run: () => request('transfer'),
         },
       ]
     : [];
@@ -177,7 +187,8 @@ function PersonRow({
   manager: ParticipantManager;
 }) {
   const faded = !entry.online;
-  const actions = rowActions(entry, manager);
+  const menuButtonRef = useRef<HTMLButtonElement>(null);
+  const actions = rowActions(entry, manager, () => menuButtonRef.current);
   return (
     <li
       title={entry.subject}
@@ -220,6 +231,7 @@ function PersonRow({
                 type="button"
                 variant="ghost"
                 className="size-6 p-0"
+                ref={menuButtonRef}
                 aria-label={`${entry.displayName} 관리`}
                 disabled={manager.busy}
               >
@@ -321,21 +333,27 @@ function InviteSearch({ manager }: { manager: ParticipantManager }) {
 interface SpeakerListProps {
   roster: ThreadParticipant[];
   rosterStatus: RosterStatus;
+  /** 명단을 못 읽은 까닭(사용자에게 보일 문구). */
+  rosterError?: string | null;
   onReloadRoster: () => void;
   presence: PresenceParticipant[];
   manager: ParticipantManager;
   /** 에이전트를 눌렀을 때. 멘션 표기를 넘긴다. */
   onCall: (mention: string) => void;
+  /** 에이전트를 부를 수 있는지. 연결이 끊긴 동안은 입력창의 에이전트 버튼처럼 끈다. */
+  canCall?: boolean;
 }
 
 /** 열과 서랍이 함께 쓰는 본문. */
 export function SpeakerList({
   roster,
   rosterStatus,
+  rosterError,
   onReloadRoster,
   presence,
   manager,
   onCall,
+  canCall = true,
 }: SpeakerListProps) {
   const people = mergeSpeakers(roster, presence);
   const onlineCount = people.filter((entry) => entry.online).length;
@@ -347,11 +365,22 @@ export function SpeakerList({
         </h3>
         <ul className="flex flex-col">
           {CALLABLE_AGENTS.map((agent) => (
-            <AgentRow key={agent.key} agent={agent} onCall={onCall} />
+            <AgentRow
+              key={agent.key}
+              agent={agent}
+              onCall={onCall}
+              disabled={!canCall}
+            />
           ))}
         </ul>
       </section>
-      <section aria-label="참여자" className="flex flex-col gap-1">
+      {/* 확인 대화상자를 닫은 뒤 포커스를 받는 자리(PEOPLE_FOCUS_ATTR). 메뉴 버튼이 사라지거나 꺼져 있을 때 쓴다. */}
+      <section
+        aria-label="참여자"
+        tabIndex={-1}
+        {...{ [PEOPLE_FOCUS_ATTR]: '' }}
+        className="flex flex-col gap-1 focus-visible:outline-none"
+      >
         <h3 className="px-2 pb-1 text-xs font-semibold text-muted-foreground">
           참여자 {people.length}명 · 접속 {onlineCount}
         </h3>
@@ -362,7 +391,9 @@ export function SpeakerList({
         )}
         {rosterStatus === 'error' && (
           <div className="flex flex-col items-start gap-1 px-2 text-xs">
-            <p className="text-muted-foreground">명단을 불러오지 못했어요.</p>
+            <p className="text-muted-foreground">
+              명단을 불러오지 못했어요.{rosterError ? ` ${rosterError}` : ''}
+            </p>
             <Button
               type="button"
               variant="outline"
@@ -384,6 +415,12 @@ export function SpeakerList({
   );
 }
 
+/** 참여자 목록 구역의 표식. 확인 대화상자가 닫힌 뒤 포커스를 둘 자리를 찾는다(participant-action-dialog). */
+export const PEOPLE_FOCUS_ATTR = 'data-speaker-people';
+
+/** 고정 열이 보이는 너비. SpeakerColumn의 min-[1440px] 와 같은 값이다. */
+const WIDE_QUERY = '(min-width: 1440px)';
+
 /** 넓은 화면의 고정 열. 대화 왼쪽에 놓는다. */
 export function SpeakerColumn(props: SpeakerListProps) {
   return (
@@ -397,38 +434,47 @@ export function SpeakerColumn(props: SpeakerListProps) {
 }
 
 /**
- * 좁은 화면의 서랍. 바깥을 누르거나 포커스를 잃으면 닫히고, 열림 상태를 기억하지 않는다.
+ * 좁은 화면의 서랍. 바깥을 누르면 닫히고, 열림 상태를 기억하지 않는다.
  * 에이전트를 고르면 닫고 입력창으로 포커스를 돌려준다 — Sheet가 닫히며 트리거로 포커스를 되돌리면 입력창이
- * 포커스를 잃으므로 그 복귀는 막는다.
+ * 포커스를 잃으므로 그 복귀는 막는다. 창이 넓어져 고정 열이 나타나도 닫는다(트리거가 숨으므로 이때도 입력창으로).
+ * 제거·위임·나가기의 확인 대화상자는 서랍을 연 채 위에 띄운다 — 서랍을 먼저 닫으면 대화상자를 닫을 때
+ * 돌아갈 자리(서랍 안의 메뉴 버튼)가 사라져 포커스를 잃는다.
  */
 export function SpeakerDrawer({
   roster,
   rosterStatus,
+  rosterError,
   onReloadRoster,
   presence,
   manager,
   onCall,
+  canCall,
   onAfterClose,
 }: SpeakerListProps & {
-  /** 서랍이 닫힌 직후(에이전트를 골라 닫은 경우만). 입력창에 포커스를 돌려줄 때 쓴다. */
+  /** 서랍이 닫힌 직후(에이전트를 골라 닫았거나 창이 넓어져 닫은 경우만). 입력창에 포커스를 돌려줄 때 쓴다. */
   onAfterClose?: () => void;
 }) {
   const [open, setOpen] = useState(false);
-  const [called, setCalled] = useState(false);
-  // 확인이 필요한 동작은 서랍을 먼저 닫고 대화상자를 띄운다.
-  const drawerManager: ParticipantManager = {
-    ...manager,
-    request: (action) => {
+  const [focusInput, setFocusInput] = useState(false);
+  // 창이 넓어져 고정 열이 나타나면 서랍은 필요 없다. 열어 둔 채면 같은 목록이 두 번 보이고 뒤가 막힌다.
+  useEffect(() => {
+    if (!open || typeof window.matchMedia !== 'function') return;
+    const wide = window.matchMedia(WIDE_QUERY);
+    const closeIfWide = () => {
+      if (!wide.matches) return;
+      setFocusInput(true);
       setOpen(false);
-      manager.request(action);
-    },
-  };
+    };
+    closeIfWide();
+    wide.addEventListener('change', closeIfWide);
+    return () => wide.removeEventListener('change', closeIfWide);
+  }, [open]);
   return (
     <Sheet
       open={open}
       onOpenChange={(next) => {
         setOpen(next);
-        if (next) setCalled(false);
+        if (next) setFocusInput(false);
       }}
     >
       <SheetTrigger asChild>
@@ -446,7 +492,7 @@ export function SpeakerDrawer({
         side="left"
         className="flex w-72 flex-col gap-4"
         onCloseAutoFocus={(event) => {
-          if (called) {
+          if (focusInput) {
             event.preventDefault();
             onAfterClose?.();
           }
@@ -462,11 +508,13 @@ export function SpeakerDrawer({
           <SpeakerList
             roster={roster}
             rosterStatus={rosterStatus}
+            rosterError={rosterError}
             onReloadRoster={onReloadRoster}
             presence={presence}
-            manager={drawerManager}
+            manager={manager}
+            canCall={canCall}
             onCall={(mention) => {
-              setCalled(true);
+              setFocusInput(true);
               onCall(mention);
               setOpen(false);
             }}
