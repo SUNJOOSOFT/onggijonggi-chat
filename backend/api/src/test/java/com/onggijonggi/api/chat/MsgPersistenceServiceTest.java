@@ -1,8 +1,10 @@
 package com.onggijonggi.api.chat;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -15,6 +17,7 @@ import com.onggijonggi.common.chat.domain.ThrMbrStatus;
 import com.onggijonggi.common.chat.persistence.MsgRepository;
 import com.onggijonggi.common.chat.persistence.ThrMbrRepository;
 import com.onggijonggi.common.chat.persistence.ThrRepository;
+import java.sql.SQLException;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -25,6 +28,8 @@ import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.data.domain.Pageable;
+import org.springframework.jdbc.BadSqlGrammarException;
+import org.springframework.jdbc.core.JdbcTemplate;
 
 /**
  * Class Name : MsgPersistenceServiceTest.java
@@ -43,6 +48,8 @@ class MsgPersistenceServiceTest {
 	private ThrMbrRepository thrMbrRepository;
 	@Mock
 	private MsgFileService msgFileService;
+	@Mock
+	private JdbcTemplate jdbc;
 
 	private MsgPersistenceService service;
 
@@ -51,7 +58,8 @@ class MsgPersistenceServiceTest {
 
 	@BeforeEach
 	void setUp() {
-		service = new MsgPersistenceService(msgRepository, thrRepository, thrMbrRepository, msgFileService);
+		service = new MsgPersistenceService(msgRepository, thrRepository, thrMbrRepository, msgFileService,
+				jdbc);
 	}
 
 	@Test
@@ -101,9 +109,45 @@ class MsgPersistenceServiceTest {
 	}
 
 	@Test
+	void alsoFindsRequestsThatEndedBeforeTheAnswerStartedUnlessAskedAgainAndAnswered() {
+		UUID denied = UUID.randomUUID();
+		UUID askedAgainAndAnswered = UUID.randomUUID();
+		UUID askedAgainAndRunning = UUID.randomUUID();
+		UUID chat = UUID.randomUUID();
+		List<UUID> humans = List.of(denied, askedAgainAndAnswered, askedAgainAndRunning, chat);
+		when(jdbc.queryForList(startsWith("select msg_id from msg_ans_end"), eq(UUID.class), any(Object[].class)))
+				.thenReturn(List.of(denied, askedAgainAndAnswered, askedAgainAndRunning));
+		when(msgRepository.findByThrIdAndRplMsgIdIn(thrId, humans)).thenReturn(List.of(
+				reply(askedAgainAndAnswered, MsgStatus.COMPLETE), reply(askedAgainAndRunning, MsgStatus.PENDING)));
+
+		// 시작 전에 끝난 요청(이슈 #505)도 넣되, 다시 물어 답을 받았거나 지금 답하는 중이면 넣지 않는다.
+		assertThat(service.unansweredRequestIdsBlocking(thrId, humans)).containsExactly(denied);
+	}
+
+	@Test
+	void stillFiltersByAnswerRowsWhenTheEndedBeforeStartLookupFails() {
+		UUID failed = UUID.randomUUID();
+		UUID chat = UUID.randomUUID();
+		List<UUID> humans = List.of(failed, chat);
+		when(jdbc.queryForList(startsWith("select msg_id from msg_ans_end"), eq(UUID.class), any(Object[].class)))
+				.thenThrow(new BadSqlGrammarException("시작 전 종료 기록", "select", new SQLException("no table")));
+		when(msgRepository.findByThrIdAndRplMsgIdIn(thrId, humans)).thenReturn(List.of(reply(failed, MsgStatus.FAILED)));
+
+		// 기록을 못 읽어도(이슈 #505) 답변 행 기준의 거르기(#482)는 그대로 한다.
+		assertThat(service.unansweredRequestIdsBlocking(thrId, humans)).containsExactly(failed);
+	}
+
+	@Test
+	void refusesToMarkARequestWithAStatusThatIsNotAnEnding() {
+		assertThatThrownBy(() -> service.markRequestEndedBlocking(thrId, UUID.randomUUID(), MsgStatus.COMPLETE))
+				.isInstanceOf(IllegalArgumentException.class);
+		verifyNoInteractions(jdbc);
+	}
+
+	@Test
 	void findsNoUnansweredRequestsWithoutQueryingWhenThereAreNoHumanMessages() {
 		assertThat(service.unansweredRequestIdsBlocking(thrId, List.of())).isEmpty();
-		verifyNoInteractions(msgRepository);
+		verifyNoInteractions(msgRepository, jdbc);
 	}
 
 	private static MsgRepository.ReplyStatus reply(UUID request, MsgStatus status) {

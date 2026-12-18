@@ -17,6 +17,7 @@ import com.onggijonggi.common.chat.persistence.MsgRepository;
 import com.onggijonggi.common.chat.persistence.ThrMbrRepository;
 import com.onggijonggi.common.chat.persistence.ThrRepository;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -65,6 +66,7 @@ class UnansweredRequestContextPostgresTest {
 	@MockitoBean WorkspaceAuthorizer authorizer;
 	UUID room;
 	UUID member;
+	UUID user;
 
 	@BeforeEach void setup() {
 		when(authorizer.canViewBlocking(anyString(), any())).thenReturn(true);
@@ -72,7 +74,7 @@ class UnansweredRequestContextPostgresTest {
 		jdbc.update("delete from thr");
 		UUID tenant = jdbc.queryForObject("select id from tnn where tnn_key='ogjg'", UUID.class);
 		UUID node = jdbc.queryForObject("select id from wrk_node where node_key='common'", UUID.class);
-		UUID user = UUID.randomUUID();
+		user = UUID.randomUUID();
 		jdbc.update("insert into app_user(id,keycloak_subj) values (?,?)", user, "ctx-" + user);
 		Thr value = Thr.collab(user, "문맥 방");
 		value.placeIn(tenant, node);
@@ -101,6 +103,51 @@ class UnansweredRequestContextPostgresTest {
 		assertThat(humans).contains(chat.getId(), current.getId());
 		// 다른 방의 행은 보지 않는다.
 		assertThat(service.unansweredRequestIdsBlocking(UUID.randomUUID(), humans)).isEmpty();
+	}
+
+	/**
+	* 답변이 시작되기 전에 끝난 협업방 요청(이슈 #505) — 답변 행이 없어도 기록으로 골라낸다. 기록은 "AI에게 묻기"(#486)를
+	* 막지 않고(응한 답변이 없으니 다시 물을 수 있다), 다시 물어 답을 받으면 다음 턴 문맥에 다시 들어간다.
+	*/
+	@Test void findsRequestsThatEndedBeforeTheAnswerStartedAndLetsThemBeAskedAgain() {
+		Msg denied = messages.saveAndFlush(Msg.human(UUID.randomUUID(), room, nextSeq(), member, "@AI 대기열이 찬 요청"));
+		service.markRequestEndedBlocking(room, denied.getId(), MsgStatus.DENIED);
+		Msg cancelled = human("@AI 대기 중 취소한 요청");
+		service.markRequestEndedBlocking(room, cancelled.getId(), MsgStatus.CANCELLED);
+		UUID stored = UUID.randomUUID();
+		service.persistHumanMessageBlocking(stored, nextSeq(), room, user, "@AI 방이 닫히는 중 요청", List.of());
+		service.markRequestEndedBlocking(room, stored, MsgStatus.FAILED);
+		Msg chat = human("AI에게 묻지 않은 대화");
+		List<UUID> humans = List.of(denied.getId(), cancelled.getId(), stored, chat.getId());
+
+		assertThat(service.unansweredRequestIdsBlocking(room, humans))
+				.containsExactlyInAnyOrder(denied.getId(), cancelled.getId(), stored);
+		assertThat(jdbc.queryForObject("select status from msg_ans_end where msg_id = ?", String.class, stored))
+				.isEqualTo("FAILED");
+		// 기록은 테넌트를 방에서 받는다.
+		assertThat(jdbc.queryForObject("select count(*) from msg_ans_end e join thr t on t.id = e.thr_id "
+				+ "where e.tnn_id = t.tnn_id", Integer.class)).isEqualTo(3);
+		// 응한 답변이 없으니 "AI에게 묻기"로 다시 물을 수 있다(#486의 기준은 답변 행이다).
+		assertThat(messages.findAnsweredMsgIds(humans)).isEmpty();
+
+		// 다시 물어 답을 받으면 문맥에 다시 들어간다. 다시 물은 것이 또 시작 전에 끝나면 마지막 결과로 바뀐다.
+		service.completeBlocking(agent(denied), "답", null, null);
+		service.markRequestEndedBlocking(room, cancelled.getId(), MsgStatus.DENIED);
+		assertThat(service.unansweredRequestIdsBlocking(room, humans)).containsExactlyInAnyOrder(cancelled.getId(), stored);
+		assertThat(jdbc.queryForObject("select status from msg_ans_end where msg_id = ?", String.class,
+				cancelled.getId())).isEqualTo("DENIED");
+
+		// 저장되지 않은 메시지·다른 방·AI 답변에는 적지 않는다.
+		UUID missing = UUID.randomUUID();
+		service.markRequestEndedBlocking(room, missing, MsgStatus.FAILED);
+		service.markRequestEndedBlocking(UUID.randomUUID(), chat.getId(), MsgStatus.FAILED);
+		UUID answer = agent(chat);
+		service.markRequestEndedBlocking(room, answer, MsgStatus.FAILED);
+		assertThat(jdbc.queryForObject("select count(*) from msg_ans_end", Integer.class)).isEqualTo(3);
+
+		// 방을 지우면 기록도 함께 지워진다.
+		jdbc.update("delete from thr where id = ?", room);
+		assertThat(jdbc.queryForObject("select count(*) from msg_ans_end", Integer.class)).isZero();
 	}
 
 	private Msg human(String content) {

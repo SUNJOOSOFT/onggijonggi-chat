@@ -364,6 +364,8 @@ public class ThreadMessageDispatcher {
 				command.timeZone(), context, direct ? reserved : null, queued.terminalPersisted(), queued.agent(), direct ? null : msgId);
 		ActiveTurn turnToStart = null;
 		boolean admitted = false;
+		// 받아들이지 못했을 때 그 요청이 어떻게 끝났는지 — 협업방은 답변 행이 없어 따로 적는다(이슈 #505).
+		MsgStatus endedStatus = null;
 		// 등록 해제와 대기열 추가를 한 락 안에서 한다 — 사이가 벌어지면 그 틈에 온 취소가 어디서도
 		// 턴을 못 찾는다. 대기·취소 통지도 락 안에서 보낸다: 락 밖이면 앞 턴이 막 끝나 이 턴이 먼저
 		// 시작되고, 답변 프레임 뒤에 "대기 중"이 도착할 수 있다.
@@ -376,10 +378,12 @@ public class ThreadMessageDispatcher {
 			if (state.closed) {
 				// 저장만 하고 끝낸다 — DIRECT는 예약해둔 PENDING AGENT가 영영 PENDING으로 남지
 				// 않도록 FAILED로 정리한다(이슈 #413 결정 10 — 사람이 멈춘 것이 아니다).
+				endedStatus = MsgStatus.FAILED;
 				if (direct) {
 					finishDirectReservedAgent(pendingTurn, MsgStatus.FAILED, null);
 				}
 			} else if (cancelledBeforeQueue) {
+				endedStatus = MsgStatus.CANCELLED;
 				if (direct) {
 					finishDirectReservedAgent(pendingTurn, MsgStatus.CANCELLED, ChatAnswerStatus.CANCELLED);
 				} else {
@@ -390,6 +394,7 @@ public class ThreadMessageDispatcher {
 				state.active = turnToStart;
 				admitted = true;
 			} else if (state.pending.size() >= maxPendingPerRoom) {
+				endedStatus = MsgStatus.DENIED;
 				broadcastQuietly(state.threadId, new ErrorFrame(state.threadId, "RATE_LIMITED",
 						"이 방의 AI 요청 대기열이 가득 찼습니다.", command.traceId()));
 				if (direct) {
@@ -411,7 +416,11 @@ public class ThreadMessageDispatcher {
 			}
 			if (!direct && !ask) {
 				// 턴은 없어도 발화는 이미 방송됐으니 이력에 남긴다. DIRECT는 이미 저장돼 있어 불필요하다.
-				persistHumanMessageAsync(msgId, seq, command);
+				// 답변 행이 남지 않으니 저장한 뒤 시작 전에 끝났다고 적는다 — 다음 @AI 턴 문맥에서 빠진다(이슈 #505).
+				persistEndedRequestAsync(msgId, seq, command, endedStatus);
+			} else if (ask) {
+				// 묻기(#486)는 메시지가 이미 저장돼 있어 기록만 남긴다. DIRECT는 묻기를 받지 않는다(dispatch).
+				recordEndedBeforeStart(command.threadId(), msgId, Mono.empty(), endedStatus);
 			}
 			return;
 		}
@@ -694,6 +703,7 @@ public class ThreadMessageDispatcher {
 							finishDirectReservedAgent(candidate, MsgStatus.CANCELLED, ChatAnswerStatus.CANCELLED);
 						} else {
 							broadcastQuietly(threadId, queuedFrame(candidate, ChatQueuedStatus.CANCELLED));
+							recordEndedBeforeStart(candidate, MsgStatus.CANCELLED);
 						}
 						return;
 					}
@@ -763,6 +773,7 @@ public class ThreadMessageDispatcher {
 			}
 			for (PendingTurn pendingTurn : cancelledPending) {
 				broadcastQuietly(state.threadId, queuedFrame(pendingTurn, ChatQueuedStatus.CANCELLED));
+				recordEndedBeforeStart(pendingTurn, MsgStatus.CANCELLED);
 			}
 			if (activeTurn != null) {
 				stopActive(state, activeTurn);
@@ -1430,6 +1441,10 @@ public class ThreadMessageDispatcher {
 							MsgStatus.FAILED));
 				}
 			});
+		} else {
+			// 협업방 대기 턴은 답변 행이 없어 시작 전에 끝났다고 따로 적는다(이슈 #505). 워커가 꺼내지 않은 발화(inFlight)는
+			// 방송·저장되지 않아 이력에 없으므로 적을 것이 없다.
+			pendingTurns.forEach(turn -> persistences.add(recordEndedBeforeStart(turn, MsgStatus.FAILED)));
 		}
 		if (waitingTurnsCancelled) {
 			try {
@@ -1455,6 +1470,37 @@ public class ThreadMessageDispatcher {
 						command.traceId(), e))
 				.onErrorComplete()
 				.subscribe();
+	}
+
+	/**
+	* persistHumanMessageAsync와 같되, 저장이 끝나면 답변을 시작하지 못하고 끝난 @AI 발화라고 적는다(이슈 #505). 기록은 따로
+	* 커밋한다 — 이미 방송된 발화이므로, 기록을 못 적더라도 메시지는 남아야 한다(못 적으면 그 요청이 문맥에서 빠지지 않을 뿐이다).
+	*/
+	private void persistEndedRequestAsync(UUID msgId, long seq, ChatMessageCommand command, MsgStatus status) {
+		Mono<Optional<Msg>> saved = Mono.fromCallable(() -> msgPersistenceService.persistHumanMessageBlocking(msgId, seq,
+					command.threadId(), command.from(), command.content(), command.fileIds()))
+				.subscribeOn(Schedulers.boundedElastic())
+				.doOnError(e -> log.error("HUMAN 메시지 저장 실패 threadId={} traceId={}", command.threadId(),
+						command.traceId(), e));
+		recordEndedBeforeStart(command.threadId(), msgId, saved, status);
+	}
+
+	/** 대기열에 들었던 협업방 턴이 시작 전에 끝났다 — 사람 메시지는 문맥 조회와 함께 저장되므로 그 뒤에 적는다(이슈 #505). */
+	private Mono<Void> recordEndedBeforeStart(PendingTurn turn, MsgStatus status) {
+		return recordEndedBeforeStart(turn.threadId(), turn.humanMsgId(), turn.context(), status);
+	}
+
+	/**
+	* 협업방 AI 요청이 답변을 시작하기 전에 끝났다고 적는다(이슈 #505) — 답변 행이 남지 않아, 적지 않으면 다음 @AI 턴 문맥에서
+	* 일반 대화와 구별되지 않는다. saved(사람 메시지 저장)가 끝난 뒤에 적는다. 먼저 적으면 메시지가 아직 없어 건너뛰어진다.
+	* 저장을 지금 시작하고, 끝을 기다릴 수 있는 Mono를 돌려준다 — 서버 종료 때만 기다린다(closeAll).
+	*/
+	private Mono<Void> recordEndedBeforeStart(UUID threadId, UUID msgId, Mono<?> saved, MsgStatus status) {
+		return started(saved.onErrorComplete()
+				.then(Mono.<Void>fromRunnable(() -> msgPersistenceService.markRequestEndedBlocking(threadId, msgId, status))
+						.subscribeOn(Schedulers.boundedElastic()))
+				.doOnError(e -> log.error("시작 전에 끝난 요청 기록 실패 threadId={} msgId={}", threadId, msgId, e))
+				.onErrorComplete());
 	}
 
 	/**
