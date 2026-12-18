@@ -6,8 +6,8 @@ import com.onggijonggi.api.authz.casbin.grpc.EnforceRequest;
 import com.onggijonggi.api.authz.casbin.grpc.FilteredPolicyRequest;
 import com.onggijonggi.api.authz.casbin.grpc.NewEnforcerRequest;
 import com.onggijonggi.api.authz.casbin.grpc.PolicyRequest;
+import io.grpc.ConnectivityState;
 import io.grpc.ManagedChannel;
-import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 import io.grpc.netty.shaded.io.grpc.netty.NettyChannelBuilder;
 import jakarta.annotation.PreDestroy;
@@ -28,7 +28,9 @@ import org.springframework.stereotype.Component;
  *               거부(false)다. 서버는 오류가 나도 res=false와 함께 오류를 돌려주므로 오류를 허용으로 읽을 일은 없다.
  *               서버가 재시작하는 동안 재연결에 실패하면 gRPC 채널이 재연결 대기(backoff)에 들어가 요청이 서버에 닿기도
  *               전에 UNAVAILABLE로 끝난다 — 그러면 "enforcer not found"를 받지 못해 규칙을 다시 넣지 못한다. 그래서
- *               요청은 연결될 때까지 기다리고(waitForReady, 상한은 deadline), UNAVAILABLE이면 재연결 대기를 비운다.
+ *               요청은 연결될 때까지 기다리고(waitForReady, 상한은 deadline), 보내기 직전에 채널이 재연결 대기 중
+ *               (TRANSIENT_FAILURE)이면 대기를 비워 곧장 다시 연결한다. 기다리는 요청은 UNAVAILABLE이 아니라 시간 초과로
+ *               끝나므로 실패의 종류를 보고 비우면, 서버가 다시 떠도 늘어난 대기(상한 2분)만큼 거부가 이어진다.
  *               사람 속성(p2) 조회도 같은 규칙을 따른다 — 실패는 빈 값이고, "enforcer not found"면 적재 상태를 비운다.
  */
 @Component
@@ -139,11 +141,6 @@ public class CasbinClient {
 
 	/** gRPC 실패 처리. 판정과 사람 속성 조회가 같이 쓴다. */
 	private void failed(Integer handle, StatusRuntimeException error, String what) {
-		if (error.getStatus().getCode() == Status.Code.UNAVAILABLE) {
-			// 재연결 대기 중이면 다음 요청도 바로 실패한다. 대기를 비워 다음 요청이 곧장 다시 연결하게 한다.
-			ManagedChannel current = channel.get();
-			if (current != null) current.resetConnectBackoff();
-		}
 		String description = error.getStatus().getDescription();
 		if (description != null && description.contains("enforcer not found")) {
 			// 서버가 재시작했다. 다른 스레드가 이미 새로 적재했으면 그 번호는 지우지 않는다.
@@ -155,7 +152,10 @@ public class CasbinClient {
 	}
 
 	private CasbinGrpc.CasbinBlockingStub stub() {
-		return CasbinGrpc.newBlockingStub(channel()).withWaitForReady()
+		ManagedChannel current = channel();
+		// 재연결 대기 중이면 서버가 이미 다시 떴어도 대기가 끝날 때까지 연결하지 않는다. 비워서 이 요청이 곧장 연결하게 한다.
+		if (current.getState(false) == ConnectivityState.TRANSIENT_FAILURE) current.resetConnectBackoff();
+		return CasbinGrpc.newBlockingStub(current).withWaitForReady()
 				.withDeadlineAfter(properties.getDeadline().toMillis(), TimeUnit.MILLISECONDS);
 	}
 

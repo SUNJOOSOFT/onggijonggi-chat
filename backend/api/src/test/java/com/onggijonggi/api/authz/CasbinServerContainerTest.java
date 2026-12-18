@@ -15,7 +15,9 @@ import com.onggijonggi.common.authz.WorkspaceGrant;
 import com.onggijonggi.common.authz.WorkspaceGrantRepository;
 import com.onggijonggi.common.authz.WorkspaceRole;
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.ServerSocket;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
@@ -32,7 +34,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
  * Class Name : CasbinServerContainerTest.java
  * Description : infra/docker-compose.yml과 같은 casbin-server 이미지에 규칙과 사람 속성(p2)을 넣고 판정·조회한다.
  *               model.conf·정책 식·JSON 요청 방식이 실제 서버에서 맞물리는지, p2가 판정에 끼어들지 않는지, 서버 재시작으로
- *               규칙과 사람 속성을 잃었을 때 다시 넣고 복구하는지 확인한다.
+ *               규칙과 사람 속성을 잃었을 때 다시 넣고 복구하는지 확인한다. 서버가 한참 내려갔다 다시 떠도 첫 요청이 곧장 닿는지도 본다.
  *               재시작 뒤에도 같은 주소로 닿아야 해서 호스트 포트를 고정한다. 주소의 호스트는 Testcontainers가 알려 주는 값을 쓴다 —
  *               테스트가 컨테이너 안에서 돌면(도커 안 gradle) localhost는 그 컨테이너 자신이라 서버에 닿지 않는다.
  *               데드라인은 첫 gRPC 호출의 준비 시간을 넘도록 넉넉히 준다. Docker가 없으면 건너뛴다.
@@ -192,6 +194,46 @@ class CasbinServerContainerTest {
 	}
 
 	@Test
+	void aLongOutageDoesNotDelayTheFirstRequestAfterTheServerComesBack() throws Exception {
+		// 서버가 한참 내려가 있으면 gRPC 채널의 재연결 대기가 시도마다 늘어난다(상한 2분). 대기 중인 요청은 UNAVAILABLE이
+		// 아니라 시간 초과로 끝나므로, 대기를 비우지 않으면 서버가 다시 떠도 남은 대기만큼 요청이 닿지 못하고 거부된다(#519).
+		// 운영 기본 데드라인(2초)으로 본다 — 이 클래스의 넉넉한 데드라인이면 남은 대기를 기다려 버려 문제를 가린다.
+		loader.ensureLoaded(); // 첫 gRPC 호출의 준비 시간은 넉넉한 데드라인 쪽에서 먼저 치른다.
+		CasbinProperties production = new CasbinProperties();
+		production.setAddress(CASBIN.getHost() + ":" + HOST_PORT);
+		CasbinClient productionClient = new CasbinClient(production);
+		boolean stopped = false;
+		try {
+			productionClient.load(model(), List.of(), List.of());
+			DockerClientFactory.instance().client().stopContainerCmd(CASBIN.getContainerId()).exec();
+			stopped = true;
+			long stoppedAt = System.nanoTime();
+			while (System.nanoTime() - stoppedAt < Duration.ofSeconds(30).toNanos()) {
+				// 서버가 없는 동안에도 판정 요청은 들어온다. 대기를 비우지 않으면 연결 시도가 실패할 때마다 재연결 대기가 늘어난다.
+				productionClient.enforce(attributes(HR, Rank.S), HR_NODE.toString(), "view");
+				Thread.sleep(500);
+			}
+			DockerClientFactory.instance().client().startContainerCmd(CASBIN.getContainerId()).exec();
+			stopped = false;
+			waitUntilListening();
+
+			// 포트가 열려도 서버가 아직 듣기 전일 수 있어(프록시가 먼저 연결을 받는다) 3초 동안 다시 묻는다.
+			// 대기를 비우지 않으면 다음 연결 시도가 십수 초 뒤라 이 안에 닿지 못한다.
+			long upAt = System.nanoTime();
+			while (productionClient.isLoaded() && System.nanoTime() - upAt < Duration.ofSeconds(3).toNanos()) {
+				productionClient.enforce(attributes(HR, Rank.S), HR_NODE.toString(), "view");
+			}
+			assertThat(productionClient.isLoaded()).as("다시 뜬 서버에 곧장 닿아 규칙을 잃은 것을 안다").isFalse();
+		} finally {
+			productionClient.shutdown();
+			if (stopped) { // 도중에 끝나도 서버를 내린 채로 두지 않는다 — 뒤 테스트가 줄줄이 거절된다.
+				DockerClientFactory.instance().client().startContainerCmd(CASBIN.getContainerId()).exec();
+				waitUntilListening();
+			}
+		}
+	}
+
+	@Test
 	void anUnreachableServerIsADenial() {
 		CasbinProperties nowhere = new CasbinProperties();
 		nowhere.setAddress("localhost:" + freePort());
@@ -205,6 +247,12 @@ class CasbinServerContainerTest {
 		return List.of(HR_NODE, FIN_NODE, EXEC_NODE).stream()
 				.filter(node -> client.enforce(attributes(team, rank), node.toString(), "view"))
 				.toList();
+	}
+
+	private static String model() throws IOException {
+		try (InputStream in = CasbinServerContainerTest.class.getClassLoader().getResourceAsStream(CasbinPolicy.MODEL_RESOURCE)) {
+			return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+		}
 	}
 
 	private static String attributes(UUID team, Rank rank) {
