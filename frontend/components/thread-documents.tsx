@@ -172,7 +172,7 @@ export function ThreadDocumentsProvider({
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   // 요청 한도에 걸려 있는 동안은 파일 올리기를 잠근다(이슈 #509). 파일을 고른 뒤에 실패하면 다시 골라야 해서다.
-  // 이유는 위쪽 배너가 알리므로 패널에는 문구를 두지 않고 흐리게만 한다.
+  // 이유는 위쪽 배너가 알리므로 패널에는 문구를 두지 않고 흐리게 한 채, 마우스를 올리면 title로만 알린다.
   const uploadLimited = useRateLimit().limitedUntil !== null;
   const [confirmation, setConfirmation] = useState<string | null>(null);
   // 방 문서·출력·채팅 첨부를 탭으로 나눠 한 번에 하나만 보인다. 좁은 패널에 셋을 쌓아 높이를 쪼개면 어느 것도 제대로 안 보여서다.
@@ -554,9 +554,10 @@ export function ThreadDocumentsProvider({
                 className={cn(
                   'flex cursor-pointer flex-col items-center gap-1 rounded-lg border border-dashed p-4 text-center text-muted-foreground transition-colors hover:bg-muted/50 [&:has(:focus-visible)]:ring-2 [&:has(:focus-visible)]:ring-ring',
                   dragging && 'border-primary bg-muted/50',
-                  (busy || uploadLimited) && 'pointer-events-none opacity-60',
+                  // 잠가도 pointer-events는 둔다 — 없으면 끌어다 놓은 파일이 아래로 떨어져 브라우저가 그 파일을 열고 앱을 떠난다.
+                  // 여기서 놓기를 받아 무시한다. 누르기는 안의 input이 꺼져 있어 파일 선택이 열리지 않는다.
+                  (busy || uploadLimited) && 'cursor-not-allowed opacity-60',
                 )}
-                aria-disabled={uploadLimited || undefined}
                 title={
                   uploadLimited
                     ? '요청이 많아 잠시 뒤 올릴 수 있어요.'
@@ -564,7 +565,7 @@ export function ThreadDocumentsProvider({
                 }
                 onDragOver={(event) => {
                   event.preventDefault();
-                  setDragging(true);
+                  if (!busy && !uploadLimited) setDragging(true);
                 }}
                 onDragLeave={() => setDragging(false)}
                 onDrop={(event) => {

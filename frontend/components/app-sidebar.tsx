@@ -44,7 +44,10 @@ import {
 import { fetchChatSessions } from '@/lib/api/chat';
 import { managementAccess } from '@/lib/api/rbac-management';
 import { useRateLimit, useRateLimitRecovery } from '@/lib/api/rate-limit';
-import { deleteChatSession } from '@/lib/chat/delete-session';
+import {
+  deleteChatSession,
+  pathAfterDeleting,
+} from '@/lib/chat/delete-session';
 import { renameChatSession } from '@/lib/chat/rename-session';
 import {
   TITLE_MAX_LENGTH,
@@ -68,7 +71,8 @@ export function AppSidebar({
 
   const sessions = useChatSessionsStore((state) => state.sessions);
   // 협업방(/collab/…)을 보는 동안에는 마지막으로 열었던 1:1 대화를 강조하지 않는다.
-  const inCollab = usePathname().startsWith('/collab');
+  const pathname = usePathname();
+  const inCollab = pathname.startsWith('/collab');
   const currentSessionId = useChatSessionsStore(
     (state) => state.currentSessionId,
   );
@@ -128,26 +132,27 @@ export function AppSidebar({
     () => new Set(),
   );
 
-  // 서버가 지운 뒤에 목록에서 뺀다(deleteChatSession, 이슈 #509).
+  // 서버가 지운 뒤에 목록에서 뺀다(deleteChatSession, 이슈 #509). 보고 있던 대화면 화면은 확정할 때 바로 옮긴다 —
+  // 기다리는 동안 그 대화에 보내거나 이름을 바꾸지 않게. 삭제가 실패하면 목록에 남아 다시 들어갈 수 있다.
   const confirmDeleteSession = () => {
     const id = pendingDeleteId;
     setPendingDeleteId(null);
     if (!id) return;
 
+    const moveTo = pathAfterDeleting(
+      pathname,
+      id,
+      useChatSessionsStore.getState().sessions,
+    );
+    if (moveTo) router.push(moveTo);
     setDeletingIds((current) => new Set(current).add(id));
-    void deleteChatSession(id)
-      .then((result) => {
-        if (result.ok && result.wasCurrent) {
-          router.push(result.nextId ? `/chat/${result.nextId}` : '/');
-        }
-      })
-      .finally(() =>
-        setDeletingIds((current) => {
-          const next = new Set(current);
-          next.delete(id);
-          return next;
-        }),
-      );
+    void deleteChatSession(id).finally(() =>
+      setDeletingIds((current) => {
+        const next = new Set(current);
+        next.delete(id);
+        return next;
+      }),
+    );
   };
 
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null);

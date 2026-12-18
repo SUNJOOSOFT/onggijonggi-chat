@@ -24,6 +24,9 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
+/** 걸린 약속들이 다 끝나게 한 바퀴 돌린다. */
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
 const session = () =>
   useChatSessionsStore.getState().sessions.find((s) => s.id === 'a');
 
@@ -104,7 +107,7 @@ describe('renameChatSession', () => {
     expect(save).toHaveBeenCalledTimes(1);
   });
 
-  it('겹친 저장에서 먼저 보낸 것이 늦게 실패해도, 그 뒤에 바꾼 이름을 되돌리지 않는다', async () => {
+  it('겹친 저장에서 먼저 보낸 것이 늦게 실패해도, 나중 것이 저장됐으면 되돌리지 않는다', async () => {
     const first = deferred();
     const second = deferred();
     save.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
@@ -113,9 +116,61 @@ describe('renameChatSession', () => {
     renameChatSession('a', '셋째 이름');
     second.resolve();
     first.reject(new Error('boom'));
-    await vi.waitFor(() => expect(toastError).toHaveBeenCalledTimes(1));
+    await settle();
 
     expect(session()?.title).toBe('셋째 이름');
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it('겹친 저장이 둘 다 실패하면 서버에 남은 처음 이름으로 되돌린다', async () => {
+    const first = deferred();
+    const second = deferred();
+    save.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+
+    renameChatSession('a', '둘째 이름');
+    renameChatSession('a', '셋째 이름');
+    first.reject(new Error('boom'));
+    second.reject(new Error('boom'));
+
+    await vi.waitFor(() =>
+      expect(session()).toMatchObject({
+        title: '처음 이름',
+        titleCustomized: false,
+      }),
+    );
+    expect(toastError).toHaveBeenCalledTimes(1);
+  });
+
+  it('나중 것이 먼저 실패해도 앞의 것이 끝날 때까지 기다렸다가, 앞의 것이 저장됐으면 그 이름으로 맞춘다', async () => {
+    const first = deferred();
+    const second = deferred();
+    save.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+
+    renameChatSession('a', '둘째 이름');
+    renameChatSession('a', '셋째 이름');
+    second.reject(new Error('boom'));
+    await settle();
+    expect(session()?.title).toBe('셋째 이름');
+
+    first.resolve();
+    await vi.waitFor(() => expect(session()?.title).toBe('둘째 이름'));
+  });
+
+  it('같은 이름으로 돌아온 시도(A→X→Y→X)도 순번으로 가려, 첫 시도가 늦게 실패해도 마지막 X를 지킨다', async () => {
+    const first = deferred();
+    save
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValueOnce()
+      .mockResolvedValueOnce();
+
+    renameChatSession('a', 'X');
+    renameChatSession('a', 'Y');
+    renameChatSession('a', 'X');
+    first.reject(new Error('boom'));
+    await settle();
+
+    expect(session()?.title).toBe('X');
+    expect(toastError).not.toHaveBeenCalled();
   });
 
   it('겹친 저장에서 나중 것만 실패하면 그 직전 이름(먼저 저장된 이름)으로 되돌린다', async () => {

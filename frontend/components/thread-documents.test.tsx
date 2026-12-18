@@ -1163,10 +1163,12 @@ describe('요청 한도가 풀린 뒤(이슈 #442)', () => {
     act(() => notifyRateLimited('0'));
     expect(input().disabled).toBe(true);
     const area = input().closest('label') as HTMLElement;
-    expect(area.getAttribute('aria-disabled')).toBe('true');
-    fireEvent.drop(area, {
+    // 잠가도 놓기를 받아 막는다 — pointer-events를 끄면 브라우저가 놓은 파일을 열고 앱을 떠난다.
+    expect(area.className).not.toContain('pointer-events-none');
+    const dropped = fireEvent.drop(area, {
       dataTransfer: { files: [new File(['x'], 'a.txt')] },
     });
+    expect(dropped).toBe(false);
     expect(api.uploadThreadDocument).not.toHaveBeenCalled();
 
     await waitFor(() => expect(input().disabled).toBe(false), {
