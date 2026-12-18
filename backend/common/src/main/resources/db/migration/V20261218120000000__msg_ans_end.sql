@@ -17,7 +17,7 @@ create table msg_ans_end (
     constraint fk_msg_ans_end_msg foreign key (tnn_id, thr_id, msg_id) references msg(tnn_id, thr_id, id) on delete cascade
 );
 
--- tnn_id는 다른 자식 표처럼 DB가 방(thr)에서 복사한다(copy_thr_tnn_id). 앱은 넣지 않는다.
+-- tnn_id는 다른 자식 표처럼 DB가 방(thr)에서 복사한다(copy_thr_tnn_id). 앱이 넣은 값은 이 값으로 덮어쓴다.
 create trigger trg_msg_ans_end_copy_tnn_id
 before insert on msg_ans_end
 for each row execute function copy_thr_tnn_id();
