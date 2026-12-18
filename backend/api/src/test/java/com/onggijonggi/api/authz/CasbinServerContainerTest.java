@@ -33,7 +33,8 @@ import org.testcontainers.junit.jupiter.Testcontainers;
  * Description : infra/docker-compose.yml과 같은 casbin-server 이미지에 규칙과 사람 속성(p2)을 넣고 판정·조회한다.
  *               model.conf·정책 식·JSON 요청 방식이 실제 서버에서 맞물리는지, p2가 판정에 끼어들지 않는지, 서버 재시작으로
  *               규칙과 사람 속성을 잃었을 때 다시 넣고 복구하는지 확인한다.
- *               재시작 뒤에도 같은 주소로 닿아야 해서 호스트 포트를 고정한다. Docker가 없으면 건너뛴다.
+ *               재시작 뒤에도 같은 주소로 닿아야 해서 호스트 포트를 고정한다. 주소의 호스트는 Testcontainers가 알려 주는 값을 쓴다 —
+ *               테스트가 컨테이너 안에서 돌면(도커 안 gradle) localhost는 그 컨테이너 자신이라 서버에 닿지 않는다. Docker가 없으면 건너뛴다.
  */
 @Testcontainers(disabledWithoutDocker = true)
 class CasbinServerContainerTest {
@@ -66,7 +67,7 @@ class CasbinServerContainerTest {
 	@BeforeEach
 	void setUp() {
 		CasbinProperties properties = new CasbinProperties();
-		properties.setAddress("localhost:" + HOST_PORT);
+		properties.setAddress(CASBIN.getHost() + ":" + HOST_PORT);
 		client = new CasbinClient(properties);
 		WorkspaceGrantRepository workspaceGrants = mock(WorkspaceGrantRepository.class);
 		when(workspaceGrants.findAll()).thenReturn(List.of(
@@ -208,7 +209,7 @@ class CasbinServerContainerTest {
 
 	private static void waitUntilListening() throws InterruptedException {
 		for (int attempt = 0; attempt < 50; attempt++) {
-			try (java.net.Socket ignored = new java.net.Socket("localhost", HOST_PORT)) {
+			try (java.net.Socket ignored = new java.net.Socket(CASBIN.getHost(), HOST_PORT)) {
 				return;
 			} catch (IOException notYet) {
 				Thread.sleep(200);
