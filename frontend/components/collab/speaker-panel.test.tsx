@@ -12,12 +12,18 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { InviteCandidate, ThreadParticipant } from '@/lib/api/collab';
 import { ParticipantActionDialog } from './participant-action-dialog';
-import { SpeakerDrawer, SpeakerList, mergeSpeakers } from './speaker-panel';
+import {
+  SpeakerColumn,
+  SpeakerDrawer,
+  SpeakerList,
+  mergeSpeakers,
+} from './speaker-panel';
 import { useParticipantManager } from './use-participant-manager';
 
 const mocks = vi.hoisted(() => ({
@@ -273,7 +279,8 @@ describe('SpeakerList — 에이전트와 명단', () => {
     render(<Harness roster={[]} canCall={false} onCall={onCall} />);
 
     const fin = screen.getByLabelText('FIN 부르기 — 재무 분석');
-    expect((fin as HTMLButtonElement).disabled).toBe(true);
+    // disabled가 아니라 aria-disabled다 — 포커스가 있던 항목이 꺼져도 포커스를 잃지 않게.
+    expect(fin.getAttribute('aria-disabled')).toBe('true');
     fireEvent.click(fin);
     expect(onCall).not.toHaveBeenCalled();
   });
@@ -390,6 +397,26 @@ describe('SpeakerList — 참여자 관리(#23·#172·#173)', () => {
     await waitFor(() => expect(document.activeElement).toBe(trigger));
   });
 
+  it('확인으로 닫으면(명단이 바뀌어 메뉴 버튼이 꺼지거나 사라진다) 참여자 목록 구역으로 포커스를 둔다', async () => {
+    mocks.transferOwnership.mockResolvedValue(undefined);
+    render(<Harness roster={[owner, member]} />);
+
+    openMenu('참가자');
+    fireEvent.click(
+      await screen.findByRole('menuitem', { name: '소유권 위임' }),
+    );
+    fireEvent.click(await screen.findByRole('button', { name: '확인' }));
+
+    await waitFor(() =>
+      expect(screen.queryByText('소유권을 넘길까요?')).toBeNull(),
+    );
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        screen.getByRole('region', { name: '참여자' }),
+      ),
+    );
+  });
+
   it('소유권 위임: 확인 뒤 위임한다', async () => {
     mocks.transferOwnership.mockResolvedValue(undefined);
     render(<Harness roster={[owner, member]} />);
@@ -474,12 +501,28 @@ describe('SpeakerList — 참여자 관리(#23·#172·#173)', () => {
 });
 
 describe('SpeakerDrawer', () => {
-  function renderDrawer(onCall = vi.fn()) {
+  function renderDrawer(
+    onCall = vi.fn(),
+    {
+      onAfterClose,
+      withColumn = false,
+    }: { onAfterClose?: () => void; withColumn?: boolean } = {},
+  ) {
     const roster = [owner, member];
     function DrawerHarness() {
       const manager = useParticipantManager('thread-id', roster);
       return (
         <>
+          {withColumn && (
+            <SpeakerColumn
+              roster={roster}
+              rosterStatus="loaded"
+              onReloadRoster={() => {}}
+              presence={[]}
+              manager={manager}
+              onCall={onCall}
+            />
+          )}
           <SpeakerDrawer
             roster={roster}
             rosterStatus="loaded"
@@ -487,6 +530,7 @@ describe('SpeakerDrawer', () => {
             presence={[]}
             manager={manager}
             onCall={onCall}
+            onAfterClose={onAfterClose}
           />
           <ParticipantActionDialog manager={manager} />
         </>
@@ -516,6 +560,8 @@ describe('SpeakerDrawer', () => {
     fireEvent.click(await screen.findByRole('menuitem', { name: '제거' }));
 
     expect(await screen.findByText('참여자를 제거할까요?')).toBeTruthy();
+    // 실제 누름처럼 pointerdown부터 — 서랍이 대화상자 누름을 바깥 누름으로 보고 닫히지 않는지까지 본다.
+    fireEvent.pointerDown(screen.getByRole('button', { name: '취소' }));
     fireEvent.click(screen.getByRole('button', { name: '취소' }));
 
     await waitFor(() =>
@@ -525,7 +571,7 @@ describe('SpeakerDrawer', () => {
     await waitFor(() => expect(document.activeElement).toBe(trigger));
   });
 
-  it('서랍을 연 채 창이 넓어져 고정 열이 나타나면 서랍을 닫는다', () => {
+  it('서랍을 연 채 창이 넓어져 고정 열이 나타나면 서랍을 닫는다', async () => {
     const listeners = new Set<() => void>();
     const media = {
       matches: false,
@@ -539,7 +585,8 @@ describe('SpeakerDrawer', () => {
       () => media,
     ) as unknown as typeof window.matchMedia;
     try {
-      renderDrawer();
+      const onAfterClose = vi.fn();
+      renderDrawer(vi.fn(), { onAfterClose });
       fireEvent.click(screen.getByLabelText('대화 상대 열기'));
       expect(screen.getByLabelText('FIN 부르기 — 재무 분석')).toBeTruthy();
 
@@ -549,6 +596,55 @@ describe('SpeakerDrawer', () => {
       });
 
       expect(screen.queryByLabelText(/^FIN 부르기/)).toBeNull();
+      // 트리거가 숨으므로 입력창으로 포커스를 돌려주고, 닫힌 서랍은 더 듣지 않는다.
+      await waitFor(() => expect(onAfterClose).toHaveBeenCalledTimes(1));
+      expect(listeners.size).toBe(0);
+    } finally {
+      window.matchMedia = original;
+    }
+  });
+
+  it('확인 대화상자를 띄운 채 창이 넓어져 서랍이 닫히면, 취소한 뒤 고정 열의 참여자 목록으로 포커스를 둔다', async () => {
+    const listeners = new Set<() => void>();
+    const media = {
+      matches: false,
+      addEventListener: (_: string, listener: () => void) =>
+        listeners.add(listener),
+      removeEventListener: (_: string, listener: () => void) =>
+        listeners.delete(listener),
+    };
+    const original = window.matchMedia;
+    window.matchMedia = vi.fn(
+      () => media,
+    ) as unknown as typeof window.matchMedia;
+    try {
+      renderDrawer(vi.fn(), { withColumn: true });
+      fireEvent.click(screen.getByLabelText('대화 상대 열기'));
+      const drawer = screen.getByRole('dialog', { name: '대화 상대' });
+      fireEvent.keyDown(
+        within(drawer).getByRole('button', { name: '참가자 관리' }),
+        { key: 'Enter' },
+      );
+      fireEvent.click(await screen.findByRole('menuitem', { name: '제거' }));
+      expect(await screen.findByText('참여자를 제거할까요?')).toBeTruthy();
+
+      act(() => {
+        media.matches = true;
+        for (const listener of listeners) listener();
+      });
+      await waitFor(() =>
+        expect(screen.queryByRole('dialog', { name: '대화 상대' })).toBeNull(),
+      );
+      fireEvent.click(screen.getByRole('button', { name: '취소' }));
+
+      await waitFor(() =>
+        expect(screen.queryByText('참여자를 제거할까요?')).toBeNull(),
+      );
+      await waitFor(() =>
+        expect(document.activeElement).toBe(
+          screen.getByRole('region', { name: '참여자' }),
+        ),
+      );
     } finally {
       window.matchMedia = original;
     }

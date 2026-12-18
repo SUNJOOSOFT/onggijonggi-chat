@@ -116,9 +116,12 @@ function AgentRow({
     <li>
       <button
         type="button"
-        onClick={() => onCall(agent.mention)}
-        disabled={disabled}
-        className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
+        // disabled 대신 aria-disabled — 포커스가 있던 항목이 연결이 끊겨 꺼져도 포커스를 잃지 않게.
+        onClick={() => {
+          if (!disabled) onCall(agent.mention);
+        }}
+        aria-disabled={disabled}
+        className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring aria-disabled:cursor-not-allowed aria-disabled:opacity-50 aria-disabled:hover:bg-transparent"
         aria-label={`${agent.label} 부르기 — ${agent.role}`}
       >
         <span
@@ -371,7 +374,13 @@ export function SpeakerList({
           ))}
         </ul>
       </section>
-      <section aria-label="참여자" className="flex flex-col gap-1">
+      {/* 확인 대화상자를 닫은 뒤 포커스를 받는 자리(PEOPLE_FOCUS_ATTR). 메뉴 버튼이 사라지거나 꺼져 있을 때 쓴다. */}
+      <section
+        aria-label="참여자"
+        tabIndex={-1}
+        {...{ [PEOPLE_FOCUS_ATTR]: '' }}
+        className="flex flex-col gap-1 focus-visible:outline-none"
+      >
         <h3 className="px-2 pb-1 text-xs font-semibold text-muted-foreground">
           참여자 {people.length}명 · 접속 {onlineCount}
         </h3>
@@ -405,6 +414,9 @@ export function SpeakerList({
     </div>
   );
 }
+
+/** 참여자 목록 구역의 표식. 확인 대화상자가 닫힌 뒤 포커스를 둘 자리를 찾는다(participant-action-dialog). */
+export const PEOPLE_FOCUS_ATTR = 'data-speaker-people';
 
 /** 고정 열이 보이는 너비. SpeakerColumn의 min-[1440px] 와 같은 값이다. */
 const WIDE_QUERY = '(min-width: 1440px)';
