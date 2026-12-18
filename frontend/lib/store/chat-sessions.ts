@@ -89,6 +89,12 @@ interface ChatSessionsState {
   ) => void;
   clearMessageFailed: (sessionId: string, messageId: string) => void;
   renameSession: (id: string, title: string) => void;
+  /** 이름 저장이 실패했을 때 이전 이름으로 되돌린다. 그사이 다시 바꿨으면(지금 제목이 attempted가 아니면) 두지 않는다. */
+  revertRename: (
+    id: string,
+    attempted: string,
+    previous: Pick<ChatSession, 'title' | 'titleCustomized'>,
+  ) => void;
 }
 
 /**
@@ -197,7 +203,8 @@ export const useChatSessionsStore = create<ChatSessionsState>()(
         })),
 
       // 서버가 진실의 원천이라 서버 목록에 없는 로컬 세션은 제거한다. title은 titleCustomized면
-      // 로컬 값을 지킨다 — 그러지 않으면 PATCH 실패 시 새로고침마다 이름이 되돌아간다.
+      // 로컬 값을 지킨다 — 저장 직전에 읽은 서버 목록이 방금 바꾼 이름을 덮지 않게. 저장이 실패하면
+      // renameChatSession이 이전 이름과 titleCustomized를 함께 되돌리므로(이슈 #509) 서버와 어긋난 채 남지 않는다.
       //
       // 예외: 실패 메시지가 남아 있는 로컬 전용 세션은 지우지 않는다(이슈 #226). 새 대화의
       // 첫 메시지가 실패하면 서버에 그 thr 자체가 안 만들어지므로 서버 목록에 영원히 안 뜨는데,
@@ -278,6 +285,15 @@ export const useChatSessionsStore = create<ChatSessionsState>()(
             ),
           };
         }),
+
+      revertRename: (id, attempted, previous) =>
+        set((state) => ({
+          sessions: state.sessions.map((session) =>
+            session.id === id && session.title === attempted
+              ? { ...session, ...previous }
+              : session,
+          ),
+        })),
     }),
     {
       name: 'chat-sessions',

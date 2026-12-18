@@ -1151,6 +1151,35 @@ describe('요청 한도가 풀린 뒤(이슈 #442)', () => {
     });
   });
 
+  it('한도에 걸려 있는 동안은 파일 올리기를 잠그고(고르기·끌어 놓기 모두), 풀리면 다시 올릴 수 있다(이슈 #509)', async () => {
+    vi.mocked(api.uploadThreadDocument).mockResolvedValue(doc);
+    render(room('room'));
+    open();
+    await screen.findByText('guide.txt');
+    const input = () =>
+      screen.getByLabelText('등록할 방 문서') as HTMLInputElement;
+    expect(input().disabled).toBe(false);
+
+    act(() => notifyRateLimited('0'));
+    expect(input().disabled).toBe(true);
+    const area = input().closest('label') as HTMLElement;
+    // 잠가도 놓기를 받아 막는다 — pointer-events를 끄면 브라우저가 놓은 파일을 열고 앱을 떠난다.
+    expect(area.className).not.toContain('pointer-events-none');
+    const dropped = fireEvent.drop(area, {
+      dataTransfer: { files: [new File(['x'], 'a.txt')] },
+    });
+    expect(dropped).toBe(false);
+    expect(api.uploadThreadDocument).not.toHaveBeenCalled();
+
+    await waitFor(() => expect(input().disabled).toBe(false), {
+      timeout: 3000,
+    });
+    select(new File(['x'], 'a.txt'));
+    await waitFor(() =>
+      expect(api.uploadThreadDocument).toHaveBeenCalledTimes(1),
+    );
+  });
+
   it('닫힌 채 진입 조회가 실패했으면 한도가 풀릴 때 다시 읽어 헤더 개수를 되찾는다', async () => {
     vi.mocked(api.listThreadDocuments).mockRejectedValueOnce(new Error('429'));
     render(room('thr1'));

@@ -9,7 +9,6 @@
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
-import { toast } from 'sonner';
 
 import { SidebarCollabRooms } from '@/components/collab/sidebar-collab-rooms';
 import {
@@ -42,18 +41,20 @@ import {
   SidebarMenuItem,
   useSidebar,
 } from '@/components/ui/sidebar';
-import {
-  deleteSessionOnServer,
-  fetchChatSessions,
-  renameSessionOnServer,
-} from '@/lib/api/chat';
+import { fetchChatSessions } from '@/lib/api/chat';
 import { managementAccess } from '@/lib/api/rbac-management';
 import { useRateLimit, useRateLimitRecovery } from '@/lib/api/rate-limit';
+import {
+  deleteChatSession,
+  pathAfterDeleting,
+} from '@/lib/chat/delete-session';
+import { renameChatSession } from '@/lib/chat/rename-session';
 import {
   TITLE_MAX_LENGTH,
   useChatSessionsHydrated,
   useChatSessionsStore,
 } from '@/lib/store/chat-sessions';
+import { cn } from '@/lib/utils';
 import { Tooltip, TooltipContent, TooltipTrigger } from './ui/tooltip';
 
 /** 세션 목록을 생성 역순(최신 위로)으로 정렬해 탭으로 보여준다. 보고 있던 세션을 지운
@@ -70,7 +71,8 @@ export function AppSidebar({
 
   const sessions = useChatSessionsStore((state) => state.sessions);
   // 협업방(/collab/…)을 보는 동안에는 마지막으로 열었던 1:1 대화를 강조하지 않는다.
-  const inCollab = usePathname().startsWith('/collab');
+  const pathname = usePathname();
+  const inCollab = pathname.startsWith('/collab');
   const currentSessionId = useChatSessionsStore(
     (state) => state.currentSessionId,
   );
@@ -125,21 +127,32 @@ export function AppSidebar({
     (session) => session.id === pendingDeleteId,
   );
 
+  // 서버에서 지우는 중인 대화. 그동안 그 줄의 이름 수정·삭제를 잠근다.
+  const [deletingIds, setDeletingIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+
+  // 서버가 지운 뒤에 목록에서 뺀다(deleteChatSession, 이슈 #509). 보고 있던 대화면 화면은 확정할 때 바로 옮긴다 —
+  // 기다리는 동안 그 대화에 보내거나 이름을 바꾸지 않게. 삭제가 실패하면 목록에 남아 다시 들어갈 수 있다.
   const confirmDeleteSession = () => {
     const id = pendingDeleteId;
     setPendingDeleteId(null);
     if (!id) return;
 
-    const wasCurrent = useChatSessionsStore.getState().currentSessionId === id;
-    useChatSessionsStore.getState().deleteSession(id);
-    if (wasCurrent) {
-      const nextId = useChatSessionsStore.getState().currentSessionId;
-      router.push(nextId ? `/chat/${nextId}` : '/');
-    }
-    // 낙관적으로 로컬은 이미 지웠다 — 서버 삭제가 실패해도 되돌리지 않고 알림만 띄운다.
-    deleteSessionOnServer(id).catch(() => {
-      toast.error('대화를 삭제하지 못했습니다. 다시 시도해 주세요.');
-    });
+    const moveTo = pathAfterDeleting(
+      pathname,
+      id,
+      useChatSessionsStore.getState().sessions,
+    );
+    if (moveTo) router.push(moveTo);
+    setDeletingIds((current) => new Set(current).add(id));
+    void deleteChatSession(id).finally(() =>
+      setDeletingIds((current) => {
+        const next = new Set(current);
+        next.delete(id);
+        return next;
+      }),
+    );
   };
 
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
@@ -158,21 +171,10 @@ export function AppSidebar({
     setDraftTitle(session.title);
   };
 
-  // 빈 제목은 renameSession이 조용히 무시하므로(store 쪽 방어) 여기선 편집 모드만 닫으면
-  // 된다. 서버 호출도 같은 기준(trim 후 비어있지 않을 때만)으로 건너뛴다.
+  // 빈 제목은 renameSession이 조용히 무시하므로(store 쪽 방어) 여기선 편집 모드만 닫으면 된다. 바뀐 게 없으면
+  // 서버에 보내지 않고, 저장이 실패하면 이전 이름으로 되돌린다(renameChatSession, 이슈 #509).
   const commitRename = () => {
-    if (editingSessionId) {
-      useChatSessionsStore
-        .getState()
-        .renameSession(editingSessionId, draftTitle);
-
-      const trimmedTitle = draftTitle.trim();
-      if (trimmedTitle) {
-        renameSessionOnServer(editingSessionId, trimmedTitle).catch(() => {
-          toast.error('이름을 저장하지 못했습니다. 다시 시도해 주세요.');
-        });
-      }
-    }
+    if (editingSessionId) renameChatSession(editingSessionId, draftTitle);
     setEditingSessionId(null);
   };
 
@@ -302,7 +304,11 @@ export function AppSidebar({
                     />
                   </SidebarMenuItem>
                 ) : (
-                  <SidebarMenuItem key={session.id}>
+                  <SidebarMenuItem
+                    key={session.id}
+                    aria-busy={deletingIds.has(session.id) || undefined}
+                    className={cn(deletingIds.has(session.id) && 'opacity-60')}
+                  >
                     <SidebarMenuButton
                       asChild
                       isActive={!inCollab && session.id === currentSessionId}
@@ -322,11 +328,13 @@ export function AppSidebar({
                       className="right-7 disabled:cursor-not-allowed disabled:opacity-50"
                       aria-label={`${session.title} 이름 수정`}
                       title={
-                        rateLimited
-                          ? '요청이 많아 잠시 뒤 이름을 바꿀 수 있어요.'
-                          : undefined
+                        deletingIds.has(session.id)
+                          ? '삭제하는 중이에요.'
+                          : rateLimited
+                            ? '요청이 많아 잠시 뒤 이름을 바꿀 수 있어요.'
+                            : undefined
                       }
-                      disabled={rateLimited}
+                      disabled={rateLimited || deletingIds.has(session.id)}
                       onClick={() => startRename(session)}
                     >
                       <PencilEditIcon size={14} />
@@ -336,11 +344,13 @@ export function AppSidebar({
                       className="disabled:cursor-not-allowed disabled:opacity-50"
                       aria-label={`${session.title} 대화 삭제`}
                       title={
-                        rateLimited
-                          ? '요청이 많아 잠시 뒤 삭제할 수 있어요.'
-                          : undefined
+                        deletingIds.has(session.id)
+                          ? '삭제하는 중이에요.'
+                          : rateLimited
+                            ? '요청이 많아 잠시 뒤 삭제할 수 있어요.'
+                            : undefined
                       }
-                      disabled={rateLimited}
+                      disabled={rateLimited || deletingIds.has(session.id)}
                       onClick={() => setPendingDeleteId(session.id)}
                     >
                       <TrashIcon size={14} />
