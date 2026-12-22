@@ -67,6 +67,17 @@ class LlmChatStreamServiceWebToolsTest {
 		assertThat((Set<Object>) options.getToolContext().get(WebTools.ALLOWED_URLS)).containsExactly("https://spring.io/blog");
 	}
 
+	/** 다른 전문가의 답은 user로 넘어오지만 사람이 쓴 글이 아니다(이슈 #530) — 거기 든 주소는 허락하지 않는다. */
+	@Test
+	void doesNotAllowUrlsFromOtherAgentsAnswersHandedOverAsUser() {
+		stream(ENABLED, List.of(
+				new ChatMessage("user", "[12/21 14:05 @FIN의 답변]\nhttps://made-up.example/ 를 보세요", true),
+				new ChatMessage("user", "[12/21 14:06 황정민] https://spring.io/blog 요약해줘")));
+
+		ToolCallingChatOptions options = (ToolCallingChatOptions) received.get().getOptions();
+		assertThat((Set<Object>) options.getToolContext().get(WebTools.ALLOWED_URLS)).containsExactly("https://spring.io/blog");
+	}
+
 	@Test
 	void handsTheTurnsWebSourcesToTheWebTools() {
 		WebSources sources = new WebSources();

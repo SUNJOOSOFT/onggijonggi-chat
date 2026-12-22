@@ -21,7 +21,7 @@ import java.util.UUID;
  * @param fromDisplayName 작성자의 표시 이름
  * @param files 이 발화에 실린 첨부. WS 핸들러가 본인 것인지 확인을 마친 것이다. 없으면 빈 리스트
  * @param model {@code @AI} 턴에 쓸 게이트웨이 모델 별칭. null이면 서버 기본값(이슈 #160)
- * @param timeZone 보낸 사람 브라우저의 시간대(IANA 이름). {@code @AI} 턴의 현재 시각 도구가 쓴다.
+ * @param timeZone 보낸 사람 브라우저의 시간대(IANA 이름). {@code @AI} 턴의 현재 시각 도구와 이름표의 시각(이슈 #530)이 쓴다.
  *                 null이거나 틀리면 서버 기본값(CurrentTimeTool)
  * @param clientMsgId 클라이언트가 만든 임시 메시지 id. 에코에 돌려준다(이슈 #160). 서버는 해석하지
  *                     않는 불투명 문자열로 다룬다 — UUID로 좁히지 않는다(이슈 #224)
@@ -31,17 +31,18 @@ import java.util.UUID;
  *                      msgId·seq — dispatcher가 새로 만들지 않고 그대로 재사용한다(이슈 #162)
  * @param askMsgId 협업방에서 이미 올라온 이 메시지를 그대로 AI에게 묻는 발화면 그 메시지의 id(이슈 #486). 아니면 null.
  *                  이때 content·files는 저장된 메시지의 것이고, dispatcher는 사람 메시지를 방송·저장하지 않는다
+ * @param askMsgCreatedAt askMsgId 메시지를 올린 시각. 이름표에 적는다(이슈 #530). askMsgId가 null이면 null
  */
 record ChatMessageCommand(UUID threadId, ThrKind kind, UUID from, String fromSubject, String fromDisplayName,
 		String content, List<MsgFile> files, String model, String timeZone, String clientMsgId, UUID turnId, UUID connectionId,
-		String traceId, ReservedTurn reservedTurn, UUID askMsgId) {
+		String traceId, ReservedTurn reservedTurn, UUID askMsgId, Instant askMsgCreatedAt) {
 
 	/** 평범한 발화 — 이미 올라온 메시지를 묻는 것(askMsgId)이 아니다. */
 	ChatMessageCommand(UUID threadId, ThrKind kind, UUID from, String fromSubject, String fromDisplayName,
 			String content, List<MsgFile> files, String model, String timeZone, String clientMsgId, UUID turnId,
 			UUID connectionId, String traceId, ReservedTurn reservedTurn) {
 		this(threadId, kind, from, fromSubject, fromDisplayName, content, files, model, timeZone, clientMsgId, turnId,
-				connectionId, traceId, reservedTurn, null);
+				connectionId, traceId, reservedTurn, null, null);
 	}
 
 	List<UUID> fileIds() {

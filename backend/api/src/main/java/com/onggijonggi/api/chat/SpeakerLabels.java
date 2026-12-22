@@ -1,0 +1,61 @@
+package com.onggijonggi.api.chat;
+
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
+
+/**
+ * Class Name : SpeakerLabels.java
+ * Description : 협업방 대화를 모델에 넘길 때 메시지 앞에 붙이는 이름표(이슈 #530) — `[12/21 14:03 황정민 대리]`.
+ *               누가 말했는지가 없으면 모델이 다른 전문가의 답과 멘션에 끌려 자기 역할을 착각한다.
+ *               모델이 답변 첫머리에 이름표를 흉내 내면 ModelOutputFilter가 지운다.
+ *
+ * @param zone 시각을 적을 시간대 — AI를 부른 사람의 브라우저 시간대(CurrentTimeTool.zoneOf)
+ * @param now 턴을 부른 시각. 올해가 아닌 메시지에만 연도를 붙이는 기준이다
+ */
+record SpeakerLabels(ZoneId zone, Instant now) {
+
+	/** 시스템 메시지 맨 앞에 두는 형식 안내. */
+	static final String GUIDE = "메시지 앞 [ ]는 보낸 사람과 시각 표시이며, 답변에는 붙이지 않는다.";
+
+	static final String UNKNOWN = "알 수 없는 참여자";
+
+	private static final DateTimeFormatter THIS_YEAR = DateTimeFormatter.ofPattern("MM/dd HH:mm");
+
+	private static final DateTimeFormatter OTHER_YEAR = DateTimeFormatter.ofPattern("yyyy/MM/dd HH:mm");
+
+	/** 사람이 쓴 메시지. name이 없으면 "알 수 없는 참여자"로 적는다. 여러 줄인 첨부는 이름표 아래 줄부터 온다. */
+	String human(String name, Instant at, String body, boolean withFiles) {
+		// 이름은 사용자가 바꿀 수 있는 값이라 이름표를 닫거나 줄을 바꾸는 글자, 전문가로 보이게 하는 앞머리 @를 뺀다.
+		String shown = name == null ? ""
+				: name.replaceAll("[\\[\\]\\p{C}\\p{Zl}\\p{Zp}]", " ").replaceFirst("^[@\\s]+", "").strip();
+		return label(shown.isEmpty() ? UNKNOWN : shown, at) + (withFiles ? "\n" : " ") + body;
+	}
+
+	/** 지금 부른 쪽이 예전에 한 답. */
+	String own(Agent agent, Instant at, String body) {
+		return label(mention(agent), at) + "\n" + body;
+	}
+
+	/** 지금 부르지 않은 다른 전문가(또는 `@AI`)가 한 답. */
+	String other(Agent agent, Instant at, String body) {
+		return label(mention(agent) + "의 답변", at) + "\n" + body;
+	}
+
+	private String label(String speaker, Instant at) {
+		ZonedDateTime time = at.atZone(zone);
+		boolean thisYear = time.getYear() == now.atZone(zone).getYear();
+		return "[" + (thisYear ? THIS_YEAR : OTHER_YEAR).format(time) + " " + speaker + "]";
+	}
+
+	private static String mention(Agent agent) {
+		return "@" + nameOf(agent);
+	}
+
+	/** 이름표에 적는 AI의 이름. agent가 null이면 역할 없는 `@AI`다. */
+	static String nameOf(Agent agent) {
+		return agent == null ? "AI" : agent.name();
+	}
+
+}

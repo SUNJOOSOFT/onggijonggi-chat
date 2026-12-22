@@ -2,6 +2,10 @@ package com.onggijonggi.api.chat;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.time.Instant;
+import java.time.ZoneId;
+import java.util.ArrayList;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -108,5 +112,61 @@ class ModelOutputFilterTest {
 		assertThat(ModelOutputFilter.forPrompt(null)).isNull();
 		assertThat(ModelOutputFilter.forPrompt("<|channel>생각<channel|>답")).isEqualTo("답");
 		assertThat(ModelOutputFilter.forPrompt("정상 답변")).isEqualTo("정상 답변");
+	}
+
+	private static final String LABEL = "[12/21 14:05 @FIN]";
+
+	@Test
+	void aMimickedAgentLabelAtTheStartIsRemovedOnlyInLabelledTurns() {
+		assertThat(ModelOutputFilter.finished(LABEL + "\n답", "FIN")).isEqualTo("답");
+		assertThat(ModelOutputFilter.finished("[2025/12/21 14:05 @FIN의 답변] 답", "FIN")).isEqualTo("답");
+		assertThat(ModelOutputFilter.finished("[@FIN] " + LABEL + "\n답", "FIN")).isEqualTo("답");
+		// 자기 이름을 헷갈려 다른 전문가의 이름표를 붙인 것
+		assertThat(ModelOutputFilter.finished(LABEL + "\n답", "LAW")).isEqualTo("답");
+		assertThat(ModelOutputFilter.finished("<|channel>생각<channel|>" + LABEL + "\n답", "FIN")).isEqualTo("답");
+		assertThat(ModelOutputFilter.finished(LABEL, "FIN")).isEmpty();
+		assertThat(ModelOutputFilter.finished(LABEL + "\n답")).isEqualTo(LABEL + "\n답");
+	}
+
+	/** SpeakerLabels가 붙이는 모든 꼴을 알아본다 — 전문가나 표기가 늘면 여기서 드러난다. */
+	@Test
+	void everyLabelTheContextUsesIsRecognised() {
+		SpeakerLabels labels = new SpeakerLabels(ZoneId.of("Asia/Seoul"), Instant.parse("2026-12-22T01:00:00Z"));
+		List<Agent> agents = new ArrayList<>(List.of(Agent.values()));
+		agents.add(null);
+		for (Agent agent : agents) {
+			for (Instant at : List.of(Instant.parse("2026-12-21T05:05:00Z"), Instant.parse("2025-12-21T05:05:00Z"))) {
+				String own = SpeakerLabels.nameOf(agent);
+				assertThat(ModelOutputFilter.finished(labels.own(agent, at, "답"), own)).isEqualTo("답");
+				assertThat(ModelOutputFilter.finished(labels.other(agent, at, "답"), own)).isEqualTo("답");
+			}
+		}
+	}
+
+	/** 이름표처럼 생긴 본문은 건드리지 않는다 — 회의록 제목, 링크, 본문 가운데의 이름표, 전문가별로 나눈 제목, 글이 이어지는 인용. */
+	@Test
+	void textThatOnlyLooksLikeALabelIsKept() {
+		for (String text : new String[] { "[12/22 14:00 주간 회의] 요약", "[링크](https://a.example)", "앞서 " + LABEL + "에서",
+				"[ ] 할 일", "[12/2", "[@FIN의 답변]\n- 투자\n\n[@LAW의 답변]\n- 계약", "[@FIN]\n- 투자",
+				LABEL + "에 따르면 부족합니다" }) {
+			assertThat(ModelOutputFilter.finished(text, "AI")).isEqualTo(text);
+		}
+		assertThat(ModelOutputFilter.streaming("[12/22 14:00 주", "AI")).isEqualTo("[12/22 14:00 주");
+	}
+
+	@Test
+	void streamingOnlyGrowsAroundLabels() {
+		assertThat(ModelOutputFilter.streaming(LABEL, "FIN")).isEmpty();
+		assertThat(ModelOutputFilter.streaming(LABEL.substring(0, 9), "FIN")).isEmpty();
+		for (String raw : new String[] { LABEL + "\n[@FIN의 답변] 본문", "\n" + LABEL + " 본문", "[링크] 본문", "[@LAW의 답변]\n본문",
+				LABEL + "에 따르면 본문" }) {
+			String previous = "";
+			for (int end = 1; end <= raw.length(); end++) {
+				String now = ModelOutputFilter.streaming(raw.substring(0, end), "FIN");
+				assertThat(now).startsWith(previous);
+				previous = now;
+			}
+			assertThat(previous).isEqualTo(ModelOutputFilter.finished(raw, "FIN")).endsWith("본문");
+		}
 	}
 }

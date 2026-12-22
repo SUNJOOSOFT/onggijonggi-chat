@@ -1,17 +1,23 @@
 package com.onggijonggi.api.chat;
 
+import java.util.Arrays;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
  * Class Name : ModelOutputFilter.java
- * Description : 모델이 답변 본문에 섞어 보내는 생각 글과 실행되지 않은 도구 호출문을 걸러낸다(이슈 #441). 거르지 않으면 화면에
+ * Description : 모델이 답변 본문에 섞어 보내는 생각 글, 실행되지 않은 도구 호출문(이슈 #441), 흉내 낸 이름표(이슈 #530)를 걸러낸다. 거르지 않으면 화면에
  *               보이고, 정상 답변으로 저장되고, 다음 답변의 문맥에 실려 이후 답을 끌고 간다.
  *               - 생각 채널 구간(THOUGHT_START ~ THOUGHT_END)은 지운다. 끝 표지가 아직 오지 않았으면 그 뒤는 모두 생각으로 본다.
  *               - 본문에 {"name": …, "arguments": {…}} 꼴의 도구 호출문이 있으면(설명 글이 앞뒤에 붙어도, 코드 펜스 안은 제외) 실행되지 않은 호출이다.
  *                 이미 저장된 그런 답변은 다음 문맥에서 뺀다 — 문맥에 남으면 모델이 그 형식을 따라 하며 점점 늘어난다.
+ *               - 흉내 낸 이름표(이슈 #530) — 협업방 문맥의 이름표(SpeakerLabels)를 따라 답변 첫머리에 `[12/21 14:05 @FIN]`을 붙인 것. 지운다.
+ *                 다른 전문가를 가리키는 `[@LAW의 답변]`은 답을 나눠 정리한 제목일 수 있고, 사람 이름의 이름표는 회의록 제목
+ *                 (`[12/22 14:00 주간 회의]`)과 구별할 수 없어 둘 다 건드리지 않는다.
  *               스트리밍 조각 경계에 걸리지 않게 누적된 본문 전체를 보고 판정한다. 표지나 호출문일 수 있는 끝부분은 스트리밍 중에는 내보내지 않고
  *               기다린다 — 확정되면(또는 끝나면) 그때 판단한다. 판정이 앞으로만 늘어나므로(앞서 내보낸 글자를 되돌리지 않는다) 화면은 이어 붙이기만 한다.
  *               구분 표지 없이 "thought"로 시작하는 줄은 어디까지가 생각인지 알 수 없어 건드리지 않는다.
@@ -30,6 +36,11 @@ final class ModelOutputFilter {
 			.compile("\\{\\s*\"name\"\\s*:\\s*\"[\\w.:-]{1,64}\"\\s*,\\s*\"arguments\"\\s*:\\s*\\{");
 	/** 코드 펜스·인라인 코드 구간. 닫히지 않은 펜스는 끝까지다. 예시로 보여 주는 JSON은 호출문으로 보지 않는다. */
 	private static final Pattern CODE = Pattern.compile("```[\\s\\S]*?(?:```|$)|`[^`\\r\\n]*`");
+	/** SpeakerLabels가 AI 답에 붙이는 이름표(1 시각, 2 이름, 3 "의 답변"). 바로 뒤에 글이 붙은 `[…]에 따르면`은 본문이라 보지 않는다. */
+	private static final Pattern AGENT_LABEL = Pattern.compile("\\[((?:\\d{4}/)?\\d{2}/\\d{2} \\d{2}:\\d{2} )?@("
+			+ Stream.concat(Stream.of(SpeakerLabels.nameOf(null)), Arrays.stream(Agent.values()).map(SpeakerLabels::nameOf))
+					.collect(Collectors.joining("|"))
+			+ ")(의 답변)?](?=\\s|\\z)");
 	private static final JsonMapper JSON = JsonMapper.builder().build();
 
 	private ModelOutputFilter() {
@@ -40,7 +51,13 @@ final class ModelOutputFilter {
 	 * 반환값은 호출을 거듭할수록 앞부분이 변하지 않고 늘어나기만 한다.
 	 */
 	static String streaming(CharSequence raw) {
+		return streaming(raw, null);
+	}
+
+	/** ownName: 지금 답하는 AI의 이름표 이름(SpeakerLabels.nameOf). 이름표를 붙이지 않은 턴(1:1)이면 null이고 아무것도 지우지 않는다. */
+	static String streaming(CharSequence raw, String ownName) {
 		String visible = withoutThought(raw.toString(), false);
+		if (ownName != null) visible = withoutLeadingLabel(visible, false, ownName);
 		if (mayBecomeToolCall(visible)) return "";
 		int hold = holdFrom(visible);
 		return hold < 0 ? visible : visible.substring(0, hold);
@@ -61,7 +78,47 @@ final class ModelOutputFilter {
 
 	/** 끝난 본문. 생각 구간을 지운 전체이며, 기다리던 끝부분도 포함한다. 호출문 여부는 {@link #isUnexecutedToolCall}로 따로 본다. */
 	static String finished(CharSequence raw) {
-		return withoutThought(raw.toString(), true);
+		return finished(raw, null);
+	}
+
+	/** ownName: {@link #streaming(CharSequence, String)}과 같다. */
+	static String finished(CharSequence raw, String ownName) {
+		String text = withoutThought(raw.toString(), true);
+		return ownName == null ? text : withoutLeadingLabel(text, true, ownName);
+	}
+
+	/**
+	 * 첫머리의 이름표(잇달아 여럿이어도)와 그 뒤 공백을 지운다. 스트리밍 중에 이름표가 될 수 있는 글은 확정될 때까지 내보내지 않는다.
+	 * 이름표 앞의 공백은 이미 내보냈을 수 있어 그대로 둔다 — 지우면 내보낸 글이 되돌려진다.
+	 */
+	private static String withoutLeadingLabel(String text, boolean finished, String ownName) {
+		int start = skipWhitespace(text, 0);
+		int from = start;
+		while (true) {
+			Matcher label = AGENT_LABEL.matcher(text).region(from, text.length());
+			boolean found = label.lookingAt();
+			if (found && isMimicked(label, ownName)) {
+				from = skipWhitespace(text, label.end());
+			} else if (!found && !finished && label.hitEnd()) {
+				return text.substring(0, start);
+			} else {
+				return from == start ? text : text.substring(0, start) + text.substring(from);
+			}
+		}
+	}
+
+	/**
+	 * 답하는 AI가 자기 답에 붙인 이름표인가. 자기 이름이면 어떤 꼴이든 그렇다 — 처음 불린 전문가는 문맥에 있는 "@…의 답변" 꼴을 따라 한다.
+	 * 다른 이름이면 시각만 붙은 꼴(이름을 헷갈린 것)만이다. 문맥에서 남의 답은 늘 "의 답변"이 붙으므로 그 꼴은 남을 가리킨 말로 본다.
+	 */
+	private static boolean isMimicked(Matcher label, String ownName) {
+		return ownName.equals(label.group(2)) || (label.group(1) != null && label.group(3) == null);
+	}
+
+	private static int skipWhitespace(String text, int from) {
+		int i = from;
+		while (i < text.length() && Character.isWhitespace(text.charAt(i))) i++;
+		return i;
 	}
 
 	/** 본문에 실행되지 않은 도구 호출문이 들어 있다(코드 펜스 안은 제외). 설명 글이 앞뒤에 붙어도 해당한다. */
