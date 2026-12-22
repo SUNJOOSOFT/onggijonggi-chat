@@ -81,7 +81,9 @@ class WsFrameGoldenTest {
 		samples.put("presence.snapshot", new PresenceSnapshotFrame(THREAD_ID, List.of(participant)));
 		samples.put("system.notice", new SystemNoticeFrame(THREAD_ID, "warning", "RISKY_CONTENT",
 				"검토가 필요한 내용이 감지되었습니다.", "trace-1"));
-		samples.put("error", new ErrorFrame(THREAD_ID, "FORBIDDEN", "권한이 없습니다.", "trace-1"));
+		samples.put("error",
+				// 받을 사람(recipientSubject, 이슈 #557)은 직렬화하지 않아 샘플에서 비운다.
+				new ErrorFrame(THREAD_ID, "MESSAGE_NOT_SENT", "메시지를 보내지 못했습니다.", "trace-1", CLIENT_MSG_ID, null));
 		samples.put("participant.changed", new ParticipantChangedFrame(THREAD_ID, ParticipantChangeAction.INVITED,
 				"kc-2", "이한결", MSG_ID, 43L, CREATED_AT));
 		samples.put("chat.queued", new ChatQueuedFrame(THREAD_ID, TURN_ID, ChatQueuedStatus.QUEUED, Agent.LAW,

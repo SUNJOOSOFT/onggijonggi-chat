@@ -110,6 +110,7 @@ import {
   ReplyQuoteLine,
   resolveReplyQuote,
 } from './reply-quote';
+import { UnsentMessages } from './unsent-messages';
 import { useJumpToMessage } from './use-jump-to-message';
 import {
   ThreadDocumentsButton,
@@ -382,6 +383,9 @@ export function CollabRoom({ threadId }: { threadId: string }) {
     historyFailed,
     historyPending,
     send,
+    unsent,
+    resendUnsent,
+    discardUnsent,
     ask,
     cancel,
     cancellableTurnId,
@@ -786,6 +790,13 @@ export function CollabRoom({ threadId }: { threadId: string }) {
             </div>
 
             <div className="border-t p-4">
+              {/* 대화를 위로 올려 읽는 중에도 보이게 목록 끝이 아니라 입력창 위에 둔다(이슈 #557). */}
+              <UnsentMessages
+                messages={unsent}
+                canSend={connection === 'open'}
+                onResend={resendUnsent}
+                onDiscard={discardUnsent}
+              />
               <CollabInput
                 handleRef={inputRef}
                 canSend={connection === 'open'}

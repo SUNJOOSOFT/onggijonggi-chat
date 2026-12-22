@@ -21,6 +21,7 @@ import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -296,7 +297,11 @@ public class ThreadMessageDispatcher {
 				if (ref != null) {
 					state.inFlight.put(ref, new InFlightTurn(queued, false));
 				}
+				if (command.kind() == ThrKind.COLLAB && command.askMsgId() == null) {
+					state.unsent.add(queued);
+				}
 				if (state.inbox.tryEmitNext(queued).isFailure()) {
+					state.unsent.remove(queued);
 					if (ref != null) {
 						state.inFlight.remove(ref);
 					}
@@ -346,9 +351,11 @@ public class ThreadMessageDispatcher {
 	* 워커가 큐에서 하나씩 꺼내 실행한다 — 방 단위로 직렬이므로 방송 순서가 여기서 확정된다.
 	*
 	* 방에 아무도 없어 방송이 버려져도(false) 그대로 저장하고 턴을 잇는다(이슈 #413) — 보낸 사람이 방을 떠났어도 이미
-	* 받은 발화다. 방송이 예외를 던지면(방 대기열이 꽉 참) 방송 통로가 막힌 상태라 방의 AI 작업을 실패로 닫는다 —
-	* 워커에는 그 사람의 연결로 가는 통로가 없어, 남은 대기 턴 취소를 한 번 알리는 것으로 갈음한다. 대기열에 넣은 뒤
-	* sink에서 난 실패는 여기가 아니라 closeAfterBroadcastFailure로 온다(이슈 #405).
+	* 받은 발화다. 방송이 예외를 던지면(방 대기열이 꽉 참) 방송 통로가 막힌 상태라 방의 AI 작업을 실패로 닫는다.
+	* 대기열에 넣은 뒤 sink에서 난 실패는 여기가 아니라 closeAfterBroadcastFailure로 온다(이슈 #405).
+	*
+	* 협업방 메시지를 방에 보이지 못하고 끝나면 보낸 사람에게 알린다(이슈 #557). 꺼내기 전에 방이 닫힌 메시지는 closeRoom이,
+	* 꺼낸 메시지는 여기가 맡는다 — 한쪽만 맡아야, 보인 메시지를 잃었다고 알려 두 번 보내게 하는 일이 없다.
 	*/
 	private void process(RoomAiState state, QueuedMessage queued) {
 		ChatMessageCommand command = queued.command();
@@ -357,9 +364,23 @@ public class ThreadMessageDispatcher {
 		// DIRECT는 bootstrap 또는 비동기 저장이 HUMAN msgId·seq를 이미 예약해뒀다(이슈 #162) —
 		// 새로 만들면 이미 저장된 행과 어긋난다. COLLAB은 그대로 방송 시점에 새로 확정한다(이슈 #190).
 		boolean ask = command.askMsgId() != null;
+		if (!direct && !ask) {
+			synchronized (state) {
+				if (!state.unsent.remove(queued)) {
+					// 꺼내는 사이 방이 닫혀 closeRoom이 이미 맡았다.
+					return;
+				}
+			}
+		}
 		Instant receivedAt = Instant.now();
 		UUID msgId = ask ? command.askMsgId() : direct ? reserved.humanMsgId() : UUID.randomUUID();
-		long seq = ask ? 0 : direct ? reserved.humanSeq() : state.seqBlock.allocate();
+		long seq;
+		try {
+			seq = ask ? 0 : direct ? reserved.humanSeq() : state.seqBlock.allocate();
+		} catch (RuntimeException error) {
+			announceUnsent(command);
+			throw error;
+		}
 		// 이미 올라온 메시지를 묻는 발화(이슈 #486)는 사람 메시지를 새로 방송·저장하지 않는다 — 답변만 새로 생긴다.
 		if (!ask) {
 			// 멘션 없이 올라온 협업방 메시지는 작성자가 나중에 그대로 물을 수 있다고 알린다.
@@ -372,6 +393,9 @@ public class ThreadMessageDispatcher {
 								// 1:1은 이미 저장된 행의 시각을, 협업방은 방송하는 지금을 싣는다(이슈 #417).
 								direct ? reserved.humanCreatedAt() : receivedAt));
 			} catch (RuntimeException ignored) {
+				if (!direct) {
+					announceUnsent(command);
+				}
 				closeRoom(state, Closing.FAILURE);
 				return;
 			}
@@ -1475,8 +1499,9 @@ public class ThreadMessageDispatcher {
 	/**
 	* 방의 AI 작업을 일이 남은 채로 닫는다.
 	* - FAILURE: 방송 통로 고장·DB 실패·서버 종료 — 사람이 멈춘 것이 아니라 진행 턴과 1:1 예약 행을 FAILED로 남긴다(이슈 #413
-	*   결정 10). 남은 대기 턴이 있었으면 취소를 한 번 알린다.
-	* - DELETED: 방이 지워졌다 — 저장할 행이 없어 끊기만 한다.
+	*   결정 10). 남은 대기 턴이 있었으면 취소를 한 번 알린다. 워커가 꺼내지 않은 협업방 메시지는 방에 보이지 못했으므로 하나씩
+	*   보낸 사람에게 알린다(이슈 #557).
+	* - DELETED: 방이 지워졌다 — 저장할 행도, 다시 보낼 곳도 없어 끊기만 한다.
 	* 협업방은 어느 쪽이든 기다리던 턴마다 chat.queued(cancelled)를 보내 화면의 대기 표시를 지운다(이슈 #551).
 	* 돌려주는 Mono는 시작된 실패 저장이다 — 서버 종료 때만 기다린다.
 	*/
@@ -1484,6 +1509,7 @@ public class ThreadMessageDispatcher {
 		ActiveTurn activeTurn;
 		List<PendingTurn> pendingTurns;
 		List<InFlightTurn> inFlightTurns;
+		List<QueuedMessage> unsentMessages;
 		boolean waitingTurnsCancelled;
 		synchronized (state) {
 			if (state.closed) {
@@ -1497,8 +1523,10 @@ public class ThreadMessageDispatcher {
 			waitingTurnsCancelled = !state.pending.isEmpty() || state.unprocessedAiTurns > 0;
 			pendingTurns = new ArrayList<>(state.pending);
 			inFlightTurns = new ArrayList<>(state.inFlight.values());
+			unsentMessages = new ArrayList<>(state.unsent);
 			state.pending.clear();
 			state.inFlight.clear();
+			state.unsent.clear();
 			activeTurn = state.active;
 			state.active = null;
 		}
@@ -1523,6 +1551,7 @@ public class ThreadMessageDispatcher {
 			// 붙어 있는 화면의 말풍선이 "생성 중"에 남지 않게 실패를 한 번 알린다 — 통로가 고장이면 이것도 못 갈 수 있다.
 			broadcastQuietly(state.threadId, endFrame(activeTurn, ChatAnswerStatus.FAILED, "", List.of()));
 		}
+		unsentMessages.forEach(unsent -> announceUnsent(unsent.command()));
 		announceWaitingCancelled(state, pendingTurns, inFlightTurns);
 		if (state.kind == ThrKind.DIRECT) {
 			pendingTurns.forEach(turn -> {
@@ -1576,6 +1605,17 @@ public class ThreadMessageDispatcher {
 						ChatQueuedStatus.CANCELLED, turn.queued().agent(), command.askMsgId()));
 			});
 		}
+	}
+
+	/**
+	* 받은 협업방 메시지를 방에 보이지 못했다고 보낸 사람에게만 알린다(이슈 #557). 보낸 화면은 clientMsgId로 어느 메시지인지 안다.
+	* 연결이 아니라 사람에게 보낸다 — 토큰을 갱신하며 연결이 바뀌었을 수 있다. 방송 대기열이 꽉 찬 때도 가야 해서 통보로 보낸다.
+	* 그 순간 방에 붙어 있는 연결에만 가고 남겨 두지 않는다 — 그 사이 방을 떠났거나 끊겨 있던 사람은 알 수 없다.
+	*/
+	private void announceUnsent(ChatMessageCommand command) {
+		roomSessionRegistry.notifyIfListening(command.threadId(), new ErrorFrame(command.threadId(), "MESSAGE_NOT_SENT",
+				"메시지를 보내지 못했습니다.", command.traceId(), command.clientMsgId(),
+				command.fromSubject()));
 	}
 
 	/**
@@ -2035,6 +2075,10 @@ public class ThreadMessageDispatcher {
 		* (frames.ts) 그쪽만 보면 같은 구멍이 남는다.
 		*/
 		private int unprocessedAiTurns;
+
+		/** 큐에 넣었지만 워커가 아직 꺼내지 않은 협업방 메시지. 묻기(#486)는 이미 올라온 메시지라 담지 않는다(이슈 #557). */
+		private final Set<QueuedMessage> unsent = new LinkedHashSet<>();
+
 		/** 이미 올라온 메시지를 묻는 턴(이슈 #486)이 대기 중이거나 도는 메시지 id — 방이 닫힐 때까지 든다. DB의 답변 행은 턴이 시작돼야 생겨서 그 전 틈을 막는다. */
 		private final Set<UUID> askedMsgIds = new HashSet<>();
 

@@ -1,7 +1,8 @@
 {
   "type" : "error",
   "threadId" : "11111111-1111-4111-8111-111111111111",
-  "code" : "FORBIDDEN",
-  "message" : "권한이 없습니다.",
-  "traceId" : "trace-1"
+  "code" : "MESSAGE_NOT_SENT",
+  "message" : "메시지를 보내지 못했습니다.",
+  "traceId" : "trace-1",
+  "clientMsgId" : "33333333-3333-4333-8333-333333333333"
 }

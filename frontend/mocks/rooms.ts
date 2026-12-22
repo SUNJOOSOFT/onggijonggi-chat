@@ -204,7 +204,14 @@ export function errorFrame(
   message: string,
   traceId: string,
 ): WsErrorFrame {
-  return { type: 'error', threadId, code, message, traceId };
+  return {
+    type: 'error',
+    threadId,
+    code,
+    message,
+    traceId,
+    clientMsgId: null,
+  };
 }
 
 /** 목업 전용 seq 카운터. 실서버는 방마다 블록으로 예약하지만(이슈 #190), 목업은 순서만

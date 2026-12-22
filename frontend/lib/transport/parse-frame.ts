@@ -233,6 +233,7 @@ const wsErrorFrameSchema = z.object({
   code: z.string(),
   message: z.string(),
   traceId: z.string(),
+  clientMsgId: z.string().nullish(),
 });
 
 /** type 필드로 판별하는 유니온. 알려진 14개 타입 중 하나와 정확히 일치하지 않으면(미지 타입

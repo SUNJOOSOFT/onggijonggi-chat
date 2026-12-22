@@ -29,7 +29,10 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import org.assertj.core.groups.Tuple;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InOrder;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
@@ -328,8 +331,8 @@ class ThreadMessageDispatcherTest {
 		}
 
 		eventually(() -> assertThat(progressOf(room.allFrames))
-				.containsExactly("queued:CANCELLED", "error:MESSAGE_DELIVERY_FAILED"));
-		assertThat(room.frames.get(0)).isInstanceOfSatisfying(ChatQueuedFrame.class, queued -> {
+				.containsExactly("error:MESSAGE_NOT_SENT", "queued:CANCELLED", "error:MESSAGE_DELIVERY_FAILED"));
+		assertThat(room.frames.get(1)).isInstanceOfSatisfying(ChatQueuedFrame.class, queued -> {
 			assertThat(queued.turnId()).isEqualTo(turnId);
 			assertThat(queued.askedMsgId()).isEqualTo(askedMsgId);
 		});
@@ -337,6 +340,137 @@ class ThreadMessageDispatcherTest {
 		verify(msgPersistenceService, timeout(1000)).markRequestEndedBlocking(room.threadId, askedMsgId, MsgStatus.FAILED);
 		assertThat(dispatcher.dispatch(askCommand(room, "묻는 말", askedMsgId, UUID.randomUUID()))).isEmpty();
 		verify(llm, timeout(1000)).streamChat(any());
+	}
+
+	/**
+	* 번호를 받지 못해 방에 보이지 못한 메시지와, 그 뒤에서 기다리다 함께 버려진 메시지를 하나씩 보낸 사람 앞으로 알린다(이슈 #557).
+	* 묻기(#486)는 이미 올라온 메시지라 잃은 것이 없다.
+	*/
+	@Test
+	void announcesEachMessageLostBeforeItReachedTheRoom() throws InterruptedException {
+		TestRoom room = new TestRoom();
+		CountDownLatch allocating = new CountDownLatch(1);
+		CountDownLatch releaseAllocation = new CountDownLatch(1);
+		LlmChatStreamService llm = mock(LlmChatStreamService.class);
+		MsgPersistenceService msgPersistenceService = mock(MsgPersistenceService.class);
+		when(msgPersistenceService.allocateSeqBlockBlocking(eq(room.threadId), anyInt())).thenAnswer(invocation -> {
+			allocating.countDown();
+			releaseAllocation.await(2, TimeUnit.SECONDS);
+			throw new IllegalStateException("db down");
+		}).thenReturn(0L);
+		ThreadMessageDispatcher dispatcher = dispatcher(room.registry, llm, msgPersistenceService);
+
+		try {
+			dispatcher.dispatch(command(room, "먼저 한 말", "client-1", null, null));
+			assertThat(allocating.await(1, TimeUnit.SECONDS)).isTrue();
+			dispatcher.dispatch(commandFrom(room, "subject-other", "뒤에서 기다리던 말", "client-2"));
+			dispatcher.dispatch(commandFrom(room, "subject-other", "@AI 뒤에서 기다리던 질문", "client-3"));
+			dispatcher.dispatch(askCommand(room, "묻는 말", UUID.randomUUID(), UUID.randomUUID()));
+		} finally {
+			releaseAllocation.countDown();
+		}
+
+		eventually(() -> assertThat(unsent(room.frames)).containsExactlyInAnyOrder(
+				tuple("client-1", room.participant.subject()), tuple("client-2", "subject-other"),
+				tuple("client-3", "subject-other")));
+		assertThat(contents(room)).isEmpty();
+
+		// 방은 다시 살아난다 — 다시 보낸 메시지는 평소처럼 보이고, 앞서 잃은 것을 또 알리지 않는다.
+		dispatcher.dispatch(command(room, "먼저 한 말", "client-4", null, null));
+		eventually(() -> assertThat(contents(room)).containsExactly("먼저 한 말"));
+		verify(msgPersistenceService, timeout(1000)).persistHumanMessageBlocking(any(), anyLong(), any(), any(),
+				eq("먼저 한 말"), anyList());
+		verify(msgPersistenceService, after(200).times(1)).persistHumanMessageBlocking(any(), anyLong(), any(), any(),
+				any(), anyList());
+		assertThat(unsent(room.frames)).hasSize(3);
+	}
+
+	/** 번호를 받는 사이 다른 일로 방이 닫혀도, 그 메시지는 보이거나 잃었다고 알리거나 둘 중 하나다(이슈 #557). */
+	@ParameterizedTest
+	@ValueSource(booleans = {true, false})
+	void aMessageCaughtByAnotherClosingIsEitherShownOrAnnounced(boolean allocates) throws InterruptedException {
+		TestRoom room = new TestRoom();
+		CountDownLatch allocating = new CountDownLatch(1);
+		CountDownLatch releaseAllocation = new CountDownLatch(1);
+		MsgPersistenceService msgPersistenceService = mock(MsgPersistenceService.class);
+		when(msgPersistenceService.allocateSeqBlockBlocking(eq(room.threadId), anyInt())).thenAnswer(invocation -> {
+			allocating.countDown();
+			// 방을 닫으면 워커 스레드에 인터럽트가 온다 — 그것과 관계없이 끝나는 DB 호출을 흉내 낸다.
+			boolean released = false;
+			while (!released) {
+				try {
+					released = releaseAllocation.await(2, TimeUnit.SECONDS);
+				} catch (InterruptedException ignored) {
+					// 계속 기다린다.
+				}
+			}
+			if (allocates) return 0L;
+			throw new IllegalStateException("db down");
+		});
+		ThreadMessageDispatcher dispatcher = dispatcher(room.registry, mock(LlmChatStreamService.class),
+				msgPersistenceService);
+
+		try {
+			dispatcher.dispatch(command(room, "번호를 받던 말", "client-1", null, null));
+			assertThat(allocating.await(1, TimeUnit.SECONDS)).isTrue();
+			dispatcher.dispatch(command(room, "뒤에서 기다리던 말", "client-2", null, null));
+			dispatcher.closeAll();
+		} finally {
+			releaseAllocation.countDown();
+		}
+
+		String subject = room.participant.subject();
+		if (allocates) {
+			verify(msgPersistenceService, timeout(1000)).persistHumanMessageBlocking(any(), anyLong(), any(), any(),
+					eq("번호를 받던 말"), anyList());
+			eventually(() -> assertThat(contents(room)).containsExactly("번호를 받던 말"));
+			assertThat(unsent(room.frames)).containsExactly(tuple("client-2", subject));
+		} else {
+			eventually(() -> assertThat(unsent(room.frames)).containsExactlyInAnyOrder(tuple("client-1", subject),
+					tuple("client-2", subject)));
+			assertThat(contents(room)).isEmpty();
+			verify(msgPersistenceService, after(200).never()).persistHumanMessageBlocking(any(), anyLong(), any(), any(),
+					any(), anyList());
+		}
+	}
+
+	/** 방송 대기열이 꽉 차 보이지 못한 메시지도 알린다 — 방송이 아니라 통보로 보내므로 막힌 동안에도 간다(이슈 #557). */
+	@Test
+	void announcesAMessageWhoseEchoCouldNotBeBroadcast() {
+		FailingRoomSessionRegistry registry = new FailingRoomSessionRegistry();
+		TestRoom room = new TestRoom(registry);
+		MsgPersistenceService msgPersistenceService = mock(MsgPersistenceService.class);
+		ThreadMessageDispatcher dispatcher = dispatcher(registry, mock(LlmChatStreamService.class), msgPersistenceService);
+		registry.failBroadcasts = true;
+
+		dispatcher.dispatch(command(room, "일반 발화", "client-1", null, null));
+
+		eventually(() -> assertThat(unsent(room.frames))
+				.containsExactly(tuple("client-1", room.participant.subject())));
+		verify(msgPersistenceService, after(200).never()).persistHumanMessageBlocking(any(), anyLong(), any(), any(),
+				any(), anyList());
+	}
+
+	/** 방이 지워지면 다시 보낼 곳이 없다 — 기다리던 메시지를 다시 보내 달라고 알리지 않는다(이슈 #557). */
+	@Test
+	void doesNotAskToResendWhenTheRoomIsDeleted() throws InterruptedException {
+		FailingRoomSessionRegistry registry = new FailingRoomSessionRegistry();
+		TestRoom room = new TestRoom(registry);
+		ThreadMessageDispatcher dispatcher = dispatcher(registry, mock(LlmChatStreamService.class));
+		registry.blockOnContent = "붙잡힌 발화";
+
+		try {
+			dispatcher.dispatch(command(room, "붙잡힌 발화", "client-1", null, null));
+			dispatcher.dispatch(command(room, "뒤의 발화", "client-2", null, null));
+			assertThat(registry.workerBlocked.await(1, TimeUnit.SECONDS)).isTrue();
+			dispatcher.discard(room.threadId);
+		} finally {
+			registry.releaseWorker.countDown();
+		}
+
+		awaitFrameCount(room.frames, 1);
+		eventually(() -> assertThat(registry.idle(room.threadId)).isTrue());
+		assertThat(unsent(room.frames)).isEmpty();
 	}
 
 	/** 미리 받아 둔 마지막 번호를 쓴 @AI 메시지는, 답변의 번호를 받지 못해도 저장하고 취소됐다고 알린다(이슈 #556). */
@@ -360,6 +494,7 @@ class ThreadMessageDispatcherTest {
 
 		assertThat(dispatcher.dispatch(command(room, "@AI 마지막 번호", UUID.randomUUID()))).isEmpty();
 
+		// 이미 방에 보인 메시지라 "보내지 못했다"(MESSAGE_NOT_SENT, 이슈 #557)고는 하지 않는다.
 		eventually(() -> assertThat(progressOf(room.allFrames))
 				.containsExactly("queued:CANCELLED", "error:MESSAGE_DELIVERY_FAILED"));
 		UUID msgId = messageId(room, "@AI 마지막 번호");
@@ -1189,8 +1324,8 @@ class ThreadMessageDispatcherTest {
 
 		assertThat(dispatcher.dispatch(command(room, "일반 발화"))).isEmpty();
 
-		// 방송이 실패한 시점엔 보낸 사람에게 갈 통로(방 sink)가 이미 고장난 뒤라, 동기
-		// MESSAGE_DELIVERY_FAILED 대신 generation을 닫는 것으로 끝낸다(이슈 #190).
+		// 방송을 다시 시도하지 않고 generation을 닫는다(이슈 #190). 보낸 사람에게는 방송이 아니라 통보로 알린다(이슈 #557 —
+		// announcesAMessageWhoseEchoCouldNotBeBroadcast).
 		awaitFrameCount(registry.attemptedFrames, 1);
 		assertThat(registry.attemptedFrames).hasSize(1);
 	}
@@ -3717,6 +3852,25 @@ class ThreadMessageDispatcherTest {
 		return new ChatMessageCommand(room.threadId, ThrKind.COLLAB, room.userId, room.participant.subject(),
 				room.participant.displayName(), content, List.of(), null, null, null, turnId, room.connectionId, "trace",
 				null, askMsgId, Instant.parse("2025-12-21T05:03:00Z"));
+	}
+
+	/** 같은 방의 다른 사람이 보낸 발화(이슈 #557). */
+	private static ChatMessageCommand commandFrom(TestRoom room, String subject, String content, String clientMsgId) {
+		return new ChatMessageCommand(room.threadId, ThrKind.COLLAB, UUID.randomUUID(), subject, "다른 사람", content,
+				List.of(), null, null, clientMsgId, UUID.randomUUID(), UUID.randomUUID(), "trace", null);
+	}
+
+	/** 방에 보인 사람 메시지의 내용들. */
+	private static List<String> contents(TestRoom room) {
+		return room.frames.stream().filter(ChatMessageFrame.class::isInstance)
+				.map(frame -> ((ChatMessageFrame) frame).content()).toList();
+	}
+
+	/** 방에 보이지 못했다고 알린 메시지들 — 어느 메시지인지와 누구에게 알리는지(이슈 #557). */
+	private static List<Tuple> unsent(List<WsFrame> frames) {
+		return frames.stream().filter(ErrorFrame.class::isInstance).map(ErrorFrame.class::cast)
+				.filter(error -> error.code().equals("MESSAGE_NOT_SENT"))
+				.map(error -> tuple(error.clientMsgId(), error.recipientSubject())).toList();
 	}
 
 	private static boolean isThinking(WsFrame frame) {

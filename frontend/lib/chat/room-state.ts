@@ -67,6 +67,11 @@ const TERMINAL_AI_ERROR_CODES = new Set([
 /** 방의 AI 작업이 닫혀 기다리던 요청이 모두 취소됐다는 오류 코드. */
 const WAITING_CANCELLED_CODE = 'MESSAGE_DELIVERY_FAILED';
 
+/** 방의 AI 답변·요청에 관한 오류인지. 방 모두에게 오므로 내가 보낸 메시지의 결과로 읽으면 안 된다. */
+export function isAnswerError(code: string): boolean {
+  return TERMINAL_AI_ERROR_CODES.has(code) || code === WAITING_CANCELLED_CODE;
+}
+
 /** 메시지 하나. 사람과 AI를 role이 아니라 보낸 사람 유무로 가른다 — 협업방에는 보낸 사람이 여럿이다. */
 export interface RoomMessage {
   /** 서버가 준 msgId(이슈 #190). 이력과 실시간이 같은 메시지를 가리키는 근거다. */
