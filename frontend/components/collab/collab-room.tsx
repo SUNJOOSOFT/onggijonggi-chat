@@ -61,7 +61,7 @@ import { Button } from '@/components/ui/button';
 import { fetchCollabThreads } from '@/lib/api/collab';
 import { useRateLimitRecovery } from '@/lib/api/rate-limit';
 import type { ThreadApproval } from '@/lib/api/thread-approvals';
-import { activityLabel } from '@/lib/chat/activity';
+import { WAITING_LABEL, collabActivityLabel } from '@/lib/chat/activity';
 import type { RoomMembershipNotice, RoomMessage } from '@/lib/chat/room-state';
 import {
   THINKING_ACTIVITY,
@@ -77,6 +77,7 @@ import {
   latestApprovalByOrigin,
 } from '@/lib/collab/approval-status';
 import { agentInfo } from '@/lib/collab/agents';
+import { preparingText, waitingText } from '@/lib/collab/answer-progress';
 import { agentStyle } from './agent-style';
 import { useMarkRead } from '@/lib/collab/use-mark-read';
 import { useThreadApprovals } from '@/lib/collab/use-thread-approvals';
@@ -149,6 +150,21 @@ function AgentBadge({ agent }: { agent: RoomMessage['agent'] }) {
     >
       {info.label}
     </span>
+  );
+}
+
+/** 아직 글자가 나오지 않은 답변의 자리(이슈 #397·#551). 답변 말풍선과 같은 모양에 상태만 적는다. */
+function PendingAnswerRow({
+  agent,
+  children,
+}: { agent: RoomMessage['agent']; children: React.ReactNode }) {
+  return (
+    <div
+      className={`flex flex-col gap-1 rounded-lg border-l-4 bg-muted/60 px-3 py-2 ${agentStyle(agentInfo(agent).key).bar}`}
+    >
+      <AgentBadge agent={agent} />
+      {children}
+    </div>
   );
 }
 
@@ -477,6 +493,12 @@ export function CollabRoom({ threadId }: { threadId: string }) {
   );
   // 도구가 연달아 돌 때 그 사이 빈틈에 표시가 깜박이지 않게 지울 때만 잠깐 남긴다(이슈 #397).
   const activity = useLingeringActivity(state.activity);
+  // 답변 말풍선이 아직 없으면 그 자리를 따로 그린다. 말풍선이 있으면 도구 문구만 그 아래에 붙인다.
+  const preparing =
+    activity !== null &&
+    !state.messages.some((entry) => entry.id === activity.msgId)
+      ? activity
+      : null;
   const title = useThreadTitle(threadId);
   // 방 문서 패널의 첨부에 보낸 사람 이름을 붙인다. 첨부는 메시지에 실려 오므로 작성자에서 찾는다.
   const senderNames = useMemo(() => {
@@ -645,6 +667,14 @@ export function CollabRoom({ threadId }: { threadId: string }) {
               }}
               className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-scroll scrollbar-hover px-4 pt-4 [overflow-anchor:none]"
             >
+              {/* 문구가 처음부터 든 채로 생긴 줄은 읽히지 않을 수 있어, 늘 있는 자리의 글을 바꿔 알린다(이슈 #551).
+               * 둘로 나눈 것은, 한 자리에 두면 앞 답변의 도구가 바뀔 때마다 그대로인 대기 문구까지 다시 읽히기 때문이다. */}
+              <div role="status" className="sr-only">
+                {preparingText(preparing)}
+              </div>
+              <div role="status" className="sr-only">
+                {waitingText(state.waiting)}
+              </div>
               <OlderHistoryBar
                 containerRef={containerRef}
                 firstEntryId={state.messages[0]?.id ?? null}
@@ -726,31 +756,37 @@ export function CollabRoom({ threadId }: { threadId: string }) {
                           : undefined
                       }
                       activity={
-                        activity?.msgId === entry.id
-                          ? activityLabel(activity.kind, activity.target)
+                        // 말풍선이 생겼으면 더 기다리는 중이 아니다 — 잠깐 남겨 둔 "준비 중"을 그 아래에 붙이지 않는다(이슈 #551).
+                        activity?.msgId === entry.id &&
+                        activity.kind !== THINKING_ACTIVITY
+                          ? collabActivityLabel(activity.kind, activity.target)
                           : null
                       }
                     />
                   )}
                 </Fragment>
               ))}
-              {/* 답변 말풍선이 생기기 전에 도구가 돌면 AI 자리를 만들어 문구를 보인다(이슈 #397). "생각 중"(THINKING)은
-               * 그리지 않는다 — 협업방은 질문한 화면에도 첫 글자 전 자리 표시가 없어 지금 동작을 따른다(이슈 #413 결정 9). */}
-              {activity &&
-                activity.kind !== THINKING_ACTIVITY &&
-                !state.messages.some(
-                  (entry) => entry.id === activity.msgId,
-                ) && (
-                  <div
-                    className={`flex flex-col gap-1 rounded-lg border-l-4 bg-muted/60 px-3 py-2 ${agentStyle(agentInfo(activity.agent).key).bar}`}
-                  >
-                    <AgentBadge agent={activity.agent} />
-                    <ActivityLine
-                      className=""
-                      label={activityLabel(activity.kind, activity.target)}
-                    />
-                  </div>
-                )}
+              {/* 답변 말풍선이 생기기 전의 자리(이슈 #397·#551) — 준비 중이거나 도구를 쓰는 답변 하나와, 앞 답변이 끝나기를
+               * 기다리는 요청들. 서버가 알린 것만 그린다. 자리는 목록 끝이라, 기다리는 사이 오간 말이 있으면 답변은 그 위에 생긴다. */}
+              {preparing && (
+                <PendingAnswerRow agent={preparing.agent}>
+                  <ActivityLine
+                    className=""
+                    announce={false}
+                    label={collabActivityLabel(
+                      preparing.kind,
+                      preparing.target,
+                    )}
+                  />
+                </PendingAnswerRow>
+              )}
+              {state.waiting.map((entry) => (
+                <PendingAnswerRow key={entry.turnId} agent={entry.agent}>
+                  <p className="text-sm text-muted-foreground">
+                    {WAITING_LABEL}
+                  </p>
+                </PendingAnswerRow>
+              ))}
               <ScrollToBottomButton
                 visible={away}
                 newCount={newCount}

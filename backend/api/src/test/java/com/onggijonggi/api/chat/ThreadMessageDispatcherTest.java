@@ -28,6 +28,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
 import org.mockito.ArgumentCaptor;
@@ -214,12 +215,12 @@ class ThreadMessageDispatcherTest {
 		dispatcher.dispatch(command(room, "@AI first", UUID.randomUUID()));
 		verify(llm, timeout(1000)).streamChat(any());
 		assertThat(dispatcher.dispatch(askCommand(room, "묻는 말", askedMsgId, queuedTurnId))).isEmpty();
-		eventually(() -> assertThat(room.frames)
-				.contains(new ChatQueuedFrame(room.threadId, queuedTurnId, ChatQueuedStatus.QUEUED)));
+		eventually(() -> assertThat(queuedStatuses(room, queuedTurnId))
+				.contains(ChatQueuedStatus.QUEUED));
 
 		dispatcher.cancel(room.threadId, queuedTurnId, room.participant.subject());
-		eventually(() -> assertThat(room.frames)
-				.contains(new ChatQueuedFrame(room.threadId, queuedTurnId, ChatQueuedStatus.CANCELLED)));
+		eventually(() -> assertThat(queuedStatuses(room, queuedTurnId))
+				.contains(ChatQueuedStatus.CANCELLED));
 
 		assertThat(dispatcher.dispatch(askCommand(room, "묻는 말", askedMsgId, UUID.randomUUID()))).isEmpty();
 	}
@@ -237,12 +238,12 @@ class ThreadMessageDispatcherTest {
 		dispatcher.dispatch(command(room, "@AI first", UUID.randomUUID()));
 		verify(llm, timeout(1000)).streamChat(any());
 		dispatcher.dispatch(askCommand(room, "묻는 말", askedMsgId, queuedTurnId));
-		eventually(() -> assertThat(room.frames)
-				.contains(new ChatQueuedFrame(room.threadId, queuedTurnId, ChatQueuedStatus.QUEUED)));
+		eventually(() -> assertThat(queuedStatuses(room, queuedTurnId))
+				.contains(ChatQueuedStatus.QUEUED));
 
 		dispatcher.cancelCollabTurnsFrom(room.participant.subject());
-		eventually(() -> assertThat(room.frames)
-				.contains(new ChatQueuedFrame(room.threadId, queuedTurnId, ChatQueuedStatus.CANCELLED)));
+		eventually(() -> assertThat(queuedStatuses(room, queuedTurnId))
+				.contains(ChatQueuedStatus.CANCELLED));
 
 		assertThat(dispatcher.dispatch(askCommand(room, "묻는 말", askedMsgId, UUID.randomUUID()))).isEmpty();
 	}
@@ -393,7 +394,8 @@ class ThreadMessageDispatcherTest {
 			@Override
 			public void notifyRoom(UUID threadId, WsFrame frame) {
 				super.notifyRoom(threadId, frame);
-				if (frame instanceof ChatActivityFrame activity && activity.active()) {
+				if (frame instanceof ChatActivityFrame activity && activity.active()
+						&& !activity.kind().equals(ToolActivity.THINKING)) {
 					onStart.getAndSet(() -> {
 					}).run();
 				}
@@ -530,7 +532,7 @@ class ThreadMessageDispatcherTest {
 				message(room, "@AI one"),
 				message(room, "@AI two"),
 				// 앞 턴이 실행 중이라 두 번째 턴은 기다린다고 알린다(이슈 #160).
-				new ChatQueuedFrame(room.threadId, null, ChatQueuedStatus.QUEUED),
+				new ChatQueuedFrame(room.threadId, null, ChatQueuedStatus.QUEUED, null, null),
 				answer(room, "first", ChatAnswerStatus.STREAMING),
 				done(room, "first"),
 				answer(room, "second", ChatAnswerStatus.STREAMING),
@@ -2307,8 +2309,8 @@ class ThreadMessageDispatcherTest {
 
 		dispatcher.cancelCollabTurnsFrom(room.participant.subject());
 
-		eventually(() -> assertThat(room.frames)
-				.contains(new ChatQueuedFrame(room.threadId, queuedTurnId, ChatQueuedStatus.CANCELLED)));
+		eventually(() -> assertThat(queuedStatuses(room, queuedTurnId))
+				.contains(ChatQueuedStatus.CANCELLED));
 		verify(llm, times(1)).streamChat(any());
 	}
 
@@ -2325,13 +2327,13 @@ class ThreadMessageDispatcherTest {
 		dispatcher.dispatch(command(room, "@AI second", second));
 		verify(llm, timeout(1000)).streamChat(any());
 		awaitFrameCount(room.frames, 3);
-		assertThat(room.frames.get(2)).isEqualTo(new ChatQueuedFrame(room.threadId, second, ChatQueuedStatus.QUEUED));
+		assertQueuedFrame(room.frames.get(2), second, ChatQueuedStatus.QUEUED);
 
 		dispatcher.cancel(room.threadId, second, room.participant.subject());
 		firstResponse.tryEmitValue("first");
 
 		awaitFrameCount(room.frames, 6);
-		assertThat(room.frames.get(3)).isEqualTo(new ChatQueuedFrame(room.threadId, second, ChatQueuedStatus.CANCELLED));
+		assertQueuedFrame(room.frames.get(3), second, ChatQueuedStatus.CANCELLED);
 		verify(llm, times(1)).streamChat(any());
 	}
 
@@ -2381,8 +2383,8 @@ class ThreadMessageDispatcherTest {
 			dispatcher.dispatch(command(room, "@AI queued", queuedTurnId));
 			assertThat(storing.await(1, TimeUnit.SECONDS)).isTrue();
 			dispatcher.cancel(room.threadId, queuedTurnId, room.participant.subject());
-			eventually(() -> assertThat(room.frames)
-					.contains(new ChatQueuedFrame(room.threadId, queuedTurnId, ChatQueuedStatus.CANCELLED)));
+			eventually(() -> assertThat(queuedStatuses(room, queuedTurnId))
+					.contains(ChatQueuedStatus.CANCELLED));
 			Thread.sleep(100);
 			verify(msgPersistenceService, never()).markRequestEndedBlocking(any(), any(), any());
 		} finally {
@@ -2411,8 +2413,8 @@ class ThreadMessageDispatcherTest {
 		dispatcher.dispatch(command(room, "@AI first", UUID.randomUUID()));
 		verify(llm, timeout(1000)).streamChat(any());
 		dispatcher.dispatch(command(room, "@AI queued", queuedTurnId));
-		eventually(() -> assertThat(room.frames)
-				.contains(new ChatQueuedFrame(room.threadId, queuedTurnId, ChatQueuedStatus.QUEUED)));
+		eventually(() -> assertThat(queuedStatuses(room, queuedTurnId))
+				.contains(ChatQueuedStatus.QUEUED));
 
 		dispatcher.cancelCollabTurnsFrom(room.participant.subject());
 
@@ -2440,8 +2442,8 @@ class ThreadMessageDispatcherTest {
 		dispatcher.dispatch(command(room, "@AI first", UUID.randomUUID()));
 		verify(llm, timeout(1000)).streamChat(any());
 		dispatcher.dispatch(command(room, "@AI queued", queuedTurnId));
-		eventually(() -> assertThat(room.frames)
-				.contains(new ChatQueuedFrame(room.threadId, queuedTurnId, ChatQueuedStatus.QUEUED)));
+		eventually(() -> assertThat(queuedStatuses(room, queuedTurnId))
+				.contains(ChatQueuedStatus.QUEUED));
 
 		dispatcher.closeAll();
 
@@ -2498,7 +2500,7 @@ class ThreadMessageDispatcherTest {
 		}
 
 		awaitFrameCount(room.frames, 2);
-		assertThat(room.frames.get(1)).isEqualTo(new ChatQueuedFrame(room.threadId, turnId, ChatQueuedStatus.CANCELLED));
+		assertQueuedFrame(room.frames.get(1), turnId, ChatQueuedStatus.CANCELLED);
 		// 발화 자체는 받은 것이라 저장한다 — 턴만 만들지 않는다. 답변 행이 없으니 저장한 뒤 시작 전에 취소됐다고 적는다(이슈 #505).
 		verify(msgPersistenceService, timeout(1000)).persistHumanMessageBlocking(any(), anyLong(), eq(room.threadId),
 				eq(room.userId), eq("@AI stop me"), anyList());
@@ -2923,6 +2925,286 @@ class ThreadMessageDispatcherTest {
 		(searchIsRemembered ? releaseSearch : releaseFetch).countDown();
 	}
 
+	/**
+	* 협업방은 답변을 만들기 시작하면 방 전체에 "첫 글자를 기다리는 중"을 알린다(이슈 #551). 기다리던 턴은 앞 턴의 끝 뒤에
+	* 알리고, 어느 전문가의 어느 질문인지가 대기 프레임에 실린다.
+	*/
+	@Test
+	void announcesTheStartOfEachCollabAnswerAndWhoIsWaiting() {
+		TestRoom room = new TestRoom();
+		Sinks.One<String> firstResponse = Sinks.one();
+		LlmChatStreamService llm = mock(LlmChatStreamService.class);
+		when(llm.streamChat(any())).thenReturn(firstResponse.asMono().flux(), Flux.just("둘"));
+		ThreadMessageDispatcher dispatcher = dispatcher(room.registry, llm);
+		UUID first = UUID.randomUUID();
+		UUID second = UUID.randomUUID();
+
+		dispatcher.dispatch(command(room, "@LAW 하나", first));
+		dispatcher.dispatch(command(room, "@FIN 둘", second));
+		eventually(() -> assertThat(progressOf(room.allFrames)).containsExactly("THINKING:start", "queued:QUEUED"));
+		assertThat(room.allFrames).filteredOn(ChatQueuedFrame.class::isInstance).singleElement()
+				.isEqualTo(new ChatQueuedFrame(room.threadId, second, ChatQueuedStatus.QUEUED, Agent.FIN,
+						messageId(room, "@FIN 둘")));
+
+		firstResponse.tryEmitValue("하나");
+
+		eventually(() -> assertThat(progressOf(room.allFrames)).containsExactly("THINKING:start", "queued:QUEUED",
+				"answer:STREAMING", "answer:DONE", "THINKING:start", "answer:STREAMING", "answer:DONE"));
+		assertThat(room.allFrames).filteredOn(ThreadMessageDispatcherTest::isThinking).map(ChatActivityFrame.class::cast)
+				.extracting(ChatActivityFrame::turnId, ChatActivityFrame::agent, ChatActivityFrame::target)
+				.containsExactly(tuple(first, Agent.LAW, null), tuple(second, Agent.FIN, null));
+		// 알림의 msgId는 그 답변의 것이다 — 화면이 첫 글자·끝 프레임과 이어 지운다.
+		assertThat(room.allFrames).filteredOn(ThreadMessageDispatcherTest::isThinking).map(ChatActivityFrame.class::cast)
+				.extracting(ChatActivityFrame::msgId)
+				.containsExactlyElementsOf(room.frames.stream().filter(ChatAnswerFrame.class::isInstance)
+						.map(frame -> ((ChatAnswerFrame) frame).msgId()).distinct().toList());
+	}
+
+	/** 앞 답변이 실패하면 끝·오류를 알린 뒤에 다음 답변의 시작을 알린다 — 뒤바뀌면 화면이 다음 표시를 오류로 지운다(이슈 #551). */
+	@Test
+	void announcesTheNextStartOnlyAfterThePreviousFailure() {
+		TestRoom room = new TestRoom();
+		Sinks.One<String> firstResponse = Sinks.one();
+		LlmChatStreamService llm = mock(LlmChatStreamService.class);
+		when(llm.streamChat(any())).thenReturn(firstResponse.asMono().flux(), Flux.never());
+		ThreadMessageDispatcher dispatcher = dispatcher(room.registry, llm);
+
+		dispatcher.dispatch(command(room, "@AI 하나"));
+		dispatcher.dispatch(command(room, "@AI 둘"));
+		eventually(() -> assertThat(progressOf(room.allFrames)).hasSize(2));
+		firstResponse.tryEmitError(new IllegalStateException("model"));
+
+		eventually(() -> assertThat(progressOf(room.allFrames)).containsExactly("THINKING:start", "queued:QUEUED",
+				"answer:FAILED", "error:INTERNAL_ERROR", "THINKING:start"));
+	}
+
+	/** 묻기(이슈 #486)로 부른 답변도 시작을 알리고, 기다리면 에코가 없으므로 원래 메시지를 가리킨다(이슈 #551). */
+	@Test
+	void announcesAsksToo() {
+		TestRoom room = new TestRoom();
+		LlmChatStreamService llm = mock(LlmChatStreamService.class);
+		when(llm.streamChat(any())).thenReturn(Flux.never());
+		ThreadMessageDispatcher dispatcher = dispatcher(room.registry, llm);
+		UUID waitingMsgId = UUID.randomUUID();
+		UUID waitingTurnId = UUID.randomUUID();
+
+		dispatcher.dispatch(askCommand(room, "묻는 말", UUID.randomUUID(), UUID.randomUUID()));
+		dispatcher.dispatch(askCommand(room, "다음 묻는 말", waitingMsgId, waitingTurnId));
+
+		eventually(() -> assertThat(progressOf(room.allFrames)).containsExactly("THINKING:start", "queued:QUEUED"));
+		assertThat(room.allFrames).contains(
+				new ChatQueuedFrame(room.threadId, waitingTurnId, ChatQueuedStatus.QUEUED, null, waitingMsgId));
+	}
+
+	/** 1:1은 질문한 화면이 스스로 "생각 중…"을 그린다 — 시작도, 도구가 끝난 뒤도 알리지 않는다(이슈 #551). */
+	@Test
+	void directRoomsGetNoThinkingBroadcast() {
+		TestRoom room = new TestRoom();
+		LlmChatStreamService llm = mock(LlmChatStreamService.class);
+		when(llm.streamChat(any())).thenAnswer(invocation -> {
+			TurnToolExecutions toolExecutions = ((ChatStreamRequest) invocation.getArgument(0)).toolExecutions();
+			toolExecutions.wrap(new ToolCallback[] { fakeTool("webSearch") })[0].call("{\"query\":\"서울 날씨\"}");
+			return Flux.just("답");
+		});
+		ThreadMessageDispatcher dispatcher = dispatcher(room.registry, llm);
+
+		dispatcher.dispatch(directCommand(room, "서울 날씨", UUID.randomUUID(), reservedTurn()));
+
+		eventually(() -> assertThat(progressOf(room.allFrames)).containsExactly("WEB_SEARCH:start", "WEB_SEARCH:end",
+				"answer:STREAMING", "answer:DONE"));
+	}
+
+	/** 글자 없이 도구가 끝나면 다시 기다리는 중이라고 알리고, 글자가 나온 뒤의 도구는 알리지 않는다(이슈 #551). */
+	@Test
+	void announcesWaitingAgainWhenAToolEndsBeforeAnyText() {
+		TestRoom room = new TestRoom();
+		LlmChatStreamService llm = mock(LlmChatStreamService.class);
+		when(llm.streamChat(any())).thenAnswer(invocation -> {
+			TurnToolExecutions toolExecutions = ((ChatStreamRequest) invocation.getArgument(0)).toolExecutions();
+			ToolCallback search = toolExecutions.wrap(new ToolCallback[] { fakeTool("webSearch") })[0];
+			search.call("{\"query\":\"먼저\"}");
+			return Flux.concat(Flux.just("답"), Mono.fromCallable(() -> search.call("{\"query\":\"나중\"}"))
+					.thenMany(Flux.just(" 끝")));
+		});
+		ThreadMessageDispatcher dispatcher = dispatcher(room.registry, llm);
+
+		dispatcher.dispatch(command(room, "@AI 서울 날씨"));
+
+		eventually(() -> assertThat(progressOf(room.allFrames)).containsExactly("THINKING:start", "WEB_SEARCH:start",
+				"WEB_SEARCH:end", "THINKING:start", "answer:STREAMING", "WEB_SEARCH:start", "WEB_SEARCH:end",
+				"answer:STREAMING", "answer:DONE"));
+	}
+
+	/** 겹쳐 돌던 도구가 남아 있으면 기다리는 중이 아니라 그 도구를 다시 알린다 — 화면은 "끝"에서 표시를 지웠다(이슈 #551). */
+	@Test
+	void announcesTheStillRunningToolAgainWhenAnOverlappingToolEnds() throws InterruptedException {
+		TestRoom room = new TestRoom();
+		CountDownLatch searchRunning = new CountDownLatch(1);
+		CountDownLatch bothRunning = new CountDownLatch(1);
+		CountDownLatch releaseSearch = new CountDownLatch(1);
+		CountDownLatch releaseFetch = new CountDownLatch(1);
+		LlmChatStreamService llm = mock(LlmChatStreamService.class);
+		when(llm.streamChat(any())).thenAnswer(invocation -> {
+			TurnToolExecutions toolExecutions = ((ChatStreamRequest) invocation.getArgument(0)).toolExecutions();
+			ToolCallback[] tools = toolExecutions.wrap(new ToolCallback[] {
+					blockingTool("webSearch", searchRunning, releaseSearch),
+					blockingTool("webFetch", bothRunning, releaseFetch) });
+			return Flux.merge(
+					Mono.fromCallable(() -> tools[0].call("{\"query\":\"서울 날씨\"}")).subscribeOn(Schedulers.boundedElastic()),
+					Mono.fromCallable(() -> {
+						searchRunning.await(2, TimeUnit.SECONDS);
+						return tools[1].call("{\"url\":\"https://example.com/a\"}");
+					}).subscribeOn(Schedulers.boundedElastic()))
+					.thenMany(Flux.<String>never());
+		});
+		ThreadMessageDispatcher dispatcher = dispatcher(room.registry, llm);
+
+		dispatcher.dispatch(command(room, "@AI 서울 날씨"));
+		assertThat(bothRunning.await(2, TimeUnit.SECONDS)).isTrue();
+		releaseSearch.countDown();
+		eventually(() -> assertThat(progressOf(room.allFrames)).containsExactly("THINKING:start", "WEB_SEARCH:start",
+				"WEB_FETCH:start", "WEB_SEARCH:end", "WEB_FETCH:start"));
+		releaseFetch.countDown();
+		eventually(() -> assertThat(progressOf(room.allFrames)).endsWith("WEB_FETCH:end", "THINKING:start"));
+	}
+
+	/** 도구가 끝나 다시 기다리는 중이라고 알리는 사이 턴이 끝나면 "끝"을 바로 이어, 끝난 답변에 표시가 남지 않게 한다(이슈 #551). */
+	@Test
+	void waitingAgainRacingTheTurnEndIsFollowedByAnEnd() {
+		AtomicReference<Runnable> onSecondThinking = new AtomicReference<>(() -> {
+		});
+		java.util.concurrent.atomic.AtomicInteger thinkingCount = new java.util.concurrent.atomic.AtomicInteger();
+		RoomSessionRegistry registry = new RoomSessionRegistry(Duration.ofMillis(50)) {
+			@Override
+			public void notifyRoom(UUID threadId, WsFrame frame) {
+				if (isThinking(frame) && ((ChatActivityFrame) frame).active() && thinkingCount.incrementAndGet() == 2) {
+					onSecondThinking.get().run();
+				}
+				super.notifyRoom(threadId, frame);
+			}
+		};
+		TestRoom room = new TestRoom(registry);
+		LlmChatStreamService llm = mock(LlmChatStreamService.class);
+		when(llm.streamChat(any())).thenAnswer(invocation -> {
+			TurnToolExecutions toolExecutions = ((ChatStreamRequest) invocation.getArgument(0)).toolExecutions();
+			ToolCallback search = toolExecutions.wrap(new ToolCallback[] { fakeTool("webSearch") })[0];
+			return Mono.fromCallable(() -> search.call("{\"query\":\"서울 날씨\"}"))
+					.subscribeOn(Schedulers.boundedElastic())
+					.thenMany(Flux.<String>never());
+		});
+		ThreadMessageDispatcher dispatcher = dispatcher(registry, llm);
+		UUID turnId = UUID.randomUUID();
+		onSecondThinking.set(() -> dispatcher.cancel(room.threadId, turnId, room.participant.subject()));
+
+		dispatcher.dispatch(command(room, "@AI 서울 날씨", turnId));
+
+		eventually(() -> assertThat(progressOf(room.allFrames)).containsExactly("THINKING:start", "WEB_SEARCH:start",
+				"WEB_SEARCH:end", "answer:CANCELLED", "THINKING:start", "THINKING:end"));
+	}
+
+	/** 도중에 들어온 사람은 진행 중인 답과 함께 기다리는 요청을 순서대로 모두 받는다(이슈 #551). */
+	@Test
+	void snapshotListsWaitingTurnsAfterTheRunningOne() {
+		TestRoom room = new TestRoom();
+		LlmChatStreamService llm = mock(LlmChatStreamService.class);
+		when(llm.streamChat(any())).thenReturn(Flux.never());
+		ThreadMessageDispatcher dispatcher = dispatcher(room.registry, llm);
+		UUID second = UUID.randomUUID();
+		UUID third = UUID.randomUUID();
+
+		dispatcher.dispatch(command(room, "@LAW 하나", UUID.randomUUID()));
+		dispatcher.dispatch(command(room, "@FIN 둘", second));
+		dispatcher.dispatch(command(room, "@AI 셋", third));
+		eventually(() -> assertThat(queuedStatuses(room, third)).contains(ChatQueuedStatus.QUEUED));
+
+		List<WsFrame> snapshot = dispatcher.snapshotFor(room.threadId, "subject-newcomer");
+
+		assertThat(progressOf(snapshot)).containsExactly("THINKING:start", "queued:QUEUED", "queued:QUEUED");
+		assertThat(snapshot.subList(1, 3)).containsExactly(
+				new ChatQueuedFrame(room.threadId, second, ChatQueuedStatus.QUEUED, Agent.FIN, messageId(room, "@FIN 둘")),
+				new ChatQueuedFrame(room.threadId, third, ChatQueuedStatus.QUEUED, null, messageId(room, "@AI 셋")));
+	}
+
+	/** 끝 프레임이 나가는 사이 들어온 연결에도 기다리는 요청이 빠지지 않는다(이슈 #551). */
+	@Test
+	void snapshotTakenWhileATurnIsEndingStillListsWaitingTurns() {
+		AtomicReference<ThreadMessageDispatcher> dispatcherRef = new AtomicReference<>();
+		AtomicReference<List<WsFrame>> snapshot = new AtomicReference<>();
+		RoomSessionRegistry registry = new RoomSessionRegistry(Duration.ofMillis(50)) {
+			@Override
+			public boolean broadcastToRoom(UUID id, WsFrame frame) {
+				boolean sent = super.broadcastToRoom(id, frame);
+				if (frame instanceof ChatAnswerFrame answer && answer.status() == ChatAnswerStatus.DONE) {
+					snapshot.compareAndSet(null, dispatcherRef.get().snapshotFor(id, "subject-newcomer"));
+				}
+				return sent;
+			}
+		};
+		TestRoom room = new TestRoom(registry);
+		Sinks.One<String> firstResponse = Sinks.one();
+		LlmChatStreamService llm = mock(LlmChatStreamService.class);
+		when(llm.streamChat(any())).thenReturn(firstResponse.asMono().flux(), Flux.never());
+		dispatcherRef.set(dispatcher(registry, llm));
+
+		dispatcherRef.get().dispatch(command(room, "@AI 하나"));
+		dispatcherRef.get().dispatch(command(room, "@AI 둘"));
+		eventually(() -> assertThat(progressOf(room.allFrames)).hasSize(2));
+		firstResponse.tryEmitValue("답");
+
+		eventually(() -> assertThat(snapshot.get()).isNotNull());
+		assertThat(progressOf(snapshot.get())).containsExactly("answer:DONE", "queued:QUEUED");
+	}
+
+	/** 방이 지워지거나 서버가 꺼져 방의 AI 작업이 한꺼번에 끝나면, 기다리던 턴마다 취소를 알린다(이슈 #551). */
+	@Test
+	void closingTheRoomCancelsEveryWaitingTurnByName() {
+		List<Consumer<ClosingRoom>> closings = List.of(
+				closing -> closing.dispatcher().discard(closing.room().threadId),
+				closing -> closing.dispatcher().closeAll());
+		for (Consumer<ClosingRoom> close : closings) {
+			TestRoom room = new TestRoom();
+			LlmChatStreamService llm = mock(LlmChatStreamService.class);
+			when(llm.streamChat(any())).thenReturn(Flux.never());
+			ThreadMessageDispatcher dispatcher = dispatcher(room.registry, llm);
+			UUID second = UUID.randomUUID();
+			UUID third = UUID.randomUUID();
+			dispatcher.dispatch(command(room, "@AI 하나", UUID.randomUUID()));
+			dispatcher.dispatch(command(room, "@AI 둘", second));
+			dispatcher.dispatch(command(room, "@AI 셋", third));
+			eventually(() -> assertThat(queuedStatuses(room, third)).contains(ChatQueuedStatus.QUEUED));
+
+			close.accept(new ClosingRoom(dispatcher, room));
+
+			eventually(() -> {
+				assertThat(queuedStatuses(room, second)).endsWith(ChatQueuedStatus.CANCELLED);
+				assertThat(queuedStatuses(room, third)).endsWith(ChatQueuedStatus.CANCELLED);
+			});
+		}
+	}
+
+	/** 방송이 막혀 방이 닫힐 때도 기다리던 턴의 취소는 화면에 닿는다 — 못 닿으면 대기 표시가 남는다(이슈 #551). */
+	@Test
+	void waitingTurnsAreCancelledEvenWhenBroadcastsFail() {
+		FailingRoomSessionRegistry registry = new FailingRoomSessionRegistry();
+		TestRoom room = new TestRoom(registry);
+		Sinks.Many<String> source = Sinks.many().unicast().onBackpressureBuffer();
+		LlmChatStreamService llm = mock(LlmChatStreamService.class);
+		when(llm.streamChat(any())).thenReturn(source.asFlux());
+		ThreadMessageDispatcher dispatcher = dispatcher(registry, llm);
+		UUID second = UUID.randomUUID();
+		dispatcher.dispatch(command(room, "@AI 하나", UUID.randomUUID()));
+		dispatcher.dispatch(command(room, "@AI 둘", second));
+		eventually(() -> assertThat(queuedStatuses(room, second)).contains(ChatQueuedStatus.QUEUED));
+
+		registry.failBroadcasts = true;
+		source.tryEmitNext("답");
+
+		eventually(() -> assertThat(queuedStatuses(room, second)).endsWith(ChatQueuedStatus.CANCELLED));
+	}
+
+	private record ClosingRoom(ThreadMessageDispatcher dispatcher, TestRoom room) {
+	}
+
 	private static ToolCallback blockingTool(String name, CountDownLatch running, CountDownLatch release) {
 		return new ToolCallback() {
 			@Override
@@ -2934,7 +3216,8 @@ class ThreadMessageDispatcherTest {
 			public String call(String input) {
 				running.countDown();
 				try {
-					release.await(2, TimeUnit.SECONDS);
+					// eventually(3초)보다 길게 — 확인하기 전에 도구가 저절로 끝나 버리지 않게 한다.
+					release.await(10, TimeUnit.SECONDS);
 				} catch (InterruptedException error) {
 					Thread.currentThread().interrupt();
 				}
@@ -3293,6 +3576,33 @@ class ThreadMessageDispatcherTest {
 				null, askMsgId, Instant.parse("2025-12-21T05:03:00Z"));
 	}
 
+	private static boolean isThinking(WsFrame frame) {
+		return frame instanceof ChatActivityFrame activity && activity.kind().equals(ToolActivity.THINKING);
+	}
+
+	private static List<ChatQueuedStatus> queuedStatuses(TestRoom room, UUID turnId) {
+		return room.frames.stream().filter(ChatQueuedFrame.class::isInstance).map(ChatQueuedFrame.class::cast)
+				.filter(frame -> turnId.equals(frame.turnId())).map(ChatQueuedFrame::status).toList();
+	}
+
+	private static void assertQueuedFrame(WsFrame frame, UUID turnId, ChatQueuedStatus status) {
+		assertThat(frame).isInstanceOfSatisfying(ChatQueuedFrame.class, queued -> {
+			assertThat(queued.turnId()).isEqualTo(turnId);
+			assertThat(queued.status()).isEqualTo(status);
+		});
+	}
+
+	/** 화면의 진행 표시가 보는 것만 한 줄로 — 대기·활동·답변 상태(이슈 #551). 사람 메시지는 뺀다. */
+	private static List<String> progressOf(List<WsFrame> frames) {
+		return frames.stream().map(frame -> {
+			if (frame instanceof ChatQueuedFrame queued) return "queued:" + queued.status();
+			if (frame instanceof ChatActivityFrame activity) return activity.kind() + (activity.active() ? ":start" : ":end");
+			if (frame instanceof ChatAnswerFrame answer) return "answer:" + answer.status();
+			if (frame instanceof ErrorFrame error) return "error:" + error.code();
+			return "";
+		}).filter(line -> !line.isEmpty()).toList();
+	}
+
 	private static ChatMessageCommand command(TestRoom room, String content) {
 		return command(room, content, null);
 	}
@@ -3390,7 +3700,11 @@ class ThreadMessageDispatcherTest {
 
 		private final RoomSessionRegistry.RoomMembership membership;
 
+		/** 받은 프레임에서 "답변 준비 중"(THINKING) 알림을 뺀 것 — 그 알림이 관심사가 아닌 테스트가 순서·개수를 센다. */
 		private final List<WsFrame> frames = new CopyOnWriteArrayList<>();
+
+		/** 받은 그대로(이슈 #551). */
+		private final List<WsFrame> allFrames = new CopyOnWriteArrayList<>();
 
 		private final Disposable subscription;
 
@@ -3408,7 +3722,12 @@ class ThreadMessageDispatcherTest {
 			this.userId = userId;
 			this.participant = new PresenceParticipant("subject-" + userId, "발화자");
 			this.membership = registry.join(threadId, connectionId, participant);
-			this.subscription = membership.frames().subscribe(frames::add);
+			this.subscription = membership.frames().subscribe(frame -> {
+				allFrames.add(frame);
+				if (!isThinking(frame)) {
+					frames.add(frame);
+				}
+			});
 		}
 	}
 

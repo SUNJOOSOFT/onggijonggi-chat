@@ -591,6 +591,15 @@ describe('parseFrame — system.notice(#29)', () => {
     expect(parseFrame(queued)).toEqual(queued);
     expect(parseFrame({ type: 'pong' })).toEqual({ type: 'pong' });
     expect(parseFrame({ ...queued, status: 'started' })).toBeNull();
+    // 부른 전문가와 답할 메시지는 나중에 더한 필드다(이슈 #551) — 없어도 받고, 있으면 값을 지킨다.
+    const named = { ...queued, agent: 'law', askedMsgId: 'msg-1' };
+    expect(parseFrame(named)).toEqual(named);
+    expect(parseFrame({ ...named, agent: null, askedMsgId: null })).toEqual({
+      ...named,
+      agent: null,
+      askedMsgId: null,
+    });
+    expect(parseFrame({ ...named, agent: 'xyz' })).toBeNull();
   });
 
   it('chat.message는 clientMsgId·turnId를, chat.answer는 turnId·model을 요구한다 — 서버가 null이어도 늘 싣는다(이슈 #160)', () => {

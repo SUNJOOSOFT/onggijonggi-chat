@@ -46,17 +46,26 @@ function isTerminalStatus(status: AnswerStatus): status is TerminalStatus {
   return status === 'cancelled' || status === 'denied' || status === 'failed';
 }
 
-/** 도구가 아니라 첫 글자를 기다리는 중이라는 활동 종류(이슈 #413 결정 9) — 방에 막 들어온 화면에만 온다. */
+/**
+ * 도구가 아니라 첫 글자를 기다리는 중이라는 활동 종류(이슈 #413 결정 9). 협업방에는 답변이 시작될 때와 글자 없이 도구가
+ * 끝날 때마다 오고(이슈 #551), 1:1에는 방에 막 들어온 화면에만 온다.
+ */
 export const THINKING_ACTIVITY = 'THINKING';
 
 /** 방에 접근할 수 없다는 뜻의 에러 코드(백엔드 ErrorFrame이 02·EDGE에서 쓰는 값). */
 const FORBIDDEN_CODE = 'FORBIDDEN';
+/**
+ * AI 턴이 끝났다는 오류 코드. INTERNAL_ERROR는 넣지 않는다 — 서버가 메시지 하나를 처리하지 못했다고 보낸 사람에게만 답할 때도
+ * 쓰는 코드라, 여기 두면 남이 부른 답변의 진행 표시와 흐르는 말풍선까지 그 사람 화면에서 끝난다(이슈 #551). 턴이 정말
+ * 실패했으면 msgId를 단 failed 끝 프레임이 먼저 온다.
+ */
 const TERMINAL_AI_ERROR_CODES = new Set([
   'MODEL_UNAVAILABLE',
-  'INTERNAL_ERROR',
   'AI_TURN_TIMEOUT',
   'AI_TOOL_CALL_NOT_EXECUTED',
 ]);
+/** 방의 AI 작업이 닫혀 기다리던 요청이 모두 취소됐다는 오류 코드. */
+const WAITING_CANCELLED_CODE = 'MESSAGE_DELIVERY_FAILED';
 
 /** 메시지 하나. 사람과 AI를 role이 아니라 보낸 사람 유무로 가른다 — 협업방에는 보낸 사람이 여럿이다. */
 export interface RoomMessage {
@@ -244,10 +253,20 @@ export interface RoomState {
   pendingAnswers: Record<string, number>;
   /**
    * 지금 AI 턴이 실행 중인 도구(이슈 #397). 방마다 AI 턴은 한 번에 하나라 한 칸이고, 다음 도구가 시작하면
-   * 덮어쓴다. 도구 끝 알림, 그 턴 답변의 종료, 종결 오류, 연결 끊김(clearActivity)에서 지운다 — 서버가
-   * 저장하지 않으므로 재접속한 화면은 다음 알림부터 본다.
+   * 덮어쓴다. 도구 끝 알림, 그 턴 답변의 종료, 종결 오류, 연결 끊김(clearLiveProgress)에서 지운다 — 다시
+   * 구독하면 서버가 지금 모습을 새로 보낸다.
    */
   activity: RoomActivity | null;
+  /**
+   * 앞 답변이 끝나기를 기다리는 AI 요청(이슈 #551). 온 순서대로 둔다. 활동과 달리 여러 개일 수 있어 따로 모으고,
+   * 앞 답변이 실패해도 남는다. 시작·취소 신호와 연결 끊김에서 지운다.
+   */
+  waiting: WaitingAnswer[];
+  /**
+   * 이미 시작했거나 취소된 턴의 turnId(이슈 #551). 방에 들어올 때 받는 지금 모습은 방 프레임과 다른 길로 와서, 그
+   * 턴의 시작·취소보다 늦은 "기다리는 중"이 올 수 있다 — 지울 신호가 이미 지나갔으므로 받지 않는다.
+   */
+  leftQueue: ReadonlySet<string>;
   /**
    * 지금까지 이력으로 받은 가장 작은 seq(이슈 #480) — 위로 스크롤해 이전 분을 이어 받을 때의 커서다. 이력을 한 건도 못
    * 받았으면 null이다. 화면에 그린 줄이 아니라 서버가 준 행 기준이라, 그리지 않는 줄(SYSTEM·빈 예약 행)만 있는 분도
@@ -270,6 +289,13 @@ export interface RoomActivity {
   agent: ChatAnswerFrame['agent'];
 }
 
+/** 앞 답변이 끝나기를 기다리는 AI 요청 하나(이슈 #551). */
+export interface WaitingAnswer {
+  turnId: string;
+  /** 부른 역할 에이전트. `@AI`면 null이다. */
+  agent: ChatAnswerFrame['agent'];
+}
+
 export const initialRoomState: RoomState = {
   participants: [],
   messages: [],
@@ -278,13 +304,34 @@ export const initialRoomState: RoomState = {
   lastSeq: null,
   pendingAnswers: {},
   activity: null,
+  waiting: [],
+  leftQueue: new Set(),
   oldestSeq: null,
   hasMoreHistory: false,
 };
 
-/** 연결이 끊기면 진행 중 표시를 지운다 — 끊긴 동안 끝 알림을 놓칠 수 있다(이슈 #397). */
-export function clearActivity(state: RoomState): RoomState {
+/** 진행 중 표시를 지운다. */
+function clearActivity(state: RoomState): RoomState {
   return state.activity === null ? state : { ...state, activity: null };
+}
+
+/**
+ * 이 방의 신호가 끊겼을 때(연결 끊김·구독 해지) 진행 중 표시와 기다리는 요청을 지운다 — 끊긴 동안 끝·시작 알림을 놓칠 수
+ * 있다(이슈 #397·#551). 다시 붙으면 서버가 지금 모습을 새로 보낸다.
+ */
+export function clearLiveProgress(state: RoomState): RoomState {
+  const cleared = clearActivity(state);
+  return cleared.waiting.length === 0 ? cleared : { ...cleared, waiting: [] };
+}
+
+/** 그 턴이 대기열을 떠났다고 적고(시작·취소) 기다리는 표시를 지운다. 답변 조각마다 불리므로 바뀔 것이 없으면 그대로 둔다. */
+function leaveQueue(state: RoomState, turnId: string | null): RoomState {
+  if (turnId === null || state.leftQueue.has(turnId)) return state;
+  return {
+    ...state,
+    waiting: state.waiting.filter((entry) => entry.turnId !== turnId),
+    leftQueue: new Set(state.leftQueue).add(turnId),
+  };
 }
 
 /** 그 msgId의 답변이 이미 있고 더 흐르지 않는지. 말풍선이 아직 없으면(도구가 첫 글자보다 먼저 돎) false다. */
@@ -1010,10 +1057,23 @@ export function applyFrame(state: RoomState, frame: WsFrame): RoomState {
         createdAt: frame.createdAt ?? null,
       });
 
-    // AI 턴 대기·시작 전 취소(이슈 #160). 이 화면은 아직 "대기 중"을 그리지 않는다 — 1:1을 이
-    // 프레임으로 옮기는 #162가 두 화면에 함께 붙인다. 시작한 턴은 chat.answer가 따로 온다.
-    case 'chat.queued':
-      return state;
+    // AI 턴 대기·시작 전 취소(이슈 #160). 협업방이 기다리는 요청을 그린다(이슈 #551) — 1:1 화면은 읽지 않는다.
+    // turnId가 없으면 나중에 어느 줄을 지울지 알 수 없어 그리지 않는다(이 화면이 보내는 발화에는 늘 있다).
+    case 'chat.queued': {
+      const { turnId } = frame;
+      if (frame.status === 'cancelled') return leaveQueue(state, turnId);
+      if (
+        turnId === null ||
+        state.leftQueue.has(turnId) ||
+        state.waiting.some((entry) => entry.turnId === turnId)
+      ) {
+        return state;
+      }
+      return {
+        ...state,
+        waiting: [...state.waiting, { turnId, agent: frame.agent ?? null }],
+      };
+    }
 
     // 연결 생존 확인의 응답이라 방 상태와 무관하다. 허브(ws-rooms.ts)가 화면에 넘기지 않지만
     // WsFrame 유니온의 한 갈래라 여기서도 받는다.
@@ -1056,19 +1116,22 @@ export function applyFrame(state: RoomState, frame: WsFrame): RoomState {
     // 도구 실행 중 표시(이슈 #397). 지금 도는 것 하나만 둔다 — 시작이면 덮어쓰고, 끝이면 그 턴의 것만 지운다.
     // 이미 끝난 답변의 늦은 시작은 받지 않는다 — 서버가 경합 때 끝을 바로 잇지만, 그 끝을 못 받으면 완료된 말풍선
     // 아래에 진행 표시가 남는다.
-    case 'chat.activity':
-      if (frame.active && isFinishedAnswer(state, frame.msgId)) return state;
+    case 'chat.activity': {
+      // 무엇이든 그 턴의 신호가 왔으면 더 기다리는 중이 아니다(이슈 #551).
+      const started = leaveQueue(state, frame.turnId);
+      if (frame.active && isFinishedAnswer(started, frame.msgId))
+        return started;
       // "생각 중"은 첫 글자 전에만 뜻이 있다 — 방에 들어올 때 받은 이 표시가 첫 조각보다 늦게 와도 남기지 않는다(이슈 #413).
       if (
         frame.active &&
         frame.kind === THINKING_ACTIVITY &&
-        messageIndexById(state, frame.msgId) !== null
+        messageIndexById(started, frame.msgId) !== null
       ) {
-        return state;
+        return started;
       }
       return frame.active
         ? {
-            ...state,
+            ...started,
             activity: {
               msgId: frame.msgId,
               kind: frame.kind,
@@ -1076,7 +1139,8 @@ export function applyFrame(state: RoomState, frame: WsFrame): RoomState {
               agent: frame.agent,
             },
           }
-        : clearActivityOf(state, frame.msgId);
+        : clearActivityOf(started, frame.msgId);
+    }
 
     case 'chat.message':
       // 같은 메시지가 이력으로도 실시간으로도 올 수 있다 — msgId로 한 번만 남긴다(이슈 #190).
@@ -1096,13 +1160,15 @@ export function applyFrame(state: RoomState, frame: WsFrame): RoomState {
 
     case 'chat.answer': {
       // 답변이 끝나면(완료·중지·거부·실패) 그 턴의 도구 진행 표시도 함께 지운다(이슈 #397). 글자가 오면 "생각 중"도 지운다(이슈 #413).
+      // 답변이 온 턴은 더 기다리는 중이 아니다 — 시작 알림은 버려질 수 있는 힌트라 여기서도 지운다(이슈 #551).
       const hasText = frame.delta !== '' || (frame.content ?? '') !== '';
+      const started = leaveQueue(state, frame.turnId);
       const answered =
         frame.status === 'streaming'
           ? hasText
-            ? clearThinkingOf(state, frame.msgId)
-            : state
-          : clearActivityOf(state, frame.msgId);
+            ? clearThinkingOf(started, frame.msgId)
+            : started
+          : clearActivityOf(started, frame.msgId);
       // 이전에는 "흐르는 중인 답변"을 뒤에서 찾았다. 이제 프레임이 자기 msgId를 들고 오므로
       // 그 값으로 직접 찾는다(이슈 #190) — 턴이 겹쳐도 어느 답변의 delta인지 분명하다.
       const index = messageIndexById(answered, frame.msgId);
@@ -1158,7 +1224,12 @@ export function applyFrame(state: RoomState, frame: WsFrame): RoomState {
             })
           : state;
       // 종결 오류는 턴을 끝내므로 도구 진행 표시도 지운다(이슈 #397). 답변 말풍선이 생기기 전에 끝났을 수도 있다.
-      const nextState = terminal ? clearActivity(ended) : ended;
+      // 기다리는 요청은 앞 답변의 오류와 관계없이 남는다 — 방의 AI 작업이 통째로 닫혔다는 오류에서만 모두 지운다(이슈 #551).
+      const settled = terminal ? clearActivity(ended) : ended;
+      const nextState =
+        frame.code === WAITING_CANCELLED_CODE
+          ? { ...settled, waiting: [] }
+          : settled;
       return {
         ...nextState,
         error: {

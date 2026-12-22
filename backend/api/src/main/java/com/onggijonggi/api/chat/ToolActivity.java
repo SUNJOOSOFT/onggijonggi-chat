@@ -19,8 +19,14 @@ record ToolActivity(String kind, String target) {
 	/** 대상이 이보다 많은 글자면 잘라서 보낸다. */
 	static final int MAX_TARGET_LENGTH = 100;
 
-	/** 도구가 아니라 "첫 글자를 기다리는 중" — 방에 막 들어온 화면에만 보낸다(이슈 #413 결정 9). 화면은 "생각 중…"으로 읽는다. */
+	/** 도구가 아니라 "첫 글자를 기다리는 중". 협업방에는 답변이 시작될 때와 글자 없이 도구가 끝날 때 방 전체에 보내고
+	 * (이슈 #551), 막 들어온 화면에는 방 종류와 관계없이 보낸다(이슈 #413 결정 9). 문구는 화면이 고른다. */
 	static final String THINKING = "THINKING";
+
+	/** 첫 글자를 기다리는 중이라는 활동. 대상이 없다. */
+	static ToolActivity thinking() {
+		return new ToolActivity(THINKING, null);
+	}
 
 	static Optional<ToolActivity> of(String toolName, String input, ObjectMapper json) {
 		return switch (toolName) {

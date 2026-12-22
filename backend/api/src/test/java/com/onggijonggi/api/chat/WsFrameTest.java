@@ -125,7 +125,7 @@ class WsFrameTest {
 						participant.displayName(), "content", List.of(new MsgFileView(UUID.randomUUID(), "보고서.pdf"))),
 				new SystemNoticeFrame(threadId, "warning", "RISKY_CONTENT", "위험 감지", "trace-2"),
 				new ErrorFrame(threadId, "FORBIDDEN", "권한이 없습니다.", "trace-1"),
-				new ChatQueuedFrame(threadId, UUID.randomUUID(), ChatQueuedStatus.QUEUED),
+				new ChatQueuedFrame(threadId, UUID.randomUUID(), ChatQueuedStatus.QUEUED, Agent.LAW, UUID.randomUUID()),
 				new PongFrame());
 
 		for (WsFrame frame : frames) {
@@ -153,7 +153,7 @@ class WsFrameTest {
 	@Test
 	void serializesQueuedAndPongFramesWithTypeTags() throws Exception {
 		String queued = objectMapper.writeValueAsString(
-				new ChatQueuedFrame(UUID.randomUUID(), null, ChatQueuedStatus.CANCELLED));
+				new ChatQueuedFrame(UUID.randomUUID(), null, ChatQueuedStatus.CANCELLED, null, null));
 		String pong = objectMapper.writeValueAsString(new PongFrame());
 
 		assertThat(queued).contains("\"type\":\"chat.queued\"", "\"status\":\"cancelled\"", "\"turnId\":null");

@@ -31,6 +31,8 @@ import {
 
 const PORT = Number(process.env.MOCK_WS_PORT ?? 4001);
 const TOKEN_INTERVAL_MS = 40;
+/** 답변이 시작된 뒤 첫 글자까지 기다리는 시간 — 화면이 "준비 중"을 보일 틈을 둔다(이슈 #551). */
+const FIRST_TOKEN_DELAY_MS = 1200;
 const SAMPLE_CITATION: Citation = {
   docId: 'mock-doc-1',
   title: '목업 근거 문서',
@@ -114,6 +116,25 @@ async function streamAiAnswer(job: MockAiJob): Promise<void> {
     job.turnId,
   );
 
+  // 실서버처럼 협업방에는 답변이 시작됐다고 먼저 알리고(이슈 #551), 첫 글자까지 잠깐 기다린다.
+  // 첫 글자 전에 실패하는 방(error-before)은 답 프레임이 없다 — 실서버처럼 시작은 알리고, 뒤이은 오류가 표시를 지운다.
+  if (!directRooms.has(job.threadId)) {
+    const answer = frames.find((frame) => frame.type === 'chat.answer');
+    const announced = broadcast(job, {
+      type: 'chat.activity',
+      threadId: job.threadId,
+      msgId:
+        answer?.type === 'chat.answer' ? answer.msgId : crypto.randomUUID(),
+      turnId: job.turnId,
+      kind: 'THINKING',
+      target: null,
+      active: true,
+      agent: null,
+    });
+    if (!announced) return;
+    await sleep(FIRST_TOKEN_DELAY_MS);
+  }
+
   for (let i = 0; i < frames.length; i++) {
     // 부른 사람이 멈추면 cancelled 한 장으로 스트림을 닫는다 — 실서버처럼 그때까지 보낸 내용을 content에 싣는다
     // (이슈 #162 §3.2, #413 — 협업방도 예전의 done이 아니라 cancelled다).
@@ -145,6 +166,8 @@ function queuedFrame(job: MockAiJob, status: 'queued' | 'cancelled'): WsFrame {
     threadId: job.threadId,
     turnId: job.turnId,
     status,
+    agent: null,
+    askedMsgId: null,
   };
 }
 

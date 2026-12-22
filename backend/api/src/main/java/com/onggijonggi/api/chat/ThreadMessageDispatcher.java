@@ -423,6 +423,7 @@ public class ThreadMessageDispatcher {
 			} else if (state.active == null) {
 				turnToStart = new ActiveTurn(pendingTurn, state.seqBlock);
 				state.active = turnToStart;
+				turnToStart.announceStart();
 				admitted = true;
 			} else if (state.pending.size() >= maxPendingPerRoom) {
 				endedStatus = MsgStatus.DENIED;
@@ -534,7 +535,7 @@ public class ThreadMessageDispatcher {
 	}
 
 	private static ChatQueuedFrame queuedFrame(PendingTurn turn, ChatQueuedStatus status) {
-		return new ChatQueuedFrame(turn.threadId(), turn.turnId(), status);
+		return new ChatQueuedFrame(turn.threadId(), turn.turnId(), status, turn.agent(), turn.askedMsgId());
 	}
 
 	/** 방송 실패가 이 경로를 더 망가뜨리지 않게 삼킨다 — 이미 통지 성격의 호출이다. 방에 아무도 없으면 버려진다. */
@@ -594,6 +595,7 @@ public class ThreadMessageDispatcher {
 	*   이슈 #413 결정 12). 흐르는 조각에 한 번만 실리는 agent·groundingNotice도 싣는다.
 	* - 실행 중인 도구가 있으면 그 chat.activity(시작).
 	* - 둘 다 없으면 THINKING 활동 — 첫 글자를 기다리는 중이라는 표시다.
+	* - 협업방이면 차례를 기다리는 턴마다 chat.queued(queued)를 뒤에 붙인다(이슈 #551).
 	* 진행 중인 턴이 없으면 아무것도 보내지 않는다. 이미 끝을 잡았으면 낸 끝 프레임을 준다(실패는 끝 프레임이 없어 이력에서
 	* 보인다).
 	*/
@@ -603,8 +605,13 @@ public class ThreadMessageDispatcher {
 			return List.of();
 		}
 		ActiveTurn activeTurn;
+		List<WsFrame> frames = new ArrayList<>();
+		List<WsFrame> waiting = new ArrayList<>();
 		synchronized (state) {
 			activeTurn = state.closed ? null : state.active;
+			if (activeTurn != null && state.kind == ThrKind.COLLAB) {
+				state.pending.forEach(turn -> waiting.add(queuedFrame(turn, ChatQueuedStatus.QUEUED)));
+			}
 		}
 		if (activeTurn == null) {
 			return List.of();
@@ -613,9 +620,12 @@ public class ThreadMessageDispatcher {
 			// 끝 프레임이 방송되는 사이 들어온 연결은 그 프레임을 못 받을 수 있다 — 방에 붙고(join) 구독을 걸기(attach)
 			// 전에 나간 방송은 받는 사람이 없어 버려진다(이슈 #413). 다음 턴으로 넘어가기 전이면 그 끝 프레임을 준다.
 			ChatAnswerFrame ended = activeTurn.endFrame;
-			return ended == null ? List.of() : List.of(ended.forRecipient(subject));
+			if (ended != null) {
+				frames.add(ended.forRecipient(subject));
+			}
+			frames.addAll(waiting);
+			return frames;
 		}
-		List<WsFrame> frames = new ArrayList<>();
 		PendingTurn turn = activeTurn.turn;
 		if (activeTurn.hasNonBlankOutput.get()) {
 			frames.add(new ChatAnswerFrame(threadId, activeTurn.msgId, turn.turnId(), modelIdFor(turn), activeTurn.seq, "",
@@ -631,6 +641,7 @@ public class ThreadMessageDispatcher {
 			frames.add(new ChatActivityFrame(threadId, activeTurn.msgId, turn.turnId(), ToolActivity.THINKING, null, true,
 					turn.agent()));
 		}
+		frames.addAll(waiting);
 		return frames;
 	}
 
@@ -1424,6 +1435,9 @@ public class ThreadMessageDispatcher {
 			if (next == null || nextTurn != null) {
 				state.active = nextTurn;
 			}
+			if (nextTurn != null) {
+				nextTurn.announceStart();
+			}
 		}
 		if (next == null) {
 			closeIfIdle(state);
@@ -1459,6 +1473,7 @@ public class ThreadMessageDispatcher {
 	* - FAILURE: 방송 통로 고장·서버 종료 — 사람이 멈춘 것이 아니라 진행 턴과 1:1 예약 행을 FAILED로 남긴다(이슈 #413
 	*   결정 10). 남은 대기 턴이 있었으면 취소를 한 번 알린다.
 	* - DELETED: 방이 지워졌다 — 저장할 행이 없어 끊기만 한다.
+	* 협업방은 어느 쪽이든 기다리던 턴마다 chat.queued(cancelled)를 보내 화면의 대기 표시를 지운다(이슈 #551).
 	* 돌려주는 Mono는 시작된 실패 저장이다 — 서버 종료 때만 기다린다.
 	*/
 	private List<Mono<Void>> closeRoom(RoomAiState state, Closing closing) {
@@ -1495,6 +1510,7 @@ public class ThreadMessageDispatcher {
 				broadcastQuietly(state.threadId, endFrame(activeTurn, ChatAnswerStatus.CANCELLED,
 						activeTurn.content.toString(), List.of()));
 			}
+			announceWaitingCancelled(state, pendingTurns);
 			return List.of();
 		}
 		List<Mono<Void>> persistences = new ArrayList<>();
@@ -1503,6 +1519,7 @@ public class ThreadMessageDispatcher {
 			// 붙어 있는 화면의 말풍선이 "생성 중"에 남지 않게 실패를 한 번 알린다 — 통로가 고장이면 이것도 못 갈 수 있다.
 			broadcastQuietly(state.threadId, endFrame(activeTurn, ChatAnswerStatus.FAILED, "", List.of()));
 		}
+		announceWaitingCancelled(state, pendingTurns);
 		if (state.kind == ThrKind.DIRECT) {
 			pendingTurns.forEach(turn -> {
 				if (turn.reservedTurn() != null) {
@@ -1531,6 +1548,17 @@ public class ThreadMessageDispatcher {
 			}
 		}
 		return persistences;
+	}
+
+	/**
+	* 방이 닫히며 시작하지 못하게 된 협업방 대기 턴을 턴마다 알린다(이슈 #551). 1:1은 대기 표시가 없어 보내지 않는다.
+	* 방송이 아니라 통보로 보낸다 — 방송 대기열이 꽉 차서 닫히는 중이면 방송은 버려지고, 화면에 대기 표시가 남는다.
+	*/
+	private void announceWaitingCancelled(RoomAiState state, List<PendingTurn> pendingTurns) {
+		if (state.kind == ThrKind.COLLAB) {
+			pendingTurns.forEach(turn -> roomSessionRegistry.notifyIfListening(state.threadId,
+					queuedFrame(turn, ChatQueuedStatus.CANCELLED)));
+		}
 	}
 
 	/**
@@ -1838,6 +1866,8 @@ public class ThreadMessageDispatcher {
 		 * 끝나도 그 턴의 것에만 쌓인다. */
 		private final TurnToolExecutions toolExecutions;
 
+		private final ActivityBroadcaster activities = new ActivityBroadcaster();
+
 		/** 이 턴이 낸 끝 프레임(완료·중지·실패). 다음 턴으로 넘어가기 전에 들어온 연결·1:1 재전송에 다시 준다(이슈 #413). */
 		private volatile ChatAnswerFrame endFrame;
 
@@ -1857,10 +1887,27 @@ public class ThreadMessageDispatcher {
 		}
 
 		/**
+		* 답변이 시작됐다고 방에 알린다(이슈 #551). 1:1은 질문한 화면이 스스로 "생각 중…"을 그려 보내지 않는다. active로 놓은
+		* 바로 뒤, 같은 방 잠금 안에서 부른다 — 중지도 그 잠금 안에서 끝을 잡으므로 끝 프레임이 이 알림보다 먼저 나갈 수 없다.
+		*/
+		void announceStart() {
+			if (collab()) {
+				activities.thinking();
+			}
+		}
+
+		private boolean collab() {
+			return turn.reservedTurn() == null;
+		}
+
+		/**
 		* 이 턴의 도구 실행 시작·끝을 방에 활동 프레임으로 알린다(이슈 #397). 이미 끝난 턴(완료·중지·오류)의 늦은
 		* 알림은 보내지 않는다 — 끝난 턴에서도 이미 요청된 도구는 끝까지 돌기 때문이다(#390). 진행 표시는 화면 힌트라
 		* 방송이 아니라 부가 통보로 보낸다(notifyRoom) — 넘치거나 전송이 실패하면 버려질 뿐 방의 AI 작업을 실패로 닫지 않고,
 		* 방송 대기열 자리도 먹지 않는다. 버려진 "끝"은 화면이 답변 종료·종결 오류·연결 끊김에서 지운다.
+		*
+		* 협업방은 글자 없이 도구가 끝나면 첫 글자를 기다리는 중(THINKING)을, 겹쳐 돌던 도구가 남았으면 그 도구를 다시
+		* 알린다(이슈 #551) — 화면은 "끝"에서 이 턴의 표시를 지우므로, 알리지 않으면 그 뒤로 아무것도 보이지 않는다.
 		*/
 		private final class ActivityBroadcaster implements ToolExecutionListener {
 
@@ -1875,14 +1922,31 @@ public class ThreadMessageDispatcher {
 						.ifPresent(activity -> broadcast(activity, false));
 			}
 
-			private void broadcast(ToolActivity activity, boolean active) {
+			/** 도구가 겹쳐 돌면 여러 스레드가 부른다 — 기억한 도구와 내보낸 순서가 어긋나지 않게 한 번에 하나씩 한다. */
+			private synchronized void broadcast(ToolActivity activity, boolean active) {
 				// 끝난 도구가 지금 기억한 도구일 때만 비운다 — 도구가 둘 겹쳐 돌면 먼저 끝난 쪽이 다른 도구의 표시를 지웠다.
-				currentActivity.updateAndGet(current -> active ? activity : activity.equals(current) ? null : current);
+				ToolActivity running = currentActivity
+						.updateAndGet(current -> active ? activity : activity.equals(current) ? null : current);
 				if (terminalClaimed.get()) return;
-				send(activity, active);
-				// 위 확인과 넣기 사이에 턴이 끝났으면 "시작"이 종료 프레임 뒤에 들어갔을 수 있다 — 그러면 화면은 지울
-				// 계기를 다시 못 받아(그 뒤 "끝"은 위에서 막힌다) 표시가 남는다. 다시 보고 끝났으면 "끝"을 바로 잇는다.
-				if (active && terminalClaimed.get()) {
+				if (active) {
+					sendStart(activity);
+					return;
+				}
+				send(activity, false);
+				if (collab() && !hasNonBlankOutput.get()) {
+					sendStart(running == null ? ToolActivity.thinking() : running);
+				}
+			}
+
+			synchronized void thinking() {
+				sendStart(ToolActivity.thinking());
+			}
+
+			private void sendStart(ToolActivity activity) {
+				send(activity, true);
+				// 끝났는지 보고 넣는 사이에 턴이 끝났으면 "시작"이 종료 프레임 뒤에 들어갔을 수 있다 — 그러면 화면은 지울
+				// 계기를 다시 못 받아(그 뒤 "끝"은 broadcast가 막는다) 표시가 남는다. 다시 보고 끝났으면 "끝"을 바로 잇는다.
+				if (terminalClaimed.get()) {
 					send(activity, false);
 				}
 			}
@@ -1900,7 +1964,7 @@ public class ThreadMessageDispatcher {
 			this.terminalPersisted = turn.terminalPersisted();
 			this.startedAt = turn.reservedTurn() != null ? turn.reservedTurn().agentCreatedAt() : Instant.now();
 			this.toolExecutions = new TurnToolExecutions(turn.threadId(), turn.traceId(),
-					List.of(new ActivityBroadcaster()), webGuard);
+					List.of(activities), webGuard);
 			if (turn.reservedTurn() != null) {
 				// DIRECT — PENDING AGENT는 DirectChatTurnService가 이미 만들어뒀다(이슈 #162).
 				// 새로 만들지 않고 그 msgId·seq를 그대로 쓴다.

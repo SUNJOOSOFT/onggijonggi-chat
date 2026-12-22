@@ -264,9 +264,10 @@ export interface ApprovalChangedFrame {
  * 아직 시작하지 않은 @AI 턴의 상태(이슈 #160). 방마다 AI 턴은 한 번에 하나라, 앞 턴이 있으면 뒤
  * 턴은 기다린다 — 이 신호가 없으면 화면은 "느린 응답"과 "대기 중"을 구분하지 못한다.
  *
- * queued는 기다리기 시작했다는 뜻이다. 턴이 실제로 시작되면 따로 오지 않고, 같은 turnId를 단
- * chat.answer가 오는 것이 곧 시작이다. cancelled는 시작하기 전에 취소됐다는 뜻이다(시작한 턴의
- * 취소는 chat.answer done이 알린다).
+ * queued는 기다리기 시작했다는 뜻이다. 방에 막 들어온 연결에도 기다리는 턴마다 온다(이슈 #551). 턴이
+ * 실제로 시작되면 이 프레임은 따로 오지 않고, 같은 turnId를 단 chat.activity(THINKING, 협업방만)나
+ * chat.answer가 오는 것이 곧 시작이다. cancelled는 시작하기 전에 끝났다는 뜻이다(시작한 턴의 중지는
+ * chat.answer cancelled가 알린다).
  *
  * 방 전체에 온다. 턴을 부른 발화의 chat.message 에코에도 같은 turnId가 실려 있어 다른 참여자의
  * 화면도 이 값으로 말풍선을 찾는다.
@@ -276,6 +277,10 @@ export interface ChatQueuedFrame {
   threadId: string;
   turnId: string | null;
   status: 'queued' | 'cancelled';
+  /** 부른 역할 에이전트. `@AI`거나 1:1이면 null이다(이슈 #551). 옛 서버는 보내지 않는다. */
+  agent?: ChatAnswerFrame['agent'];
+  /** 이 턴이 답할 메시지의 id. 1:1이면 null이다(이슈 #551). 옛 서버는 보내지 않는다. */
+  askedMsgId?: string | null;
 }
 
 /**
@@ -313,7 +318,8 @@ export interface RoomSubscribedFrame {
  * AI 턴이 도구를 실행하기 시작했거나(active=true) 끝냈음(false)을 알린다(이슈 #397). 서버는 저장하지 않고,
  * 이미 끝난 턴의 늦은 알림은 보내지 않는다(시작이 턴 종료와 엇갈리면 끝을 바로 이어 보낸다). msgId는 chat.answer의 msgId와 같은 턴 식별자다. kind는 종류
  * 코드이고 문구는 화면이 고른다(lib/chat/activity.ts) — 모르는 코드도 받는다. target은 검색어·주소·파일
- * 이름처럼 그 도구가 다루는 대상이다.
+ * 이름처럼 그 도구가 다루는 대상이다. kind가 THINKING이면 도구가 아니라 첫 글자를 기다리는 중이다 — 협업방에는
+ * 답변이 시작될 때 방 전체에 온다(이슈 #551).
  */
 export interface ChatActivityFrame {
   type: 'chat.activity';
