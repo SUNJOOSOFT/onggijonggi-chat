@@ -6,5 +6,6 @@
   "kind" : "WEB_SEARCH",
   "target" : "서울 날씨",
   "active" : true,
-  "agent" : "fin"
+  "agent" : "fin",
+  "seq" : 45
 }

@@ -664,10 +664,10 @@ public class ThreadMessageDispatcher {
 		ToolActivity activity = activeTurn.currentActivity.get();
 		if (activity != null) {
 			frames.add(new ChatActivityFrame(threadId, activeTurn.msgId, turn.turnId(), activity.kind(), activity.target(),
-					true, turn.agent()));
+					true, turn.agent(), activeTurn.seq));
 		} else if (!activeTurn.hasNonBlankOutput.get()) {
 			frames.add(new ChatActivityFrame(threadId, activeTurn.msgId, turn.turnId(), ToolActivity.THINKING, null, true,
-					turn.agent()));
+					turn.agent(), activeTurn.seq));
 		}
 		frames.addAll(waiting);
 		return frames;
@@ -2012,7 +2012,7 @@ public class ThreadMessageDispatcher {
 				// 턴이 시작될 때의 방 세대가 아니라 지금 방으로 보낸다 — 비었다 다시 붙은 화면에도 가야 한다(이슈 #413).
 				roomSessionRegistry.notifyRoom(turn.threadId(),
 						new ChatActivityFrame(turn.threadId(), msgId, turn.turnId(), activity.kind(), activity.target(),
-								active, turn.agent()));
+								active, turn.agent(), seq));
 			}
 		}
 

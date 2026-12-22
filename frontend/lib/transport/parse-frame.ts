@@ -223,6 +223,7 @@ const chatActivityFrameSchema = z.object({
     z.literal('law'),
     z.null(),
   ]),
+  seq: z.number().nullish(),
 });
 
 /** 연결 수립 자체가 실패하는 경우처럼 특정 방에 속하지 않는 오류는 threadId가 null일 수

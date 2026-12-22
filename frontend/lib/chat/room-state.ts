@@ -251,9 +251,10 @@ export interface RoomState {
    */
   lastSeq: number | null;
   /**
-   * 이력에서 아직 PENDING이던(그리지 않은) AI 답변의 id → seq(이슈 #413). 이력을 받은 뒤 구독을 걸기 전에 그 답이 끝나면
-   * 끝 프레임도 지금까지 내용도 오지 않는다 — 따라잡기 커서를 그 앞에서 멈춰(catchUpCursor) 다음 따라잡기가 끝난 답을
-   * 다시 가져오게 한다. 말풍선이 생기거나 이력이 끝난 상태로 오면 더는 보지 않는다.
+   * 만드는 중인데 아직 말풍선이 없는 AI 답변의 id → seq. 이력에서 PENDING이던 것(이슈 #413)과 시작 알림을 받은 것(이슈
+   * #555)이다. 신호가 끊긴 사이 그 답이 끝나면 끝 프레임도 지금까지 내용도 오지 않는다 — 따라잡기 커서를 그 앞에서
+   * 멈춰(catchUpCursor) 다음 따라잡기가 끝난 답을 다시 가져오게 한다. 그래서 진행 표시와 달리 연결이 끊겨도 지우지 않는다.
+   * 말풍선이 생기거나 이력이 끝난 상태로 오면 더는 보지 않는다.
    */
   pendingAnswers: Record<string, number>;
   /**
@@ -500,14 +501,17 @@ export function advanceCursor(current: number | null, seq: number): number {
 }
 
 /**
- * 재연결·따라잡기에 실을 커서(이슈 #413). 받은 가장 큰 seq(lastSeq)에서, 아직 흐르는 중인 AI 말풍선과 이력에서 PENDING이던
- * 답변 앞에서 멈춘다 — 끊긴 사이 그 답이 끝났으면 끝 프레임이 안 와 "생성 중"에 머무르는데, 커서가 그 seq를 지나 있으면
+ * 재연결·따라잡기에 실을 커서(이슈 #413). 받은 가장 큰 seq(lastSeq)에서, 아직 흐르는 중인 AI 말풍선과 말풍선이 생기기 전인
+ * 답변(pendingAnswers) 앞에서 멈춘다 — 끊긴 사이 그 답이 끝났으면 끝 프레임이 안 오는데, 커서가 그 seq를 지나 있으면
  * 따라잡기도 그 행을 다시 가져오지 않는다. 이미 받은 행이 다시 와도 applyHistory가 id로 거른다.
+ *
+ * 받은 메시지가 없으면 준비 중인 답변을 알아도 null이다 — 그 앞부터만 받으면 이전 대화가 빠진다(이슈 #555).
  */
 export function catchUpCursor(state: RoomState): number | null {
+  if (state.lastSeq === null) return null;
   let cursor = state.lastSeq;
   const holdBefore = (seq: number) => {
-    cursor = cursor === null ? seq - 1 : Math.min(cursor, seq - 1);
+    cursor = Math.min(cursor, seq - 1);
   };
   for (const entry of state.messages) {
     if (!isNotice(entry) && entry.from === null && entry.streaming) {
@@ -1023,7 +1027,7 @@ function insertAnswer(state: RoomState, frame: ChatAnswerFrame): RoomState {
   };
   const inserted: RoomState = {
     ...state,
-    // 말풍선이 생겼으니 이력의 PENDING으로 커서를 멈출 까닭이 없다 — 이제 흐르는 말풍선으로 멈춘다.
+    // 말풍선이 생겼으니 준비 중으로 적어 둔 것으로 커서를 멈출 까닭이 없다 — 이제 흐르는 말풍선으로 멈춘다.
     pendingAnswers,
     messages: insertBySeq(state.messages, [message], state.lastSeq),
     lastSeq: advanceCursor(state.lastSeq, frame.seq),
@@ -1158,17 +1162,22 @@ export function applyFrame(state: RoomState, frame: WsFrame): RoomState {
       ) {
         return started;
       }
-      return frame.active
-        ? {
-            ...started,
-            activity: {
-              msgId: frame.msgId,
-              kind: frame.kind,
-              target: frame.target,
-              agent: frame.agent,
-            },
-          }
-        : clearActivityOf(started, frame.msgId);
+      if (!frame.active) return clearActivityOf(started, frame.msgId);
+      const { seq } = frame;
+      return {
+        ...started,
+        activity: {
+          msgId: frame.msgId,
+          kind: frame.kind,
+          target: frame.target,
+          agent: frame.agent,
+        },
+        // 말풍선이 있으면 커서는 그것으로 멈추므로 적지 않는다.
+        pendingAnswers:
+          seq == null || messageIndexById(started, frame.msgId) !== null
+            ? started.pendingAnswers
+            : { ...started.pendingAnswers, [frame.msgId]: seq },
+      };
     }
 
     case 'chat.message':
