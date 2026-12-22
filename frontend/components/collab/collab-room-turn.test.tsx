@@ -256,26 +256,25 @@ describe('CollabRoom — 이미 올린 메시지를 AI에게 묻기(이슈 #486)
     expect(current.ask).toHaveBeenCalledWith('m1');
   });
 
-  it('누른 뒤에는 같은 메시지의 버튼을 감춰 연달아 누르지 못하게 한다', () => {
-    const current = room([myMessage('m1', true)]);
-    current.ask.mockReturnValue({ turnId: 't1' });
-    useRoom.mockReturnValue(current);
-    render(<CollabRoom threadId="room-1" />);
+  it('물은 메시지의 버튼만 감춰 연달아 누르지 못하게 하고, 취소되면 다시 보인다(이슈 #556)', () => {
+    const messages = [myMessage('m1', true), myMessage('m2', true)];
+    const askButtons = () =>
+      screen.queryAllByRole('button', { name: 'AI에게 묻기' });
+    const asked = room(messages, null, { asked: new Map([['m1', 't1']]) });
+    useRoom.mockReturnValue(asked);
+    const { rerender } = render(<CollabRoom threadId="room-1" />);
 
-    fireEvent.click(screen.getByRole('button', { name: 'AI에게 묻기' }));
+    expect(askButtons()).toHaveLength(1);
+    fireEvent.click(askButtons()[0]);
+    expect(asked.ask).toHaveBeenCalledWith('m2');
 
-    expect(screen.queryByRole('button', { name: 'AI에게 묻기' })).toBeNull();
-  });
+    const released = room(messages);
+    useRoom.mockReturnValue(released);
+    rerender(<CollabRoom threadId="room-1" />);
 
-  it('보내지 못했으면(끊김) 버튼을 그대로 둔다', () => {
-    const current = room([myMessage('m1', true)]);
-    current.ask.mockReturnValue(null);
-    useRoom.mockReturnValue(current);
-    render(<CollabRoom threadId="room-1" />);
-
-    fireEvent.click(screen.getByRole('button', { name: 'AI에게 묻기' }));
-
-    expect(screen.getByRole('button', { name: 'AI에게 묻기' })).toBeTruthy();
+    expect(askButtons()).toHaveLength(2);
+    fireEvent.click(askButtons()[0]);
+    expect(released.ask).toHaveBeenCalledWith('m1');
   });
 });
 

@@ -421,7 +421,11 @@ public class ThreadMessageDispatcher {
 					broadcastQuietly(state.threadId, queuedFrame(pendingTurn, ChatQueuedStatus.CANCELLED));
 				}
 			} else if (state.active == null) {
+				// 답변의 번호를 받다 DB 오류가 나면 예외가 워커로 나가 방을 닫는다. 그때 closeRoom이 취소를 알리고 메시지를
+				// 저장할 수 있게, 만드는 동안 대기열에 둔다(이슈 #556). 도는 턴이 없으면 대기열은 비어 있어 순서가 바뀌지 않는다.
+				state.pending.addLast(pendingTurn);
 				turnToStart = new ActiveTurn(pendingTurn, state.seqBlock);
+				state.pending.removeLast();
 				state.active = turnToStart;
 				turnToStart.announceStart();
 				admitted = true;
@@ -1470,7 +1474,7 @@ public class ThreadMessageDispatcher {
 
 	/**
 	* 방의 AI 작업을 일이 남은 채로 닫는다.
-	* - FAILURE: 방송 통로 고장·서버 종료 — 사람이 멈춘 것이 아니라 진행 턴과 1:1 예약 행을 FAILED로 남긴다(이슈 #413
+	* - FAILURE: 방송 통로 고장·DB 실패·서버 종료 — 사람이 멈춘 것이 아니라 진행 턴과 1:1 예약 행을 FAILED로 남긴다(이슈 #413
 	*   결정 10). 남은 대기 턴이 있었으면 취소를 한 번 알린다.
 	* - DELETED: 방이 지워졌다 — 저장할 행이 없어 끊기만 한다.
 	* 협업방은 어느 쪽이든 기다리던 턴마다 chat.queued(cancelled)를 보내 화면의 대기 표시를 지운다(이슈 #551).
@@ -1510,7 +1514,7 @@ public class ThreadMessageDispatcher {
 				broadcastQuietly(state.threadId, endFrame(activeTurn, ChatAnswerStatus.CANCELLED,
 						activeTurn.content.toString(), List.of()));
 			}
-			announceWaitingCancelled(state, pendingTurns);
+			announceWaitingCancelled(state, pendingTurns, inFlightTurns);
 			return List.of();
 		}
 		List<Mono<Void>> persistences = new ArrayList<>();
@@ -1519,7 +1523,7 @@ public class ThreadMessageDispatcher {
 			// 붙어 있는 화면의 말풍선이 "생성 중"에 남지 않게 실패를 한 번 알린다 — 통로가 고장이면 이것도 못 갈 수 있다.
 			broadcastQuietly(state.threadId, endFrame(activeTurn, ChatAnswerStatus.FAILED, "", List.of()));
 		}
-		announceWaitingCancelled(state, pendingTurns);
+		announceWaitingCancelled(state, pendingTurns, inFlightTurns);
 		if (state.kind == ThrKind.DIRECT) {
 			pendingTurns.forEach(turn -> {
 				if (turn.reservedTurn() != null) {
@@ -1536,8 +1540,14 @@ public class ThreadMessageDispatcher {
 			});
 		} else {
 			// 협업방 대기 턴은 답변 행이 없어 시작 전에 끝났다고 따로 적는다(이슈 #505). 워커가 꺼내지 않은 발화(inFlight)는
-			// 방송·저장되지 않아 이력에 없으므로 적을 것이 없다.
+			// 방송·저장되지 않아 이력에 없으므로 적을 것이 없다 — 이미 저장된 메시지를 묻는 것(#486)만 적는다(이슈 #556).
 			pendingTurns.forEach(turn -> persistences.add(recordEndedBeforeStart(turn, MsgStatus.FAILED)));
+			inFlightTurns.forEach(turn -> {
+				UUID askMsgId = turn.queued().command().askMsgId();
+				if (askMsgId != null) {
+					persistences.add(recordEndedBeforeStart(state.threadId, askMsgId, Mono.empty(), MsgStatus.FAILED));
+				}
+			});
 		}
 		if (waitingTurnsCancelled) {
 			try {
@@ -1551,13 +1561,20 @@ public class ThreadMessageDispatcher {
 	}
 
 	/**
-	* 방이 닫히며 시작하지 못하게 된 협업방 대기 턴을 턴마다 알린다(이슈 #551). 1:1은 대기 표시가 없어 보내지 않는다.
+	* 방이 닫히며 시작하지 못하게 된 협업방 턴을 턴마다 알린다(이슈 #551). 1:1은 대기 표시가 없어 보내지 않는다.
+	* 워커가 아직 꺼내지 않은 턴도 알린다 — 묻기(#486)를 누른 화면이 그 메시지를 다시 물을 수 있게 푸는 신호다(이슈 #556).
 	* 방송이 아니라 통보로 보낸다 — 방송 대기열이 꽉 차서 닫히는 중이면 방송은 버려지고, 화면에 대기 표시가 남는다.
 	*/
-	private void announceWaitingCancelled(RoomAiState state, List<PendingTurn> pendingTurns) {
+	private void announceWaitingCancelled(RoomAiState state, List<PendingTurn> pendingTurns,
+			List<InFlightTurn> inFlightTurns) {
 		if (state.kind == ThrKind.COLLAB) {
 			pendingTurns.forEach(turn -> roomSessionRegistry.notifyIfListening(state.threadId,
 					queuedFrame(turn, ChatQueuedStatus.CANCELLED)));
+			inFlightTurns.forEach(turn -> {
+				ChatMessageCommand command = turn.queued().command();
+				roomSessionRegistry.notifyIfListening(state.threadId, new ChatQueuedFrame(state.threadId, command.turnId(),
+						ChatQueuedStatus.CANCELLED, turn.queued().agent(), command.askMsgId()));
+			});
 		}
 	}
 

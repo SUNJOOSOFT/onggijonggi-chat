@@ -380,6 +380,35 @@ describe('useRoom.ask — 이미 올린 메시지를 그대로 AI에게 묻기(�
     });
 
     expect(asked).toBeNull();
+    expect(result.current.state.asked.size).toBe(0);
+  });
+
+  it('보낸 메시지를 물었다고 적고, 시작하지 못하고 취소되면 푼다(이슈 #556)', () => {
+    capturedListeners = [];
+    mocks.subscribeRoom.mockImplementationOnce(
+      captureAnd({ send: vi.fn(() => true) }),
+    );
+    const { result } = renderHook(() =>
+      useRoom(THREAD, { fetchHistory: emptyHistory }),
+    );
+
+    let turnId = '';
+    act(() => {
+      turnId = result.current.ask('msg-1')?.turnId ?? '';
+    });
+    expect([...result.current.state.asked]).toEqual([['msg-1', turnId]]);
+
+    act(() => {
+      capturedListeners[0].onFrame({
+        type: 'chat.queued',
+        threadId: THREAD,
+        turnId,
+        status: 'cancelled',
+        agent: null,
+        askedMsgId: 'msg-1',
+      });
+    });
+    expect(result.current.state.asked.size).toBe(0);
   });
 });
 

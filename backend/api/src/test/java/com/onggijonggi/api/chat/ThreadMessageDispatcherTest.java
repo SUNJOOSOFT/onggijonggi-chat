@@ -59,6 +59,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.after;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.inOrder;
@@ -267,6 +268,148 @@ class ThreadMessageDispatcherTest {
 
 		eventually(() -> assertThat(dispatcher.dispatch(askCommand(room, "묻는 말", askedMsgId, UUID.randomUUID())))
 				.isEmpty());
+	}
+
+	/** 답변의 번호를 받지 못해 시작하지 못한 묻기도 취소됐다고 알리고, 같은 메시지를 다시 물을 수 있다(이슈 #556). */
+	@Test
+	void anAskWhoseAnswerCannotStartIsAnnouncedAndCanBeAskedAgain() {
+		TestRoom room = new TestRoom();
+		LlmChatStreamService llm = mock(LlmChatStreamService.class);
+		when(llm.streamChat(any())).thenReturn(Flux.never());
+		MsgPersistenceService msgPersistenceService = mock(MsgPersistenceService.class);
+		when(msgPersistenceService.recentCompleteContextBlocking(eq(room.threadId), anyInt())).thenReturn(List.of());
+		// 묻기는 사람 메시지를 새로 만들지 않아, 이 방이 처음 받는 번호가 곧 답변의 번호다.
+		when(msgPersistenceService.allocateSeqBlockBlocking(eq(room.threadId), anyInt()))
+				.thenThrow(new IllegalStateException("db down")).thenReturn(0L);
+		ThreadMessageDispatcher dispatcher = dispatcher(room.registry, llm, msgPersistenceService);
+		UUID askedMsgId = UUID.randomUUID();
+		UUID turnId = UUID.randomUUID();
+
+		assertThat(dispatcher.dispatch(askCommand(room, "묻는 말", askedMsgId, turnId))).isEmpty();
+
+		eventually(() -> assertThat(progressOf(room.allFrames))
+				.containsExactly("queued:CANCELLED", "error:MESSAGE_DELIVERY_FAILED"));
+		assertThat(room.frames.get(0)).isInstanceOfSatisfying(ChatQueuedFrame.class, queued -> {
+			assertThat(queued.turnId()).isEqualTo(turnId);
+			assertThat(queued.askedMsgId()).isEqualTo(askedMsgId);
+		});
+		verify(msgPersistenceService, timeout(1000)).markRequestEndedBlocking(room.threadId, askedMsgId, MsgStatus.FAILED);
+		verify(llm, never()).streamChat(any());
+
+		assertThat(dispatcher.dispatch(askCommand(room, "묻는 말", askedMsgId, UUID.randomUUID()))).isEmpty();
+		verify(llm, timeout(1000)).streamChat(any());
+	}
+
+	/** 앞 메시지의 실패로 방이 닫힐 때 워커가 아직 꺼내지 않은 묻기도 어느 것이 취소됐는지 알리고, 다시 물을 수 있다(이슈 #556). */
+	@Test
+	void anAskStillInTheInboxWhenTheRoomClosesIsAnnouncedAndCanBeAskedAgain() throws InterruptedException {
+		TestRoom room = new TestRoom();
+		CountDownLatch allocating = new CountDownLatch(1);
+		CountDownLatch releaseAllocation = new CountDownLatch(1);
+		LlmChatStreamService llm = mock(LlmChatStreamService.class);
+		when(llm.streamChat(any())).thenReturn(Flux.never());
+		MsgPersistenceService msgPersistenceService = mock(MsgPersistenceService.class);
+		when(msgPersistenceService.recentCompleteContextBlocking(eq(room.threadId), anyInt())).thenReturn(List.of());
+		when(msgPersistenceService.allocateSeqBlockBlocking(eq(room.threadId), anyInt())).thenAnswer(invocation -> {
+			allocating.countDown();
+			releaseAllocation.await(2, TimeUnit.SECONDS);
+			throw new IllegalStateException("db down");
+		}).thenReturn(0L);
+		ThreadMessageDispatcher dispatcher = dispatcher(room.registry, llm, msgPersistenceService);
+		UUID askedMsgId = UUID.randomUUID();
+		UUID turnId = UUID.randomUUID();
+
+		try {
+			dispatcher.dispatch(command(room, "먼저 한 말"));
+			assertThat(allocating.await(1, TimeUnit.SECONDS)).isTrue();
+			assertThat(dispatcher.dispatch(askCommand(room, "묻는 말", askedMsgId, turnId))).isEmpty();
+		} finally {
+			releaseAllocation.countDown();
+		}
+
+		eventually(() -> assertThat(progressOf(room.allFrames))
+				.containsExactly("queued:CANCELLED", "error:MESSAGE_DELIVERY_FAILED"));
+		assertThat(room.frames.get(0)).isInstanceOfSatisfying(ChatQueuedFrame.class, queued -> {
+			assertThat(queued.turnId()).isEqualTo(turnId);
+			assertThat(queued.askedMsgId()).isEqualTo(askedMsgId);
+		});
+		// 묻는 메시지는 이미 저장돼 있다 — 적지 않으면 다음 AI 턴 문맥에 일반 대화로 섞인다(이슈 #505).
+		verify(msgPersistenceService, timeout(1000)).markRequestEndedBlocking(room.threadId, askedMsgId, MsgStatus.FAILED);
+		assertThat(dispatcher.dispatch(askCommand(room, "묻는 말", askedMsgId, UUID.randomUUID()))).isEmpty();
+		verify(llm, timeout(1000)).streamChat(any());
+	}
+
+	/** 미리 받아 둔 마지막 번호를 쓴 @AI 메시지는, 답변의 번호를 받지 못해도 저장하고 취소됐다고 알린다(이슈 #556). */
+	@Test
+	void anAiMessageTakingTheLastReservedSeqIsStoredWhenItsAnswerCannotStart() {
+		TestRoom room = new TestRoom();
+		LlmChatStreamService llm = mock(LlmChatStreamService.class);
+		MsgPersistenceService msgPersistenceService = mock(MsgPersistenceService.class);
+		when(msgPersistenceService.allocateSeqBlockBlocking(eq(room.threadId), anyInt()))
+				.thenReturn(1000L).thenThrow(new IllegalStateException("db down"));
+		ThreadMessageDispatcher dispatcher = dispatcher(room.registry, llm, msgPersistenceService);
+
+		dispatcher.dispatch(command(room, "안녕하세요"));
+		awaitFrameCount(room.frames, 1);
+		// 100개짜리 블록에서 번호 하나만 남긴다 — 다음 메시지가 그것을 쓰면 답변은 블록을 새로 받아야 한다.
+		long last = 0;
+		for (int i = 0; i < 98; i++) {
+			last = dispatcher.allocateSeqBlocking(room.threadId);
+		}
+		assertThat(last).isEqualTo(1098L);
+
+		assertThat(dispatcher.dispatch(command(room, "@AI 마지막 번호", UUID.randomUUID()))).isEmpty();
+
+		eventually(() -> assertThat(progressOf(room.allFrames))
+				.containsExactly("queued:CANCELLED", "error:MESSAGE_DELIVERY_FAILED"));
+		UUID msgId = messageId(room, "@AI 마지막 번호");
+		// 저장이 끝난 뒤에 적어야 기록이 남는다(이슈 #505).
+		verify(msgPersistenceService, timeout(1000)).markRequestEndedBlocking(room.threadId, msgId, MsgStatus.FAILED);
+		InOrder inOrder = inOrder(msgPersistenceService);
+		inOrder.verify(msgPersistenceService).persistHumanMessageAndFetchContextBlocking(eq(msgId), eq(1099L),
+				eq(room.threadId), eq(room.userId), eq("@AI 마지막 번호"), anyList(), anyInt());
+		inOrder.verify(msgPersistenceService).markRequestEndedBlocking(room.threadId, msgId, MsgStatus.FAILED);
+		// 저장하는 길이 둘이라 다른 쪽으로 한 번 더 저장하지 않았는지 본다.
+		verify(msgPersistenceService, never()).persistHumanMessageBlocking(eq(msgId), anyLong(), any(), any(), any(),
+				anyList());
+		verify(llm, never()).streamChat(any());
+	}
+
+	/** 답변의 번호를 받다 실패하는 사이에 온 취소와 방 정리가 겹쳐도 그 요청은 한 번만 끝난다(이슈 #556). */
+	@Test
+	void aCancelRacingWithAnAnswerThatCannotStartEndsTheRequestOnce() throws InterruptedException {
+		TestRoom room = new TestRoom();
+		CountDownLatch allocating = new CountDownLatch(1);
+		CountDownLatch releaseAllocation = new CountDownLatch(1);
+		LlmChatStreamService llm = mock(LlmChatStreamService.class);
+		MsgPersistenceService msgPersistenceService = mock(MsgPersistenceService.class);
+		when(msgPersistenceService.recentCompleteContextBlocking(eq(room.threadId), anyInt())).thenReturn(List.of());
+		when(msgPersistenceService.allocateSeqBlockBlocking(eq(room.threadId), anyInt())).thenAnswer(invocation -> {
+			allocating.countDown();
+			releaseAllocation.await(2, TimeUnit.SECONDS);
+			throw new IllegalStateException("db down");
+		});
+		ThreadMessageDispatcher dispatcher = dispatcher(room.registry, llm, msgPersistenceService);
+		UUID askedMsgId = UUID.randomUUID();
+		UUID turnId = UUID.randomUUID();
+		// 번호를 받는 동안 방 잠금을 쥐고 있어 취소는 거기서 기다린다 — 실패하는 순간 방 정리와 다툰다.
+		Thread cancel = new Thread(() -> dispatcher.cancel(room.threadId, turnId, room.participant.subject()));
+
+		try {
+			dispatcher.dispatch(askCommand(room, "묻는 말", askedMsgId, turnId));
+			assertThat(allocating.await(1, TimeUnit.SECONDS)).isTrue();
+			cancel.start();
+			eventually(() -> assertThat(cancel.getState()).isEqualTo(Thread.State.BLOCKED));
+		} finally {
+			releaseAllocation.countDown();
+		}
+		cancel.join(1000);
+
+		// 취소가 먼저면 CANCELLED, 방 정리가 먼저면 FAILED로 적힌다 — 어느 쪽이든 한 번이고, 늦은 쪽이 덧붙이지 않는다.
+		verify(msgPersistenceService, timeout(1000)).markRequestEndedBlocking(eq(room.threadId), eq(askedMsgId), any());
+		verify(msgPersistenceService, after(200).times(1)).markRequestEndedBlocking(any(), any(), any());
+		assertThat(queuedStatuses(room, turnId)).containsExactly(ChatQueuedStatus.CANCELLED);
+		verify(llm, never()).streamChat(any());
 	}
 
 	/** 멘션을 붙여 보낸 메시지로 부른 턴의 답변도 그 메시지를 가리킨다 — 화면이 "AI 질의됨" 칩을 단다(이슈 #486). */
