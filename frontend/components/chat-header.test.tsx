@@ -122,7 +122,7 @@ describe('ChatHeader 대화 제목', () => {
 describe('요청 한도에 걸려 있는 동안(이슈 #442)', () => {
   it('제목 바꾸기를 잠근다 — 저장이 반드시 실패하므로', () => {
     renderHeader({ canRename: true, onRename: vi.fn() });
-    act(() => notifyRateLimited('30'));
+    act(() => notifyRateLimited('30', 'write'));
 
     const button = screen.getByRole('button', { name: /주간 보고/ });
     expect((button as HTMLButtonElement).disabled).toBe(true);

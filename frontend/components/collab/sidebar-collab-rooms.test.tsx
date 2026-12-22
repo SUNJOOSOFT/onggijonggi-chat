@@ -103,7 +103,7 @@ describe('사이드바 협업방 목록', () => {
     );
     expect(container.querySelector('a')).toBeNull();
 
-    act(() => notifyRateLimited('0'));
+    act(() => notifyRateLimited('0', 'read'));
     await act(async () => {
       vi.advanceTimersByTime(1_000);
     });

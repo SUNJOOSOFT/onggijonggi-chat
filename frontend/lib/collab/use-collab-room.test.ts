@@ -215,7 +215,7 @@ describe('useCollabRoom — 최초 연결 따라잡기(#208)', () => {
     expect(result.current.state.messages).toHaveLength(0);
 
     act(() => {
-      notifyRateLimited('0');
+      notifyRateLimited('0', 'read');
     });
 
     await waitFor(() => expect(result.current.historyFailed).toBe(false), {
@@ -252,7 +252,7 @@ describe('useCollabRoom — 최초 연결 따라잡기(#208)', () => {
     });
 
     act(() => {
-      notifyRateLimited('0');
+      notifyRateLimited('0', 'read');
     });
 
     await waitFor(() => expect(result.current.historyFailed).toBe(false), {

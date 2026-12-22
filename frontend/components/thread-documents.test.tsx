@@ -1143,7 +1143,7 @@ describe('요청 한도가 풀린 뒤(이슈 #442)', () => {
       }) as HTMLButtonElement;
     expect(button().disabled).toBe(false);
 
-    act(() => notifyRateLimited('0'));
+    act(() => notifyRateLimited('0', 'read'));
     expect(button().disabled).toBe(true);
 
     await waitFor(() => expect(button().disabled).toBe(false), {
@@ -1160,7 +1160,7 @@ describe('요청 한도가 풀린 뒤(이슈 #442)', () => {
       screen.getByLabelText('등록할 방 문서') as HTMLInputElement;
     expect(input().disabled).toBe(false);
 
-    act(() => notifyRateLimited('0'));
+    act(() => notifyRateLimited('0', 'write'));
     expect(input().disabled).toBe(true);
     const area = input().closest('label') as HTMLElement;
     // 잠가도 놓기를 받아 막는다 — pointer-events를 끄면 브라우저가 놓은 파일을 열고 앱을 떠난다.
@@ -1180,6 +1180,31 @@ describe('요청 한도가 풀린 뒤(이슈 #442)', () => {
     );
   });
 
+  it('읽기와 바꾸기 가운데 걸린 쪽만 잠근다(이슈 #552)', async () => {
+    render(room('room'));
+    open();
+    await screen.findByText('guide.txt');
+    const refresh = () =>
+      screen.getByRole('button', {
+        name: '목록 다시 조회',
+      }) as HTMLButtonElement;
+    const input = () =>
+      screen.getByLabelText('등록할 방 문서') as HTMLInputElement;
+
+    act(() => notifyRateLimited('30', 'read'));
+    expect(refresh().disabled).toBe(true);
+    expect(input().disabled).toBe(false);
+
+    act(() => resetRateLimitForTest());
+    cleanup();
+    render(room('room'));
+    open();
+    await screen.findByText('guide.txt');
+    act(() => notifyRateLimited('30', 'write'));
+    expect(refresh().disabled).toBe(false);
+    expect(input().disabled).toBe(true);
+  });
+
   it('닫힌 채 진입 조회가 실패했으면 한도가 풀릴 때 다시 읽어 헤더 개수를 되찾는다', async () => {
     vi.mocked(api.listThreadDocuments).mockRejectedValueOnce(new Error('429'));
     render(room('thr1'));
@@ -1187,7 +1212,7 @@ describe('요청 한도가 풀린 뒤(이슈 #442)', () => {
       expect(api.listThreadDocuments).toHaveBeenCalledTimes(1),
     );
 
-    act(() => notifyRateLimited('0'));
+    act(() => notifyRateLimited('0', 'read'));
 
     await waitFor(
       () => expect(api.listThreadDocuments).toHaveBeenCalledTimes(2),

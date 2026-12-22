@@ -46,7 +46,7 @@ public class WsSecurityConfig {
 	@Value("${app.ratelimit.window-seconds:60}")
 	private long rateLimitWindowSeconds;
 
-	/** 핸드셰이크 전용 한도. HTTP의 app.ratelimit.per-minute과 값을 나눠 갖는 이유는 wsFilterChain() 주석 참조. */
+	/** 핸드셰이크 전용 한도. HTTP의 app.ratelimit.read-per-minute·write-per-minute과 값을 나눠 갖는 이유는 wsFilterChain() 주석 참조. */
 	@Value("${app.ratelimit.ws-handshake-per-minute:30}")
 	private int wsHandshakePerMinute;
 
@@ -64,7 +64,7 @@ public class WsSecurityConfig {
 	* RateLimitWebFilter를 새 인스턴스로 만드는 것이 곧 버킷 분리다 — 카운터가 인스턴스 필드라
 	* 메인 체인의 것과 자동으로 갈린다. 우연이 아니라 의도다: 같은 sub가 화면을 쓰면서(HTTP) 소켓을
 	* 붙는(WS) 것은 정상인데 한 통에 담으면 서로를 굶긴다. 값도 나눠 갖는다 — 흔한 경우 핸드셰이크는
-	* 끊길 때마다 한 번이라 HTTP의 20회는 목적에 안 맞고, 반대로 너무 조이면 재연결이 반복될 때
+	* 끊길 때마다 한 번이라 화면 조회를 세는 HTTP 한도는 목적에 안 맞고, 반대로 너무 조이면 재연결이 반복될 때
 	* 정상 사용자가 걸린다. 기본값 30은 그 사이를 잡은 값이다: ws-connection.ts(이슈 #4 PR #68) 기준
 	* 백오프가 min(2^n x 500ms, 10초)라 끊긴 직후 시도가 0·1·3·7·15·25·35·45·55초에 몰려 첫 1분이
 	* 탭당 9회, 그 뒤 정상 상태가 탭당 6회다. 탭 3개면 첫 1분 27회로 30에 거의 닿는다 — 여유가 크지

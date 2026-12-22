@@ -173,7 +173,7 @@ export function ThreadDocumentsProvider({
   const [busy, setBusy] = useState(false);
   // 요청 한도에 걸려 있는 동안은 파일 올리기를 잠근다(이슈 #509). 파일을 고른 뒤에 실패하면 다시 골라야 해서다.
   // 이유는 위쪽 배너가 알리므로 패널에는 문구를 두지 않고 흐리게 한 채, 마우스를 올리면 title로만 알린다.
-  const uploadLimited = useRateLimit().limitedUntil !== null;
+  const uploadLimited = useRateLimit().writesLimited;
   const [confirmation, setConfirmation] = useState<string | null>(null);
   // 방 문서·출력·채팅 첨부를 탭으로 나눠 한 번에 하나만 보인다. 좁은 패널에 셋을 쌓아 높이를 쪼개면 어느 것도 제대로 안 보여서다.
   const [tab, setTab] = useState<DocumentsTab>('documents');
@@ -972,7 +972,7 @@ export function ThreadDocumentsProvider({
 function Refresh() {
   const { available, busy, refresh } = useDocuments();
   // 요청 한도(429)에 걸려 있는 동안은 눌러도 또 429라 잠근다. 한도가 풀리면 목록은 저절로 다시 읽힌다(이슈 #442).
-  const limited = useRateLimit().limitedUntil !== null;
+  const limited = useRateLimit().readsLimited;
   if (!available) return null;
   return (
     <Button
