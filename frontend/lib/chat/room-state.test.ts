@@ -24,6 +24,7 @@ import {
   isForbidden,
   isMembershipNotice,
   isNotice,
+  markAsked,
 } from './room-state';
 
 const THREAD = 'thread-1';
@@ -760,7 +761,7 @@ describe('applyFrame - error', () => {
 
     expect(chats(state)[0].streaming).toBe(true);
     expect(state.error?.message).toBe(
-      '메시지를 전달하지 못했어요. 연결을 확인하고 다시 보내 주세요.',
+      'AI 요청이 취소됐어요. 잠시 후 다시 요청해 주세요. 대화에 보이지 않는 메시지도 다시 보내 주세요.',
     );
     expect(clearRoomError(state).error).toBeNull();
   });
@@ -1486,6 +1487,52 @@ describe('applyFrame - 앞 답변을 기다리는 요청(이슈 #551)', () => {
         ]),
       ),
     ).toEqual([]);
+  });
+
+  describe('"AI에게 묻기"로 보냈다는 표시(이슈 #556)', () => {
+    const askedAbout = (state: RoomState) => [...state.asked.keys()];
+    const twoAsked = markAsked(
+      markAsked(initialRoomState, 'm1', 't1'),
+      'm2',
+      't2',
+    );
+
+    it('취소되면 그 턴으로 물은 메시지만 풀고, 차례를 기다리거나 시작한 것은 그대로 둔다', () => {
+      expect(
+        askedAbout(
+          fold([queued('t1'), thinking('a1', 't1'), queued('t2')], twoAsked),
+        ),
+      ).toEqual(['m1', 'm2']);
+      expect(askedAbout(fold([queued('t1', 'cancelled')], twoAsked))).toEqual([
+        'm2',
+      ]);
+      // 다른 사람의 취소나 누구의 것인지 모르는 취소로는 풀지 않는다.
+      expect(
+        fold([queued('t9', 'cancelled'), queued(null, 'cancelled')], twoAsked)
+          .asked,
+      ).toBe(twoAsked.asked);
+    });
+
+    it('오류만으로는 풀지 않는다 — 어느 요청의 것인지 알 수 없고, 방이 닫힌 뒤 새로 물은 것은 살아 있다', () => {
+      expect(
+        askedAbout(
+          fold(
+            [queued('t1', 'cancelled'), error('MESSAGE_DELIVERY_FAILED')],
+            twoAsked,
+          ),
+        ),
+      ).toEqual(['m2']);
+    });
+
+    it('다시 물은 뒤에 온 앞 턴의 늦은 취소로는 풀지 않는다', () => {
+      const askedAgain = markAsked(twoAsked, 'm1', 't3');
+      expect(askedAbout(fold([queued('t1', 'cancelled')], askedAgain))).toEqual(
+        ['m1', 'm2'],
+      );
+      expect(askedAbout(fold([queued('t3', 'cancelled')], askedAgain))).toEqual(
+        ['m2'],
+      );
+    });
   });
 
   it('누구의 것인지 알 수 없는 요청(turnId 없음)은 두지 않는다 — 지울 신호를 맞춰 볼 수 없다', () => {

@@ -43,6 +43,7 @@ import {
   initialRoomState,
   isForbidden,
   isNotice,
+  markAsked,
   noticeMessage,
 } from '@/lib/chat/room-state';
 import {
@@ -561,6 +562,7 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
       if (!sent) return null;
       // 이 턴의 답변에 중지 버튼을 다는 근거다(send와 같다).
       myTurnIdsRef.current.add(turnId);
+      setState((current) => markAsked(current, msgId, turnId));
       return { turnId };
     },
     [sendFrame, threadId],

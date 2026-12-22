@@ -20,8 +20,8 @@ import java.util.UUID;
  * @param turnId 이 턴을 부른 발화에 클라이언트가 실은 턴 식별자
  * @param status 기다리기 시작했는지, 시작 전에 취소됐는지
  * @param agent 부른 역할 에이전트. {@code @AI}거나 1:1이면 null이다. 협업방이 기다리는 자리에 이름을 붙이는 데 쓴다(이슈 #551)
- * @param askedMsgId 이 턴이 답할 메시지 id. 1:1이면 null이다. 이미 올라온 메시지를 묻는 턴(이슈 #486)은 에코가 없어
- *        turnId만으로는 어느 메시지인지 알 수 없다
+ * @param askedMsgId 이 턴이 답할 메시지 id. 1:1이거나, 서버가 처리하기 전에 방이 닫힌 {@code @AI} 메시지면 null이다.
+ *        이미 올라온 메시지를 묻는 턴(이슈 #486)은 에코가 없어 turnId만으로는 어느 메시지인지 알 수 없다
  */
 public record ChatQueuedFrame(UUID threadId, UUID turnId, ChatQueuedStatus status, Agent agent, UUID askedMsgId)
 		implements WsFrame {

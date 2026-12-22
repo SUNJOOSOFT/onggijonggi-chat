@@ -22,7 +22,7 @@ export type BffErrorCode =
   | 'MODEL_UNAVAILABLE' // 502 CORE — 게이트웨이가 모델 호출을 거절
   | 'AI_TURN_TIMEOUT' // WS CORE — AI 턴이 시간 제한(turn-timeout)을 넘겨 중단됨(이슈 #389)
   | 'AI_TOOL_CALL_NOT_EXECUTED' // WS CORE — 모델이 도구를 부르지 않고 호출문을 본문 글자로만 씀(이슈 #441)
-  | 'MESSAGE_DELIVERY_FAILED' // WS — 협업방 메시지 방송 실패
+  | 'MESSAGE_DELIVERY_FAILED' // WS — 방의 AI 작업이 닫혀(DB·방송 실패, 서버 종료) 시작하지 못한 AI 요청이 취소됨
   | 'UNSUPPORTED_FILE' // 400·415 CORE — 첨부·방 문서 형식이 txt·md·csv·pdf·docx가 아님(방 문서는 415)
   | 'FILE_TOO_LARGE' // 413 CORE — 첨부·방 문서가 크기 상한을 넘음
   | 'EMPTY_FILE_TEXT' // 422 CORE — 첨부에서 글자를 못 찾음(스캔 PDF 등)
@@ -82,8 +82,9 @@ const FRIENDLY_BY_CODE: Record<string, string> = {
   // 서버 설정 문제(SERVICE_UNAVAILABLE)와 달리 저장소가 돌아오면 같은 요청이 성공한다.
   DOCUMENT_STORAGE_UNAVAILABLE:
     '문서 저장소에 연결하지 못했어요. 잠시 후 다시 시도해 주세요.',
+  // 메시지가 방에 보인 뒤에 취소되기도, 보이기 전에 취소되기도 한다(이슈 #556).
   MESSAGE_DELIVERY_FAILED:
-    '메시지를 전달하지 못했어요. 연결을 확인하고 다시 보내 주세요.',
+    'AI 요청이 취소됐어요. 잠시 후 다시 요청해 주세요. 대화에 보이지 않는 메시지도 다시 보내 주세요.',
   // 재시도로 풀리지 않는다 — 새 대화를 놓을 조직 설정이 서버에 아직 없거나 둘 이상이라 관리자가 고쳐야 한다.
   SERVICE_UNAVAILABLE:
     '지금은 새 대화를 만들 수 없어요. 서버의 조직 설정이 준비되지 않았으니 관리자에게 문의해 주세요.',

@@ -279,7 +279,10 @@ export interface ChatQueuedFrame {
   status: 'queued' | 'cancelled';
   /** 부른 역할 에이전트. `@AI`거나 1:1이면 null이다(이슈 #551). 옛 서버는 보내지 않는다. */
   agent?: ChatAnswerFrame['agent'];
-  /** 이 턴이 답할 메시지의 id. 1:1이면 null이다(이슈 #551). 옛 서버는 보내지 않는다. */
+  /**
+   * 이 턴이 답할 메시지의 id. 1:1이거나, 서버가 처리하기 전에 방이 닫힌 `@AI` 메시지면 null이다(이슈 #551·#556). 옛
+   * 서버는 보내지 않는다.
+   */
   askedMsgId?: string | null;
 }
 

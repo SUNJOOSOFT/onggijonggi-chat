@@ -268,6 +268,11 @@ export interface RoomState {
    */
   leftQueue: ReadonlySet<string>;
   /**
+   * 이 화면에서 "AI에게 묻기"로 보낸 메시지 id → 그 턴(이슈 #486). 답변이 생기기까지 버튼을 감춰 연달아 누르는 것을
+   * 막는다 — 판정은 서버가 한다. 시작하지 못하고 취소되면 지워 다시 물을 수 있게 한다(이슈 #556).
+   */
+  asked: ReadonlyMap<string, string>;
+  /**
    * 지금까지 이력으로 받은 가장 작은 seq(이슈 #480) — 위로 스크롤해 이전 분을 이어 받을 때의 커서다. 이력을 한 건도 못
    * 받았으면 null이다. 화면에 그린 줄이 아니라 서버가 준 행 기준이라, 그리지 않는 줄(SYSTEM·빈 예약 행)만 있는 분도
    * 지나쳐 간다.
@@ -306,6 +311,7 @@ export const initialRoomState: RoomState = {
   activity: null,
   waiting: [],
   leftQueue: new Set(),
+  asked: new Map(),
   oldestSeq: null,
   hasMoreHistory: false,
 };
@@ -332,6 +338,23 @@ function leaveQueue(state: RoomState, turnId: string | null): RoomState {
     waiting: state.waiting.filter((entry) => entry.turnId !== turnId),
     leftQueue: new Set(state.leftQueue).add(turnId),
   };
+}
+
+/** "AI에게 묻기"로 이 메시지를 보냈다고 적는다. 다시 물으면 새 턴으로 바꾼다. */
+export function markAsked(
+  state: RoomState,
+  msgId: string,
+  turnId: string,
+): RoomState {
+  return { ...state, asked: new Map(state.asked).set(msgId, turnId) };
+}
+
+/** 취소된 턴으로 물었던 메시지를 다시 물을 수 있게 푼다. 그 뒤 다시 물었으면 턴이 달라 풀지 않는다. */
+function releaseAsked(state: RoomState, turnId: string | null): RoomState {
+  const left = [...state.asked].filter(([, asked]) => asked !== turnId);
+  return left.length === state.asked.size
+    ? state
+    : { ...state, asked: new Map(left) };
 }
 
 /** 그 msgId의 답변이 이미 있고 더 흐르지 않는지. 말풍선이 아직 없으면(도구가 첫 글자보다 먼저 돎) false다. */
@@ -1061,7 +1084,8 @@ export function applyFrame(state: RoomState, frame: WsFrame): RoomState {
     // turnId가 없으면 나중에 어느 줄을 지울지 알 수 없어 그리지 않는다(이 화면이 보내는 발화에는 늘 있다).
     case 'chat.queued': {
       const { turnId } = frame;
-      if (frame.status === 'cancelled') return leaveQueue(state, turnId);
+      if (frame.status === 'cancelled')
+        return releaseAsked(leaveQueue(state, turnId), turnId);
       if (
         turnId === null ||
         state.leftQueue.has(turnId) ||
@@ -1225,6 +1249,7 @@ export function applyFrame(state: RoomState, frame: WsFrame): RoomState {
           : state;
       // 종결 오류는 턴을 끝내므로 도구 진행 표시도 지운다(이슈 #397). 답변 말풍선이 생기기 전에 끝났을 수도 있다.
       // 기다리는 요청은 앞 답변의 오류와 관계없이 남는다 — 방의 AI 작업이 통째로 닫혔다는 오류에서만 모두 지운다(이슈 #551).
+      // 물었다는 표시(asked)는 여기서 풀지 않는다 — 그 사이 새로 보낸 요청은 살아 있고, 취소된 것은 하나씩 알려 온다(이슈 #556).
       const settled = terminal ? clearActivity(ended) : ended;
       const nextState =
         frame.code === WAITING_CANCELLED_CODE
