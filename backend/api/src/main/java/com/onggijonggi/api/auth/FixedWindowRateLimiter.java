@@ -2,7 +2,6 @@ package com.onggijonggi.api.auth;
 
 import java.time.Clock;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Class Name : FixedWindowRateLimiter.java
@@ -25,7 +24,7 @@ public final class FixedWindowRateLimiter {
 	/** 이 크기를 넘을 때만 청소한다. 넉넉히 잡아 평상시에는 훑는 비용이 아예 들지 않게 한다. */
 	private static final int EVICTION_THRESHOLD = 1024;
 
-	private record Window(long windowIndex, AtomicInteger count) {
+	private record Window(long windowIndex, int count) {
 	}
 
 	private final ConcurrentHashMap<String, Window> counters = new ConcurrentHashMap<>();
@@ -41,19 +40,19 @@ public final class FixedWindowRateLimiter {
 
 	/**
 	 * 이 키의 이번 호출을 세고, 한도 안이면 true를 돌려준다. 초과해도 계속 세는 것은 고정 윈도우의
-	 * 성질이다 — 창이 바뀌면 어차피 새 카운터로 갈린다.
+	 * 성질이다 — 창이 바뀌면 어차피 새 카운터로 갈린다. 센 값은 compute가 돌려준 그 호출의 것을 본다 —
+	 * 나중에 다시 읽으면 동시에 들어온 다른 호출까지 세어져, 한도 안의 호출도 거절된다.
 	 */
 	public boolean tryAcquire(String key) {
 		long windowIndex = clock.instant().getEpochSecond() / windowSeconds;
 		Window window = counters.compute(key, (ignored, existing) -> {
 			if (existing == null || existing.windowIndex() != windowIndex) {
-				return new Window(windowIndex, new AtomicInteger(1));
+				return new Window(windowIndex, 1);
 			}
-			existing.count().incrementAndGet();
-			return existing;
+			return new Window(windowIndex, existing.count() + 1);
 		});
 		evictStaleIfCrowded(windowIndex);
-		return window.count().get() <= limit;
+		return window.count() <= limit;
 	}
 
 	/** 지금 창이 끝나기까지 남은 초. 호출자가 Retry-After나 안내 문구에 쓴다. */

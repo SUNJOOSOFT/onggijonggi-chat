@@ -38,8 +38,11 @@ public class SecurityConfig {
 	@Value("${app.ratelimit.window-seconds:60}")
 	private long rateLimitWindowSeconds;
 
-	@Value("${app.ratelimit.per-minute:20}")
-	private int rateLimitPerMinute;
+	@Value("${app.ratelimit.read-per-minute:120}")
+	private int readPerMinute;
+
+	@Value("${app.ratelimit.write-per-minute:40}")
+	private int writePerMinute;
 
 	public SecurityConfig(EdgeAuthenticationEntryPoint authenticationEntryPoint,
 			EdgeAccessDeniedHandler accessDeniedHandler, ObjectMapper objectMapper,
@@ -80,7 +83,8 @@ public class SecurityConfig {
 	}
 
 	private RateLimitWebFilter rateLimitWebFilter() {
-		return new RateLimitWebFilter(objectMapper, rateLimitClock, rateLimitWindowSeconds, rateLimitPerMinute);
+		return new RateLimitWebFilter(objectMapper, rateLimitClock, rateLimitWindowSeconds, readPerMinute,
+				writePerMinute);
 	}
 
 	/**

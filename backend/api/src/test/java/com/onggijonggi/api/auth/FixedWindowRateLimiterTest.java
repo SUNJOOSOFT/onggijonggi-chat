@@ -7,6 +7,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -62,6 +63,20 @@ class FixedWindowRateLimiterTest {
 		// 한 사람이 한도를 다 썼다고 다른 사람이 막히면 안 된다.
 		assertThat(limiter.tryAcquire("sub-2")).isTrue();
 		assertThat(limiter.tryAcquire("sub-1")).isFalse();
+	}
+
+	/** 화면은 여러 요청을 한꺼번에 보낸다 — 동시에 세어도 한도만큼은 정확히 통과해야 한다(이슈 #552). */
+	@Test
+	void letsExactlyTheLimitThroughWhenCallsOverlap() {
+		// 어긋남은 한도에 막 닿는 순간에만 생긴다 — 한도 1로 여러 번 되풀이해 그 순간을 많이 만든다.
+		int rounds = 20_000;
+		long allowed = 0;
+		for (int round = 0; round < rounds; round++) {
+			FixedWindowRateLimiter limiter = new FixedWindowRateLimiter(clock(), WINDOW_SECONDS, 1);
+			allowed += IntStream.range(0, 8).parallel().filter(i -> limiter.tryAcquire("sub-1")).count();
+		}
+
+		assertThat(allowed).isEqualTo(rounds);
 	}
 
 	@Test

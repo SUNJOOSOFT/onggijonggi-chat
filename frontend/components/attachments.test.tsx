@@ -23,13 +23,22 @@ describe('AttachButton', () => {
       screen.getByRole('button', { name: '파일 첨부' }) as HTMLButtonElement;
     expect(button().disabled).toBe(false);
 
-    act(() => notifyRateLimited('0'));
+    act(() => notifyRateLimited('0', 'write'));
     expect(button().disabled).toBe(true);
     expect(button().title).toBe('요청이 많아 잠시 뒤 첨부할 수 있어요.');
 
     await waitFor(() => expect(button().disabled).toBe(false), {
       timeout: 3000,
     });
+  });
+
+  it('읽는 요청만 한도에 걸렸으면 잠그지 않는다 — 첨부는 서버가 받는다(이슈 #552)', () => {
+    render(<AttachButton onPick={() => {}} />);
+    act(() => notifyRateLimited('30', 'read'));
+    expect(
+      (screen.getByRole('button', { name: '파일 첨부' }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(false);
   });
 
   it('바깥에서 끈 것(연결 끊김 등)은 한도와 상관없이 지킨다', () => {

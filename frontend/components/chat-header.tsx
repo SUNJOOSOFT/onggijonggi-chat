@@ -38,7 +38,7 @@ function EditableTitle({
   // Enter 저장 뒤의 blur가 한 번 더 저장하지 않게 한다.
   const finishedRef = useRef(false);
   // 요청 한도(429)에 걸려 있는 동안은 저장이 반드시 실패하므로 편집을 시작하지 못하게 잠근다(이슈 #442).
-  const limited = useRateLimit().limitedUntil !== null;
+  const limited = useRateLimit().writesLimited;
 
   useEffect(() => {
     if (editing) {
