@@ -9,7 +9,7 @@
 
 import { getSession, signIn } from 'next-auth/react';
 
-import { notifyRateLimited } from './rate-limit';
+import { type RateLimitKind, notifyRateLimited } from './rate-limit';
 
 interface AuthFetchDeps {
   fetch: typeof fetch;
@@ -62,6 +62,16 @@ async function requestWithToken(
   return deps.fetch(input, { ...init, headers });
 }
 
+/** 이 요청을 서버가 어느 한도로 세는지(이슈 #552, RateLimitWebFilter와 같은 기준). */
+function rateLimitKindOf(
+  input: RequestInfo | URL,
+  init?: RequestInit,
+): RateLimitKind {
+  const method =
+    init?.method ?? (input instanceof Request ? input.method : 'GET');
+  return /^(get|head)$/i.test(method) ? 'read' : 'write';
+}
+
 /** 401 재시도·재로그인과 429 백오프를 한 루프에서 처리한다. deps는 테스트용 주입 지점이며,
  * 401은 정확히 1회, 429는 MAX_RATE_LIMIT_RETRIES로 상한을 둬 무한루프를 막는다.
  * onForcedReauth는 재로그인이 강제되는 순간 호출되는 콜백(createAuthFetchWithReauthSignal 참고). */
@@ -107,7 +117,10 @@ export async function authFetchWithRetry(
     // 429는 다시 시도하기 전에 바로 알린다(이슈 #442) — 재시도 대기가 최대 수십 초라, 그동안 화면이 이유 없이 비어 보이지 않게
     // 배너가 먼저 뜬다. 여러 번 알려도 저장소는 더 늦게 풀리는 쪽만 따른다.
     if (response.status === 429) {
-      notifyRateLimited(response.headers.get('Retry-After'));
+      notifyRateLimited(
+        response.headers.get('Retry-After'),
+        rateLimitKindOf(input, init),
+      );
     }
 
     // 429 → Retry-After 백오프 재시도(상한까지). 초과하면 429 그대로 반환해 UI가 안내.

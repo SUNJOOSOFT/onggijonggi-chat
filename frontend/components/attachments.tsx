@@ -26,7 +26,7 @@ export function AttachButton({
   disabled?: boolean;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
-  const limited = useRateLimit().limitedUntil !== null;
+  const limited = useRateLimit().writesLimited;
   return (
     <>
       <input

@@ -93,7 +93,7 @@ export function AppSidebar({
   const hasSyncedRef = useRef(false);
   const rateLimitRecovery = useRateLimitRecovery();
   // 한도에 걸려 있는 동안은 이름 저장·삭제가 반드시 실패하므로 이름 수정·삭제 버튼을 잠근다(이슈 #442).
-  const rateLimited = useRateLimit().limitedUntil !== null;
+  const rateLimited = useRateLimit().writesLimited;
   // biome-ignore lint/correctness/useExhaustiveDependencies: 한도가 풀릴 때(눈금)도 다시 읽는다
   useEffect(() => {
     if (!hydrated || hasSyncedRef.current) return;
