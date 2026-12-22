@@ -23,6 +23,7 @@ export type BffErrorCode =
   | 'AI_TURN_TIMEOUT' // WS CORE — AI 턴이 시간 제한(turn-timeout)을 넘겨 중단됨(이슈 #389)
   | 'AI_TOOL_CALL_NOT_EXECUTED' // WS CORE — 모델이 도구를 부르지 않고 호출문을 본문 글자로만 씀(이슈 #441)
   | 'MESSAGE_DELIVERY_FAILED' // WS — 방의 AI 작업이 닫혀(DB·방송 실패, 서버 종료) 시작하지 못한 AI 요청이 취소됨
+  | 'MESSAGE_NOT_SENT' // WS — 서버가 받은 협업방 메시지를 방에 보이지 못함. 보낸 사람에게만 옴(이슈 #557)
   | 'UNSUPPORTED_FILE' // 400·415 CORE — 첨부·방 문서 형식이 txt·md·csv·pdf·docx가 아님(방 문서는 415)
   | 'FILE_TOO_LARGE' // 413 CORE — 첨부·방 문서가 크기 상한을 넘음
   | 'EMPTY_FILE_TEXT' // 422 CORE — 첨부에서 글자를 못 찾음(스캔 PDF 등)
@@ -85,6 +86,10 @@ const FRIENDLY_BY_CODE: Record<string, string> = {
   // 메시지가 방에 보인 뒤에 취소되기도, 보이기 전에 취소되기도 한다(이슈 #556).
   MESSAGE_DELIVERY_FAILED:
     'AI 요청이 취소됐어요. 잠시 후 다시 요청해 주세요. 대화에 보이지 않는 메시지도 다시 보내 주세요.',
+  // 보낸 화면은 배너 대신 그 메시지를 되돌려 준다. 이 문구는 보낸 뒤 방을 나갔다 왔거나 새로고침한 화면, 같은 사람이 연 다른 탭에서
+  // 보인다(이슈 #557) — 보낸 탭에서 이미 다시 보냈을 수도 있어 대화를 먼저 보게 한다.
+  MESSAGE_NOT_SENT:
+    '보내지 못한 메시지가 있어요. 대화에 보이지 않으면 다시 보내 주세요.',
   // 재시도로 풀리지 않는다 — 새 대화를 놓을 조직 설정이 서버에 아직 없거나 둘 이상이라 관리자가 고쳐야 한다.
   SERVICE_UNAVAILABLE:
     '지금은 새 대화를 만들 수 없어요. 서버의 조직 설정이 준비되지 않았으니 관리자에게 문의해 주세요.',

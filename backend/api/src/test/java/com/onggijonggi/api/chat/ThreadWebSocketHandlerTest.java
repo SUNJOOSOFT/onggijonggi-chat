@@ -418,6 +418,58 @@ class ThreadWebSocketHandlerTest {
 	}
 
 	/**
+	* 받을 사람을 정한 오류는 그 사람의 연결 모두에만 간다(이슈 #557) — 토큰을 갱신하며 연결이 바뀌므로 보낸 연결이 아니라 사람으로
+	* 가른다. 다른 참여자는 뒤이어 방송한 메시지만 받는다. 오류가 갔다면 먼저 넣었으니 먼저 도착했을 것이다.
+	*/
+	@Test
+	void sendsAnErrorMeantForOnePersonToThatPersonsConnectionsOnly() throws Exception {
+		UUID threadId = rooms.openRoom("unsent-sender", "unsent-other");
+		Sinks.Many<String> senderOutbound = Sinks.many().unicast().onBackpressureBuffer();
+		Sinks.Many<String> secondTabOutbound = Sinks.many().unicast().onBackpressureBuffer();
+		Sinks.Many<String> otherOutbound = Sinks.many().unicast().onBackpressureBuffer();
+		List<String> senderReceived = new CopyOnWriteArrayList<>();
+		List<String> secondTabReceived = new CopyOnWriteArrayList<>();
+		List<String> otherReceived = new CopyOnWriteArrayList<>();
+		CountDownLatch subscribed = new CountDownLatch(3);
+		CountDownLatch received = new CountDownLatch(5);
+		CountDownLatch completed = new CountDownLatch(3);
+		AtomicReference<Throwable> failure = new AtomicReference<>();
+
+		Disposable sender = openClient("unsent-sender", threadId, senderOutbound, senderReceived, subscribed, received,
+				completed, failure, 2, frameTypes("error", "chat.message"));
+		Disposable secondTab = openClient("unsent-sender", threadId, secondTabOutbound, secondTabReceived, subscribed,
+				received, completed, failure, 2, frameTypes("error", "chat.message"));
+		Disposable other = openClient("unsent-other", threadId, otherOutbound, otherReceived, subscribed, received,
+				completed, failure, 1, frameTypes("error", "chat.message"));
+
+		try {
+			assertThat(subscribed.await(5, TimeUnit.SECONDS)).isTrue();
+			roomSessionRegistry.notifyIfListening(threadId, new ErrorFrame(threadId, "MESSAGE_NOT_SENT", "보내지 못했어요.",
+					"trace", "client-1", "unsent-sender"));
+			otherOutbound.tryEmitNext(WsTestExchange.chatMessageFrame(threadId, "after the error"));
+
+			assertThat(received.await(5, TimeUnit.SECONDS)).isTrue();
+			assertThat(failure.get()).isNull();
+			for (List<String> frames : List.of(senderReceived, secondTabReceived)) {
+				assertThat(frames.get(0)).doesNotContain("unsent-sender");
+				assertThat(readFrame(frames.get(0))).isInstanceOfSatisfying(ErrorFrame.class, error -> {
+					assertThat(error.code()).isEqualTo("MESSAGE_NOT_SENT");
+					assertThat(error.clientMsgId()).isEqualTo("client-1");
+				});
+				assertThat(readFrame(frames.get(1))).isInstanceOf(ChatMessageFrame.class);
+			}
+			assertThat(readFrame(otherReceived.get(0))).isInstanceOf(ChatMessageFrame.class);
+		} finally {
+			senderOutbound.tryEmitComplete();
+			secondTabOutbound.tryEmitComplete();
+			otherOutbound.tryEmitComplete();
+			sender.dispose();
+			secondTab.dispose();
+			other.dispose();
+		}
+	}
+
+	/**
 	* 참가자가 아닌 방의 구독은 그 방 threadId로 FORBIDDEN을 받지만, 커넥션은 닫히지 않는다(이슈 #161) —
 	* 다른 방 구독까지 끊을 이유가 없다. 거부 뒤에 자기 방으로 보낸 발화의 에코가 오는 것으로 확인한다.
 	*/

@@ -1,5 +1,6 @@
 package com.onggijonggi.api.chat;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import java.util.UUID;
 
 /**
@@ -23,6 +24,26 @@ import java.util.UUID;
  *               여러 턴을 실어 나르는 WS 특성상, HTTP처럼 요청 하나 단위의 추적력을 유지하려면
  *               턴마다 새로 발급해야 한다. 발급 지점은 ThreadWebSocketHandler가 인바운드 프레임을
  *               받는 자리다.
+ *
+ *               MESSAGE_NOT_SENT는 서버가 받은 협업방 메시지를 방에 보이기 전에 잃었다는 뜻이다(이슈 #557). 잃은 메시지마다
+ *               보낸 사람에게만 간다 — 방 전체가 한 sink를 나눠 받으므로, 연결마다 내보내는 자리(ThreadWebSocketHandler)가
+ *               recipientSubject로 거른다.
+ *
+ * @param clientMsgId 잃은 발화에 클라이언트가 실은 임시 메시지 id. 지금은 MESSAGE_NOT_SENT만 싣는다. 그 밖의 오류나 발화에 id가
+ *        없었으면 null
+ * @param recipientSubject 방으로 보낼 때 받을 사람. null이면 거르지 않는다. 보낸 연결에 바로 답하는 오류는 거를 일이 없어 비운다.
+ *        서버 안에서만 들고 직렬화하지 않는다
  */
-public record ErrorFrame(UUID threadId, String code, String message, String traceId) implements WsFrame {
+public record ErrorFrame(UUID threadId, String code, String message, String traceId, String clientMsgId,
+		@JsonIgnore String recipientSubject) implements WsFrame {
+
+	/** 임시 메시지 id와 받을 사람을 싣지 않는 오류. */
+	public ErrorFrame(UUID threadId, String code, String message, String traceId) {
+		this(threadId, code, message, traceId, null, null);
+	}
+
+	/** 방으로 보낸 이 오류를 그 사람에게 내보내도 되는지. */
+	boolean isFor(String subject) {
+		return recipientSubject == null || recipientSubject.equals(subject);
+	}
 }

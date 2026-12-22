@@ -103,6 +103,9 @@ function room(
     loadOlder: vi.fn(),
     loadingOlder: false,
     olderFailed: false,
+    unsent: [],
+    resendUnsent: vi.fn(),
+    discardUnsent: vi.fn(),
     historyFailed: false,
     historyPending: false,
   };
@@ -601,5 +604,39 @@ describe('CollabRoom — 사람마다 다른 말풍선 색', () => {
         expect(bubble.className).toContain(SPEAKER_COLORS[index].bubble);
       });
     });
+  });
+});
+
+describe('CollabRoom — 보내지 못한 메시지(이슈 #557)', () => {
+  it('배너와 따로, 대화 목록 밖에 보이고 그 메시지를 다시 보낸다', () => {
+    const resendUnsent = vi.fn(() => true);
+    useRoom.mockReturnValue({
+      ...room([], null, {
+        error: {
+          code: 'MESSAGE_DELIVERY_FAILED',
+          message: '대기 중인 AI 요청이 취소되었습니다.',
+          traceId: 't',
+        },
+      }),
+      unsent: [
+        {
+          clientMsgId: 'c1',
+          content: '잃어버린 말',
+          attachmentIds: [],
+          sending: false,
+        },
+      ],
+      resendUnsent,
+    });
+
+    render(<CollabRoom threadId="room-1" />);
+
+    const row = screen.getByText('잃어버린 말').closest('li') as HTMLElement;
+    expect(row.closest('.overflow-y-scroll')).toBeNull();
+    expect(
+      screen.getAllByRole('alert').map((alert) => alert.textContent),
+    ).toHaveLength(2);
+    fireEvent.click(within(row).getByRole('button', { name: '재전송' }));
+    expect(resendUnsent).toHaveBeenCalledWith('c1');
   });
 });

@@ -508,3 +508,185 @@ describe('이전 대화 이어 받기(이슈 #480)', () => {
     );
   });
 });
+
+describe('useRoom — 보내지 못한 메시지(이슈 #557)', () => {
+  function notSent(clientMsgId: string | null): WsFrame {
+    return {
+      type: 'error',
+      threadId: THREAD,
+      code: 'MESSAGE_NOT_SENT',
+      message: '메시지를 보내지 못했습니다.',
+      traceId: 't',
+      clientMsgId,
+    };
+  }
+
+  function openRoom(send = vi.fn((_frame: unknown) => true)) {
+    mocks.subscribeRoom.mockImplementationOnce(captureAnd({ send }));
+    const { result } = renderHook(() =>
+      useRoom(THREAD, { fetchHistory: emptyHistory }),
+    );
+    const say = (content: string, attachmentIds?: string[]) => {
+      let id = '';
+      act(() => {
+        id =
+          result.current.send(content, undefined, undefined, attachmentIds)
+            ?.clientMsgId ?? '';
+      });
+      return id;
+    };
+    const receive = (frame: WsFrame) =>
+      act(() => latestListener().onFrame(frame));
+    return { result, send, say, receive };
+  }
+
+  it('잃은 메시지마다 보낸 순서대로 되돌려 주고, 배너로는 알리지 않는다', () => {
+    const { result, say, receive } = openRoom();
+    const first = say('첫 말');
+    const shown = say('보인 말');
+    const second = say('', ['f1']);
+    receive(notSent(first));
+    receive(echo(shown, 'server-1'));
+    receive(notSent(second));
+
+    expect(result.current.unsent).toMatchObject([
+      { clientMsgId: first, content: '첫 말', attachmentIds: [] },
+      { clientMsgId: second, content: '', attachmentIds: ['f1'] },
+    ]);
+    expect(result.current.state.error).toBeNull();
+  });
+
+  it('다시 보내면 같은 내용·첨부를 보내고, 방에 보이면 목록에서 뺀다', () => {
+    const { result, send, say, receive } = openRoom();
+    const first = say('@AI 요약해줘', ['f1', 'f2']);
+    receive(notSent(first));
+    // 그 사이 방의 AI 작업이 취소됐다는 배너가 와도 되돌려 준 메시지는 그대로다.
+    receive({
+      type: 'error',
+      threadId: THREAD,
+      code: 'MESSAGE_DELIVERY_FAILED',
+      message: '대기 중인 AI 요청이 취소되었습니다.',
+      traceId: 't',
+    });
+    expect(result.current.unsent).toHaveLength(1);
+    expect(result.current.state.error).not.toBeNull();
+
+    act(() => {
+      expect(result.current.resendUnsent(first)).toBe(true);
+    });
+    expect(result.current.unsent).toMatchObject([{ sending: true }]);
+    expect(send.mock.lastCall?.[0]).toMatchObject({
+      type: 'chat.message',
+      clientMsgId: first,
+      content: '@AI 요약해줘',
+      attachmentIds: ['f1', 'f2'],
+    });
+
+    receive(echo(first, 'server-1'));
+    expect(result.current.unsent).toEqual([]);
+  });
+
+  it('다시 보낸 것이 또 실패하면 내용을 잃지 않고 제자리로 되돌린다', () => {
+    const { result, say, receive } = openRoom();
+    const first = say('첫 말');
+    const second = say('둘째 말');
+    receive(notSent(first));
+    receive(notSent(second));
+    const failed = [
+      { clientMsgId: first, content: '첫 말', sending: false },
+      { clientMsgId: second, content: '둘째 말', sending: false },
+    ];
+    const failures: [string, () => void][] = [
+      ['또 잃음', () => receive(notSent(first))],
+      // 서버가 받기 전에 거절하면 오류에 clientMsgId가 없다.
+      [
+        '받기 전에 거절',
+        () =>
+          receive({
+            type: 'error',
+            threadId: THREAD,
+            code: 'INTERNAL_ERROR',
+            message: '메시지를 처리하지 못했습니다.',
+            traceId: 't',
+            clientMsgId: null,
+          }),
+      ],
+      ['연결 끊김', () => act(() => latestListener().onOpenChange?.(false))],
+      // 토큰을 갱신하며 연결을 갈아 끼우면 끊겼다는 알림 없이 열렸다고만 온다.
+      ['연결 교체', () => act(() => latestListener().onOpenChange?.(true))],
+    ];
+    for (const [name, fail] of failures) {
+      act(() => {
+        result.current.resendUnsent(first);
+      });
+      expect(result.current.unsent[0].sending, name).toBe(true);
+      expect(result.current.unsent[1].sending, name).toBe(false);
+      fail();
+      expect(result.current.unsent, name).toMatchObject(failed);
+    }
+  });
+
+  it('다시 보내는 사이 남의 AI 답변이 실패해도 내 것이 실패한 것으로 읽지 않는다', () => {
+    const { result, say, receive } = openRoom();
+    const first = say('첫 말');
+    receive(notSent(first));
+    act(() => {
+      result.current.resendUnsent(first);
+    });
+    for (const code of ['MODEL_UNAVAILABLE', 'MESSAGE_DELIVERY_FAILED']) {
+      receive({
+        type: 'error',
+        threadId: THREAD,
+        code,
+        message: '',
+        traceId: 't',
+      });
+      expect(result.current.unsent, code).toMatchObject([{ sending: true }]);
+    }
+  });
+
+  it('같은 알림이 두 번 와도 한 줄만 남고, 늦게라도 방에 보이면 목록에서 뺀다', () => {
+    const { result, say, receive } = openRoom();
+    const first = say('첫 말');
+    receive(notSent(first));
+    receive(notSent(first));
+    expect(result.current.unsent).toHaveLength(1);
+    expect(result.current.state.error).toBeNull();
+
+    // 두 번 다시 보내, 앞의 것은 잃고 뒤의 것은 보인 경우다.
+    act(() => {
+      result.current.resendUnsent(first);
+    });
+    receive(notSent(first));
+    receive(echo(first, 'server-1'));
+    expect(result.current.unsent).toEqual([]);
+  });
+
+  it('끊겨 있어 다시 보내지 못했으면 그대로 두고, 지우면 뺀다', () => {
+    const send = vi.fn((_frame: unknown) => true);
+    const { result, say, receive } = openRoom(send);
+    const first = say('첫 말');
+    receive(notSent(first));
+
+    send.mockReturnValue(false);
+    act(() => {
+      expect(result.current.resendUnsent(first)).toBe(false);
+    });
+    expect(result.current.unsent).toHaveLength(1);
+
+    act(() => result.current.discardUnsent(first));
+    expect(result.current.unsent).toEqual([]);
+  });
+
+  it('이 화면이 모르는 메시지면 배너로 알린다 — 새로고침했거나 다른 탭에서 보냈다', () => {
+    const { result, receive } = openRoom();
+    for (const clientMsgId of [null, '다른-탭의-id']) {
+      receive(notSent(clientMsgId));
+      expect(result.current.unsent).toEqual([]);
+      expect(result.current.state.error?.message).toBe(
+        '보내지 못한 메시지가 있어요. 대화에 보이지 않으면 다시 보내 주세요.',
+      );
+      act(() => result.current.dismissError());
+    }
+  });
+});

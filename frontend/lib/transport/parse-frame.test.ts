@@ -394,6 +394,8 @@ describe('parseFrame', () => {
       code: 'UNAUTHENTICATED',
       message: '인증이 필요합니다.',
       traceId: 't1',
+      // 특정 메시지의 오류가 아니면 서버가 null을 싣는다(이슈 #557).
+      clientMsgId: null,
     });
     expect(frame?.type).toBe('error');
     if (frame?.type === 'error') {

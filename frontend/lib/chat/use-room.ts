@@ -41,6 +41,7 @@ import {
   dismissNotice as dismissNoticeIn,
   historyCursor,
   initialRoomState,
+  isAnswerError,
   isForbidden,
   isNotice,
   markAsked,
@@ -61,6 +62,32 @@ const STALLED_MS = 5_000;
 
 /** 이력을 한 번에 받는 건수(이슈 #480). 방에 들어올 때와 위로 스크롤해 이어 받을 때 같다. */
 export const HISTORY_PAGE_SIZE = 50;
+
+/** 받은 메시지를 방에 보이지 못했다는 오류 코드(이슈 #557). 보낸 사람에게만 온다. */
+const MESSAGE_NOT_SENT_CODE = 'MESSAGE_NOT_SENT';
+
+/** 서버가 방에 보이지 못한 내 메시지(이슈 #557). 그대로 다시 보낼 수 있게 보낸 값을 든다. */
+export interface UnsentMessage {
+  clientMsgId: string;
+  content: string;
+  model?: string;
+  attachmentIds: string[];
+  /** 다시 보내고 방에 보이기를 기다리는 중. */
+  sending: boolean;
+}
+
+function withoutUnsent(messages: UnsentMessage[], clientMsgId: string) {
+  return messages.some((entry) => entry.clientMsgId === clientMsgId)
+    ? messages.filter((entry) => entry.clientMsgId !== clientMsgId)
+    : messages;
+}
+
+/** 다시 보낸 것을 "보내지 못함"으로 되돌린다. */
+function stopSending(messages: UnsentMessage[]) {
+  return messages.some((entry) => entry.sending)
+    ? messages.map((entry) => ({ ...entry, sending: false }))
+    : messages;
+}
 
 export type RoomConnection =
   /** 아직 한 번도 열리지 않았다. */
@@ -131,6 +158,12 @@ export interface Room {
     reuseClientMsgId?: string,
     attachmentIds?: string[],
   ) => { clientMsgId: string; turnId: string } | null;
+  /** 이 화면에서 보냈지만 서버가 방에 보이지 못한 메시지(이슈 #557). 방을 나가거나 새로고침하면 사라진다. */
+  unsent: UnsentMessage[];
+  /** 보내지 못한 메시지를 그대로 다시 보낸다. 방에 보이면 목록에서 빠지고, 또 실패하면 남는다. 끊겨 있어 못 보냈으면 false. */
+  resendUnsent: (clientMsgId: string) => boolean;
+  /** 보내지 못한 메시지를 다시 보내지 않고 목록에서 뺀다. */
+  discardUnsent: (clientMsgId: string) => void;
   /**
    * 이미 올린 내 메시지를 그대로 AI에게 묻는다(이슈 #486). 협업방 전용이다. 새 메시지는 생기지 않고 답변만 온다. 끊겨 있으면 null.
    * 물을 수 있는지는 서버가 정한다 — 어긋나면 error 프레임이 온다.
@@ -201,8 +234,9 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
   fetchHistoryRef.current = fetchHistory;
   const onHistoryErrorRef = useRef(onHistoryError);
   onHistoryErrorRef.current = onHistoryError;
-  /** 아직 에코를 못 받은 내 clientMsgId. bootstrap 승격 판단에만 쓰고 받는 즉시 지운다. */
-  const pendingEchoesRef = useRef<Set<string>>(new Set());
+  /** 아직 에코를 못 받은 내 메시지. bootstrap 승격 판단과 보내지 못한 메시지를 되찾는 데(이슈 #557) 쓰고, 에코를 받는 즉시 지운다. */
+  const pendingEchoesRef = useRef<Map<string, UnsentMessage>>(new Map());
+  const [unsent, setUnsent] = useState<UnsentMessage[]>([]);
   /** 따라잡기 요청에 실을 커서. WS 콜백이 최신 값을 봐야 해서 ref로 따로 둔다. */
   const lastSeqRef = useRef<number | null>(null);
   /** 진입 이력 조회가 실패해 화면이 비어 있는 상태(이슈 #442). 빈 방 안내를 보이지 않고, 한도가 풀리면 다시 읽는다. */
@@ -236,6 +270,7 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
     let initialCatchUpFired = false;
     // 방을 바꾸면 이전 방에서 입력 중이던 사람을 지운다.
     setTypingPeers([]);
+    setUnsent([]);
     setHistoryPending(true);
     historyFailedRef.current = false;
     setHistoryFailed(false);
@@ -358,7 +393,10 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
         // 내 발화가 서버에 닿았다는 증거다 — 서버가 bootstrap 성공 시 이 커넥션을 이미
         // 자동 구독시켰으므로, 여기서는 로컬 장부만 승격한다(room.subscribe를 또 보내지 않는다).
         if (frame.type === 'chat.message' && frame.clientMsgId !== null) {
-          if (pendingEchoesRef.current.delete(frame.clientMsgId) && !promoted) {
+          const { clientMsgId } = frame;
+          const mine = pendingEchoesRef.current.delete(clientMsgId);
+          if (mine) setUnsent((current) => withoutUnsent(current, clientMsgId));
+          if (mine && !promoted) {
             promoted = true;
             promotedRef.current = true;
             const current = subscriptionRef.current;
@@ -367,6 +405,26 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
         }
         if (frame.type === 'error') {
           console.error(`[room] WS error traceId=${frame.traceId}`);
+          // 내가 보낸 메시지면 배너 대신 그 메시지를 되돌려 준다(이슈 #557). 이 화면이 모르는 것(보낸 뒤 방을 나갔다 왔거나
+          // 새로고침했거나 다른 탭에서 보낸 것)은 아래로 흘려보내 배너로 알린다.
+          const lost =
+            frame.code === MESSAGE_NOT_SENT_CODE && frame.clientMsgId
+              ? pendingEchoesRef.current.get(frame.clientMsgId)
+              : undefined;
+          if (lost !== undefined) {
+            // 기억은 지우지 않는다 — 같은 알림이 두 번 오거나(연결을 갈아 끼우는 동안), 다시 보낸 것이 이 알림 뒤에 보일 수 있다.
+            setUnsent((current) =>
+              current.some((entry) => entry.clientMsgId === lost.clientMsgId)
+                ? current.map((entry) =>
+                    entry.clientMsgId === lost.clientMsgId ? lost : entry,
+                  )
+                : [...current, lost],
+            );
+            return;
+          }
+          // 다시 보낸 메시지가 받기 전에 거절됐을 수 있다. 거절 오류에는 clientMsgId가 없어 어느 것인지 몰라 모두 되돌린다 —
+          // 거절된 것이 아니면 에코가 올 때 목록에서 뺀다.
+          if (!isAnswerError(frame.code)) setUnsent(stopSending);
           // 서버가 이 방 구독을 잃었다(이슈 #161). 다시 거는 것은 허브가 이미 했고, 그 사이의
           // 구멍은 재연결과 같은 방법으로 메운다.
           // 끊긴 사이의 끝·시작 알림도 놓쳤으니 진행 표시를 비운다 — 다시 구독하면 서버가 지금 모습을 보낸다(이슈 #551).
@@ -396,6 +454,8 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
       },
       onOpenChange: (open) => {
         setConnection(open ? 'open' : 'reconnecting');
+        // 연결이 바뀌면 다시 보낸 것이 들어갔는지 알 수 없다 — 내용을 잃지 않게 남겨 두고, 대화에 보이면 사용자가 지운다.
+        setUnsent(stopSending);
         if (!open) {
           reconnected = true;
           // 끊긴 동안 끝·시작 알림을 놓칠 수 있어 진행 중·기다리는 중 표시를 지운다 — 다시 붙으면 서버가 지금 모습을
@@ -542,10 +602,43 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
       // bootstrap 승격은 "내가 보낸 발화의 에코"만 근거로 삼는다(이슈 #162, §2.1) — 남의
       // 발화 에코로 승격하면 서버가 이 커넥션을 구독시켰다는 보장이 없다. 이미 승격된
       // 방에서도 담아 두지만 onFrame이 곧바로 지우므로 쌓이지 않는다.
-      pendingEchoesRef.current.add(ids.clientMsgId);
+      pendingEchoesRef.current.set(ids.clientMsgId, {
+        clientMsgId: ids.clientMsgId,
+        content,
+        model,
+        attachmentIds: attachmentIds ?? [],
+        sending: false,
+      });
       return ids;
     },
     [sendFrame, threadId],
+  );
+
+  const discardUnsent = useCallback(
+    (clientMsgId: string) =>
+      setUnsent((current) => withoutUnsent(current, clientMsgId)),
+    [],
+  );
+
+  const resendUnsent = useCallback(
+    (clientMsgId: string) => {
+      const message = unsent.find((entry) => entry.clientMsgId === clientMsgId);
+      if (message === undefined) return false;
+      const { content, model, attachmentIds } = message;
+      // 같은 id로 보낸다 — 그 에코가 오면 목록에서 빠지고, 또 잃으면 같은 자리로 되돌아온다.
+      if (send(content, model, clientMsgId, attachmentIds) === null) {
+        return false;
+      }
+      setUnsent((current) =>
+        current.map((entry) =>
+          entry.clientMsgId === clientMsgId
+            ? { ...entry, sending: true }
+            : entry,
+        ),
+      );
+      return true;
+    },
+    [send, unsent],
   );
 
   const ask = useCallback(
@@ -658,6 +751,9 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
     historyFailed,
     historyPending,
     send,
+    unsent,
+    resendUnsent,
+    discardUnsent,
     ask,
     cancel,
     cancellableTurnId,

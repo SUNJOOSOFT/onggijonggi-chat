@@ -183,6 +183,17 @@ class WsFrameTest {
 		assertThat(objectMapper.readValue("{\"type\":\"ping\"}", InboundFrame.class)).isEqualTo(new InboundPing());
 	}
 
+	/** 받을 사람을 정한 오류도 그 subject는 밖으로 나가지 않는다(이슈 #557). */
+	@Test
+	void doesNotSerializeWhoAnErrorIsFor() throws Exception {
+		ErrorFrame frame = new ErrorFrame(UUID.randomUUID(), "MESSAGE_NOT_SENT", "보내지 못했어요.", "trace-3", "client-1",
+				"kc-secret");
+
+		String json = objectMapper.writeValueAsString(frame);
+
+		assertThat(json).contains("\"clientMsgId\":\"client-1\"").doesNotContain("kc-secret", "recipientSubject");
+	}
+
 	@Test
 	void serializesErrorFrameWithNullThreadId() throws Exception {
 		WsFrame frame = new ErrorFrame(null, "UNAUTHENTICATED", "인증이 필요합니다.", "trace-2");

@@ -772,10 +772,12 @@ public class ThreadWebSocketHandler implements WebSocketHandler {
 
 		Sinks.One<Void> overflow = Sinks.one();
 		// 입력 중 알림은 본인(같은 사람의 다른 탭 포함)에게 돌려보내지 않는다 — 방송은 sink 하나를 방 전체가
-		// 공유하므로 받는 쪽에서 거른다. 같은 까닭으로 답변 프레임의 "내가 요청한 턴인지"(mine)도 여기서 채운다(이슈 #413).
+		// 공유하므로 받는 쪽에서 거른다. 한 사람에게만 가는 오류(이슈 #557)도 여기서 거르고, 같은 까닭으로 답변 프레임의
+		// "내가 요청한 턴인지"(mine)도 여기서 채운다(이슈 #413).
 		String subject = connection.actor().subject();
 		Flux<WsFrame> roomFrames = bufferForRoom(membership.frames()
-				.filter(frame -> !(frame instanceof ChatTypingFrame typing && typing.subject().equals(subject)))
+				.filter(frame -> !(frame instanceof ChatTypingFrame typing && typing.subject().equals(subject))
+						&& !(frame instanceof ErrorFrame error && !error.isFor(subject)))
 				.map(frame -> frame instanceof ChatAnswerFrame answer ? answer.forRecipient(subject)
 						: frame instanceof ChatMessageFrame message ? message.forRecipient(subject) : frame),
 				overflow)
