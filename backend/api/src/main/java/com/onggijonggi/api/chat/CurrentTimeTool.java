@@ -72,7 +72,8 @@ public class CurrentTimeTool {
 		return now.format(DateTimeFormatter.ISO_ZONED_DATE_TIME) + " " + now.getDayOfWeek();
 	}
 
-	private ZoneId zoneOf(String requested) {
+	/** requested가 없거나 해석할 수 없으면 서버 기본값이다. */
+	ZoneId zoneOf(String requested) {
 		if (requested == null || requested.isBlank() || requested.length() > MAX_ZONE_LENGTH) return defaultZone;
 		try {
 			return ZoneId.of(requested);

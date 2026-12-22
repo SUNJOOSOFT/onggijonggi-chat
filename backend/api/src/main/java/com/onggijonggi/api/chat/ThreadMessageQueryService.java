@@ -10,6 +10,7 @@ import com.onggijonggi.common.chat.persistence.ThrMbrRepository;
 import com.onggijonggi.common.user.AppUser;
 import com.onggijonggi.common.user.AppUserRepository;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -37,7 +38,7 @@ import tools.jackson.databind.ObjectMapper;
  *               `participant` boolean만 건넨다 — 이 서비스는 존재·종류를 몰라도 된다.
  */
 @Service
-public class ThreadMessageQueryService {
+public class ThreadMessageQueryService implements SpeakerNames {
 
 	/**
 	* 표시 이름 조회를 한 번에 이만큼만 내보낸다(이슈 #200). flatMap의 기본 상한은 256이라, 캐시가
@@ -142,7 +143,7 @@ public class ThreadMessageQueryService {
 	* 표시 이름도 null이다. 첨부도 메시지마다 묻지 않고 한 번에 읽는다.
 	*/
 	private Mono<List<MsgItem>> withAuthorDisplayNames(List<Msg> messages, String requesterSubject) {
-		return Mono.fromCallable(() -> resolveThrMbrIdToSubject(messages))
+		return Mono.fromCallable(() -> resolveThrMbrIdToSubject(messages.stream().map(Msg::getThrMbrId).toList()))
 				.zipWith(Mono.fromCallable(() -> msgFileService.byMessageBlocking(
 						messages.stream().map(Msg::getId).toList())))
 				.zipWith(Mono.fromCallable(() -> askableMsgIds(messages)))
@@ -270,10 +271,30 @@ public class ThreadMessageQueryService {
 		return msg.getThrMbrId() == null ? null : subjectByThrMbrId.get(msg.getThrMbrId());
 	}
 
-	/** thrMbrId → 그 참가자의 Keycloak subject. thr_mbr을 거쳐 app_user까지 두 번 조회한다. */
-	private Map<UUID, String> resolveThrMbrIdToSubject(List<Msg> messages) {
-		List<UUID> thrMbrIds = messages.stream().map(Msg::getThrMbrId).filter(Objects::nonNull).distinct()
-				.toList();
+	/** 이력 화면과 같은 길로 이름을 찾는다. 못 찾은 사람은 subject로 대신하지 않고 뺀다 — 모델에 넘길 값이 아니다(이슈 #530). */
+	@Override
+	public Mono<Map<UUID, String>> namesOf(Collection<UUID> authorThrMbrIds) {
+		return Mono.fromCallable(() -> resolveThrMbrIdToSubject(authorThrMbrIds))
+				.subscribeOn(Schedulers.boundedElastic())
+				.flatMap(subjectByThrMbrId -> Flux.fromIterable(Set.copyOf(subjectByThrMbrId.values()))
+						.flatMap(subject -> rankedDisplayNames.displayName(subject)
+								.flatMap(Mono::justOrEmpty)
+								.map(name -> Map.entry(subject, name)), DISPLAY_NAME_LOOKUP_CONCURRENCY)
+						.collectMap(Map.Entry::getKey, Map.Entry::getValue)
+						.map(nameBySubject -> {
+							Map<UUID, String> names = new HashMap<>();
+							subjectByThrMbrId.forEach((thrMbrId, subject) -> {
+								if (nameBySubject.containsKey(subject)) {
+									names.put(thrMbrId, nameBySubject.get(subject));
+								}
+							});
+							return names;
+						}));
+	}
+
+	/** thrMbrId → 그 참가자의 Keycloak subject. thr_mbr을 거쳐 app_user까지 두 번 조회한다. AGENT·SYSTEM의 null은 건너뛴다. */
+	private Map<UUID, String> resolveThrMbrIdToSubject(Collection<UUID> authorThrMbrIds) {
+		List<UUID> thrMbrIds = authorThrMbrIds.stream().filter(Objects::nonNull).distinct().toList();
 		if (thrMbrIds.isEmpty()) {
 			return Map.of();
 		}

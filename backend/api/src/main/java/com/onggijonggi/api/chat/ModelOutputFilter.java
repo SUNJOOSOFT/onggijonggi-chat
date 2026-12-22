@@ -14,6 +14,8 @@ import tools.jackson.databind.json.JsonMapper;
  *                 이미 저장된 그런 답변은 다음 문맥에서 뺀다 — 문맥에 남으면 모델이 그 형식을 따라 하며 점점 늘어난다.
  *               스트리밍 조각 경계에 걸리지 않게 누적된 본문 전체를 보고 판정한다. 표지나 호출문일 수 있는 끝부분은 스트리밍 중에는 내보내지 않고
  *               기다린다 — 확정되면(또는 끝나면) 그때 판단한다. 판정이 앞으로만 늘어나므로(앞서 내보낸 글자를 되돌리지 않는다) 화면은 이어 붙이기만 한다.
+ *               - 협업방에서는 답변 첫머리에 흉내 낸 AI 이름표(`[12/21 14:05 @FIN]`, 이슈 #530)도 지운다. 사람 이름의 이름표는 회의록 제목
+ *                 (`[12/22 14:00 주간 회의]`)과 구별할 수 없어 건드리지 않는다.
  *               구분 표지 없이 "thought"로 시작하는 줄은 어디까지가 생각인지 알 수 없어 건드리지 않는다.
  */
 final class ModelOutputFilter {
@@ -30,6 +32,9 @@ final class ModelOutputFilter {
 			.compile("\\{\\s*\"name\"\\s*:\\s*\"[\\w.:-]{1,64}\"\\s*,\\s*\"arguments\"\\s*:\\s*\\{");
 	/** 코드 펜스·인라인 코드 구간. 닫히지 않은 펜스는 끝까지다. 예시로 보여 주는 JSON은 호출문으로 보지 않는다. */
 	private static final Pattern CODE = Pattern.compile("```[\\s\\S]*?(?:```|$)|`[^`\\r\\n]*`");
+	/** SpeakerLabels가 AI 답에 붙이는 이름표. 시각을 빼고 흉내 낸 것도 본다. */
+	private static final Pattern AGENT_LABEL = Pattern
+			.compile("\\[(?:(?:\\d{4}/)?\\d{2}/\\d{2} \\d{2}:\\d{2} )?@(?:AI|SOL|FIN|LAW)(?:의 답변)?]");
 	private static final JsonMapper JSON = JsonMapper.builder().build();
 
 	private ModelOutputFilter() {
@@ -40,7 +45,13 @@ final class ModelOutputFilter {
 	 * 반환값은 호출을 거듭할수록 앞부분이 변하지 않고 늘어나기만 한다.
 	 */
 	static String streaming(CharSequence raw) {
+		return streaming(raw, false);
+	}
+
+	/** labelled: 문맥에 이름표를 붙인 턴(협업방)인지. 그때만 첫머리의 이름표를 지운다. */
+	static String streaming(CharSequence raw, boolean labelled) {
 		String visible = withoutThought(raw.toString(), false);
+		if (labelled) visible = withoutLeadingLabel(visible, false);
 		if (mayBecomeToolCall(visible)) return "";
 		int hold = holdFrom(visible);
 		return hold < 0 ? visible : visible.substring(0, hold);
@@ -61,7 +72,38 @@ final class ModelOutputFilter {
 
 	/** 끝난 본문. 생각 구간을 지운 전체이며, 기다리던 끝부분도 포함한다. 호출문 여부는 {@link #isUnexecutedToolCall}로 따로 본다. */
 	static String finished(CharSequence raw) {
-		return withoutThought(raw.toString(), true);
+		return finished(raw, false);
+	}
+
+	/** labelled: {@link #streaming(CharSequence, boolean)}과 같다. */
+	static String finished(CharSequence raw, boolean labelled) {
+		String text = withoutThought(raw.toString(), true);
+		return labelled ? withoutLeadingLabel(text, true) : text;
+	}
+
+	/**
+	 * 첫머리의 이름표(잇달아 여럿이어도)와 그 뒤 공백을 지운다. 스트리밍 중에 이름표가 될 수 있는 글은 확정될 때까지 내보내지 않는다.
+	 * 이름표 앞의 공백은 이미 내보냈을 수 있어 그대로 둔다 — 지우면 내보낸 글이 되돌려진다.
+	 */
+	private static String withoutLeadingLabel(String text, boolean finished) {
+		int start = skipWhitespace(text, 0);
+		int from = start;
+		while (true) {
+			Matcher label = AGENT_LABEL.matcher(text).region(from, text.length());
+			if (label.lookingAt()) {
+				from = skipWhitespace(text, label.end());
+			} else if (!finished && label.hitEnd()) {
+				return text.substring(0, start);
+			} else {
+				return from == start ? text : text.substring(0, start) + text.substring(from);
+			}
+		}
+	}
+
+	private static int skipWhitespace(String text, int from) {
+		int i = from;
+		while (i < text.length() && Character.isWhitespace(text.charAt(i))) i++;
+		return i;
 	}
 
 	/** 본문에 실행되지 않은 도구 호출문이 들어 있다(코드 펜스 안은 제외). 설명 글이 앞뒤에 붙어도 해당한다. */

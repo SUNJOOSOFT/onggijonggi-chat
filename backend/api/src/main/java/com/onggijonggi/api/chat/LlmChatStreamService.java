@@ -55,7 +55,7 @@ public class LlmChatStreamService {
 		List<Object> tools = new ArrayList<>(List.of(currentTimeTool));
 		if (webTools.enabled()) {
 			toolContext.putAll(webTools.context(request.messages().stream()
-					.filter(message -> isUser(message.role()))
+					.filter(message -> isUser(message.role()) && !message.byOtherAgent())
 					.map(ChatMessage::content)
 					.toList(), request.webSources() != null ? request.webSources() : new WebSources()));
 			tools.add(webTools);

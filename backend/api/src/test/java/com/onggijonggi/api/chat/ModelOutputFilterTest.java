@@ -109,4 +109,39 @@ class ModelOutputFilterTest {
 		assertThat(ModelOutputFilter.forPrompt("<|channel>생각<channel|>답")).isEqualTo("답");
 		assertThat(ModelOutputFilter.forPrompt("정상 답변")).isEqualTo("정상 답변");
 	}
+
+	private static final String LABEL = "[12/21 14:05 @FIN]";
+
+	@Test
+	void aMimickedAgentLabelAtTheStartIsRemovedOnlyInLabelledTurns() {
+		assertThat(ModelOutputFilter.finished(LABEL + "\n답", true)).isEqualTo("답");
+		assertThat(ModelOutputFilter.finished("[2025/12/21 14:05 @AI의 답변] 답", true)).isEqualTo("답");
+		assertThat(ModelOutputFilter.finished("[@LAW] " + LABEL + "\n답", true)).isEqualTo("답");
+		assertThat(ModelOutputFilter.finished("<|channel>생각<channel|>" + LABEL + "\n답", true)).isEqualTo("답");
+		assertThat(ModelOutputFilter.finished(LABEL, true)).isEmpty();
+		assertThat(ModelOutputFilter.finished(LABEL + "\n답")).isEqualTo(LABEL + "\n답");
+	}
+
+	/** 이름표처럼 생긴 본문은 건드리지 않는다 — 회의록 제목, 링크, 본문 가운데의 이름표. */
+	@Test
+	void textThatOnlyLooksLikeALabelIsKept() {
+		for (String text : new String[] { "[12/22 14:00 주간 회의] 요약", "[링크](https://a.example)", "앞서 " + LABEL + "에서",
+				"[ ] 할 일", "[12/2" }) {
+			assertThat(ModelOutputFilter.finished(text, true)).isEqualTo(text);
+		}
+		assertThat(ModelOutputFilter.streaming("[12/22 14:00 주", true)).isEqualTo("[12/22 14:00 주");
+	}
+
+	@Test
+	void labelsNeverFlashWhileStreaming() {
+		for (String raw : new String[] { LABEL + "\n[@FIN의 답변] 본문", "\n" + LABEL + " 본문", "[링크] 본문" }) {
+			String previous = "";
+			for (int end = 1; end <= raw.length(); end++) {
+				String now = ModelOutputFilter.streaming(raw.substring(0, end), true);
+				assertThat(now).startsWith(previous).doesNotContain("@");
+				previous = now;
+			}
+			assertThat(previous).isEqualTo(ModelOutputFilter.finished(raw, true)).endsWith("본문");
+		}
+	}
 }

@@ -23,6 +23,7 @@ import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -71,6 +72,10 @@ public class ThreadMessageDispatcher {
 
 	private final AgentDefinitions agentDefinitions;
 
+	private final CurrentTimeTool currentTimeTool;
+
+	private final SpeakerNames speakerNames;
+
 	private final ObjectMapper json;
 
 	private final String modelId;
@@ -103,6 +108,9 @@ public class ThreadMessageDispatcher {
 
 	/** 서버 종료 때 진행·대기 턴의 실패 저장을 기다리는 상한(이슈 #413). */
 	private static final Duration SHUTDOWN_PERSIST_TIMEOUT = Duration.ofSeconds(5);
+
+	/** 문맥에 나오는 사람들의 이름 조회를 기다리는 상한(이슈 #530). 넘기면 이름 없이 답한다. */
+	private static final Duration SPEAKER_NAMES_TIMEOUT = Duration.ofSeconds(3);
 
 	/**
 	* 웹이 켜진 배포의 UNAVAILABLE 지시에 붙는 규칙 — 요청받고도 도구를 부르지 않거나, 부르지 않고 웹에서 찾은 것처럼
@@ -147,6 +155,8 @@ public class ThreadMessageDispatcher {
 			ThreadDocumentCreation documentCreation,
 			WebTools webTools,
 			AgentDefinitions agentDefinitions,
+			CurrentTimeTool currentTimeTool,
+			SpeakerNames speakerNames,
 			ObjectMapper json,
 			@Value("${app.thread.ai.model:${spring.ai.openai.chat.options.model}}") String modelId,
 			@Value("${app.thread.ai.turn-timeout:120s}") Duration turnTimeout,
@@ -154,7 +164,7 @@ public class ThreadMessageDispatcher {
 			@Value("${app.thread.ai.max-context-messages:20}") int maxContextMessages) {
 		this(roomSessionRegistry, llmChatStreamService, msgPersistenceService, threadDocumentSearch, json, modelId,
 				turnTimeout, maxPendingPerRoom, maxContextMessages, Schedulers.parallel(), webTools.enabled(), documentRevision,
-				documentCreation, agentDefinitions);
+				documentCreation, agentDefinitions, currentTimeTool, speakerNames);
 	}
 
 	/** 웹 도구가 켜진 배포(기본값)로 만든다. */
@@ -181,14 +191,15 @@ public class ThreadMessageDispatcher {
 			ThreadDocumentCreation documentCreation) {
 		this(roomSessionRegistry, llmChatStreamService, msgPersistenceService, threadDocumentSearch, json, modelId,
 				turnTimeout, maxPendingPerRoom, maxContextMessages, deadlineScheduler, webEnabled, documentRevision,
-				documentCreation, new AgentDefinitions());
+				documentCreation, new AgentDefinitions(), new CurrentTimeTool("Asia/Seoul"), ids -> Mono.just(Map.of()));
 	}
 
-	private ThreadMessageDispatcher(RoomSessionRegistry roomSessionRegistry, LlmChatStreamService llmChatStreamService,
+	ThreadMessageDispatcher(RoomSessionRegistry roomSessionRegistry, LlmChatStreamService llmChatStreamService,
 			MsgPersistenceService msgPersistenceService, ThreadDocumentSearch threadDocumentSearch, ObjectMapper json,
 			String modelId, Duration turnTimeout, int maxPendingPerRoom, int maxContextMessages,
 			Scheduler deadlineScheduler, boolean webEnabled, ThreadDocumentRevision documentRevision,
-			ThreadDocumentCreation documentCreation, AgentDefinitions agentDefinitions) {
+			ThreadDocumentCreation documentCreation, AgentDefinitions agentDefinitions, CurrentTimeTool currentTimeTool,
+			SpeakerNames speakerNames) {
 		if (modelId == null || modelId.isBlank()) {
 			throw new IllegalArgumentException("app.thread.ai.model must not be blank");
 		}
@@ -215,6 +226,8 @@ public class ThreadMessageDispatcher {
 		this.documentRevision = documentRevision;
 		this.documentCreation = documentCreation;
 		this.agentDefinitions = agentDefinitions;
+		this.currentTimeTool = currentTimeTool;
+		this.speakerNames = speakerNames;
 		// 방 프레임은 registry의 대기열에서 비동기로 나가 실패를 방송한 자리로 돌려받을 수 없다(이슈 #405) — 실패한
 		// 프레임의 세대를 registry가 알려 주면 그 방의 AI 작업을 실패로 닫는다(예전에 방송이 예외를 던질 때 하던 처리와 같다).
 		roomSessionRegistry.onBroadcastFailure(this::closeAfterBroadcastFailure);
@@ -256,7 +269,8 @@ public class ThreadMessageDispatcher {
 									"멘션 뒤에 요청 내용을 입력해 주세요.", command.traceId())
 							: null;
 			// prompt가 null이면 워커는 방송·저장만 하고 AI 턴을 만들지 않는다 — 일반 발화이거나 빈 프롬프트다.
-			prompt = malformed == null && mention.mentioned() ? mention.prompt() : null;
+			// 멘션은 지우지 않고 넘긴다(이슈 #530) — 누구를 부른 메시지인지 모델이 봐야 앞선 다른 멘션에 끌려가지 않는다.
+			prompt = malformed == null && mention.mentioned() ? command.content().strip() : null;
 			agent = malformed == null && mention.mentioned() ? mention.agent() : null;
 		}
 
@@ -343,6 +357,7 @@ public class ThreadMessageDispatcher {
 		// DIRECT는 bootstrap 또는 비동기 저장이 HUMAN msgId·seq를 이미 예약해뒀다(이슈 #162) —
 		// 새로 만들면 이미 저장된 행과 어긋난다. COLLAB은 그대로 방송 시점에 새로 확정한다(이슈 #190).
 		boolean ask = command.askMsgId() != null;
+		Instant receivedAt = Instant.now();
 		UUID msgId = ask ? command.askMsgId() : direct ? reserved.humanMsgId() : UUID.randomUUID();
 		long seq = ask ? 0 : direct ? reserved.humanSeq() : state.seqBlock.allocate();
 		// 이미 올라온 메시지를 묻는 발화(이슈 #486)는 사람 메시지를 새로 방송·저장하지 않는다 — 답변만 새로 생긴다.
@@ -355,7 +370,7 @@ public class ThreadMessageDispatcher {
 								command.fromSubject(), command.fromDisplayName(), command.content(), command.fileViews(),
 								askable,
 								// 1:1은 이미 저장된 행의 시각을, 협업방은 방송하는 지금을 싣는다(이슈 #417).
-								direct ? reserved.humanCreatedAt() : Instant.now()));
+								direct ? reserved.humanCreatedAt() : receivedAt));
 			} catch (RuntimeException ignored) {
 				closeRoom(state, Closing.FAILURE);
 				return;
@@ -375,7 +390,8 @@ public class ThreadMessageDispatcher {
 		PendingTurn pendingTurn = new PendingTurn(command.threadId(), queued.prompt(),
 				msgId, command.files(), command.traceId(), command.from(), command.fromSubject(),
 				command.fromDisplayName(), TurnRef.of(command.turnId(), command.fromSubject()), command.model(),
-				command.timeZone(), context, direct ? reserved : null, queued.terminalPersisted(), queued.agent(), direct ? null : msgId);
+				command.timeZone(), context, direct ? reserved : null, queued.terminalPersisted(), queued.agent(), direct ? null : msgId,
+				direct ? null : new SpeakerLabels(currentTimeTool.zoneOf(command.timeZone()), receivedAt));
 		ActiveTurn turnToStart = null;
 		boolean admitted = false;
 		// 받아들이지 못했을 때 그 요청이 어떻게 끝났는지 — 협업방은 답변 행이 없어 따로 적는다(이슈 #505).
@@ -872,7 +888,7 @@ public class ThreadMessageDispatcher {
 						// content는 걸러낸 본문(화면에 나간 것)이고, 받은 그대로는 raw에 쌓는다. 걸러낸 본문은 앞부분이 변하지 않고
 						// 늘어나기만 하므로 새로 늘어난 부분만 방송한다.
 						activeTurn.raw.append(delta);
-						String visible = ModelOutputFilter.streaming(activeTurn.raw);
+						String visible = ModelOutputFilter.streaming(activeTurn.raw, activeTurn.labelled());
 						int offset = activeTurn.content.length();
 						if (visible.length() > offset && visible.startsWith(activeTurn.content.toString())) {
 							String shown = visible.substring(offset);
@@ -882,7 +898,7 @@ public class ThreadMessageDispatcher {
 					}
 				})
 				.concatWith(Flux.defer(() -> {
-					String finished = ModelOutputFilter.finished(activeTurn.raw);
+					String finished = ModelOutputFilter.finished(activeTurn.raw, activeTurn.labelled());
 					if (finished.isBlank()) return Flux.error(new EmptyLlmOutputException());
 					// 본문 전체가 실행되지 않은 도구 호출문이면 성공 답변으로 남기지 않는다.
 					if (ModelOutputFilter.isUnexecutedToolCall(finished)) return Flux.error(new UnexecutedToolCallException());
@@ -943,14 +959,32 @@ public class ThreadMessageDispatcher {
 	*/
 	private Mono<List<ChatMessage>> promptMessages(PendingTurn turn, List<Msg> context, WebLeakGuard webGuard) {
 		List<UUID> msgIds = context.stream().map(Msg::getId).toList();
-		return Mono.fromCallable(() -> msgPersistenceService.filesByMessageBlocking(msgIds))
+		Mono<Map<UUID, List<MsgFile>>> attachments = Mono.fromCallable(() -> msgPersistenceService.filesByMessageBlocking(msgIds))
 				.subscribeOn(Schedulers.boundedElastic())
 				.onErrorResume(e -> {
 					log.error("문맥 첨부 조회 실패 threadId={} traceId={}", turn.threadId(), turn.traceId(), e);
 					return Mono.just(Map.of());
-				})
-				.doOnNext(files -> guardPromptTexts(webGuard, context, files, turn))
-				.map(files -> buildPromptMessages(context, files, turn));
+				});
+		return Mono.zip(attachments, speakerNames(turn, context))
+				.doOnNext(found -> guardPromptTexts(webGuard, context, found.getT1(), turn))
+				.map(found -> buildPromptMessages(context, found.getT1(), found.getT2(), turn));
+	}
+
+	/**
+	* 문맥에 나오는 사람들의 이름(이슈 #530). 이름표를 붙이지 않는 1:1은 묻지 않는다. 이름 조회가 실패하거나 늦으면 이름 없이
+	* 답한다 — Keycloak이 멈췄다고 답변까지 턴 제한을 다 쓰고 실패하면 안 된다.
+	*/
+	private Mono<Map<UUID, String>> speakerNames(PendingTurn turn, List<Msg> context) {
+		List<UUID> authors = context.stream().map(Msg::getThrMbrId).filter(Objects::nonNull).distinct().toList();
+		if (turn.labels() == null || authors.isEmpty()) {
+			return Mono.just(Map.of());
+		}
+		return speakerNames.namesOf(authors)
+				.timeout(SPEAKER_NAMES_TIMEOUT)
+				.onErrorResume(e -> {
+					log.warn("발언자 이름 조회 실패 — 이름 없이 답한다 threadId={} traceId={}", turn.threadId(), turn.traceId(), e);
+					return Mono.just(Map.of());
+				});
 	}
 
 	/**
@@ -1178,13 +1212,19 @@ public class ThreadMessageDispatcher {
 	* 이번 발화의 첨부는 turn.files()에서 붙인다 — COLLAB은 문맥을 이번 메시지 저장 전에 읽어(이슈 #100)
 	* 문맥에 이번 메시지가 없다. DIRECT는 이미 저장된 이번 메시지가 문맥에 들어 있어 그쪽에서 첨부가
 	* 붙으므로, 같은 파일을 두 번 싣지 않도록 여기서는 뺀다.
+	*
+	* COLLAB은 메시지마다 이름표를 붙인다(이슈 #530). assistant로 넘기는 것은 지금 부른 쪽이 예전에 한 답뿐이고, 다른
+	* 전문가의 답은 user로 넘긴다 — 모두 assistant면 모델이 남의 답을 자기가 한 말로 보고 그 역할을 이어 간다.
+	* DIRECT(labels가 null)는 상대가 하나라 이름표 없이 그대로 넘긴다.
 	*/
 	private List<ChatMessage> buildPromptMessages(List<Msg> context, Map<UUID, List<MsgFile>> files,
-			PendingTurn turn) {
+			Map<UUID, String> names, PendingTurn turn) {
+		SpeakerLabels labels = turn.labels();
 		List<ChatMessage> messages = new ArrayList<>(context.size() + 2);
-		// 역할별 페르소나(이슈 #357)는 대화 이력보다 앞에 둬 전체 발화를 그 역할의 관점으로 보게 한다.
-		if (turn.agent() != null) {
-			messages.add(new ChatMessage("system", agentDefinitions.get(turn.agent()).systemPrompt()));
+		if (labels != null) {
+			// 역할별 페르소나(이슈 #357)는 대화 이력보다 앞에 둬 전체 발화를 그 역할의 관점으로 보게 한다.
+			messages.add(new ChatMessage("system", turn.agent() == null ? SpeakerLabels.GUIDE
+					: SpeakerLabels.GUIDE + "\n\n" + agentDefinitions.get(turn.agent()).systemPrompt()));
 		}
 		boolean humanInContext = false;
 		for (Msg msg : context) {
@@ -1192,19 +1232,37 @@ public class ThreadMessageDispatcher {
 			if (msg.getAthKind() == AthKind.SYSTEM && msg.getPylJson() != null) {
 				continue;
 			}
-			String role = msg.getAthKind() == AthKind.HUMAN ? "user"
-					: msg.getAthKind() == AthKind.SYSTEM ? "system" : "assistant";
-			String body = msg.getContent();
-			if ("assistant".equals(role)) {
-				// 앞 답변의 생각 글·실행되지 않은 도구 호출문은 다음 답을 끌고 가므로 문맥에 싣지 않는다(이슈 #441). 이미 저장된 답도 걸러진다.
-				body = ModelOutputFilter.forPrompt(body);
-				if (body == null) continue;
-			}
-			messages.add(new ChatMessage(role, MsgFileService.withFiles(body, files.get(msg.getId()))));
 			humanInContext |= msg.getId().equals(turn.humanMsgId());
+			List<MsgFile> attached = files.get(msg.getId());
+			if (msg.getAthKind() == AthKind.HUMAN) {
+				String body = MsgFileService.withFiles(msg.getContent(), attached);
+				messages.add(new ChatMessage("user", labels == null ? body
+						: labels.human(names.get(msg.getThrMbrId()), msg.getCreatedAt(), body, attached != null)));
+				continue;
+			}
+			if (msg.getAthKind() == AthKind.SYSTEM) {
+				messages.add(new ChatMessage("system", MsgFileService.withFiles(msg.getContent(), attached)));
+				continue;
+			}
+			// 앞 답변의 생각 글·실행되지 않은 도구 호출문은 다음 답을 끌고 가므로 문맥에 싣지 않는다(이슈 #441). 이미 저장된 답도 걸러진다.
+			String answer = ModelOutputFilter.forPrompt(msg.getContent());
+			if (answer == null) {
+				continue;
+			}
+			answer = MsgFileService.withFiles(answer, attached);
+			if (labels == null) {
+				messages.add(new ChatMessage("assistant", answer));
+				continue;
+			}
+			Agent author = Agent.fromPylJson(json, msg.getPylJson());
+			messages.add(author == turn.agent()
+					? new ChatMessage("assistant", labels.own(author, msg.getCreatedAt(), answer))
+					: new ChatMessage("user", labels.other(author, msg.getCreatedAt(), answer), true));
 		}
-		messages.add(new ChatMessage("user",
-				humanInContext ? turn.prompt() : MsgFileService.withFiles(turn.prompt(), turn.files())));
+		boolean withFiles = !humanInContext && !turn.files().isEmpty();
+		String body = withFiles ? MsgFileService.withFiles(turn.prompt(), turn.files()) : turn.prompt();
+		messages.add(new ChatMessage("user", labels == null ? body
+				: labels.human(turn.fromDisplayName(), labels.now(), body, withFiles)));
 		return messages;
 	}
 
@@ -1257,7 +1315,7 @@ public class ThreadMessageDispatcher {
 	 * 늦게 들어온 연결이 같은 값을 보게 한다.
 	 */
 	private static String finalContent(ActiveTurn activeTurn) {
-		String finished = ModelOutputFilter.finished(activeTurn.raw);
+		String finished = ModelOutputFilter.finished(activeTurn.raw, activeTurn.labelled());
 		activeTurn.content.replace(0, activeTurn.content.length(), finished);
 		return finished;
 	}
@@ -1692,11 +1750,13 @@ public class ThreadMessageDispatcher {
 	* 이 턴을 부른 발화의 msg id와 첨부다 — 프롬프트에 첨부를 붙일 때 쓴다. timeZone은 그 발화자의 브라우저
 	* 시간대다 — 협업방에서도 턴을 부른 사람 기준으로 현재 시각 도구가 답한다. agent는 `@SOL`·`@FIN`·
 	* `@LAW`로 멘션됐을 때만 채워진다(이슈 #357) — `@AI`거나 DIRECT면 null이다.
+	* labels는 이 턴을 부른 사람·시각 기준의 이름표다(이슈 #530). 이름표를 붙이지 않는 DIRECT면 null이다.
 	*/
 	private record PendingTurn(UUID threadId, String prompt, UUID humanMsgId,
 			List<MsgFile> files, String traceId, UUID fromUserId, String fromSubject, String fromDisplayName,
 			TurnRef ref, String model, String timeZone, Mono<List<Msg>> context,
-			ChatMessageCommand.ReservedTurn reservedTurn, AtomicBoolean terminalPersisted, Agent agent, UUID askedMsgId) {
+			ChatMessageCommand.ReservedTurn reservedTurn, AtomicBoolean terminalPersisted, Agent agent, UUID askedMsgId,
+			SpeakerLabels labels) {
 
 		UUID turnId() {
 			return ref == null ? null : ref.turnId();
@@ -1775,6 +1835,11 @@ public class ThreadMessageDispatcher {
 
 		/** 이 턴이 낸 끝 프레임(완료·중지·실패). 다음 턴으로 넘어가기 전에 들어온 연결·1:1 재전송에 다시 준다(이슈 #413). */
 		private volatile ChatAnswerFrame endFrame;
+
+		/** 문맥에 이름표를 붙인 턴(협업방)인가 — 답변 첫머리에 흉내 낸 이름표를 지울지 정한다(이슈 #530). */
+		boolean labelled() {
+			return turn.labels() != null;
+		}
 
 		boolean claimTerminal() {
 			return terminalClaimed.compareAndSet(false, true);
