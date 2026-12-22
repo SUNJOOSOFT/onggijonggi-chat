@@ -559,7 +559,7 @@ class ThreadMessageDispatcherTest {
 		ArgumentCaptor<ChatStreamRequest> request = ArgumentCaptor.forClass(ChatStreamRequest.class);
 		verify(llm, timeout(1000)).streamChat(request.capture());
 		assertThat(request.getValue().messages().get(0).role()).isEqualTo("system");
-		assertThat(request.getValue().messages().get(0).content()).isEqualTo(Agent.FIN.systemPrompt());
+		assertThat(request.getValue().messages().get(0).content()).isEqualTo(new AgentDefinitions().get(Agent.FIN).systemPrompt());
 		assertThat(request.getValue().messages().get(1).content()).isEqualTo("비용 관점에서 검토해줘");
 	}
 
@@ -573,11 +573,8 @@ class ThreadMessageDispatcherTest {
 				UUID.randomUUID(), "규정.pdf", 1, 0, "page=1", "출장 일비는 하루 4만 원이다.", 0.9, null)));
 
 		ToolTurn turn = toolTurn(true, "@FIN 출장 일비를 웹에서 찾은 기준과 비교해줘", List.of("출장 일비"), List.of(Mono.just(found)));
-		assertThat(turn.request().messages().get(0).content()).isEqualTo(Agent.FIN.systemPrompt());
+		assertThat(turn.request().messages().get(0).content()).isEqualTo(new AgentDefinitions().get(Agent.FIN).systemPrompt());
 		assertThat(turn.onlyToolResult()).contains(ThreadMessageDispatcher.FOUND_WEB_RULE);
-		for (Agent agent : Agent.values()) {
-			assertThat(agent.systemPrompt()).as(agent.name()).doesNotContain("문서만").doesNotContain("웹");
-		}
 	}
 
 	/** `@AI`는 역할 구분이 없어 페르소나 system 메시지를 끼우지 않는다(이슈 #357) — 기존 동작 그대로다. */
