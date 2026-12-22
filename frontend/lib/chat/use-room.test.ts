@@ -280,6 +280,68 @@ describe('useRoom — 돌아온 화면(이슈 #413)', () => {
   });
 });
 
+describe('useRoom — 신호가 끊긴 사이의 진행 표시(이슈 #551)', () => {
+  const thinking: WsFrame = {
+    type: 'chat.activity',
+    threadId: THREAD,
+    msgId: 'a1',
+    turnId: 't1',
+    kind: 'THINKING',
+    target: null,
+    active: true,
+    agent: null,
+  };
+  const queued: WsFrame = {
+    type: 'chat.queued',
+    threadId: THREAD,
+    turnId: 't2',
+    status: 'queued',
+    agent: 'fin',
+    askedMsgId: null,
+  };
+
+  function roomWithProgress() {
+    const { result } = renderHook(() =>
+      useRoom(THREAD, { fetchHistory: emptyHistory }),
+    );
+    act(() => {
+      latestListener().onOpenChange?.(true);
+      latestListener().onFrame(thinking);
+      latestListener().onFrame(queued);
+    });
+    expect(result.current.state.activity?.msgId).toBe('a1');
+    expect(result.current.state.waiting).toHaveLength(1);
+    return result;
+  }
+
+  it('연결이 끊기면 준비 중·기다리는 중 표시를 모두 지운다', () => {
+    const result = roomWithProgress();
+    act(() => latestListener().onOpenChange?.(false));
+    expect(result.current.state.activity).toBeNull();
+    expect(result.current.state.waiting).toEqual([]);
+  });
+
+  it('소켓은 살아 있고 이 방 구독만 풀려도 지우고, 다시 구독해 받은 지금 모습으로 채운다', () => {
+    const result = roomWithProgress();
+    act(() =>
+      latestListener().onFrame({
+        type: 'error',
+        threadId: THREAD,
+        code: 'NOT_SUBSCRIBED',
+        message: 'm',
+        traceId: 't',
+      }),
+    );
+    expect(result.current.state.activity).toBeNull();
+    expect(result.current.state.waiting).toEqual([]);
+
+    act(() => {
+      latestListener().onFrame({ ...thinking, msgId: 'a2', turnId: 't2' });
+    });
+    expect(result.current.state.activity?.msgId).toBe('a2');
+  });
+});
+
 describe('useRoom.ask — 이미 올린 메시지를 그대로 AI에게 묻기(이슈 #486)', () => {
   it('chat.ask 프레임을 보내고 턴 식별자를 돌려준다', () => {
     const send = vi.fn(() => true);

@@ -2,8 +2,8 @@
 
 /********************************************************
  파일명 : collab-room-turn.test.tsx (components/collab)
- 설 명 : 협업방 말풍선이 AI 답변의 끝 상태(중지·거부·실패)를 1:1과 같은 문구로 보이는지(이슈 #413 결정 11), 방에 막
- 들어와 받은 "생각 중"(THINKING)은 협업방에서 자리 표시를 만들지 않는지(이슈 #413 결정 9)를 본다. 방 훅과 REST는 목으로 대체한다.
+ 설 명 : 협업방 말풍선이 AI 답변의 끝 상태(중지·거부·실패)를 1:1과 같은 문구로 보이는지(이슈 #413 결정 11), 첫 글자가
+ 나오기 전의 답변과 차례를 기다리는 요청이 전문가 이름과 함께 보이는지(이슈 #551)를 본다. 방 훅과 REST는 목으로 대체한다.
  *********************************************************/
 
 import {
@@ -23,6 +23,7 @@ import {
   type RoomActivity,
   type RoomMessage,
   type TerminalStatus,
+  type WaitingAnswer,
   initialRoomState,
 } from '@/lib/chat/room-state';
 import { useCollabRoom } from '@/lib/collab/use-collab-room';
@@ -137,16 +138,28 @@ describe('CollabRoom — AI 답변의 끝 상태(이슈 #413)', () => {
     ).toBeTruthy();
     expect(screen.getByText('답변을 만들지 못했습니다.')).toBeTruthy();
   });
+});
 
-  it('말풍선이 생기기 전의 "생각 중"은 자리 표시를 만들지 않고, 도구 진행은 지금처럼 만든다', () => {
-    const thinking: RoomActivity = {
-      msgId: 'not-yet',
-      kind: 'THINKING',
-      target: null,
-      agent: null,
-    };
+describe('CollabRoom — 첫 글자가 나오기 전의 답변(이슈 #551)', () => {
+  const thinking: RoomActivity = {
+    msgId: 'not-yet',
+    kind: 'THINKING',
+    target: null,
+    agent: 'law',
+  };
+  const waiting: WaitingAnswer[] = [
+    { turnId: 't2', agent: 'fin' },
+    { turnId: 't3', agent: null },
+  ];
+  /** 화면 읽기 프로그램이 읽는 자리의 글. */
+  const announced = () =>
+    screen.getAllByRole('status').map((region) => region.textContent);
+
+  it('준비 중인 답변은 전문가 배지와 함께 보이고, 도구를 쓰면 도구 문구로 바뀐다', () => {
     useRoom.mockReturnValue(room([], thinking));
     const { unmount } = render(<CollabRoom threadId="room-1" />);
+    const row = screen.getByText('답변 준비 중…').closest('.border-l-4');
+    expect(within(row as HTMLElement).getByText('LAW')).toBeTruthy();
     expect(screen.queryByText('생각 중…')).toBeNull();
     unmount();
 
@@ -154,7 +167,69 @@ describe('CollabRoom — AI 답변의 끝 상태(이슈 #413)', () => {
       room([], { ...thinking, kind: 'WEB_SEARCH', target: '날씨' }),
     );
     render(<CollabRoom threadId="room-1" />);
-    expect(screen.getByText(/웹 검색 중…/)).toBeTruthy();
+    expect(screen.getByText('웹 검색 중… 날씨')).toBeTruthy();
+    expect(screen.queryByText('답변 준비 중…')).toBeNull();
+  });
+
+  it('기다리는 요청은 준비 중인 답변 뒤에 요청마다 따로 보인다', () => {
+    useRoom.mockReturnValue(room([], thinking, { waiting }));
+    render(<CollabRoom threadId="room-1" />);
+
+    const rows = screen
+      .getAllByText('앞 답변이 끝나면 시작합니다')
+      .map((line) => line.closest('.border-l-4') as HTMLElement);
+    expect(rows).toHaveLength(2);
+    expect(within(rows[0]).getByText('FIN')).toBeTruthy();
+    expect(within(rows[1]).getByText('AI')).toBeTruthy();
+    const preparing = screen.getByText('답변 준비 중…');
+    expect(
+      preparing.compareDocumentPosition(rows[0]) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  it('화면 읽기 프로그램에는 늘 있는 자리에서 전문가 이름까지 알리고, 답변의 도구가 바뀌어도 대기 문구 자리는 그대로다', () => {
+    useRoom.mockReturnValue(room([]));
+    const { rerender } = render(<CollabRoom threadId="room-1" />);
+    expect(announced()).toEqual(['', '']);
+
+    useRoom.mockReturnValue(room([], thinking, { waiting }));
+    rerender(<CollabRoom threadId="room-1" />);
+    const waitingLine =
+      'FIN 앞 답변이 끝나면 시작합니다, AI 앞 답변이 끝나면 시작합니다';
+    expect(announced()).toEqual(['LAW 답변 준비 중…', waitingLine]);
+
+    useRoom.mockReturnValue(
+      room(
+        [],
+        { ...thinking, kind: 'WEB_SEARCH', target: '날씨' },
+        { waiting },
+      ),
+    );
+    rerender(<CollabRoom threadId="room-1" />);
+    expect(announced()).toEqual(['LAW 웹 검색 중… 날씨', waitingLine]);
+  });
+
+  it('첫 글자가 나오면 바로 사라지고, 새 말풍선 아래에 잠깐이라도 남지 않는다', () => {
+    useRoom.mockReturnValue(room([], thinking));
+    const { rerender } = render(<CollabRoom threadId="room-1" />);
+    expect(screen.getByText('답변 준비 중…')).toBeTruthy();
+
+    useRoom.mockReturnValue(room([aiAnswer('not-yet', '첫 글자', null)]));
+    rerender(<CollabRoom threadId="room-1" />);
+
+    expect(screen.getByText('첫 글자')).toBeTruthy();
+    expect(screen.queryByText('답변 준비 중…')).toBeNull();
+    expect(screen.queryByText('생각 중…')).toBeNull();
+    expect(announced()).toEqual(['', '']);
+  });
+
+  it('앞 답변이 흐르는 동안에도 기다리는 요청은 보인다', () => {
+    useRoom.mockReturnValue(
+      room([aiAnswer('a1', '흐르는 답', null)], null, { waiting }),
+    );
+    render(<CollabRoom threadId="room-1" />);
+    expect(screen.getAllByText('앞 답변이 끝나면 시작합니다')).toHaveLength(2);
   });
 });
 

@@ -36,7 +36,7 @@ import {
   applyHistoryPage,
   applyOlderHistory,
   catchUpCursor,
-  clearActivity,
+  clearLiveProgress,
   clearRoomError,
   dismissNotice as dismissNoticeIn,
   historyCursor,
@@ -368,7 +368,11 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
           console.error(`[room] WS error traceId=${frame.traceId}`);
           // 서버가 이 방 구독을 잃었다(이슈 #161). 다시 거는 것은 허브가 이미 했고, 그 사이의
           // 구멍은 재연결과 같은 방법으로 메운다.
-          if (frame.code === 'NOT_SUBSCRIBED') catchUp();
+          // 끊긴 사이의 끝·시작 알림도 놓쳤으니 진행 표시를 비운다 — 다시 구독하면 서버가 지금 모습을 보낸다(이슈 #551).
+          if (frame.code === 'NOT_SUBSCRIBED') {
+            setState(clearLiveProgress);
+            catchUp();
+          }
         }
         // info 알림(#29)은 지나가도 되는 안내라 토스트로만 띄운다 — 상태에 남기지 않아
         // applyFrame이 그대로 흘려보낸다. warning은 반대로 배너로 남는다.
@@ -393,8 +397,9 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
         setConnection(open ? 'open' : 'reconnecting');
         if (!open) {
           reconnected = true;
-          // 끊긴 동안 도구 끝 알림을 놓칠 수 있어 진행 중 표시를 지운다 — 다시 붙으면 다음 알림부터 본다(이슈 #397).
-          setState(clearActivity);
+          // 끊긴 동안 끝·시작 알림을 놓칠 수 있어 진행 중·기다리는 중 표시를 지운다 — 다시 붙으면 서버가 지금 모습을
+          // 보낸다(이슈 #397·#551).
+          setState(clearLiveProgress);
           return;
         }
         // 최초 연결 따라잡기(#208) — 이 open이 이 마운트에서 처음이면 wsOpenedOnce를 세우고
@@ -588,9 +593,8 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
    * 부른 턴도 함께 흐르기 때문이다(이슈 #160). 서버가 알려 준 mine으로 고른다 — 방을 떠났다 돌아와도(새로고침·다른
    * 탭) 내 턴을 멈출 수 있다(이슈 #413 결정 4).
    *
-   * 아직 첫 delta가 오지 않은 턴은 말풍선이 없어 여기 잡히지 않는다. 그 구간을 취소하려면
-   * chat.queued까지 상태로 들고 있어야 하는데, 눌러도 화면에 멈출 것이 없는 짧은 구간이라
-   * 두지 않았다.
+   * 아직 첫 delta가 오지 않은 턴은 말풍선이 없어 여기 잡히지 않는다. 협업방은 그 구간에 "답변 준비 중"·"차례를
+   * 기다리는 중"을 보이지만(이슈 #551), 거기서 멈추는 버튼은 아직 두지 않았다.
    */
   const cancellableTurnId = useMemo(() => {
     for (let index = state.messages.length - 1; index >= 0; index -= 1) {

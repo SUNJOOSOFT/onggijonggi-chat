@@ -4,7 +4,17 @@
  *********************************************************/
 
 import { describe, expect, it } from 'vitest';
-import { activityLabel } from './activity';
+import { activityLabel, collabActivityLabel } from './activity';
+
+describe('collabActivityLabel', () => {
+  it('첫 글자를 기다리는 중만 1:1과 다르게 부르고, 도구 문구는 같다(이슈 #551)', () => {
+    expect(collabActivityLabel('THINKING', null)).toBe('답변 준비 중…');
+    expect(activityLabel('THINKING', null)).toBe('생각 중…');
+    expect(collabActivityLabel('WEB_SEARCH', '서울 날씨')).toBe(
+      activityLabel('WEB_SEARCH', '서울 날씨'),
+    );
+  });
+});
 
 describe('activityLabel', () => {
   it('종류별 문구에 대상을 붙인다', () => {

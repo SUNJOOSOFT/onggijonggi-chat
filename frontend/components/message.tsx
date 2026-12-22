@@ -263,17 +263,20 @@ export const ThinkingMessage = ({ label }: { label?: string | null }) => {
 export const ActivityLine = ({
   label,
   className = 'w-full mx-auto max-w-3xl px-4',
+  announce = true,
 }: {
   label: string;
   /** 자리 잡기. 1:1 목록 폭이 기본이고, 협업방처럼 말풍선 안에 넣을 때는 비운다. */
   className?: string;
+  /** 화면 읽기 프로그램에 바뀜을 알릴지. 다른 자리가 같은 내용을 이미 알리면 끈다 — 두 번 읽힌다. */
+  announce?: boolean;
 }) => (
   <div
     className={cn(
       className,
       'flex items-center gap-2 text-sm text-muted-foreground',
     )}
-    role="status"
+    role={announce ? 'status' : undefined}
   >
     <span
       className="shrink-0 animate-spin motion-reduce:animate-none"

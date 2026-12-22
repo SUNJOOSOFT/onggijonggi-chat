@@ -15,7 +15,7 @@ import {
   applyHistoryPage,
   applyOlderHistory,
   catchUpCursor,
-  clearActivity,
+  clearLiveProgress,
   clearRoomError,
   dismissNotice,
   historyCursor,
@@ -99,13 +99,14 @@ function answer(
     msgId?: string;
     groundingNotice?: ChatAnswerFrame['groundingNotice'];
     agent?: ChatAnswerFrame['agent'];
+    turnId?: string | null;
   } = {},
 ): WsFrame {
   return {
     type: 'chat.answer',
     threadId: THREAD,
     msgId: metadata.msgId ?? 'agent-msg-1',
-    turnId: null,
+    turnId: metadata.turnId ?? null,
     model: 'm',
     seq: 1000,
     delta,
@@ -1260,6 +1261,22 @@ describe('applyFrame - chat.activity(이슈 #397)', () => {
     expect(state.activity).toBeNull();
   });
 
+  it('내 요청 하나가 실패했다는 오류는 남이 부른 답변의 진행 표시와 말풍선을 끝내지 않는다', () => {
+    const failed: WsFrame = {
+      type: 'error',
+      threadId: THREAD,
+      code: 'INTERNAL_ERROR',
+      message: 'm',
+      traceId: 't',
+    };
+    const preparing = fold([activity(true), failed]);
+    expect(preparing.activity).not.toBeNull();
+    expect(preparing.error?.code).toBe('INTERNAL_ERROR');
+    expect(
+      chats(fold([answer('흐르는 답', 'streaming'), failed]))[0].streaming,
+    ).toBe(true);
+  });
+
   it('다른 턴의 답변 종료는 지금 표시를 지우지 않는다', () => {
     expect(
       fold([activity(true), answer('', 'done', { msgId: 'agent-msg-2' })])
@@ -1316,9 +1333,195 @@ describe('applyFrame - chat.activity(이슈 #397)', () => {
     expect(state.activity?.msgId).toBe('agent-msg-1');
   });
 
-  it('연결이 끊기면 clearActivity로 지운다', () => {
-    expect(clearActivity(fold([activity(true)])).activity).toBeNull();
-    expect(clearActivity(initialRoomState)).toBe(initialRoomState);
+  it('연결이 끊기면 clearLiveProgress로 지운다', () => {
+    expect(clearLiveProgress(fold([activity(true)])).activity).toBeNull();
+    expect(clearLiveProgress(initialRoomState)).toBe(initialRoomState);
+  });
+});
+
+describe('applyFrame - 앞 답변을 기다리는 요청(이슈 #551)', () => {
+  function queued(
+    turnId: string | null,
+    status: 'queued' | 'cancelled' = 'queued',
+    agent: 'sol' | 'fin' | 'law' | null = null,
+  ): WsFrame {
+    return {
+      type: 'chat.queued',
+      threadId: THREAD,
+      turnId,
+      status,
+      agent,
+      askedMsgId: null,
+    };
+  }
+
+  function thinking(msgId: string, turnId: string | null): WsFrame {
+    return {
+      type: 'chat.activity',
+      threadId: THREAD,
+      msgId,
+      turnId,
+      kind: 'THINKING',
+      target: null,
+      active: true,
+      agent: null,
+    };
+  }
+
+  function error(code: string): WsFrame {
+    return {
+      type: 'error',
+      threadId: THREAD,
+      code,
+      message: 'm',
+      traceId: 't',
+    };
+  }
+
+  const waitingTurns = (state: RoomState) =>
+    state.waiting.map((entry) => entry.turnId);
+
+  it('요청마다 온 순서대로 따로 두고, 같은 요청이 또 와도 하나다', () => {
+    const state = fold([
+      thinking('a1', 't1'),
+      queued('t2', 'queued', 'fin'),
+      queued('t3', 'queued', 'law'),
+      queued('t2', 'queued', 'fin'),
+    ]);
+    expect(state.waiting).toEqual([
+      { turnId: 't2', agent: 'fin' },
+      { turnId: 't3', agent: 'law' },
+    ]);
+    expect(state.activity?.msgId).toBe('a1');
+  });
+
+  it('차례가 되면(THINKING) 그 요청만 빠지고 준비 중으로 바뀐다', () => {
+    const state = fold([
+      thinking('a1', 't1'),
+      queued('t2'),
+      queued('t3'),
+      answer('', 'done', { msgId: 'a1', turnId: 't1' }),
+      thinking('a2', 't2'),
+    ]);
+    expect(waitingTurns(state)).toEqual(['t3']);
+    expect(state.activity?.msgId).toBe('a2');
+  });
+
+  it('시작 알림을 못 받았어도 그 턴의 답변이 오면 빠진다', () => {
+    expect(
+      waitingTurns(
+        fold([
+          queued('t2'),
+          answer('답', 'streaming', { msgId: 'a2', turnId: 't2' }),
+        ]),
+      ),
+    ).toEqual([]);
+    // 글자 없이 끝난 답도 같다 — 빈 조각은 말풍선을 만들지 않지만 대기는 끝났다.
+    expect(
+      waitingTurns(
+        fold([
+          queued('t2'),
+          answer('', 'streaming', { msgId: 'a2', turnId: 't2' }),
+        ]),
+      ),
+    ).toEqual([]);
+  });
+
+  it('시작 전에 취소되면 그 요청만 빠진다', () => {
+    expect(
+      waitingTurns(
+        fold([queued('t2'), queued('t3'), queued('t2', 'cancelled')]),
+      ),
+    ).toEqual(['t3']);
+  });
+
+  it('앞 답변이 실패해도(끝 프레임·종결 오류) 기다리는 요청은 남는다', () => {
+    const state = fold([
+      thinking('a1', 't1'),
+      queued('t2'),
+      queued('t3'),
+      answer('', 'failed', { msgId: 'a1', turnId: 't1' }),
+      error('MODEL_UNAVAILABLE'),
+    ]);
+    expect(waitingTurns(state)).toEqual(['t2', 't3']);
+    expect(state.activity).toBeNull();
+  });
+
+  it('방의 AI 작업이 통째로 닫혔다는 오류에서는 모두 지우고, 같은 코드의 알림에서는 지우지 않는다', () => {
+    expect(
+      waitingTurns(
+        fold([queued('t2'), queued('t3'), error('MESSAGE_DELIVERY_FAILED')]),
+      ),
+    ).toEqual([]);
+    expect(
+      waitingTurns(
+        fold([
+          queued('t2'),
+          {
+            type: 'system.notice',
+            threadId: THREAD,
+            severity: 'warning',
+            code: 'MESSAGE_DELIVERY_FAILED',
+            message: '메시지를 저장하지 못했습니다.',
+            traceId: 't',
+          },
+        ]),
+      ),
+    ).toEqual(['t2']);
+  });
+
+  it('이미 시작했거나 취소된 요청의 늦은 "기다리는 중"은 받지 않는다 — 방에 들어올 때 받는 모습은 다른 길로 온다', () => {
+    expect(
+      waitingTurns(fold([queued('t2', 'cancelled'), queued('t2')])),
+    ).toEqual([]);
+    expect(waitingTurns(fold([thinking('a2', 't2'), queued('t2')]))).toEqual(
+      [],
+    );
+    expect(
+      waitingTurns(
+        fold([
+          answer('답', 'streaming', { msgId: 'a2', turnId: 't2' }),
+          answer('', 'done', { msgId: 'a2', turnId: 't2' }),
+          queued('t2'),
+        ]),
+      ),
+    ).toEqual([]);
+  });
+
+  it('누구의 것인지 알 수 없는 요청(turnId 없음)은 두지 않는다 — 지울 신호를 맞춰 볼 수 없다', () => {
+    expect(fold([queued(null)]).waiting).toEqual([]);
+  });
+
+  it('옛 서버의 프레임(agent 없음)도 기본 AI로 둔다', () => {
+    const state = fold([
+      { type: 'chat.queued', threadId: THREAD, turnId: 't2', status: 'queued' },
+    ]);
+    expect(state.waiting).toEqual([{ turnId: 't2', agent: null }]);
+  });
+
+  it('연결이 끊기면 모두 지우고, 다시 받은 모습으로 채운다', () => {
+    const cleared = clearLiveProgress(
+      fold([thinking('a1', 't1'), queued('t2'), queued('t3')]),
+    );
+    expect(cleared.waiting).toEqual([]);
+    expect(cleared.activity).toBeNull();
+    // 끊긴 사이 t2가 시작됐다면 서버는 t3만 다시 보낸다.
+    const back = fold([thinking('a2', 't2'), queued('t3')], cleared);
+    expect(waitingTurns(back)).toEqual(['t3']);
+    expect(back.activity?.msgId).toBe('a2');
+  });
+
+  it('답변 조각이 이어질 때는 대기 상태를 새로 만들지 않는다', () => {
+    const first = fold([
+      queued('t3'),
+      answer('답', 'streaming', { msgId: 'a2', turnId: 't2' }),
+    ]);
+    const next = fold(
+      [answer('변', 'streaming', { msgId: 'a2', turnId: 't2' })],
+      first,
+    );
+    expect(next.waiting).toBe(first.waiting);
+    expect(next.leftQueue).toBe(first.leftQueue);
   });
 });
 

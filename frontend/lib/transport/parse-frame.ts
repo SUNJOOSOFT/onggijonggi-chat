@@ -178,12 +178,16 @@ const approvalChangedFrameSchema = z.object({
   createdAt: z.string().nullable().optional(),
 });
 
-/** 시작 전 @AI 턴의 대기·취소(이슈 #160). */
+/** 시작 전 @AI 턴의 대기·취소(이슈 #160). agent·askedMsgId는 옛 서버가 보내지 않는다(이슈 #551). */
 const chatQueuedFrameSchema = z.object({
   type: z.literal('chat.queued'),
   threadId: z.string(),
   turnId: z.string().nullable(),
   status: z.union([z.literal('queued'), z.literal('cancelled')]),
+  agent: z
+    .union([z.literal('sol'), z.literal('fin'), z.literal('law')])
+    .nullish(),
+  askedMsgId: z.string().nullish(),
 });
 
 /** 클라이언트 ping에 대한 응답(이슈 #160). 필드가 없다. */

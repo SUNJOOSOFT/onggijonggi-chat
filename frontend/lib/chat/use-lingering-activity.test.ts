@@ -26,6 +26,13 @@ const fetchPage: RoomActivity = {
   agent: null,
 };
 
+const thinking: RoomActivity = {
+  msgId: 'm1',
+  kind: 'THINKING',
+  target: null,
+  agent: null,
+};
+
 describe('useLingeringActivity', () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
@@ -52,5 +59,31 @@ describe('useLingeringActivity', () => {
     expect(result.current).toBe(fetchPage);
     act(() => vi.advanceTimersByTime(ACTIVITY_LINGER_MS));
     expect(result.current).toBe(fetchPage);
+  });
+
+  it('도구가 끝나 다시 "준비 중"이 와도 잠깐 미루고, 그 사이 다음 도구가 시작하면 문구가 번쩍이지 않는다(이슈 #551)', () => {
+    const { result, rerender } = renderHook(
+      ({ activity }) => useLingeringActivity(activity),
+      { initialProps: { activity: search as RoomActivity | null } },
+    );
+    rerender({ activity: null });
+    rerender({ activity: thinking });
+    expect(result.current).toBe(search);
+    rerender({ activity: fetchPage });
+    expect(result.current).toBe(fetchPage);
+
+    rerender({ activity: thinking });
+    act(() => vi.advanceTimersByTime(ACTIVITY_LINGER_MS));
+    expect(result.current).toBe(thinking);
+  });
+
+  it('다른 답변의 "준비 중"은 미루지 않는다(이슈 #551)', () => {
+    const { result, rerender } = renderHook(
+      ({ activity }) => useLingeringActivity(activity),
+      { initialProps: { activity: search as RoomActivity | null } },
+    );
+    const next = { ...thinking, msgId: 'm2' };
+    rerender({ activity: next });
+    expect(result.current).toBe(next);
   });
 });
