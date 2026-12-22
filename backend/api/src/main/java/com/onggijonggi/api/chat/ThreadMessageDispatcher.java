@@ -69,6 +69,8 @@ public class ThreadMessageDispatcher {
 	private final ThreadDocumentRevision documentRevision;
 	private final ThreadDocumentCreation documentCreation;
 
+	private final AgentDefinitions agentDefinitions;
+
 	private final ObjectMapper json;
 
 	private final String modelId;
@@ -144,6 +146,7 @@ public class ThreadMessageDispatcher {
 			ThreadDocumentRevision documentRevision,
 			ThreadDocumentCreation documentCreation,
 			WebTools webTools,
+			AgentDefinitions agentDefinitions,
 			ObjectMapper json,
 			@Value("${app.thread.ai.model:${spring.ai.openai.chat.options.model}}") String modelId,
 			@Value("${app.thread.ai.turn-timeout:120s}") Duration turnTimeout,
@@ -151,7 +154,7 @@ public class ThreadMessageDispatcher {
 			@Value("${app.thread.ai.max-context-messages:20}") int maxContextMessages) {
 		this(roomSessionRegistry, llmChatStreamService, msgPersistenceService, threadDocumentSearch, json, modelId,
 				turnTimeout, maxPendingPerRoom, maxContextMessages, Schedulers.parallel(), webTools.enabled(), documentRevision,
-				documentCreation);
+				documentCreation, agentDefinitions);
 	}
 
 	/** 웹 도구가 켜진 배포(기본값)로 만든다. */
@@ -176,6 +179,16 @@ public class ThreadMessageDispatcher {
 			String modelId, Duration turnTimeout, int maxPendingPerRoom, int maxContextMessages,
 			Scheduler deadlineScheduler, boolean webEnabled, ThreadDocumentRevision documentRevision,
 			ThreadDocumentCreation documentCreation) {
+		this(roomSessionRegistry, llmChatStreamService, msgPersistenceService, threadDocumentSearch, json, modelId,
+				turnTimeout, maxPendingPerRoom, maxContextMessages, deadlineScheduler, webEnabled, documentRevision,
+				documentCreation, new AgentDefinitions());
+	}
+
+	private ThreadMessageDispatcher(RoomSessionRegistry roomSessionRegistry, LlmChatStreamService llmChatStreamService,
+			MsgPersistenceService msgPersistenceService, ThreadDocumentSearch threadDocumentSearch, ObjectMapper json,
+			String modelId, Duration turnTimeout, int maxPendingPerRoom, int maxContextMessages,
+			Scheduler deadlineScheduler, boolean webEnabled, ThreadDocumentRevision documentRevision,
+			ThreadDocumentCreation documentCreation, AgentDefinitions agentDefinitions) {
 		if (modelId == null || modelId.isBlank()) {
 			throw new IllegalArgumentException("app.thread.ai.model must not be blank");
 		}
@@ -201,6 +214,7 @@ public class ThreadMessageDispatcher {
 		this.deadlineScheduler = deadlineScheduler;
 		this.documentRevision = documentRevision;
 		this.documentCreation = documentCreation;
+		this.agentDefinitions = agentDefinitions;
 		// 방 프레임은 registry의 대기열에서 비동기로 나가 실패를 방송한 자리로 돌려받을 수 없다(이슈 #405) — 실패한
 		// 프레임의 세대를 registry가 알려 주면 그 방의 AI 작업을 실패로 닫는다(예전에 방송이 예외를 던질 때 하던 처리와 같다).
 		roomSessionRegistry.onBroadcastFailure(this::closeAfterBroadcastFailure);
@@ -1165,12 +1179,12 @@ public class ThreadMessageDispatcher {
 	* 문맥에 이번 메시지가 없다. DIRECT는 이미 저장된 이번 메시지가 문맥에 들어 있어 그쪽에서 첨부가
 	* 붙으므로, 같은 파일을 두 번 싣지 않도록 여기서는 뺀다.
 	*/
-	private static List<ChatMessage> buildPromptMessages(List<Msg> context, Map<UUID, List<MsgFile>> files,
+	private List<ChatMessage> buildPromptMessages(List<Msg> context, Map<UUID, List<MsgFile>> files,
 			PendingTurn turn) {
 		List<ChatMessage> messages = new ArrayList<>(context.size() + 2);
 		// 역할별 페르소나(이슈 #357)는 대화 이력보다 앞에 둬 전체 발화를 그 역할의 관점으로 보게 한다.
 		if (turn.agent() != null) {
-			messages.add(new ChatMessage("system", turn.agent().systemPrompt()));
+			messages.add(new ChatMessage("system", agentDefinitions.get(turn.agent()).systemPrompt()));
 		}
 		boolean humanInContext = false;
 		for (Msg msg : context) {
