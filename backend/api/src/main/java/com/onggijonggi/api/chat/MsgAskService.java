@@ -7,6 +7,7 @@ import com.onggijonggi.common.chat.domain.MsgStatus;
 import com.onggijonggi.common.chat.domain.ThrMbr;
 import com.onggijonggi.common.chat.persistence.MsgRepository;
 import com.onggijonggi.common.chat.persistence.ThrMbrRepository;
+import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 import org.springframework.stereotype.Service;
@@ -42,10 +43,10 @@ public class MsgAskService {
 		}
 	}
 
-	/** 물을 메시지의 내용·첨부. 거절이면 rejection만 채워진다. */
-	public record Target(String content, List<MsgFile> files, Rejection rejection) {
+	/** 물을 메시지의 내용·첨부·올린 시각. 거절이면 rejection만 채워진다. */
+	public record Target(String content, List<MsgFile> files, Instant createdAt, Rejection rejection) {
 		static Target rejected(Rejection rejection) {
-			return new Target(null, List.of(), rejection);
+			return new Target(null, List.of(), null, rejection);
 		}
 	}
 
@@ -79,6 +80,6 @@ public class MsgAskService {
 			return Target.rejected(Rejection.ALREADY_ASKED);
 		}
 		List<MsgFile> files = msgFileService.byMessageBlocking(List.of(msgId)).getOrDefault(msgId, List.of());
-		return new Target(msg.getContent(), files, null);
+		return new Target(msg.getContent(), files, msg.getCreatedAt(), null);
 	}
 }

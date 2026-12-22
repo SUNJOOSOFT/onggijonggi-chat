@@ -12,7 +12,7 @@ import java.time.format.DateTimeFormatter;
  *               모델이 답변 첫머리에 이름표를 흉내 내면 ModelOutputFilter가 지운다.
  *
  * @param zone 시각을 적을 시간대 — AI를 부른 사람의 브라우저 시간대(CurrentTimeTool.zoneOf)
- * @param now 이번 메시지를 받은 시각. 올해가 아닌 메시지에만 연도를 붙이는 기준이기도 하다
+ * @param now 턴을 부른 시각. 올해가 아닌 메시지에만 연도를 붙이는 기준이다
  */
 record SpeakerLabels(ZoneId zone, Instant now) {
 
@@ -27,8 +27,9 @@ record SpeakerLabels(ZoneId zone, Instant now) {
 
 	/** 사람이 쓴 메시지. name이 없으면 "알 수 없는 참여자"로 적는다. 여러 줄인 첨부는 이름표 아래 줄부터 온다. */
 	String human(String name, Instant at, String body, boolean withFiles) {
-		// 이름은 사용자가 바꿀 수 있는 값이라 이름표를 닫거나 줄을 바꾸는 글자를 뺀다.
-		String shown = name == null ? "" : name.replaceAll("[\\[\\]\\p{Cntrl}]", " ").strip();
+		// 이름은 사용자가 바꿀 수 있는 값이라 이름표를 닫거나 줄을 바꾸는 글자, 전문가로 보이게 하는 앞머리 @를 뺀다.
+		String shown = name == null ? ""
+				: name.replaceAll("[\\[\\]\\p{C}\\p{Zl}\\p{Zp}]", " ").replaceFirst("^[@\\s]+", "").strip();
 		return label(shown.isEmpty() ? UNKNOWN : shown, at) + (withFiles ? "\n" : " ") + body;
 	}
 
@@ -48,9 +49,13 @@ record SpeakerLabels(ZoneId zone, Instant now) {
 		return "[" + (thisYear ? THIS_YEAR : OTHER_YEAR).format(time) + " " + speaker + "]";
 	}
 
-	/** agent가 null이면 역할 없는 `@AI`다. */
 	private static String mention(Agent agent) {
-		return "@" + (agent == null ? "AI" : agent.name());
+		return "@" + nameOf(agent);
+	}
+
+	/** 이름표에 적는 AI의 이름. agent가 null이면 역할 없는 `@AI`다. */
+	static String nameOf(Agent agent) {
+		return agent == null ? "AI" : agent.name();
 	}
 
 }

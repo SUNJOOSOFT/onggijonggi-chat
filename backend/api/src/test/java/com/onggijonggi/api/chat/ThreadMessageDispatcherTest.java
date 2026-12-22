@@ -38,6 +38,7 @@ import org.springframework.ai.tool.definition.DefaultToolDefinition;
 import org.springframework.ai.tool.definition.ToolDefinition;
 import org.springframework.test.util.ReflectionTestUtils;
 import reactor.core.Disposable;
+import reactor.core.Disposables;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.Sinks;
@@ -3010,7 +3011,7 @@ class ThreadMessageDispatcherTest {
 
 		List<ChatMessage> messages = labelledTurn("@LAW 투자 타당해?", null, context, ids -> {
 			assertThat(ids).containsExactlyInAnyOrder(named, unknown);
-			return Mono.just(Map.of(named, "황정민 [대리]\n"));
+			return Mono.just(Map.of(named, "@황정민 [대리]\u2028"));
 		});
 
 		// 연도는 올해가 아닐 때만 붙는다 — 기준이 서버의 지금이라 테스트도 지금으로 맞춘다.
@@ -3053,12 +3054,20 @@ class ThreadMessageDispatcherTest {
 	/** Keycloak이 응답하지 않아도 턴 제한까지 기다리지 않고 이름 없이 답한다(이슈 #530). */
 	@Test
 	void aHangingNameLookupDoesNotHoldTheTurn() {
-		String at = Instant.now().toString();
+		VirtualTimeScheduler clock = VirtualTimeScheduler.create();
+		// 이름을 묻기 시작하면 가상 시계를 상한만큼씩 돌린다. 상한이 걸리는 순간과 겹쳐도 다음 번에 넘긴다.
+		Disposable.Swap ticking = Disposables.swap();
+		SpeakerNames hanging = ids -> Mono.<Map<UUID, String>>never()
+				.doOnSubscribe(subscription -> ticking.update(Schedulers.single().schedulePeriodically(
+						() -> clock.advanceTimeBy(Duration.ofSeconds(3)), 50, 50, TimeUnit.MILLISECONDS)));
+		try {
+			List<ChatMessage> messages = labelledTurn("@AI 정리해줘", null,
+					List.of(human(UUID.randomUUID(), Instant.now().toString(), "안녕")), hanging, Map.of(), List.of(), clock);
 
-		List<ChatMessage> messages = labelledTurn("@AI 정리해줘", null, List.of(human(UUID.randomUUID(), at, "안녕")),
-				ids -> Mono.never());
-
-		assertThat(messages.get(1).content()).endsWith("알 수 없는 참여자] 안녕");
+			assertThat(messages.get(1).content()).endsWith("알 수 없는 참여자] 안녕");
+		} finally {
+			ticking.dispose();
+		}
 	}
 
 	/** 첨부가 있으면 이름표 → 첨부 → 본문 순서다(이슈 #530). */
@@ -3068,15 +3077,19 @@ class ThreadMessageDispatcherTest {
 		UUID author = UUID.randomUUID();
 		Msg earlier = human(author, at, "이 표 봐줘");
 		MsgFile file = new MsgFile(UUID.randomUUID(), UUID.randomUUID(), "표.csv", "이름,팀");
+		MsgFile current = new MsgFile(UUID.randomUUID(), UUID.randomUUID(), "규정.txt", "연차");
 
 		List<ChatMessage> messages = labelledTurn("@AI 요약해줘", null, List.of(earlier),
-				ids -> Mono.just(Map.of(author, "황정민")), Map.of(earlier.getId(), List.of(file)));
+				ids -> Mono.just(Map.of(author, "황정민")), Map.of(earlier.getId(), List.of(file)), List.of(current),
+				VirtualTimeScheduler.create());
 
 		assertThat(messages.get(1).content()).isEqualTo("[" + stamp(at) + " 황정민]\n"
 				+ "[첨부 파일: 표.csv]\n이름,팀\n[첨부 파일 끝: 표.csv]\n\n이 표 봐줘");
+		assertThat(messages.get(2).content()).matches("\\[\\d{2}/\\d{2} \\d{2}:\\d{2} 발화자]\n"
+				+ "\\[첨부 파일: 규정.txt]\n연차\n\\[첨부 파일 끝: 규정.txt]\n\n@AI 요약해줘");
 	}
 
-	/** 이미 올라온 메시지를 물을 때(이슈 #486)는 물은 사람·물은 시각의 이름표가 붙고 멘션은 없다(이슈 #530). */
+	/** 이미 올라온 메시지를 물을 때(이슈 #486)는 묻는 때가 아니라 그 메시지를 올린 때를 적는다(이슈 #530). */
 	@Test
 	void anAskedMessageIsLabelledToo() {
 		TestRoom room = new TestRoom();
@@ -3088,17 +3101,68 @@ class ThreadMessageDispatcherTest {
 
 		ArgumentCaptor<ChatStreamRequest> request = ArgumentCaptor.forClass(ChatStreamRequest.class);
 		verify(llm, timeout(1000)).streamChat(request.capture());
-		assertThat(request.getValue().messages().get(1).content())
-				.matches("\\[\\d{2}/\\d{2} \\d{2}:\\d{2} 발화자] 점심 뭐 먹지");
+		assertThat(request.getValue().messages().get(1).content()).isEqualTo("[2025/12/21 14:03 발화자] 점심 뭐 먹지");
 	}
 
-	/** 모델이 흉내 낸 이름표는 화면에도 저장에도 남지 않는다(이슈 #530). */
+	/** 1:1은 상대가 하나라 이름표도 형식 안내도 없고, 답변 첫머리도 건드리지 않는다(이슈 #530). */
+	@Test
+	void directTurnsKeepTheirHistoryUnlabelled() {
+		TestRoom room = new TestRoom();
+		ChatMessageCommand.ReservedTurn reserved = reservedTurn();
+		String now = Instant.now().toString();
+		Msg current = Msg.human(reserved.humanMsgId(), room.threadId, reserved.humanSeq(), UUID.randomUUID(), "이어서");
+		LlmChatStreamService llm = mock(LlmChatStreamService.class);
+		when(llm.streamChat(any())).thenReturn(Flux.just("[12/21 14:05 @FIN] 답"));
+		MsgPersistenceService msgPersistenceService = mock(MsgPersistenceService.class);
+		when(msgPersistenceService.recentCompleteContextBlocking(eq(room.threadId), anyInt()))
+				.thenReturn(List.of(human(UUID.randomUUID(), now, "질문"), agent(null, now, "예전 답"), current));
+		ThreadMessageDispatcher dispatcher = dispatcher(room.registry, llm, msgPersistenceService);
+
+		dispatcher.dispatch(directCommand(room, "이어서", UUID.randomUUID(), reserved));
+
+		awaitDone(room);
+		ArgumentCaptor<ChatStreamRequest> request = ArgumentCaptor.forClass(ChatStreamRequest.class);
+		verify(llm).streamChat(request.capture());
+		assertThat(request.getValue().messages()).containsExactly(new ChatMessage("user", "질문"),
+				new ChatMessage("assistant", "예전 답"), new ChatMessage("user", "이어서"), new ChatMessage("user", "이어서"));
+		assertThat(room.frames).filteredOn(ChatAnswerFrame.class::isInstance).map(ChatAnswerFrame.class::cast)
+				.last().extracting(ChatAnswerFrame::content).isEqualTo("[12/21 14:05 @FIN] 답");
+	}
+
+	/** 말 가운데 멘션을 넣어도 사용자가 직접 쓴 말로 알아본다 — 웹 검색을 유출로 막지 않는다(이슈 #445, #530). */
+	@Test
+	void aMentionInTheMiddleDoesNotBreakTheUsersOwnWords() {
+		String sentence = "연차는 사흘 전에 신청해야 하며 미신청 시 결근 처리한다";
+		TestRoom room = new TestRoom();
+		List<String> results = new CopyOnWriteArrayList<>();
+		LlmChatStreamService llm = mock(LlmChatStreamService.class);
+		when(llm.streamChat(any())).thenAnswer(invocation -> {
+			ChatStreamRequest sent = invocation.getArgument(0);
+			ToolCallback web = sent.toolExecutions().wrap(new ToolCallback[] { fakeTool("webSearch") })[0];
+			results.add(web.call("{\"query\":\"" + sentence + "\"}"));
+			return Flux.just("답");
+		});
+		ThreadMessageDispatcher dispatcher = dispatcher(room.registry, llm);
+
+		dispatcher.dispatch(new ChatMessageCommand(room.threadId, ThrKind.COLLAB, room.userId,
+				room.participant.subject(), room.participant.displayName(), sentence.replace("하며 ", "하며 @AI ") + " 웹에서 확인해줘",
+				List.of(new MsgFile(UUID.randomUUID(), UUID.randomUUID(), "규정.pdf", sentence + ".")), null, null, null, null,
+				room.connectionId, "trace", null));
+
+		awaitDone(room);
+		assertThat(results).containsExactly("결과");
+	}
+
+	/** 모델이 흉내 낸 이름표는 화면에도 저장에도 남지 않는다(이슈 #530). 처음 불린 전문가는 문맥의 "@…의 답변" 꼴을 따라 한다. */
 	@Test
 	void aMimickedLabelIsNeitherShownNorKept() {
 		TestRoom room = new TestRoom();
 		LlmChatStreamService llm = mock(LlmChatStreamService.class);
-		when(llm.streamChat(any())).thenReturn(Flux.just("[12/21 ", "14:05 @LA", "W]\n", "계약서를 ", "보세요"));
-		ThreadMessageDispatcher dispatcher = dispatcher(room.registry, llm);
+		when(llm.streamChat(any())).thenReturn(Flux.just("[12/21 ", "14:05 @LA", "W의 답변]\n", "계약서를 ", "보세요"));
+		Msg pending = Msg.pendingAgent(UUID.randomUUID(), room.threadId, 1);
+		MsgPersistenceService msgPersistenceService = mock(MsgPersistenceService.class);
+		when(msgPersistenceService.createPendingAgentMessageBlocking(any(), anyLong(), eq(room.threadId), any())).thenReturn(pending);
+		ThreadMessageDispatcher dispatcher = dispatcher(room.registry, llm, msgPersistenceService);
 
 		dispatcher.dispatch(command(room, "@LAW 검토해줘"));
 
@@ -3107,14 +3171,15 @@ class ThreadMessageDispatcherTest {
 				.extracting(ChatAnswerFrame::delta).containsExactly("계약서를 ", "보세요", "");
 		assertThat(room.frames).filteredOn(ChatAnswerFrame.class::isInstance).map(ChatAnswerFrame.class::cast)
 				.last().extracting(ChatAnswerFrame::content).isEqualTo("계약서를 보세요");
+		verify(msgPersistenceService, timeout(1000)).completeBlocking(any(), eq("계약서를 보세요"), any(), any());
 	}
 
 	private static List<ChatMessage> labelledTurn(String content, String timeZone, List<Msg> context, SpeakerNames names) {
-		return labelledTurn(content, timeZone, context, names, Map.of());
+		return labelledTurn(content, timeZone, context, names, Map.of(), List.of(), VirtualTimeScheduler.create());
 	}
 
 	private static List<ChatMessage> labelledTurn(String content, String timeZone, List<Msg> context, SpeakerNames names,
-			Map<UUID, List<MsgFile>> files) {
+			Map<UUID, List<MsgFile>> files, List<MsgFile> attached, VirtualTimeScheduler clock) {
 		TestRoom room = new TestRoom();
 		LlmChatStreamService llm = mock(LlmChatStreamService.class);
 		when(llm.streamChat(any())).thenReturn(Flux.just("답"));
@@ -3124,15 +3189,14 @@ class ThreadMessageDispatcherTest {
 		when(msgPersistenceService.filesByMessageBlocking(any())).thenReturn(files);
 		ThreadMessageDispatcher dispatcher = new ThreadMessageDispatcher(room.registry, llm, msgPersistenceService,
 				noOpDocumentSearch(), new ObjectMapper(), "test-model", Duration.ofSeconds(120), 20, 20,
-				VirtualTimeScheduler.create(), true, null, null, new AgentDefinitions(), new CurrentTimeTool("Asia/Seoul"),
-				names);
+				clock, true, null, null, new AgentDefinitions(), new CurrentTimeTool("Asia/Seoul"), names);
 
 		dispatcher.dispatch(new ChatMessageCommand(room.threadId, ThrKind.COLLAB, room.userId, room.participant.subject(),
-				room.participant.displayName(), content, List.of(), null, timeZone, null, null, room.connectionId, "trace",
+				room.participant.displayName(), content, attached, null, timeZone, null, null, room.connectionId, "trace",
 				null));
 
 		ArgumentCaptor<ChatStreamRequest> request = ArgumentCaptor.forClass(ChatStreamRequest.class);
-		verify(llm, timeout(5000)).streamChat(request.capture());
+		verify(llm, timeout(1000)).streamChat(request.capture());
 		return request.getValue().messages();
 	}
 
@@ -3159,14 +3223,18 @@ class ThreadMessageDispatcherTest {
 		return DateTimeFormatter.ofPattern(thisYear ? "MM/dd HH:mm" : "yyyy/MM/dd HH:mm").withZone(seoul).format(Instant.parse(at));
 	}
 
-	/** 이름표 자체가 관심사가 아닌 테스트용 — 형식 안내(페르소나 포함)와 메시지 앞 이름표를 걷어 낸다. */
+	/** 이름표 자체가 관심사가 아닌 테스트용 — 형식 안내(페르소나 포함)와 메시지 앞 이름표를 걷어 낸다. 이름표가 없으면 실패한다. */
 	private static List<ChatMessage> withoutLabels(ChatStreamRequest request) {
 		assertThat(request.messages().get(0).content()).startsWith(SpeakerLabels.GUIDE);
 		return request.messages().stream().skip(1)
-				.map(message -> message.role().equals("system") ? message
-						: new ChatMessage(message.role(),
-								message.content().replaceFirst("^\\[(\\d{4}/)?\\d{2}/\\d{2} \\d{2}:\\d{2} [^\\]]+][ \\n]", ""),
-								message.byOtherAgent()))
+				.map(message -> {
+					if (message.role().equals("system")) {
+						return message;
+					}
+					String label = "^\\[(\\d{4}/)?\\d{2}/\\d{2} \\d{2}:\\d{2} [^\\]]+][ \\n]";
+					assertThat(message.content()).containsPattern(label);
+					return new ChatMessage(message.role(), message.content().replaceFirst(label, ""), message.byOtherAgent());
+				})
 				.toList();
 	}
 
@@ -3218,11 +3286,11 @@ class ThreadMessageDispatcherTest {
 				.filter(frame -> frame.content().equals(content)).findFirst().orElseThrow().msgId();
 	}
 
-	/** 이미 올라온 메시지를 그대로 묻는 발화(이슈 #486). */
+	/** 이미 올라온 메시지를 그대로 묻는 발화(이슈 #486). 그 메시지는 작년(서울 2025-12-21 14:03)에 올린 것이다. */
 	private static ChatMessageCommand askCommand(TestRoom room, String content, UUID askMsgId, UUID turnId) {
 		return new ChatMessageCommand(room.threadId, ThrKind.COLLAB, room.userId, room.participant.subject(),
 				room.participant.displayName(), content, List.of(), null, null, null, turnId, room.connectionId, "trace",
-				null, askMsgId);
+				null, askMsgId, Instant.parse("2025-12-21T05:03:00Z"));
 	}
 
 	private static ChatMessageCommand command(TestRoom room, String content) {

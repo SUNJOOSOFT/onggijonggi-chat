@@ -109,7 +109,7 @@ public class ThreadMessageDispatcher {
 	/** 서버 종료 때 진행·대기 턴의 실패 저장을 기다리는 상한(이슈 #413). */
 	private static final Duration SHUTDOWN_PERSIST_TIMEOUT = Duration.ofSeconds(5);
 
-	/** 문맥에 나오는 사람들의 이름 조회를 기다리는 상한(이슈 #530). 넘기면 이름 없이 답한다. */
+	/** 문맥에 나오는 사람들의 이름 조회를 기다리는 상한(이슈 #530). 넘기면 이름 없이 답한다. 늦는 사람만 빼는 상한(ThreadMessageQueryService)보다 길어야 한다. */
 	private static final Duration SPEAKER_NAMES_TIMEOUT = Duration.ofSeconds(3);
 
 	/**
@@ -391,7 +391,8 @@ public class ThreadMessageDispatcher {
 				msgId, command.files(), command.traceId(), command.from(), command.fromSubject(),
 				command.fromDisplayName(), TurnRef.of(command.turnId(), command.fromSubject()), command.model(),
 				command.timeZone(), context, direct ? reserved : null, queued.terminalPersisted(), queued.agent(), direct ? null : msgId,
-				direct ? null : new SpeakerLabels(currentTimeTool.zoneOf(command.timeZone()), receivedAt));
+				direct ? null : new SpeakerLabels(currentTimeTool.zoneOf(command.timeZone()), receivedAt),
+				ask ? command.askMsgCreatedAt() : receivedAt);
 		ActiveTurn turnToStart = null;
 		boolean admitted = false;
 		// 받아들이지 못했을 때 그 요청이 어떻게 끝났는지 — 협업방은 답변 행이 없어 따로 적는다(이슈 #505).
@@ -888,7 +889,7 @@ public class ThreadMessageDispatcher {
 						// content는 걸러낸 본문(화면에 나간 것)이고, 받은 그대로는 raw에 쌓는다. 걸러낸 본문은 앞부분이 변하지 않고
 						// 늘어나기만 하므로 새로 늘어난 부분만 방송한다.
 						activeTurn.raw.append(delta);
-						String visible = ModelOutputFilter.streaming(activeTurn.raw, activeTurn.labelled());
+						String visible = ModelOutputFilter.streaming(activeTurn.raw, activeTurn.ownLabelName());
 						int offset = activeTurn.content.length();
 						if (visible.length() > offset && visible.startsWith(activeTurn.content.toString())) {
 							String shown = visible.substring(offset);
@@ -898,7 +899,7 @@ public class ThreadMessageDispatcher {
 					}
 				})
 				.concatWith(Flux.defer(() -> {
-					String finished = ModelOutputFilter.finished(activeTurn.raw, activeTurn.labelled());
+					String finished = ModelOutputFilter.finished(activeTurn.raw, activeTurn.ownLabelName());
 					if (finished.isBlank()) return Flux.error(new EmptyLlmOutputException());
 					// 본문 전체가 실행되지 않은 도구 호출문이면 성공 답변으로 남기지 않는다.
 					if (ModelOutputFilter.isUnexecutedToolCall(finished)) return Flux.error(new UnexecutedToolCallException());
@@ -952,7 +953,6 @@ public class ThreadMessageDispatcher {
 		return resolveModelId(turn.model());
 	}
 
-	/** 저장된 이력의 HUMAN/AGENT를 user/assistant로 매핑하고, 이번 멘션의 발화를 마지막에 붙인다. */
 	/**
 	* 문맥 메시지에 붙은 첨부를 읽어 프롬프트를 만든다. 첨부를 못 읽으면 첨부 없이 계속한다 — 문맥 조회
 	* 실패를 빈 문맥으로 넘기는 것(fetchContextOnlyBlocking)과 같은 결이다.
@@ -980,7 +980,7 @@ public class ThreadMessageDispatcher {
 			return Mono.just(Map.of());
 		}
 		return speakerNames.namesOf(authors)
-				.timeout(SPEAKER_NAMES_TIMEOUT)
+				.timeout(SPEAKER_NAMES_TIMEOUT, deadlineScheduler)
 				.onErrorResume(e -> {
 					log.warn("발언자 이름 조회 실패 — 이름 없이 답한다 threadId={} traceId={}", turn.threadId(), turn.traceId(), e);
 					return Mono.just(Map.of());
@@ -1005,6 +1005,10 @@ public class ThreadMessageDispatcher {
 			humanInContext |= msg.getId().equals(turn.humanMsgId());
 		}
 		typed.add(turn.prompt());
+		if (turn.labels() != null) {
+			// 말 가운데 낀 멘션이 사용자가 쓴 말을 끊지 않게 멘션을 뺀 글로도 견준다(이슈 #530).
+			typed.add(AiMentionParser.parse(turn.prompt()).prompt());
+		}
 		if (!humanInContext) {
 			attachmentEvidence(webGuard, turn.files());
 		}
@@ -1262,7 +1266,7 @@ public class ThreadMessageDispatcher {
 		boolean withFiles = !humanInContext && !turn.files().isEmpty();
 		String body = withFiles ? MsgFileService.withFiles(turn.prompt(), turn.files()) : turn.prompt();
 		messages.add(new ChatMessage("user", labels == null ? body
-				: labels.human(turn.fromDisplayName(), labels.now(), body, withFiles)));
+				: labels.human(turn.fromDisplayName(), turn.sentAt(), body, withFiles)));
 		return messages;
 	}
 
@@ -1315,7 +1319,7 @@ public class ThreadMessageDispatcher {
 	 * 늦게 들어온 연결이 같은 값을 보게 한다.
 	 */
 	private static String finalContent(ActiveTurn activeTurn) {
-		String finished = ModelOutputFilter.finished(activeTurn.raw, activeTurn.labelled());
+		String finished = ModelOutputFilter.finished(activeTurn.raw, activeTurn.ownLabelName());
 		activeTurn.content.replace(0, activeTurn.content.length(), finished);
 		return finished;
 	}
@@ -1751,12 +1755,13 @@ public class ThreadMessageDispatcher {
 	* 시간대다 — 협업방에서도 턴을 부른 사람 기준으로 현재 시각 도구가 답한다. agent는 `@SOL`·`@FIN`·
 	* `@LAW`로 멘션됐을 때만 채워진다(이슈 #357) — `@AI`거나 DIRECT면 null이다.
 	* labels는 이 턴을 부른 사람·시각 기준의 이름표다(이슈 #530). 이름표를 붙이지 않는 DIRECT면 null이다.
+	* sentAt은 이번 메시지의 이름표에 적을 시각이다 — 이미 올라온 메시지를 묻는 턴(이슈 #486)은 묻는 때가 아니라 그 메시지를 올린 때다.
 	*/
 	private record PendingTurn(UUID threadId, String prompt, UUID humanMsgId,
 			List<MsgFile> files, String traceId, UUID fromUserId, String fromSubject, String fromDisplayName,
 			TurnRef ref, String model, String timeZone, Mono<List<Msg>> context,
 			ChatMessageCommand.ReservedTurn reservedTurn, AtomicBoolean terminalPersisted, Agent agent, UUID askedMsgId,
-			SpeakerLabels labels) {
+			SpeakerLabels labels, Instant sentAt) {
 
 		UUID turnId() {
 			return ref == null ? null : ref.turnId();
@@ -1836,9 +1841,9 @@ public class ThreadMessageDispatcher {
 		/** 이 턴이 낸 끝 프레임(완료·중지·실패). 다음 턴으로 넘어가기 전에 들어온 연결·1:1 재전송에 다시 준다(이슈 #413). */
 		private volatile ChatAnswerFrame endFrame;
 
-		/** 문맥에 이름표를 붙인 턴(협업방)인가 — 답변 첫머리에 흉내 낸 이름표를 지울지 정한다(이슈 #530). */
-		boolean labelled() {
-			return turn.labels() != null;
+		/** 이 턴의 답에 흉내 낸 이름표를 지울 때 쓰는 자기 이름(이슈 #530). 이름표를 붙이지 않는 1:1이면 null이다. */
+		String ownLabelName() {
+			return turn.labels() == null ? null : SpeakerLabels.nameOf(turn.agent());
 		}
 
 		boolean claimTerminal() {

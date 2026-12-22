@@ -9,6 +9,7 @@ import com.onggijonggi.common.chat.persistence.MsgRepository;
 import com.onggijonggi.common.chat.persistence.ThrMbrRepository;
 import com.onggijonggi.common.user.AppUser;
 import com.onggijonggi.common.user.AppUserRepository;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -45,6 +46,9 @@ public class ThreadMessageQueryService implements SpeakerNames {
 	* 비어 있을 때 메시지가 많으면 Keycloak Admin API로 한꺼번에 몰려 나간다.
 	*/
 	private static final int DISPLAY_NAME_LOOKUP_CONCURRENCY = 8;
+
+	/** 이름표에 쓸 이름을 모으는 상한(이슈 #530). 그때까지 찾은 이름만 준다 — 한 사람이 늦다고 모두의 이름을 잃지 않는다. */
+	private static final Duration SPEAKER_NAMES_LIMIT = Duration.ofSeconds(2);
 
 	/** 이력을 나눠 받을 때(이슈 #480) limit를 생략하면 이만큼, 아무리 크게 불러도 이 이상은 주지 않는다. */
 	static final int DEFAULT_PAGE_LIMIT = 50;
@@ -271,7 +275,12 @@ public class ThreadMessageQueryService implements SpeakerNames {
 		return msg.getThrMbrId() == null ? null : subjectByThrMbrId.get(msg.getThrMbrId());
 	}
 
-	/** 이력 화면과 같은 길로 이름을 찾는다. 못 찾은 사람은 subject로 대신하지 않고 뺀다 — 모델에 넘길 값이 아니다(이슈 #530). */
+	/**
+	* 이력 화면과 같은 길로 이름을 찾는다(이슈 #530). 못 찾거나 늦는 사람은 subject로 대신하지 않고 뺀다 — 모델에 넘길 값이 아니다.
+	*
+	* 사람마다 cache()를 두어, 기다리기를 그만둬도(상한·턴 중지) 조회 자체는 끊지 않는다. 직급을 읽다가 Casbin 규칙을 다시
+	* 싣는 중이면(MemberAttributes) 끊긴 스레드 때문에 싣기가 실패하고, 그 뒤 몇 초 동안 모든 권한 판정이 거부된다.
+	*/
 	@Override
 	public Mono<Map<UUID, String>> namesOf(Collection<UUID> authorThrMbrIds) {
 		return Mono.fromCallable(() -> resolveThrMbrIdToSubject(authorThrMbrIds))
@@ -279,7 +288,10 @@ public class ThreadMessageQueryService implements SpeakerNames {
 				.flatMap(subjectByThrMbrId -> Flux.fromIterable(Set.copyOf(subjectByThrMbrId.values()))
 						.flatMap(subject -> rankedDisplayNames.displayName(subject)
 								.flatMap(Mono::justOrEmpty)
-								.map(name -> Map.entry(subject, name)), DISPLAY_NAME_LOOKUP_CONCURRENCY)
+								.map(name -> Map.entry(subject, name))
+								.onErrorComplete()
+								.cache(), DISPLAY_NAME_LOOKUP_CONCURRENCY)
+						.take(SPEAKER_NAMES_LIMIT)
 						.collectMap(Map.Entry::getKey, Map.Entry::getValue)
 						.map(nameBySubject -> {
 							Map<UUID, String> names = new HashMap<>();
