@@ -11,8 +11,9 @@
  재연결 뒤 복구 대상에서 빠진다.
  *********************************************************/
 
+import type { ThreadMessageItem } from '@/lib/api/thread-history';
 import type { RoomListener } from '@/lib/api/ws-rooms';
-import type { WsFrame } from '@/lib/transport/frames';
+import type { ChatMessageFrame, WsFrame } from '@/lib/transport/frames';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { HISTORY_PAGE_SIZE, useRoom } from './use-room';
@@ -339,6 +340,178 @@ describe('useRoom — 신호가 끊긴 사이의 진행 표시(이슈 #551)', ()
       latestListener().onFrame({ ...thinking, msgId: 'a2', turnId: 't2' });
     });
     expect(result.current.state.activity?.msgId).toBe('a2');
+  });
+});
+
+describe('useRoom — 답변이 준비 중일 때 연결이 끊긴 화면(이슈 #555)', () => {
+  const row = (id: string, seq: number, rest: Partial<ThreadMessageItem>) => ({
+    id,
+    seq,
+    athKind: 'HUMAN' as const,
+    status: 'COMPLETE' as const,
+    content: id,
+    authorSubject: 'sujin',
+    authorDisplayName: 'sujin 님',
+    createdAt: '2026-09-10T01:00:00Z',
+    completedAt: '2026-09-10T01:00:00Z',
+    attachments: [],
+    ...rest,
+  });
+  const question = row('질문', 10, {});
+  const answered = row('답변', 11, { athKind: 'AGENT', authorSubject: null });
+  const aside = row('다른 말', 12, {});
+
+  /** 답변을 만들기 시작했다는 알림. 번호를 싣지 않는 옛 서버면 seq가 없다. */
+  const thinking = (seq?: number): WsFrame => ({
+    type: 'chat.activity',
+    threadId: THREAD,
+    msgId: '답변',
+    turnId: 't1',
+    kind: 'THINKING',
+    target: null,
+    active: true,
+    agent: null,
+    ...(seq === undefined ? {} : { seq }),
+  });
+  const said = (id: string, seq: number): WsFrame => ({
+    ...(echo(null, id) as ChatMessageFrame),
+    seq,
+    content: id,
+  });
+  const notSubscribed: WsFrame = {
+    type: 'error',
+    threadId: THREAD,
+    code: 'NOT_SUBSCRIBED',
+    message: 'm',
+    traceId: 't',
+  };
+  const reconnect = () => {
+    act(() => latestListener().onOpenChange?.(false));
+    act(() => latestListener().onOpenChange?.(true));
+  };
+
+  /**
+   * 이력에 질문만 있는 방에 들어와 최초 따라잡기까지 마친 화면. 다음 이력 조회는 release가 불릴 때, 서버처럼 요청한 번호보다
+   * 큰 행만 답한다.
+   */
+  async function enter() {
+    let release: (items: ThreadMessageItem[]) => void = () => undefined;
+    const fetchHistory = vi
+      .fn()
+      .mockResolvedValueOnce([question])
+      .mockResolvedValueOnce([])
+      .mockImplementation(
+        (_threadId: string, afterSeq: number) =>
+          new Promise((resolve) => {
+            release = (items) =>
+              resolve(items.filter((item) => item.seq > afterSeq));
+          }),
+      );
+    const { result } = renderHook(() => useRoom(THREAD, { fetchHistory }));
+    act(() => latestListener().onOpenChange?.(true));
+    await waitFor(() => expect(fetchHistory).toHaveBeenCalledTimes(2));
+    return {
+      result,
+      fetchHistory,
+      release: (items: ThreadMessageItem[]) => act(async () => release(items)),
+      ids: () => result.current.state.messages.map((message) => message.id),
+    };
+  }
+
+  it.each([
+    ['연결이 끊기면', [thinking(11), said('다른 말', 12)], reconnect],
+    [
+      '다른 말이 시작 알림보다 먼저 와도',
+      [said('다른 말', 12), thinking(11)],
+      reconnect,
+    ],
+    [
+      '이 방 구독만 풀려도',
+      [thinking(11), said('다른 말', 12)],
+      () => act(() => latestListener().onFrame(notSubscribed)),
+    ],
+  ])(
+    '%s 답변 앞에서부터 다시 받아, 그사이 끝난 답변이 제자리에 한 번만 보인다',
+    async (_name, frames, drop) => {
+      const { result, fetchHistory, release, ids } = await enter();
+      for (const frame of frames) act(() => latestListener().onFrame(frame));
+
+      drop();
+      expect(fetchHistory).toHaveBeenCalledTimes(3);
+      expect(fetchHistory).toHaveBeenLastCalledWith(THREAD, 10);
+      // 이력을 기다리는 사이에 온 말도 이력과 겹치지 않는다.
+      act(() => latestListener().onFrame(said('늦은 말', 13)));
+      await release([answered, aside, row('늦은 말', 13, {})]);
+
+      expect(ids()).toEqual(['질문', '답변', '다른 말', '늦은 말']);
+      expect(result.current.state.activity).toBeNull();
+
+      // 답변을 받았으니 다음에 끊기면 마지막으로 받은 것 뒤부터 받는다.
+      reconnect();
+      expect(fetchHistory).toHaveBeenLastCalledWith(THREAD, 13);
+    },
+  );
+
+  it('다시 연결됐을 때도 아직 준비 중이면, 또 끊겨도 답변 앞에서부터 받는다', async () => {
+    const { fetchHistory, release, ids } = await enter();
+    act(() => latestListener().onFrame(thinking(11)));
+    act(() => latestListener().onFrame(said('다른 말', 12)));
+    reconnect();
+    // 답변 행은 시작을 알린 뒤에 저장돼, 이력에 아직 없을 수 있다.
+    await release([aside]);
+    reconnect();
+    expect(fetchHistory).toHaveBeenLastCalledWith(THREAD, 10);
+    await release([answered, aside]);
+    expect(ids()).toEqual(['질문', '답변', '다른 말']);
+  });
+
+  it.each([
+    ['FAILED', 'failed'],
+    ['CANCELLED', 'cancelled'],
+  ] as const)(
+    '끊긴 사이 답변이 %s로 끝났으면 그렇게 보인다',
+    async (status, terminalStatus) => {
+      const { result, release, ids } = await enter();
+      act(() => latestListener().onFrame(thinking(11)));
+      act(() => latestListener().onFrame(said('다른 말', 12)));
+      reconnect();
+      await release([{ ...answered, status, content: '' }, aside]);
+      expect(ids()).toEqual(['질문', '답변', '다른 말']);
+      expect(result.current.state.messages[1]).toMatchObject({
+        streaming: false,
+        terminalStatus,
+      });
+    },
+  );
+
+  it('번호를 싣지 않는 옛 서버면 예전처럼 마지막으로 받은 것 뒤부터 받는다', async () => {
+    const { fetchHistory } = await enter();
+    act(() => latestListener().onFrame(thinking()));
+    act(() => latestListener().onFrame(said('다른 말', 12)));
+    reconnect();
+    expect(fetchHistory).toHaveBeenLastCalledWith(THREAD, 12);
+  });
+
+  it('이력을 읽지 못한 방에서는 준비 중인 답변이 있어도 최근 대화를 통째로 다시 받는다', async () => {
+    let fail: (error: Error) => void = () => undefined;
+    const fetchHistory = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise((_resolve, reject) => {
+            fail = reject;
+          }),
+      )
+      .mockResolvedValue([question]);
+    const { result } = renderHook(() => useRoom(THREAD, { fetchHistory }));
+    act(() => latestListener().onOpenChange?.(true));
+    act(() => latestListener().onFrame(thinking(11)));
+    await act(async () => fail(new Error('일시 오류')));
+    await waitFor(() => expect(fetchHistory).toHaveBeenCalledTimes(2));
+    expect(fetchHistory).toHaveBeenLastCalledWith(THREAD, undefined, {
+      limit: HISTORY_PAGE_SIZE,
+    });
+    await waitFor(() => expect(result.current.state.messages).toHaveLength(1));
   });
 });
 

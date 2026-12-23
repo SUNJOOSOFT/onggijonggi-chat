@@ -13,7 +13,8 @@ import java.util.UUID;
  *               도구가 아니라 첫 글자를 기다리는 중이면 THINKING이다 — 협업방에서는 이것이 답변이 시작됐다는 신호다(이슈 #551).
  *               target은 검색어·주소·파일 이름처럼 그 도구가 다루는 대상(없으면 null)이고, agent는 역할
  *               에이전트로 부른 턴이면 그 값이다 — 협업방이 답변 말풍선이 생기기 전에 AI 자리 이름을 붙이는 데 쓴다.
+ *               seq는 그 답변의 번호다 — 첫 글자 전에 연결이 끊긴 화면이 그 앞부터 다시 받는 데 쓴다(이슈 #555).
  */
 public record ChatActivityFrame(UUID threadId, UUID msgId, UUID turnId, String kind, String target, boolean active,
-		Agent agent) implements WsFrame {
+		Agent agent, long seq) implements WsFrame {
 }

@@ -123,8 +123,8 @@ async function streamAiAnswer(job: MockAiJob): Promise<void> {
     const announced = broadcast(job, {
       type: 'chat.activity',
       threadId: job.threadId,
-      msgId:
-        answer?.type === 'chat.answer' ? answer.msgId : crypto.randomUUID(),
+      msgId: answer?.msgId ?? crypto.randomUUID(),
+      seq: answer?.seq ?? null,
       turnId: job.turnId,
       kind: 'THINKING',
       target: null,

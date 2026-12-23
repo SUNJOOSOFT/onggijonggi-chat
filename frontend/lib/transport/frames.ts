@@ -326,7 +326,8 @@ export interface RoomSubscribedFrame {
  * 이미 끝난 턴의 늦은 알림은 보내지 않는다(시작이 턴 종료와 엇갈리면 끝을 바로 이어 보낸다). msgId는 chat.answer의 msgId와 같은 턴 식별자다. kind는 종류
  * 코드이고 문구는 화면이 고른다(lib/chat/activity.ts) — 모르는 코드도 받는다. target은 검색어·주소·파일
  * 이름처럼 그 도구가 다루는 대상이다. kind가 THINKING이면 도구가 아니라 첫 글자를 기다리는 중이다 — 협업방에는
- * 답변이 시작될 때 방 전체에 온다(이슈 #551).
+ * 답변이 시작될 때 방 전체에 온다(이슈 #551). seq는 그 답변의 번호다 — 첫 글자 전에 연결이 끊기면 그 앞부터 다시
+ * 받는다(이슈 #555). 옛 서버는 보내지 않는다.
  */
 export interface ChatActivityFrame {
   type: 'chat.activity';
@@ -337,6 +338,7 @@ export interface ChatActivityFrame {
   target: string | null;
   active: boolean;
   agent: ChatAnswerFrame['agent'];
+  seq?: number | null;
 }
 
 /** 서버 WsFrame과 대응하는 전체 유니온. 새 타입이 추가되면 여기 한 곳만 넓히면 되고,

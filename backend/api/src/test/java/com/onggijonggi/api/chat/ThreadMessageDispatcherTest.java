@@ -650,7 +650,8 @@ class ThreadMessageDispatcherTest {
 		ChatAnswerFrame done = room.frames.stream().filter(ChatAnswerFrame.class::isInstance)
 				.map(ChatAnswerFrame.class::cast).filter(frame -> frame.status() == ChatAnswerStatus.DONE)
 				.findFirst().orElseThrow();
-		assertThat(activities.get(0).msgId()).isEqualTo(done.msgId());
+		assertThat(activities).extracting(ChatActivityFrame::msgId, ChatActivityFrame::seq)
+				.containsOnly(tuple(done.msgId(), done.seq()));
 
 		awaitIdle(room.registry, room.threadId);
 		int before = room.frames.size();
@@ -3156,6 +3157,9 @@ class ThreadMessageDispatcherTest {
 					assertThat(frame.target()).isEqualTo("서울 날씨");
 					assertThat(frame.active()).isTrue();
 				}));
+		// 도구가 시작될 때 방에 알린 것과 같다 — 그 답변의 msgId·seq도 같다(이슈 #555).
+		eventually(() -> assertThat(room.frames)
+				.containsAll(dispatcher.snapshotFor(room.threadId, room.participant.subject())));
 		releaseTool.countDown();
 		eventually(() -> assertThat(dispatcher.snapshotFor(room.threadId, room.participant.subject()))
 				.singleElement()
@@ -3231,11 +3235,42 @@ class ThreadMessageDispatcherTest {
 		assertThat(room.allFrames).filteredOn(ThreadMessageDispatcherTest::isThinking).map(ChatActivityFrame.class::cast)
 				.extracting(ChatActivityFrame::turnId, ChatActivityFrame::agent, ChatActivityFrame::target)
 				.containsExactly(tuple(first, Agent.LAW, null), tuple(second, Agent.FIN, null));
-		// 알림의 msgId는 그 답변의 것이다 — 화면이 첫 글자·끝 프레임과 이어 지운다.
+		// 알림의 msgId·seq는 그 답변의 것이다 — 화면이 첫 글자·끝 프레임과 이어 지우고, 끊기면 그 번호 앞부터 다시 받는다(이슈 #555).
 		assertThat(room.allFrames).filteredOn(ThreadMessageDispatcherTest::isThinking).map(ChatActivityFrame.class::cast)
-				.extracting(ChatActivityFrame::msgId)
+				.extracting(ChatActivityFrame::msgId, ChatActivityFrame::seq)
 				.containsExactlyElementsOf(room.frames.stream().filter(ChatAnswerFrame.class::isInstance)
-						.map(frame -> ((ChatAnswerFrame) frame).msgId()).distinct().toList());
+						.map(ChatAnswerFrame.class::cast).map(frame -> tuple(frame.msgId(), frame.seq())).distinct().toList());
+	}
+
+	/**
+	* 준비 중에 온 다른 말은 답변보다 큰 번호를 받는다(이슈 #555). 마지막으로 받은 번호만으로는 다시 연결된 화면이 답변을 건너뛰므로,
+	* 시작 알림과 방에 들어올 때 주는 지금 모습이 답변의 번호를 싣는다.
+	*/
+	@Test
+	void aMessageSentWhileTheAnswerIsPreparingGetsALaterNumberThanTheOneAnnounced() {
+		TestRoom room = new TestRoom();
+		Sinks.One<String> response = Sinks.one();
+		LlmChatStreamService llm = mock(LlmChatStreamService.class);
+		when(llm.streamChat(any())).thenReturn(response.asMono().flux());
+		ThreadMessageDispatcher dispatcher = dispatcher(room.registry, llm);
+
+		dispatcher.dispatch(command(room, "@AI 하나"));
+		eventually(() -> assertThat(room.allFrames).anyMatch(ThreadMessageDispatcherTest::isThinking));
+		dispatcher.dispatch(command(room, "다른 말"));
+		eventually(() -> assertThat(room.frames)
+				.anyMatch(frame -> frame instanceof ChatMessageFrame message && message.content().equals("다른 말")));
+		ChatActivityFrame announced = room.allFrames.stream().filter(ThreadMessageDispatcherTest::isThinking)
+				.map(ChatActivityFrame.class::cast).findFirst().orElseThrow();
+		assertThat(dispatcher.snapshotFor(room.threadId, room.participant.subject())).containsExactly(announced);
+
+		response.tryEmitValue("답");
+		awaitDone(room);
+		assertThat(room.frames).filteredOn(ChatAnswerFrame.class::isInstance).map(ChatAnswerFrame.class::cast)
+				.extracting(ChatAnswerFrame::msgId, ChatAnswerFrame::seq)
+				.containsOnly(tuple(announced.msgId(), announced.seq()));
+		assertThat(room.frames).filteredOn(ChatMessageFrame.class::isInstance).map(ChatMessageFrame.class::cast)
+				.filteredOn(frame -> frame.content().equals("다른 말")).singleElement()
+				.satisfies(frame -> assertThat(frame.seq()).isGreaterThan(announced.seq()));
 	}
 
 	/** 앞 답변이 실패하면 끝·오류를 알린 뒤에 다음 답변의 시작을 알린다 — 뒤바뀌면 화면이 다음 표시를 오류로 지운다(이슈 #551). */

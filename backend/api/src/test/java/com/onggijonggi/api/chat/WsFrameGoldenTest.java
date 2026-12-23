@@ -96,7 +96,7 @@ class WsFrameGoldenTest {
 				ApprovalNotice.Event.REQUESTED, participant.subject(), participant.displayName(), "kc-2", "이한결",
 				MSG_ID, 44L, ORIGIN_MSG_ID, null, CREATED_AT));
 		samples.put("chat.activity", new ChatActivityFrame(THREAD_ID, MSG_ID, TURN_ID, "WEB_SEARCH", "서울 날씨", true,
-				Agent.FIN));
+				Agent.FIN, 45L));
 		return samples;
 	}
 

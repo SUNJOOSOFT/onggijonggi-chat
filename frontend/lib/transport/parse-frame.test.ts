@@ -661,6 +661,8 @@ describe('parseFrame — system.notice(#29)', () => {
       ...frame,
       target: '서울 날씨',
     });
+    // 답변의 번호는 옛 서버가 싣지 않는다(이슈 #555).
+    expect(parseFrame({ ...frame, seq: 11 })).toEqual({ ...frame, seq: 11 });
     expect(parseFrame({ ...frame, active: 'true' })).toBeNull();
     expect(parseFrame({ ...frame, agent: 'xyz' })).toBeNull();
   });
