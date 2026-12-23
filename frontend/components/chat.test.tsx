@@ -27,6 +27,8 @@ vi.mock('@/lib/chat/use-room', () => ({
     mocks.roomOptions = options;
     return {
       state: { messages: mocks.messages, error: null, notices: [] },
+      connection: 'open',
+      caughtUp: true,
       send: mocks.send,
       cancel: vi.fn(),
       cancellableTurnId: null,

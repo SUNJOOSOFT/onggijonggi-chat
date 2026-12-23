@@ -257,24 +257,47 @@ function ChatSession({
   /**
    * 보냈지만 아직 답변 말풍선이 생기지 않은 턴. 이것이 없으면 전송 직후부터 첫 조각이 도착할
    * 때까지 "생각 중" 표시가 비어 버린다 — 그 구간에는 흐르는 메시지가 아직 하나도 없다.
+   *
+   * interrupted는 보낸 뒤 연결이 끊긴 적이 있다는 뜻이다(이슈 #563). 그런 턴의 답변은 turnId가 없는 이력으로 올 수
+   * 있고, 끊기는 순간 보낸 질문은 서버에 닿지 못했을 수도 있어 turnId만으로는 끝을 알 수 없다. 그래서 끊긴 사이의 이력을
+   * 받은 뒤 대화의 마지막을 보고 푼다.
    */
-  const [pendingTurnIds, setPendingTurnIds] = useState<string[]>([]);
+  const [pendingTurns, setPendingTurns] = useState<
+    Array<{ turnId: string; interrupted: boolean }>
+  >([]);
 
   useEffect(() => {
-    if (pendingTurnIds.length === 0) return;
+    if (room.connection === 'open') return;
+    setPendingTurns((previous) =>
+      previous.map((turn) => ({ ...turn, interrupted: true })),
+    );
+  }, [room.connection]);
+
+  useEffect(() => {
+    if (pendingTurns.length === 0) return;
     const settled = new Set(
       roomMessages
         .filter((message) => message.turnId !== null && !message.streaming)
         .map((message) => message.turnId as string),
     );
-    const next = pendingTurnIds.filter((turnId) => !settled.has(turnId));
-    if (next.length !== pendingTurnIds.length) setPendingTurnIds(next);
-  }, [pendingTurnIds, roomMessages]);
+    // 1:1은 질문마다 바로 뒤에 답변이 온다 — 마지막이 질문이 아니면 기다릴 답변이 없다. 흐르는 답변은 아래 isLoading이 본다.
+    const last = roomMessages.at(-1);
+    const nothingToWaitFor =
+      room.caughtUp && (last === undefined || last.from === null);
+    // 위에서 단 interrupted를 덮어쓰지 않게 이전 값에서 거른다 — 답변이 끝나자마자 끊기면 두 갱신이 함께 온다.
+    setPendingTurns((previous) => {
+      const next = previous.filter(
+        (turn) =>
+          !settled.has(turn.turnId) && !(turn.interrupted && nothingToWaitFor),
+      );
+      return next.length === previous.length ? previous : next;
+    });
+  }, [pendingTurns, roomMessages, room.caughtUp]);
 
   // 진행 표시(도구·"생각 중")가 있어도 답변 중이다 — 방에 들어와 보니 진행 중인 턴이 있으면 이 화면은 보낸 적이 없어
-  // pendingTurnIds가 비어 있다(이슈 #413 결정 9). 질문한 화면과 같게 "생각 중…"과 입력창 답변 중 모양을 보인다.
+  // pendingTurns가 비어 있다(이슈 #413 결정 9). 질문한 화면과 같게 "생각 중…"과 입력창 답변 중 모양을 보인다.
   const isLoading =
-    pendingTurnIds.length > 0 ||
+    pendingTurns.length > 0 ||
     roomMessages.some((message) => message.streaming) ||
     room.state.activity !== null;
 
@@ -408,7 +431,10 @@ function ChatSession({
         return;
       }
       lastSentRef.current = { content, clientMsgId: ids.clientMsgId };
-      setPendingTurnIds((previous) => [...previous, ids.turnId]);
+      setPendingTurns((previous) => [
+        ...previous,
+        { turnId: ids.turnId, interrupted: false },
+      ]);
     },
     [send, id],
   );
@@ -463,7 +489,7 @@ function ChatSession({
       action: { label: '다시 시도', onClick: retryLatestTurn },
       cancel: { label: '닫기', onClick: () => {} },
     });
-    setPendingTurnIds([]);
+    setPendingTurns([]);
     dismissError();
   }, [room.state.error, retryLatestTurn, dismissError]);
 

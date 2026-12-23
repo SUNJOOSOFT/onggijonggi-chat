@@ -133,6 +133,11 @@ export interface UseRoomOptions {
 export interface Room {
   state: RoomState;
   connection: RoomConnection;
+  /**
+   * 끊긴 사이의 이력까지 state에 들어왔는지(이슈 #563). 끊기면 false가 되고, 다시 연결된 뒤 이력을 받아야 true로 돌아온다 —
+   * 그 전에는 화면의 마지막 메시지가 서버의 마지막 메시지인지 알 수 없다. 이력을 받지 못하면 다음 연결까지 false다.
+   */
+  caughtUp: boolean;
   /** 진입 때 이력 조회가 실패해 비어 있는 상태(이슈 #442). 빈 방 안내 대신 불러오지 못했다고 알린다. */
   historyFailed: boolean;
   /** 진입 때 이력 조회가 아직 끝나지 않았다(이슈 #442). 429 재시도로 수십 초 걸릴 수 있어, 그동안 빈 방 안내를 보이지 않는다. */
@@ -219,6 +224,7 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
   const { fetchHistory, startPromoted = true, onHistoryError } = options;
   const [state, setState] = useState<RoomState>(initialRoomState);
   const [connection, setConnection] = useState<RoomConnection>('connecting');
+  const [caughtUp, setCaughtUp] = useState(true);
   // 이 마운트의 구독이 승격됐는지(내 발화를 서버가 받았는지). 승격 전 1:1 초안의 거부는 구독을 닫지 않는다.
   const promotedRef = useRef(startPromoted);
   const subscriptionRef = useRef<
@@ -278,6 +284,9 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
     // 재연결의 따라잡기는 최초 연결 따라잡기와 별개다 — 여기서 세는 것은 "그 뒤에 다시
     // 붙었는가"뿐이다(이슈 #190).
     let reconnected = false;
+    // 끊긴 횟수. 이력을 요청한 뒤 또 끊겼는지 본다(이슈 #563).
+    let drops = 0;
+    setCaughtUp(true);
 
     // 이 마운트가 쓸 이력 조회를 여기서 한 번 집어 든다 — 이펙트의 다른 지역 변수와 수명을
     // 맞추려는 것이다. 호출부가 매 렌더 새 함수를 넘겨도 재구독이 일어나지 않는다.
@@ -364,6 +373,9 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
      */
     const catchUp = () => {
       const cursor = lastSeqRef.current;
+      // 끊긴 채 요청했거나(첫 이력이 늦게 온 방) 요청한 뒤 또 끊겼으면, 이 이력은 끊긴 사이를 다 담지 못한다(이슈 #563).
+      const requestedOffline = reconnected;
+      const dropsAtRequest = drops;
       // 커서가 없으면 전부 받는 대신 최근 한 분만 받는다 — 이력이 실패한 방이 서버가 힘든 때 통째로 몰리지 않게 한다(이슈 #480).
       const paging = cursor === null ? { limit: HISTORY_PAGE_SIZE } : undefined;
       (paging === undefined
@@ -377,6 +389,7 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
               ? applyHistory(current, items)
               : applyHistoryPage(current, items, paging.limit),
           );
+          if (!requestedOffline && dropsAtRequest === drops) setCaughtUp(true);
         })
         .catch((error) => {
           console.error('[room] 끊긴 동안의 대화를 따라잡지 못했습니다', error);
@@ -458,6 +471,8 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
         setUnsent(stopSending);
         if (!open) {
           reconnected = true;
+          drops += 1;
+          setCaughtUp(false);
           // 끊긴 동안 끝·시작 알림을 놓칠 수 있어 진행 중·기다리는 중 표시를 지운다 — 다시 붙으면 서버가 지금 모습을
           // 보낸다(이슈 #397·#551).
           setState(clearLiveProgress);
@@ -748,6 +763,7 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
   return {
     state,
     connection,
+    caughtUp,
     historyFailed,
     historyPending,
     send,
