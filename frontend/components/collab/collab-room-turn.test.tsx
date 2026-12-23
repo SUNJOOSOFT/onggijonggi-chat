@@ -90,6 +90,7 @@ function room(
   return {
     state: { ...initialRoomState, messages, activity, ...history },
     connection: 'open' as const,
+    caughtUp: true,
     send: vi.fn(),
     ask: vi.fn(),
     cancel: vi.fn(),

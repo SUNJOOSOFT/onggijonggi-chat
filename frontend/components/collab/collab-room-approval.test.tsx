@@ -88,6 +88,7 @@ function room(approvalsRevision = 0) {
   return {
     state: { ...initialRoomState, messages: [message] },
     connection: 'open' as const,
+    caughtUp: true,
     send: vi.fn(),
     ask: vi.fn(),
     cancel: vi.fn(),

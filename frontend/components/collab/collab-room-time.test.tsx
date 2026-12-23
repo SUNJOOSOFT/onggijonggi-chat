@@ -80,6 +80,7 @@ function room(messages: RoomEntry[]) {
   return {
     state: { ...initialRoomState, messages },
     connection: 'open' as const,
+    caughtUp: true,
     send: vi.fn(),
     ask: vi.fn(),
     cancel: vi.fn(),
