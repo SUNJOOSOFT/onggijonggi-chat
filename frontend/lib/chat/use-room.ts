@@ -66,6 +66,9 @@ export const HISTORY_PAGE_SIZE = 50;
 /** 따라잡기가 실패하면 이만큼씩 기다렸다 다시 조회한다(이슈 #568). 다 쓰면 다음 재연결이나 한도가 풀리는 때를 기다린다. */
 const CATCH_UP_RETRY_MS = [2_000, 10_000, 30_000];
 
+/** 연결을 갈아 끼운 뒤, 옛 연결로 보낸 메시지의 에코를 기다리는 시간. 살아 있던 연결이면 그 안에 온다(이슈 #564). */
+const SWAP_ECHO_WAIT_MS = 2_000;
+
 /** 받은 메시지를 방에 보이지 못했다는 오류 코드(이슈 #557). 보낸 사람에게만 온다. */
 const MESSAGE_NOT_SENT_CODE = 'MESSAGE_NOT_SENT';
 
@@ -389,6 +392,7 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
     // 마지막 조회(첫 이력 포함)가 실패한 채인지.
     let catchUpFailed = false;
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    let swapTimer: ReturnType<typeof setTimeout> | undefined;
     setCaughtUp(true);
 
     // 이 마운트가 쓸 이력 조회를 여기서 한 번 집어 든다 — 이펙트의 다른 지역 변수와 수명을
@@ -524,7 +528,8 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
           // 한도에 걸려 있으면 그 안에 다시 조회해도 또 거절된다 — 풀리면 아래 subscribeRateLimit 콜백이 다시 조회한다(이슈 #442).
           if (getRateLimitSnapshot().readsLimited) return;
           if (failures >= CATCH_UP_RETRY_MS.length) {
-            // 더 조회하지 않는다. 닿았는지 모르는 것을 잃은 채로 두지 않는다 — 닿았더라도 다시 보내면 서버가 한 번만 올린다(이슈 #564).
+            // 더 조회하지 않는다. 닿았는지 모르는 것을 잃은 채로 두지 않는다 — 실은 닿았어도 서버가 기억하는 5분 안에 다시 보내면
+            // 한 번만 올라간다(이슈 #564).
             if (!dropped) returnLost(true);
             return;
           }
@@ -548,6 +553,30 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
     // 하다가 자기 발화의 에코를 보고 승격한다. 이 마운트에서만 의미가 있어 지역 변수로 둔다.
     let promoted = startPromoted;
     promotedRef.current = promoted;
+
+    /** 보냈지만 에코도 이력도 거절도 받지 못해, 닿았는지 모르는 내 메시지. */
+    const unheard = () =>
+      [...pendingEchoesRef.current.keys()].filter(
+        (id) =>
+          !confirmedRef.current.has(id) &&
+          !unsentRef.current.some((entry) => entry.clientMsgId === id),
+      );
+
+    /**
+     * 옛 연결이 조용히 죽어 있었으면(하트비트가 알아채기 전) 그리로 보낸 것은 사라졌는데, 갈아 끼우면 끊긴 줄 모르고 넘어간다.
+     * 살아 있었으면 에코가 곧 온다 — 잠깐 기다려도 오지 않은 것만 끊긴 때와 같이 이력으로 가린다(이슈 #564).
+     */
+    const checkSentBeforeSwap = () => {
+      const sent = unheard();
+      if (sent.length === 0) return;
+      clearTimeout(swapTimer);
+      swapTimer = setTimeout(() => {
+        const waiting = unheard().filter((id) => sent.includes(id));
+        if (waiting.length === 0) return;
+        for (const id of waiting) cutOffRef.current.add(id);
+        catchUp();
+      }, SWAP_ECHO_WAIT_MS);
+    };
 
     /** 서버가 잃었거나 받아들이지 않은 내 메시지를 되돌려 준다. */
     const giveBack = (sent: UnsentMessage, code: string) => {
@@ -644,6 +673,7 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
         if (!open) {
           // 보내던 것이 닿았는지는 다시 연결해 이력을 받은 뒤에 가린다(이슈 #564).
           dropped = true;
+          clearTimeout(swapTimer);
           cutOffRef.current = new Set(pendingEchoesRef.current.keys());
           setCaughtUp(false);
           // 끊긴 동안 끝·시작 알림을 놓칠 수 있어 진행 중·기다리는 중 표시를 지운다 — 다시 붙으면 서버가 지금 모습을
@@ -659,8 +689,9 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
           maybeFireInitialCatchUp();
         }
         if (!dropped) {
-          // 끊겼다는 알림 없이 연결이 바뀌었다 — 다시 보내던 것이 들어갔는지 가릴 이력을 받지 않으므로, 또 보낼 수 있게 푼다.
+          // 끊겼다는 알림 없이 연결이 바뀌었다(토큰 갱신) — 다시 보내던 것은 또 보낼 수 있게 푼다.
           setUnsent(stopSending);
+          checkSentBeforeSwap();
           return;
         }
         dropped = false;
@@ -679,6 +710,7 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
     return () => {
       alive = false;
       clearTimeout(retryTimer);
+      clearTimeout(swapTimer);
       stopWatchingRateLimit();
       subscription.close();
       subscriptionRef.current = null;

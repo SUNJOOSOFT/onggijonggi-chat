@@ -222,6 +222,12 @@ public class DirectChatTurnService {
 				boolean replay, MsgStatus agentStatus) {
 			this(humanMessageId, humanSeq, agentMessageId, threadId, agentSeq, replay, agentStatus, null, null);
 		}
+
+		/** 답변의 상태를 다시 읽은 것(이슈 #564). */
+		StoredTurn withAgentStatus(MsgStatus status) {
+			return new StoredTurn(humanMessageId, humanSeq, agentMessageId, threadId, agentSeq, replay, status,
+					humanCreatedAt, agentCreatedAt);
+		}
 	}
 
 }

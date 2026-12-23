@@ -841,6 +841,24 @@ describe('보내지 못한 질문을 "미전송"으로 보이는 1:1 화면(이�
     expect(waiting()).toBe(false);
   });
 
+  it('끊겼다는 알림 없이 연결이 바뀌어도, 옛 연결로 보내 잃은 질문은 미전송으로 돌아오고 입력창이 풀린다', async () => {
+    await enter(pastRows);
+    serverHas(pastRows);
+    vi.useFakeTimers();
+    try {
+      click('전송');
+      await setOpen(true);
+      expect(waiting()).toBe(true);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_000);
+      });
+      expect(bubbles()).toEqual(['지난질문', '지난답변', '새 질문(미전송)']);
+      expect(waiting()).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('모델을 바꾼 뒤 재전송하면 바꾼 모델로 묻는다', async () => {
     await loseQuestion();
     click('모델 바꾸기');

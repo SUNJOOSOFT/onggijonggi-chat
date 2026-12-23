@@ -1778,7 +1778,7 @@ describe('useRoom — 보낸 직후 연결이 끊긴 메시지(이슈 #564)', ()
     (draft ? mocks.listenRoom : mocks.subscribeRoom).mockImplementationOnce(
       captureAnd(draft ? { send, promote: mocks.promote } : { send }),
     );
-    const { result, rerender } = renderHook(
+    const { result, rerender, unmount } = renderHook(
       ({ threadId }) =>
         useRoom(threadId, { fetchHistory, startPromoted: !draft }),
       { initialProps: { threadId: THREAD } },
@@ -1801,6 +1801,7 @@ describe('useRoom — 보낸 직후 연결이 끊긴 메시지(이슈 #564)', ()
     return {
       result,
       rerender,
+      unmount,
       send,
       say,
       /** 못 보낸 것으로 보이는 글. */
@@ -1852,6 +1853,73 @@ describe('useRoom — 보낸 직후 연결이 끊긴 메시지(이슈 #564)', ()
     });
     await receive(echo(lost, 'server-1'));
     expect(unsentTexts()).toEqual([]);
+  });
+
+  it('토큰을 갱신하며 연결을 갈아 끼워도, 조용히 죽어 있던 옛 연결로 보내 잃은 것은 되돌려 준다', async () => {
+    vi.useFakeTimers();
+    const { say, unsentTexts } = await enter();
+    fetchHistory.mockClear();
+    say('잃은 말');
+    const saved = say('닿은 말');
+    const late = say('에코가 조금 늦은 말');
+    // 끊겼다는 알림 없이 열렸다고만 온다.
+    await setOpen(true);
+    say('갈아 끼운 뒤의 말');
+    await receive(echo(late, 'server-3'));
+    stored.push(row('닿은 말', 2, saved));
+
+    // 살아 있던 연결이면 에코가 곧 온다. 그 전에는 잃었다고 하지 않는다.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_999);
+    });
+    expect(fetchHistory).not.toHaveBeenCalled();
+    expect(unsentTexts()).toEqual([]);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(unsentTexts()).toEqual(['잃은 말']);
+  });
+
+  it('연결을 갈아 끼울 때 기다리는 에코가 없거나 곧 오면, 이력을 또 받지 않는다', async () => {
+    vi.useFakeTimers();
+    const { say, unsentTexts } = await enter();
+    say('이미 되돌려 준 말');
+    const saved = say('이력으로 닿은 것을 안 말');
+    stored.push(row('이력으로 닿은 것을 안 말', 2, saved));
+    await reconnect();
+    expect(unsentTexts()).toEqual(['이미 되돌려 준 말']);
+    fetchHistory.mockClear();
+
+    await setOpen(true);
+    const quick = say('곧 닿을 말');
+    await setOpen(true);
+    await receive(echo(quick, 'server-2'));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(fetchHistory).not.toHaveBeenCalled();
+  });
+
+  it('갈아 끼운 뒤 확인하기 전에 끊기거나 방을 나가면, 그 확인은 하지 않는다', async () => {
+    vi.useFakeTimers();
+    const { say, unsentTexts, unmount } = await enter();
+    say('잃은 말');
+    await setOpen(true);
+    await setOpen(false);
+    fetchHistory.mockClear();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000);
+    });
+    expect(fetchHistory).not.toHaveBeenCalled();
+    await setOpen(true);
+    expect(unsentTexts()).toEqual(['잃은 말']);
+
+    say('나가기 전의 말');
+    await setOpen(true);
+    unmount();
+    fetchHistory.mockClear();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(fetchHistory).not.toHaveBeenCalled();
   });
 
   it('다시 보낼 때 모델을 고르면 그 모델로, 아니면 처음 보낸 모델로 나간다', async () => {
