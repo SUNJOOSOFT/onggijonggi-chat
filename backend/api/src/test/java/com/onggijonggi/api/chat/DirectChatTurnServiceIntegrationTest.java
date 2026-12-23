@@ -2,8 +2,13 @@ package com.onggijonggi.api.chat;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.onggijonggi.common.chat.domain.Msg;
+import com.onggijonggi.common.chat.domain.MsgFile;
 import com.onggijonggi.common.chat.domain.MsgIdmKey;
+import com.onggijonggi.common.chat.domain.MsgStatus;
+import com.onggijonggi.common.chat.persistence.MsgFileRepository;
 import com.onggijonggi.common.chat.persistence.MsgIdmKeyRepository;
+import com.onggijonggi.common.chat.persistence.MsgRepository;
 import com.onggijonggi.common.user.AppUser;
 import com.onggijonggi.common.user.AppUserRepository;
 import java.time.Duration;
@@ -39,6 +44,15 @@ class DirectChatTurnServiceIntegrationTest {
 	@Autowired
 	private AppUserRepository appUserRepository;
 
+	@Autowired
+	private MsgRepository msgRepository;
+
+	@Autowired
+	private MsgFileRepository msgFileRepository;
+
+	@Autowired
+	private MsgFileService msgFileService;
+
 	/**
 	* TTL(5분)을 넘긴 키로 재시도하면 옛 행을 즉시 지우고 새 요청으로 진행해야 한다.
 	* deleteImmediatelyByUserIdAndKey(즉시 실행되는 @Modifying 삭제) 없이 일반 delete()만
@@ -67,6 +81,46 @@ class DirectChatTurnServiceIntegrationTest {
 
 		assertThat(retried.replay()).isFalse();
 		assertThat(retried.humanMessageId()).isNotEqualTo(first.humanMessageId());
+	}
+
+	/** 파일을 붙인 질문의 에코를 놓치고 같은 id로 다시 보내면, 첨부를 거절하지 않고 앞의 저장을 이어 쓴다(이슈 #564). */
+	@Test
+	void continuesAStoredQuestionWithItsFilesWhenItIsSentAgain() {
+		UUID threadId = UUID.randomUUID();
+		UUID userId = appUserRepository.save(new AppUser("resend-files-" + UUID.randomUUID())).getId();
+		String key = UUID.randomUUID().toString();
+		List<UUID> fileIds = List.of(msgFileRepository.save(new MsgFile(UUID.randomUUID(), userId, "규정.txt", "본문")).getId());
+		DirectChatTurnService.StoredTurn first = directChatTurnService
+				.prepareOrCreateWithPendingAgentBlocking(threadId, userId, "요약해줘", fileIds, "요약해줘", key);
+
+		assertThat(msgFileService.resolveForMessageBlocking(userId, fileIds, key)).extracting(MsgFile::getFileName)
+				.containsExactly("규정.txt");
+		DirectChatTurnService.StoredTurn again = directChatTurnService
+				.prepareExistingWithPendingAgentBlocking(threadId, userId, "요약해줘", fileIds, key);
+
+		assertThat(again.replay()).isTrue();
+		assertThat(again.humanMessageId()).isEqualTo(first.humanMessageId());
+		assertThat(msgRepository.findByThrIdOrderBySeqAsc(threadId)).extracting(Msg::getId)
+				.containsExactly(first.humanMessageId(), first.agentMessageId());
+	}
+
+	/** 답하지 못하고 끝난 질문을 새로 저장하면 첨부도 그 질문으로 옮긴다 — 뒤이은 질문의 문맥에서 파일이 빠지지 않는다(이슈 #564). */
+	@Test
+	void movesTheFilesToTheQuestionThatReplacesAnOrphanedOne() {
+		UUID threadId = UUID.randomUUID();
+		UUID userId = appUserRepository.save(new AppUser("orphan-files-" + UUID.randomUUID())).getId();
+		String key = UUID.randomUUID().toString();
+		List<UUID> fileIds = List.of(msgFileRepository.save(new MsgFile(UUID.randomUUID(), userId, "규정.txt", "본문")).getId());
+		DirectChatTurnService.StoredTurn orphaned = directChatTurnService
+				.prepareOrCreateWithPendingAgentBlocking(threadId, userId, "요약해줘", fileIds, "요약해줘", key);
+
+		DirectChatTurnService.StoredTurn fresh = directChatTurnService.recoverOrphanedTurnBlocking(threadId, userId,
+				"요약해줘", key, orphaned.agentMessageId());
+
+		assertThat(msgFileService.byMessageBlocking(List.of(orphaned.humanMessageId(), fresh.humanMessageId())))
+				.containsOnlyKeys(fresh.humanMessageId());
+		assertThat(msgRepository.findById(orphaned.agentMessageId())).get().extracting(Msg::getStatus)
+				.isEqualTo(MsgStatus.FAILED);
 	}
 
 }

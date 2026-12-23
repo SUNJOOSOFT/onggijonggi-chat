@@ -20,6 +20,9 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.client.RestTestClient;
 
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.InstanceOfAssertFactories.MAP;
+
 /**
  * Class Name : ThreadControllerTest.java
  * Description : DIRECT·COLLAB 공용 이력 조회 `GET /api/threads/{threadId}/messages`를
@@ -83,7 +86,9 @@ class ThreadControllerTest {
 		UUID threadId = UUID.randomUUID();
 		thrRepository.save(Thr.direct(threadId, ownerId, "1:1 대화"));
 		ThrMbr owner = thrMbrRepository.save(new ThrMbr(threadId, ownerId, ThrMbrRole.OWNER, ownerId));
-		msgRepository.save(Msg.human(UUID.randomUUID(), threadId, 0, owner.getId(), "안녕 AI야"));
+		msgRepository.save(Msg.human(UUID.randomUUID(), threadId, 0, owner.getId(), "안녕 AI야", "client-1"));
+		msgRepository.save(Msg.pendingAgent(UUID.randomUUID(), threadId, 1));
+		msgRepository.save(Msg.human(UUID.randomUUID(), threadId, 2, owner.getId(), "id를 남기기 전의 말"));
 
 		restTestClient.get()
 				.uri("/api/threads/{threadId}/messages", threadId)
@@ -93,7 +98,11 @@ class ThreadControllerTest {
 				.expectStatus().isOk()
 				.expectBody()
 				.jsonPath("$[0].athKind").isEqualTo("HUMAN")
-				.jsonPath("$[0].content").isEqualTo("안녕 AI야");
+				.jsonPath("$[0].content").isEqualTo("안녕 AI야")
+				// 보낸 화면이 붙인 id(이슈 #564). 없는 메시지에도 칸은 있어야 화면이 옛 서버의 응답과 가른다.
+				.jsonPath("$[0].clientMsgId").isEqualTo("client-1")
+				.jsonPath("$[1]").value(row -> assertThat(row).asInstanceOf(MAP).containsEntry("clientMsgId", null))
+				.jsonPath("$[2]").value(row -> assertThat(row).asInstanceOf(MAP).containsEntry("clientMsgId", null));
 	}
 
 	@Test

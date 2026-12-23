@@ -147,6 +147,9 @@ public class ThreadMessageDispatcher {
 
 	private final ConcurrentMap<UUID, RoomAiState> states = new ConcurrentHashMap<>();
 
+	/** 방금 방에 보인 협업방 메시지(이슈 #564). 방 상태(RoomAiState)는 방이 비면 지워지므로 여기 둔다 — 혼자 있다 끊긴 사람도 다시 보낸다. */
+	private final ShownMessages shownMessages;
+
 	@Autowired
 	public ThreadMessageDispatcher(RoomSessionRegistry roomSessionRegistry,
 			LlmChatStreamService llmChatStreamService,
@@ -224,6 +227,7 @@ public class ThreadMessageDispatcher {
 		this.maxContextMessages = maxContextMessages;
 		this.webEnabled = webEnabled;
 		this.deadlineScheduler = deadlineScheduler;
+		this.shownMessages = new ShownMessages(deadlineScheduler);
 		this.documentRevision = documentRevision;
 		this.documentCreation = documentCreation;
 		this.agentDefinitions = agentDefinitions;
@@ -385,15 +389,22 @@ public class ThreadMessageDispatcher {
 		if (!ask) {
 			// 멘션 없이 올라온 협업방 메시지는 작성자가 나중에 그대로 물을 수 있다고 알린다.
 			boolean askable = !direct && queued.prompt() == null && !AiMentionParser.parse(command.content()).mentioned();
+			ChatMessageFrame message = new ChatMessageFrame(command.threadId(), msgId, command.clientMsgId(),
+					command.turnId(), seq, command.fromSubject(), command.fromDisplayName(), command.content(),
+					command.fileViews(), askable,
+					// 1:1은 이미 저장된 행의 시각을, 협업방은 방송하는 지금을 싣는다(이슈 #417).
+					direct ? reserved.humanCreatedAt() : receivedAt);
+			// 1:1은 저장할 때 idempotency key로 거른다(DirectChatTurnService).
+			if (!direct && !shownMessages.add(message)) {
+				dropRepeated(state, queued);
+				return;
+			}
 			try {
-				roomSessionRegistry.broadcastToRoom(command.threadId(),
-						new ChatMessageFrame(command.threadId(), msgId, command.clientMsgId(), command.turnId(), seq,
-								command.fromSubject(), command.fromDisplayName(), command.content(), command.fileViews(),
-								askable,
-								// 1:1은 이미 저장된 행의 시각을, 협업방은 방송하는 지금을 싣는다(이슈 #417).
-								direct ? reserved.humanCreatedAt() : receivedAt));
+				roomSessionRegistry.broadcastToRoom(command.threadId(), message);
 			} catch (RuntimeException ignored) {
 				if (!direct) {
+					// 보이지 못했으니 다시 보내면 올라가야 한다.
+					forgetShown(command);
 					announceUnsent(command);
 				}
 				closeRoom(state, Closing.FAILURE);
@@ -489,6 +500,38 @@ public class ThreadMessageDispatcher {
 		if (turnToStart != null) {
 			startTurn(state, turnToStart);
 		}
+	}
+
+	/**
+	* 이미 방에 보인 메시지가 또 왔다 — 방송도 저장도 하지 않고, 멘션이 있어도 턴을 하나 더 만들지 않는다(이슈 #564). 끊긴 연결로
+	* 보낸 것이 다시 보낸 것보다 늦게 닿거나, 앞의 것이 대기열에 있는 동안 다시 보낸 때다. 보낸 화면은 앞의 방송을 에코로 받는다.
+	*/
+	private void dropRepeated(RoomAiState state, QueuedMessage queued) {
+		log.info("이미 보인 메시지를 다시 받아 버린다 threadId={} traceId={}", state.threadId, queued.command().traceId());
+		if (queued.prompt() == null) {
+			return;
+		}
+		TurnRef ref = TurnRef.of(queued.command().turnId(), queued.command().fromSubject());
+		synchronized (state) {
+			state.unprocessedAiTurns -= 1;
+			if (ref != null) {
+				state.inFlight.remove(ref);
+			}
+		}
+	}
+
+	/**
+	* 방에 보이지 못했거나 저장하지 못한 메시지는 기억하지 않는다(이슈 #564). 저장하지 못한 것은 이력에 없어 보낸 화면이 잃은 것으로
+	* 보고 다시 보낸다 — 그때 앞의 에코만 돌려주면 닿은 것처럼 보이고 새로고침하면 사라진다. 다시 올리면 저장되고, 앞의 것을 본
+	* 화면에는 새로고침할 때까지 두 번 보인다.
+	*/
+	private void forgetShown(ChatMessageCommand command) {
+		shownMessages.remove(command.threadId(), command.fromSubject(), command.clientMsgId());
+	}
+
+	/** 이 사람이 방금 보내 방에 보인 협업방 메시지(이슈 #564). 다시 보낸 화면에 그대로 돌려준다. 없거나 오래됐으면 비어 있다. */
+	Optional<ChatMessageFrame> shownMessage(UUID threadId, String subject, String clientMsgId) {
+		return shownMessages.find(threadId, subject, clientMsgId);
 	}
 
 	/**
@@ -1625,10 +1668,9 @@ public class ThreadMessageDispatcher {
 	*/
 	private void persistHumanMessageAsync(UUID msgId, long seq, ChatMessageCommand command) {
 		Mono.fromCallable(() -> msgPersistenceService.persistHumanMessageBlocking(msgId, seq,
-					command.threadId(), command.from(), command.content(), command.fileIds()))
+					command.threadId(), command.from(), command.content(), command.fileIds(), command.clientMsgId()))
 				.subscribeOn(Schedulers.boundedElastic())
-				.doOnError(e -> log.error("HUMAN 메시지 저장 실패 threadId={} traceId={}", command.threadId(),
-						command.traceId(), e))
+				.doOnError(e -> onHumanMessageNotSaved(command, e))
 				.onErrorComplete()
 				.subscribe();
 	}
@@ -1639,10 +1681,9 @@ public class ThreadMessageDispatcher {
 	*/
 	private void persistEndedRequestAsync(UUID msgId, long seq, ChatMessageCommand command, MsgStatus status) {
 		Mono<Optional<Msg>> saved = Mono.fromCallable(() -> msgPersistenceService.persistHumanMessageBlocking(msgId, seq,
-					command.threadId(), command.from(), command.content(), command.fileIds()))
+					command.threadId(), command.from(), command.content(), command.fileIds(), command.clientMsgId()))
 				.subscribeOn(Schedulers.boundedElastic())
-				.doOnError(e -> log.error("HUMAN 메시지 저장 실패 threadId={} traceId={}", command.threadId(),
-						command.traceId(), e));
+				.doOnError(e -> onHumanMessageNotSaved(command, e));
 		recordEndedBeforeStart(command.threadId(), msgId, saved, status);
 	}
 
@@ -1664,6 +1705,11 @@ public class ThreadMessageDispatcher {
 				.onErrorComplete());
 	}
 
+	private void onHumanMessageNotSaved(ChatMessageCommand command, Throwable error) {
+		log.error("HUMAN 메시지 저장 실패 threadId={} traceId={}", command.threadId(), command.traceId(), error);
+		forgetShown(command);
+	}
+
 	/**
 	* {@code @AI} 멘션 발화는 문맥 조회 결과가 LLM 호출의 입력이 되므로, 결과를 캐시해 startTurn()이
 	* 기다렸다가 쓸 수 있게 한다(persistHumanMessageAsync와 달리 fire-and-forget이 아니다). 조회+저장
@@ -1678,11 +1724,10 @@ public class ThreadMessageDispatcher {
 		return Mono
 				.fromCallable(() -> msgPersistenceService.persistHumanMessageAndFetchContextBlocking(
 						msgId, seq, command.threadId(), command.from(), command.content(), command.fileIds(),
-						maxContextMessages))
+						command.clientMsgId(), maxContextMessages))
 				.subscribeOn(Schedulers.boundedElastic())
 				.onErrorResume(e -> {
-					log.error("문맥 조회 및 HUMAN 메시지 저장 실패 threadId={} traceId={}", command.threadId(),
-							command.traceId(), e);
+					onHumanMessageNotSaved(command, e);
 					return Mono.just(List.<Msg>of());
 				})
 				.cache();

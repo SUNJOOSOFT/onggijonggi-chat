@@ -3,6 +3,7 @@ package com.onggijonggi.api.chat;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.inOrder;
@@ -71,12 +72,13 @@ class MsgPersistenceServiceTest {
 		when(msgRepository.save(any(Msg.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
 		// seq는 호출부가 블록에서 미리 꺼내 넘긴다 — 이 서비스는 더 이상 채번하지 않는다(이슈 #190).
-		service.persistHumanMessageAndFetchContextBlocking(UUID.randomUUID(), 5L, thrId, userId, "hi", List.of(), 20);
+		service.persistHumanMessageAndFetchContextBlocking(UUID.randomUUID(), 5L, thrId, userId, "hi", List.of(),
+				"client-1", 20);
 
 		InOrder order = inOrder(msgRepository);
 		order.verify(msgRepository).findByThrIdAndStatusOrderBySeqDesc(eq(thrId), eq(MsgStatus.COMPLETE),
 				any(Pageable.class));
-		order.verify(msgRepository).save(any(Msg.class));
+		order.verify(msgRepository).save(argThat(msg -> "client-1".equals(msg.getClientMsgId())));
 	}
 
 	@Test
@@ -177,7 +179,8 @@ class MsgPersistenceServiceTest {
 		when(thrMbrRepository.findByThrIdAndUserIdAndStatus(thrId, userId, ThrMbrStatus.ACTIVE))
 				.thenReturn(Optional.empty());
 
-		Optional<Msg> saved = service.persistHumanMessageBlocking(UUID.randomUUID(), 5L, thrId, userId, "hi", List.of());
+		Optional<Msg> saved = service.persistHumanMessageBlocking(UUID.randomUUID(), 5L, thrId, userId, "hi", List.of(),
+				null);
 
 		assertThat(saved).isEmpty();
 	}

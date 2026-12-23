@@ -1,6 +1,8 @@
 package com.onggijonggi.api.chat;
 
+import com.onggijonggi.common.chat.domain.Msg;
 import com.onggijonggi.common.chat.domain.ThrMbrStatus;
+import com.onggijonggi.common.chat.persistence.MsgRepository;
 import io.netty.handler.codec.http.websocketx.WebSocketClientHandshakeException;
 import java.net.URI;
 import java.time.Instant;
@@ -68,6 +70,9 @@ class ThreadWebSocketHandlerTest {
 
 	@Autowired
 	private RoomSessionRegistry roomSessionRegistry;
+
+	@Autowired
+	private MsgRepository msgRepository;
 
 	private RestTestClient restTestClient;
 
@@ -318,6 +323,56 @@ class ThreadWebSocketHandlerTest {
 			secondOutbound.tryEmitComplete();
 			first.dispose();
 			second.dispose();
+		}
+	}
+
+	/**
+	* 에코를 받기 전에 끊긴 사람이 다시 연결해 같은 메시지를 보내면, 처음의 에코를 받고 방에는 한 번만 보인다(이슈 #564). 남아 있던
+	* 사람이 그 메시지 다음에 뒤이은 말을 바로 받는 것으로 확인한다. 이력에도 한 번만, 보낸 화면이 붙인 id와 함께 남는다.
+	*/
+	@Test
+	void returnsTheFirstEchoWhenAMessageIsSentAgainAfterReconnecting() throws Exception {
+		UUID threadId = rooms.openRoom("resend-sender", "resend-peer");
+		UUID clientMsgId = UUID.randomUUID();
+		Sinks.Many<String> peerOutbound = Sinks.many().unicast().onBackpressureBuffer();
+		List<String> peerReceived = new CopyOnWriteArrayList<>();
+		CountDownLatch subscribed = new CountDownLatch(1);
+		CountDownLatch received = new CountDownLatch(2);
+		CountDownLatch completed = new CountDownLatch(1);
+		AtomicReference<Throwable> failure = new AtomicReference<>();
+		Disposable peer = openClient("resend-peer", threadId, peerOutbound, peerReceived, subscribed, received, completed,
+				failure, 2, frameTypes("chat.message"));
+
+		try {
+			assertThat(subscribed.await(5, TimeUnit.SECONDS)).isTrue();
+			ChatMessageFrame first = (ChatMessageFrame) readFrame(exchange("resend-sender", threadId,
+					List.of(WsTestExchange.chatMessageFrame(threadId, "한 말", clientMsgId, UUID.randomUUID())), 1,
+					frameTypes("chat.message")).get(0));
+			List<String> again = exchange("resend-sender", threadId,
+					List.of(WsTestExchange.chatMessageFrame(threadId, "한 말", clientMsgId, UUID.randomUUID()),
+							WsTestExchange.chatMessageFrame(threadId, "다음 말")), 2, frameTypes("chat.message"));
+
+			assertThat(again).extracting(frame -> ((ChatMessageFrame) readFrame(frame)).content())
+					.containsExactly("한 말", "다음 말");
+			assertThat(readFrame(again.get(0))).isEqualTo(first);
+			assertThat(received.await(5, TimeUnit.SECONDS)).isTrue();
+			assertThat(failure.get()).isNull();
+			assertThat(peerReceived).extracting(frame -> ((ChatMessageFrame) readFrame(frame)).content())
+					.containsExactly("한 말", "다음 말");
+			// 저장은 방송 뒤에 따로 끝난다.
+			awaitSaved(threadId, 2);
+			assertThat(msgRepository.findByThrIdOrderBySeqAsc(threadId))
+					.filteredOn(msg -> clientMsgId.toString().equals(msg.getClientMsgId()))
+					.extracting(Msg::getContent).containsExactly("한 말");
+		} finally {
+			peerOutbound.tryEmitComplete();
+			peer.dispose();
+		}
+	}
+
+	private void awaitSaved(UUID threadId, int count) throws InterruptedException {
+		for (int i = 0; i < 100 && msgRepository.findByThrIdOrderBySeqAsc(threadId).size() < count; i++) {
+			Thread.sleep(50);
 		}
 	}
 

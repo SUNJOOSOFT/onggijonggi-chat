@@ -17,6 +17,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
@@ -833,7 +834,7 @@ class ThreadWebSocketHandlerUnitTest {
 		UUID fileId = UUID.randomUUID();
 		UUID clientMsgId = UUID.randomUUID();
 		MsgFileService msgFileService = mock(MsgFileService.class);
-		when(msgFileService.resolveForMessageBlocking(any(), eq(List.of(fileId))))
+		when(msgFileService.resolveForMessageBlocking(any(), eq(List.of(fileId)), any()))
 				.thenThrow(new MsgFileRejectedException(org.springframework.http.HttpStatus.BAD_REQUEST,
 						"INVALID_ATTACHMENT", "첨부 파일을 찾을 수 없습니다. 다시 올려 주세요."));
 
@@ -852,7 +853,7 @@ class ThreadWebSocketHandlerUnitTest {
 		UUID threadId = UUID.randomUUID();
 		MsgFile file = new MsgFile(UUID.randomUUID(), UUID.randomUUID(), "규정.pdf", "추출한 본문은 방송에 안 실린다");
 		MsgFileService msgFileService = mock(MsgFileService.class);
-		when(msgFileService.resolveForMessageBlocking(any(), eq(List.of(file.getId())))).thenReturn(List.of(file));
+		when(msgFileService.resolveForMessageBlocking(any(), eq(List.of(file.getId())), any())).thenReturn(List.of(file));
 
 		List<String> sent = runFramesUntil(admittingMembership(), msgFileService,
 				frames -> frames.stream().anyMatch(frame -> frame.contains("\"type\":\"chat.message\"")),
@@ -905,6 +906,96 @@ class ThreadWebSocketHandlerUnitTest {
 		}
 	}
 
+	/**
+	* 첨부를 실은 메시지를 다시 보내면 앞의 에코를 돌려준다(이슈 #564). 첨부는 앞의 메시지에 이미 붙어 있어, 확인부터 하면 쓸 수 없는
+	* 첨부라고 거절된다.
+	*/
+	@Test
+	void returnsTheFirstEchoForAnAttachmentMessageSentAgain() {
+		UUID threadId = UUID.randomUUID();
+		UUID clientMsgId = UUID.randomUUID();
+		MsgFile file = new MsgFile(UUID.randomUUID(), UUID.randomUUID(), "규정.pdf", "본문");
+		MsgFileService msgFileService = mock(MsgFileService.class);
+		when(msgFileService.resolveForMessageBlocking(any(), eq(List.of(file.getId())), eq(clientMsgId.toString())))
+				.thenReturn(List.of(file))
+				.thenThrow(new MsgFileRejectedException(org.springframework.http.HttpStatus.BAD_REQUEST,
+						"INVALID_ATTACHMENT", "첨부 파일을 찾을 수 없습니다. 다시 올려 주세요."));
+		String message = "{\"type\":\"chat.message\",\"threadId\":\"" + threadId + "\",\"content\":\"요약해줘\","
+				+ "\"clientMsgId\":\"" + clientMsgId + "\",\"attachmentIds\":[\"" + file.getId() + "\"]}";
+		reactor.core.publisher.Sinks.Many<String> frames = reactor.core.publisher.Sinks.many().unicast()
+				.onBackpressureBuffer();
+		AtomicBoolean again = new AtomicBoolean();
+		frames.tryEmitNext(WsTestExchange.subscribeFrame(threadId));
+		frames.tryEmitNext(message);
+
+		List<String> sent = runFrames(admittingMembership(), ignored -> {}, msgFileService, frames.asFlux(), seenSoFar -> {
+			List<String> echoes = seenSoFar.stream().filter(frame -> frame.contains("\"type\":\"chat.message\"")).toList();
+			// 첫 에코를 본 뒤에 다시 보낸다.
+			if (echoes.size() == 1 && again.compareAndSet(false, true)) {
+				frames.tryEmitNext(message);
+			}
+			return echoes.size() >= 2 || !errors(seenSoFar).isEmpty();
+		});
+
+		assertThat(errors(sent)).isEmpty();
+		List<String> echoes = sent.stream().filter(frame -> frame.contains("\"type\":\"chat.message\"")).toList();
+		assertThat(echoes.get(1)).isEqualTo(echoes.get(0)).contains("\"fileName\":\"규정.pdf\"");
+	}
+
+	/** 방을 떠난 연결은 다시 보내도 앞의 에코를 받지 않는다 — 말할 수 없는 방이다(이슈 #564). */
+	@Test
+	void doesNotReturnTheFirstEchoToAConnectionThatLeftTheRoom() {
+		UUID threadId = UUID.randomUUID();
+		String message = "{\"type\":\"chat.message\",\"threadId\":\"" + threadId + "\",\"content\":\"한 말\","
+				+ "\"clientMsgId\":\"" + UUID.randomUUID() + "\"}";
+		reactor.core.publisher.Sinks.Many<String> frames = reactor.core.publisher.Sinks.many().unicast()
+				.onBackpressureBuffer();
+		AtomicBoolean again = new AtomicBoolean();
+		frames.tryEmitNext(WsTestExchange.subscribeFrame(threadId));
+		frames.tryEmitNext(message);
+
+		List<String> sent = runFrames(admittingMembership(), ignored -> {}, mock(MsgFileService.class), frames.asFlux(),
+				seenSoFar -> {
+					if (seen("\"type\":\"chat.message\"").test(seenSoFar) && again.compareAndSet(false, true)) {
+						frames.tryEmitNext("{\"type\":\"room.unsubscribe\",\"threadId\":\"" + threadId + "\"}");
+						frames.tryEmitNext(message);
+					}
+					return !errors(seenSoFar).isEmpty();
+				});
+
+		assertThat(errors(sent)).singleElement().asString().contains("MALFORMED_REQUEST");
+		assertThat(sent).filteredOn(frame -> frame.contains("\"type\":\"chat.message\"")).hasSize(1);
+	}
+
+	/**
+	* 끊긴 연결로 보낸 1:1 질문이 아직 저장되는 중에 다시 보내면 같은 id로 부딪힌다. 앞의 저장은 끝났으므로 한 번 더 확인해 그 결과를
+	* 이어 쓴다(이슈 #564).
+	*/
+	@Test
+	void continuesTheStoredQuestionWhenTwoSavesOfItCollide() {
+		UUID threadId = UUID.randomUUID();
+		UUID clientMsgId = UUID.randomUUID();
+		UUID agentMsgId = UUID.randomUUID();
+		DirectChatTurnService turns = mock(DirectChatTurnService.class);
+		when(turns.prepareExistingWithPendingAgentBlocking(eq(threadId), any(), eq("질문"), anyList(),
+				eq(clientMsgId.toString())))
+				.thenThrow(new org.springframework.dao.DataIntegrityViolationException("uq_msg_idm_key"))
+				.thenReturn(new DirectChatTurnService.StoredTurn(UUID.randomUUID(), 1L, agentMsgId, threadId, 2L, true,
+						MsgStatus.CANCELLED));
+
+		List<String> sent = runFrames(admittingDirectOwner(), ignored -> {}, mock(MsgFileService.class),
+				mock(MsgAskService.class), turns,
+				Flux.concat(Flux.just(WsTestExchange.subscribeFrame(threadId),
+						"{\"type\":\"chat.message\",\"threadId\":\"" + threadId + "\",\"content\":\"질문\","
+								+ "\"clientMsgId\":\"" + clientMsgId + "\",\"turnId\":\"" + UUID.randomUUID() + "\"}"),
+						Flux.never()),
+				seen("\"type\":\"chat.answer\"").or(seen("\"type\":\"error\"")));
+
+		assertThat(errors(sent)).isEmpty();
+		assertThat(sent).anyMatch(frame -> frame.contains("\"type\":\"chat.answer\"")
+				&& frame.contains(agentMsgId.toString()));
+	}
+
 	/** 첨부가 없으면 첨부를 확인하러 DB에 가지 않는다 — 확인이 트랜잭션이라 빈 목록이어도 DB 연결을 얻는다(이슈 #561). */
 	@Test
 	void doesNotCheckAttachmentsWhenAMessageHasNone() {
@@ -915,7 +1006,7 @@ class ThreadWebSocketHandlerUnitTest {
 				WsTestExchange.subscribeFrame(threadId), WsTestExchange.chatMessageFrame(threadId, "첨부 없는 말"));
 
 		assertThat(sent).anyMatch(frame -> frame.contains("첨부 없는 말"));
-		verify(msgFileService, never()).resolveForMessageBlocking(any(), any());
+		verify(msgFileService, never()).resolveForMessageBlocking(any(), any(), any());
 	}
 
 	/** 처리하지 못한 메시지는 어느 방의 어떤 요청인지 로그에 남긴다. 내용은 남기지 않는다(이슈 #561). */
@@ -1043,7 +1134,7 @@ class ThreadWebSocketHandlerUnitTest {
 	/** DB 연결을 얻지 못하는 첨부 확인. 실제 서비스는 트랜잭션을 여는 자리에서 같은 예외를 낸다. */
 	private static MsgFileService unreachableFiles() {
 		MsgFileService msgFileService = mock(MsgFileService.class);
-		when(msgFileService.resolveForMessageBlocking(any(), any()))
+		when(msgFileService.resolveForMessageBlocking(any(), any(), any()))
 				.thenThrow(new CannotCreateTransactionException("Connection is not available"));
 		return msgFileService;
 	}
@@ -1293,6 +1384,14 @@ class ThreadWebSocketHandlerUnitTest {
 	private static List<String> runFrames(ThreadMembershipService membership,
 			Consumer<CollabAuthorizationRevoker> configure, MsgFileService msgFileService,
 			MsgAskService msgAskService, Flux<String> frames, java.util.function.Predicate<List<String>> done) {
+		return runFrames(membership, configure, msgFileService, msgAskService, mock(DirectChatTurnService.class), frames,
+				done);
+	}
+
+	private static List<String> runFrames(ThreadMembershipService membership,
+			Consumer<CollabAuthorizationRevoker> configure, MsgFileService msgFileService,
+			MsgAskService msgAskService, DirectChatTurnService directChatTurnService, Flux<String> frames,
+			java.util.function.Predicate<List<String>> done) {
 		RoomSessionRegistry registry = new RoomSessionRegistry(Duration.ofMillis(50));
 		var provisioning = mock(com.onggijonggi.api.auth.UserIdentityService.class);
 		WebSocketSession session = mock(WebSocketSession.class);
@@ -1316,7 +1415,7 @@ class ThreadWebSocketHandlerUnitTest {
 		configure.accept(revoker);
 		Mono<Void> handling = new ThreadWebSocketHandler(new JsonMapper(), registry, dispatcher,
 				revoker, provisioning, membership,
-				mock(DirectChatTurnService.class), noRanks(), msgFileService, msgAskService,
+				directChatTurnService, noRanks(), msgFileService, msgAskService,
 				// 한도는 분마다 새로 센다 — 시계를 세워, 도는 사이 분이 바뀌어도 결과가 같게 한다.
 				Clock.fixed(Instant.now(), java.time.ZoneOffset.UTC), WINDOW_SECONDS,
 				MESSAGES_PER_WINDOW)

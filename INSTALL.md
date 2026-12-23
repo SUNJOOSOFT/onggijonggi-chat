@@ -431,7 +431,7 @@ SPRING_FLYWAY_TARGET=20260929055051721
 docker compose up -d --build bff
 ```
 
-**✅ 성공**: BFF 로그에 `RBAC bootstrap 완료`가 찍히고 처리된 Tenant에 `ogjg`가 보인다. 기본 고객사(`ogjg`)와 공용 공간이 만들어졌다. 대화는 아직 그대로다.
+**✅ 성공**: BFF 로그에 `RBAC bootstrap 완료`가 찍히고 처리된 Tenant에 `ogjg`가 보인다. 기본 고객사(`ogjg`)와 공용 공간이 만들어졌다. 대화는 아직 그대로다. 다만 3단계를 마칠 때까지는 대화를 열 수 없고, 로그에 `idm_key does not exist` 오류가 되풀이될 수 있다 — 새 버전이 읽는 칸을 3단계의 migration이 만들기 때문이다.
 
 **3. Flyway를 끝까지 적용해 띄운다.** 권한 판정(`prod,casbin`)을 켤 운영 DB라면 이 단계 전에 PLATFORM_ADMIN 계정으로 `POST /api/platform/rbac/cutover-validation`을 호출해 응답의 `failures`가 비어 있는지 확인한다(팀 배정 누락, 공용 공간 밖 대화 등을 알려 준다). 팀 배정은 `infra/config/members/members.csv`에서 오므로, 대화에 참여한 활성 계정을 먼저 이 파일에 적어 둔다. 사람 속성이 아직 적재되지 않았으면 검증은 503으로 끝난다. 그다음 2단계에서 넣은 줄을 지우고(지우지 않으면 이후 migration이 조용히 적용되지 않는다) 다시 띄우면, 이번엔 migration이 기존 대화를 공용 공간에 놓고 스키마를 마무리한다.
 

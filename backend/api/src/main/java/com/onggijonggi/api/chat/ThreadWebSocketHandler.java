@@ -366,12 +366,23 @@ public class ThreadWebSocketHandler implements WebSocketHandler {
 					"메시지를 너무 빠르게 보내고 있습니다. 잠시 후 다시 시도해 주세요.", traceId, inbound.clientMsgId()));
 		}
 
+		// 방금 방에 보인 메시지를 다시 보냈으면 그때의 에코를 이 연결에만 돌려준다(이슈 #564) — 끊긴 사이 에코를 놓친 화면이 다시
+		// 보낸 것이라, 또 올리면 방에 두 번 보인다. 첨부는 앞의 메시지에 이미 붙어 아래 확인에서 거절되므로 그 전에 본다.
+		if (inbound.clientMsgId() != null
+				&& roomSessionRegistry.generationFor(threadId, connection.id()).isPresent()) {
+			Optional<ChatMessageFrame> shown = threadMessageDispatcher.shownMessage(threadId, actor.subject(),
+					inbound.clientMsgId());
+			if (shown.isPresent()) {
+				return Mono.just(shown.get().forRecipient(actor.subject()));
+			}
+		}
+
 		// 첨부는 방송 프레임에 이름을 실어야 해서 저장 전에 확인한다. 본인이 올렸고 아직 다른 발화에
 		// 실리지 않은 것만 받는다 — 아니면 이 프레임만 거절하고 연결은 유지한다.
 		// 첨부가 없으면 부르지 않는다 — 트랜잭션이라 빈 목록으로 불러도 DB 연결을 얻는다(이슈 #561).
 		Mono<List<MsgFile>> resolved = hasAttachments
 				? Mono.fromCallable(() -> msgFileService.resolveForMessageBlocking(connection.userId(),
-								inbound.attachmentIds()))
+								inbound.attachmentIds(), inbound.clientMsgId()))
 						.subscribeOn(Schedulers.boundedElastic())
 				: Mono.just(List.of());
 		return resolved
@@ -466,12 +477,17 @@ public class ThreadWebSocketHandler implements WebSocketHandler {
 	*
 	* idempotencyKey가 이미 쓰인 적 있으면(이슈 #233) 새로 저장하지 않고 StoredTurn.replay()=true로
 	* 기존 값을 그대로 돌려준다 — 호출부가 그 경우를 보고 별도로 분기한다.
+	*
+	* 끊긴 연결로 보낸 것이 아직 저장되는 중에 다시 보내면 뒤의 저장이 같은 키로 부딪힌다. 앞의 저장은 끝났으므로 한 번 더 하면
+	* 그 결과를 이어 쓴다(이슈 #564, bootstrapDirect와 같다).
 	*/
 	private Mono<DirectChatTurnService.StoredTurn> prepareDirectTurn(UUID threadId, UUID userId, String content,
 			List<UUID> fileIds, String idempotencyKey) {
-		return Mono.fromCallable(() -> directChatTurnService.prepareExistingWithPendingAgentBlocking(threadId,
-						userId, content, fileIds, idempotencyKey))
+		Mono<DirectChatTurnService.StoredTurn> turn = Mono
+				.fromCallable(() -> directChatTurnService.prepareExistingWithPendingAgentBlocking(threadId, userId,
+						content, fileIds, idempotencyKey))
 				.subscribeOn(Schedulers.boundedElastic());
+		return turn.onErrorResume(DataIntegrityViolationException.class, error -> turn);
 	}
 
 	private static List<UUID> fileIdsOf(List<MsgFile> files) {
@@ -568,8 +584,7 @@ public class ThreadWebSocketHandler implements WebSocketHandler {
 			PresenceParticipant actor, InboundChatMessage inbound, List<MsgFile> files, String traceId,
 			DirectChatTurnService.StoredTurn orphaned) {
 		return Mono.fromCallable(() -> directChatTurnService.recoverOrphanedTurnBlocking(threadId,
-						connection.userId(), inbound.content(), fileIdsOf(files), inbound.clientMsgId(),
-						orphaned.agentMessageId()))
+						connection.userId(), inbound.content(), inbound.clientMsgId(), orphaned.agentMessageId()))
 				.subscribeOn(Schedulers.boundedElastic())
 				.flatMap(fresh -> rejectIfLocked(
 						new ChatMessageCommand(threadId, ThrKind.DIRECT, connection.userId(), actor.subject(),

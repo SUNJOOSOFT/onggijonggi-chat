@@ -632,7 +632,9 @@ describe('CollabRoom — 사람마다 다른 말풍선 색', () => {
 
 describe('CollabRoom — 보내지 못한 메시지(이슈 #557)', () => {
   it('배너와 따로, 대화 목록 밖에 보이고 그 메시지를 다시 보낸다', () => {
-    const resendUnsent = vi.fn(() => true);
+    const resendUnsent = vi
+      .fn<ReturnType<typeof useCollabRoom>['resendUnsent']>()
+      .mockReturnValue({ clientMsgId: 'c1', turnId: 't1' });
     useRoom.mockReturnValue({
       ...room([], null, {
         error: {
@@ -648,6 +650,13 @@ describe('CollabRoom — 보내지 못한 메시지(이슈 #557)', () => {
           attachmentIds: [],
           sending: false,
         },
+        {
+          clientMsgId: 'c2',
+          content: '이미 보이는 말',
+          attachmentIds: [],
+          sending: false,
+          shown: true,
+        },
       ],
       resendUnsent,
     });
@@ -661,5 +670,12 @@ describe('CollabRoom — 보내지 못한 메시지(이슈 #557)', () => {
     ).toHaveLength(2);
     fireEvent.click(within(row).getByRole('button', { name: '재전송' }));
     expect(resendUnsent).toHaveBeenCalledWith('c1');
+    expect(toast.error).not.toHaveBeenCalled();
+    // 대화에 이미 있는 메시지는 못 보낸 것으로 또 보이지 않는다(이슈 #564).
+    expect(screen.queryByText('이미 보이는 말')).toBeNull();
+
+    resendUnsent.mockReturnValue('offline');
+    fireEvent.click(within(row).getByRole('button', { name: '재전송' }));
+    expect(toast.error).toHaveBeenCalledTimes(1);
   });
 });

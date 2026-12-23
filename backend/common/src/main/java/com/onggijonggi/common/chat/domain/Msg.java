@@ -75,6 +75,11 @@ public class Msg {
 	@Column(name = "pyl_json")
 	private String pylJson;
 
+	/** 보낸 화면이 발화에 실은 임시 메시지 id(이슈 #564). 이력에 함께 돌려줘, 연결이 끊겨 에코를 놓친 화면이 자기 메시지가
+	 * 서버에 닿았는지 안다. HUMAN이 아니거나 화면이 싣지 않았거나 이 칸이 생기기 전의 메시지면 null이다. */
+	@Column(name = "idm_key")
+	private String clientMsgId;
+
 	protected Msg() {
 	}
 
@@ -100,6 +105,13 @@ public class Msg {
 	/** HUMAN 메시지는 쓰이는 순간 이미 완료된 메시지다 — thrMbrId는 작성 시점의 참여 기록을 가리킨다. */
 	public static Msg human(UUID id, UUID thrId, long seq, UUID thrMbrId, String content) {
 		return new Msg(id, thrId, seq, AthKind.HUMAN, thrMbrId, MsgStatus.COMPLETE, content);
+	}
+
+	/** 보낸 화면이 실은 임시 메시지 id까지 남긴다(이슈 #564). 완료된 행은 바꿀 수 없어 INSERT 때 함께 적는다. */
+	public static Msg human(UUID id, UUID thrId, long seq, UUID thrMbrId, String content, String clientMsgId) {
+		Msg msg = human(id, thrId, seq, thrMbrId, content);
+		msg.clientMsgId = clientMsgId;
+		return msg;
 	}
 
 	/** AGENT만 PENDING으로 시작할 수 있다 — 스트리밍이 끝나면 complete()/fail()로 전이한다. */
@@ -219,6 +231,10 @@ public class Msg {
 
 	public String getPylJson() {
 		return pylJson;
+	}
+
+	public String getClientMsgId() {
+		return clientMsgId;
 	}
 
 	public Instant getCreatedAt() {

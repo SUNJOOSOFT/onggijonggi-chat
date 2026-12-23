@@ -78,6 +78,8 @@ export function isAnswerError(code: string): boolean {
 export interface RoomMessage {
   /** 서버가 준 msgId(이슈 #190). 이력과 실시간이 같은 메시지를 가리키는 근거다. */
   id: string;
+  /** 보낸 화면이 붙인 임시 id(이슈 #564). 보낸 화면이 자기 질문을 알아보는 데 쓴다. 싣지 않는 옛 서버의 이력에는 없다. */
+  clientMsgId?: string | null;
   /** 방 안에서의 순서. 정렬과 따라잡기 커서로만 쓰고 연속성은 가정하지 않는다. */
   seq: number;
   /** 사람이 보낸 것이면 그 사람, AI 답변이면 null. */
@@ -445,46 +447,6 @@ function upsertNotice(state: RoomState, frame: SystemNoticeFrame): RoomState {
   return { ...state, notices };
 }
 
-/** 메시지 하나를 덧붙인다. */
-function appendMessage(
-  state: RoomState,
-  id: string,
-  seq: number,
-  from: PresenceParticipant | null,
-  content: string,
-  streaming: boolean,
-  turnId: string | null,
-  attachments: MessageAttachment[] = [],
-  askable = false,
-  createdAt: string | null = null,
-): RoomState {
-  return {
-    ...state,
-    messages: [
-      ...state.messages,
-      {
-        id,
-        seq,
-        from,
-        content,
-        streaming,
-        terminalStatus: null,
-        turnId,
-        mine: false,
-        citations: [],
-        restrictedResultsOmitted: false,
-        groundingNotice: null,
-        agent: null,
-        attachments,
-        askable,
-        createdAt,
-      },
-    ],
-    // 실시간으로 받은 것도 커서를 밀어준다 — 끊겼을 때 어디서부터 따라잡을지가 이 값이다.
-    lastSeq: advanceCursor(state.lastSeq, seq),
-  };
-}
-
 /** 같은 msgId가 이미 흐름에 있는지. 이력과 실시간이 겹칠 때 한 번만 남기는 근거다(#190). */
 function messageIndexById(state: RoomState, id: string): number | null {
   const index = state.messages.findIndex(
@@ -806,6 +768,7 @@ function toRoomEntry(item: ThreadMessageItem): RoomEntry {
 function toRoomMessage(item: ThreadMessageItem): RoomMessage {
   return {
     id: item.id,
+    clientMsgId: item.clientMsgId,
     seq: item.seq,
     from:
       item.athKind === 'HUMAN'
@@ -1217,18 +1180,36 @@ export function applyFrame(state: RoomState, frame: WsFrame): RoomState {
     case 'chat.message':
       // 같은 메시지가 이력으로도 실시간으로도 올 수 있다 — msgId로 한 번만 남긴다(이슈 #190).
       if (messageIndexById(state, frame.msgId) !== null) return state;
-      return appendMessage(
-        state,
-        frame.msgId,
-        frame.seq,
-        { subject: frame.from, displayName: frame.fromDisplayName },
-        frame.content,
-        false,
-        null,
-        frame.attachments,
-        frame.askable ?? false,
-        frame.createdAt ?? null,
-      );
+      return {
+        ...state,
+        // 대개 맨 뒤다. 에코를 놓치고 다시 보내 돌려받은 처음의 에코는 그 뒤에 온 대화보다 앞이다(이슈 #564).
+        messages: insertBySeq(
+          state.messages,
+          [
+            {
+              id: frame.msgId,
+              clientMsgId: frame.clientMsgId,
+              seq: frame.seq,
+              from: { subject: frame.from, displayName: frame.fromDisplayName },
+              content: frame.content,
+              streaming: false,
+              terminalStatus: null,
+              turnId: null,
+              mine: false,
+              citations: [],
+              restrictedResultsOmitted: false,
+              groundingNotice: null,
+              agent: null,
+              attachments: frame.attachments,
+              askable: frame.askable ?? false,
+              createdAt: frame.createdAt ?? null,
+            },
+          ],
+          state.lastSeq,
+        ),
+        // 실시간으로 받은 것도 커서를 밀어준다 — 끊겼을 때 어디서부터 따라잡을지가 이 값이다.
+        lastSeq: advanceCursor(state.lastSeq, frame.seq),
+      };
 
     case 'chat.answer': {
       // 답변이 끝나면(완료·중지·거부·실패) 그 턴의 도구 진행 표시도 함께 지운다(이슈 #397). 글자가 오면 "생각 중"도 지운다(이슈 #413).

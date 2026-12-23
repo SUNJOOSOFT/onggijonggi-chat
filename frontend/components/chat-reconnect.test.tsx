@@ -5,7 +5,8 @@
  설 명 : 1:1 화면이 답변을 기다리는 동안 연결이 끊겼을 때 입력창이 풀리는지 검증한다(이슈 #563).
  방 상태가 프레임·이력으로 바뀌는 순서가 핵심이라 useRoom은 실제 것을 쓰고, 커넥션(ws-rooms)과
  이력 조회는 흉내 낸다. 입력창·메시지 목록은 "답변 중인지"와 보이는 메시지만 드러내는 단순한 것으로 바꿔 둔다.
- 서버가 받아들이지 않은 질문을 오류 알림의 "다시 시도"로 다시 보내는 것도 여기서 본다(이슈 #561).
+ 서버가 받아들이지 않은 질문을 오류 알림의 "다시 시도"로 다시 보내는 것(이슈 #561)과, 보낸 직후 끊겨 서버에 닿지 못한
+ 질문을 "미전송"으로 보이는 것(이슈 #564)도 여기서 본다.
  *********************************************************/
 
 import type { ThreadMessageItem } from '@/lib/api/thread-history';
@@ -37,7 +38,9 @@ const mocks = vi.hoisted(() => ({
   fetchThreadMessages: vi.fn(),
 }));
 
-vi.mock('@/app/(chat)/actions', () => ({ saveModelId: vi.fn() }));
+vi.mock('@/app/(chat)/actions', () => ({
+  saveModelId: vi.fn(async () => undefined),
+}));
 vi.mock('sonner', () => ({ toast: { error: vi.fn(), info: vi.fn() } }));
 vi.mock('@/lib/store/chat-sessions', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
@@ -65,7 +68,13 @@ vi.mock('@/lib/api/thread-history', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   fetchThreadMessages: mocks.fetchThreadMessages,
 }));
-vi.mock('@/components/chat-header', () => ({ ChatHeader: () => null }));
+vi.mock('@/components/chat-header', () => ({
+  ChatHeader: ({ onModelChange }: { onModelChange: (id: string) => void }) => (
+    <button type="button" onClick={() => onModelChange('다른 모델')}>
+      모델 바꾸기
+    </button>
+  ),
+}));
 vi.mock('@/components/thread-documents', () => ({
   ThreadDocumentsProvider: ({ children }: { children: React.ReactNode }) =>
     children,
@@ -107,13 +116,44 @@ vi.mock('./multimodal-input', () => ({
 vi.mock('./messages', () => ({
   Messages: ({
     messages,
+    failedMessageIds,
+    onResendFailedMessage,
+    onDiscardFailedMessage,
     onAppendTurn,
   }: {
-    messages: Array<{ id: string }>;
+    messages: Array<{
+      id: string;
+      content: string;
+      attachments: MessageAttachment[];
+    }>;
+    failedMessageIds: string[];
+    onResendFailedMessage: (id: string) => void;
+    onDiscardFailedMessage: (id: string) => void;
     onAppendTurn: (text: string) => void;
   }) => (
     <>
       <output>{messages.map((message) => message.id).join(' ')}</output>
+      <ul>
+        {messages.map(({ id, content, attachments }) => (
+          <li key={id}>
+            {[content, ...attachments.map((file) => file.fileName)].join('+')}
+            {failedMessageIds.includes(id) && (
+              <>
+                (미전송)
+                <button type="button" onClick={() => onResendFailedMessage(id)}>
+                  재전송
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onDiscardFailedMessage(id)}
+                >
+                  삭제
+                </button>
+              </>
+            )}
+          </li>
+        ))}
+      </ul>
       <button type="button" onClick={() => onAppendTurn('고친 질문')}>
         고쳐 묻기
       </button>
@@ -160,6 +200,11 @@ const setOpen = (open: boolean) =>
   act(async () => mocks.listener?.onOpenChange?.(open));
 const waiting = () => screen.queryByText('답변 중') !== null;
 const shown = () => screen.getByRole('status').textContent;
+/** 화면의 말풍선 — 글과 파일 이름, 보내지 못했으면 "(미전송)". */
+const bubbles = () =>
+  screen
+    .getAllByRole('listitem')
+    .map((item) => item.textContent?.replace('재전송삭제', ''));
 
 /** 방금 보낸 질문의 turnId. */
 function lastTurnId(): string {
@@ -257,11 +302,11 @@ function serverHas(history: ThreadMessageItem[]) {
 }
 
 /** 다음 이력 조회 하나를 붙잡아 둔다. 돌려준 함수를 부르면 items로 답한다. */
-function holdHistory(items: ThreadMessageItem[]) {
+function holdHistory(items: ThreadMessageItem[], status = 200) {
   let answerNow = () => {};
   mocks.fetchThreadMessages.mockReturnValueOnce(
     new Promise((resolve) => {
-      answerNow = () => resolve({ status: 200, messages: items });
+      answerNow = () => resolve({ status, messages: items });
     }),
   );
   return () => act(async () => answerNow());
@@ -487,54 +532,60 @@ describe('답변을 기다리는 동안 연결이 끊긴 1:1 화면(이슈 #563)
   });
 });
 
+/** 방금 보낸 질문. */
+function lastSent() {
+  const frame = mocks.sent.at(-1);
+  if (frame?.type !== 'chat.message') throw new Error('보낸 질문이 없다');
+  return frame;
+}
+
+/** 방금 보낸 질문을 방에 보이지 않고 거절한다. 보낸 프레임을 돌려준다. */
+function refuse(code = 'INTERNAL_ERROR') {
+  const frame = lastSent();
+  receive({
+    type: 'error',
+    threadId: THREAD,
+    code,
+    message: '',
+    traceId: 't',
+    clientMsgId: frame.clientMsgId,
+  });
+  return frame;
+}
+
+/** 마지막 오류 알림의 버튼. press는 누른 뒤에도 알림이 남아 있는지를 돌려준다. */
+function noticeButton() {
+  const options = vi.mocked(toast.error).mock.lastCall?.[1] as unknown as {
+    action?: {
+      label: string;
+      onClick: (event: { preventDefault: () => void }) => void;
+    };
+  };
+  return {
+    label: options.action?.label,
+    press: () => {
+      const preventDefault = vi.fn();
+      act(() => options.action?.onClick({ preventDefault }));
+      return preventDefault.mock.calls.length > 0;
+    },
+  };
+}
+
+/** 이 대화에 "미전송"으로 남은 글. */
+const failedTexts = () =>
+  useChatSessionsStore
+    .getState()
+    .sessions.find((session) => session.id === THREAD)
+    ?.failedMessages?.map((entry) => entry.content);
+
+/** 마지막 오류 알림의 "다시 시도"를 누른다. */
+function retry() {
+  const button = noticeButton();
+  expect(button.label).toBe('다시 시도');
+  button.press();
+}
+
 describe('서버가 받아들이지 않은 질문을 다시 보내는 1:1 화면(이슈 #561)', () => {
-  /** 방금 보낸 질문을 방에 보이지 않고 거절한다. 보낸 프레임을 돌려준다. */
-  function refuse(code = 'INTERNAL_ERROR') {
-    const frame = mocks.sent.at(-1);
-    if (frame?.type !== 'chat.message') throw new Error('보낸 질문이 없다');
-    receive({
-      type: 'error',
-      threadId: THREAD,
-      code,
-      message: '',
-      traceId: 't',
-      clientMsgId: frame.clientMsgId,
-    });
-    return frame;
-  }
-
-  /** 마지막 오류 알림의 버튼. press는 누른 뒤에도 알림이 남아 있는지를 돌려준다. */
-  function noticeButton() {
-    const options = vi.mocked(toast.error).mock.lastCall?.[1] as unknown as {
-      action?: {
-        label: string;
-        onClick: (event: { preventDefault: () => void }) => void;
-      };
-    };
-    return {
-      label: options.action?.label,
-      press: () => {
-        const preventDefault = vi.fn();
-        act(() => options.action?.onClick({ preventDefault }));
-        return preventDefault.mock.calls.length > 0;
-      },
-    };
-  }
-
-  /** 이 대화에 "미전송"으로 남은 글. */
-  const failedTexts = () =>
-    useChatSessionsStore
-      .getState()
-      .sessions.find((session) => session.id === THREAD)
-      ?.failedMessages?.map((entry) => entry.content);
-
-  /** 마지막 오류 알림의 "다시 시도"를 누른다. */
-  function retry() {
-    const button = noticeButton();
-    expect(button.label).toBe('다시 시도');
-    button.press();
-  }
-
   it.each([
     ['지난 대화가 있는 방', past, false],
     ['새 대화의 첫 질문', [], true],
@@ -642,6 +693,8 @@ describe('서버가 받아들이지 않은 질문을 다시 보내는 1:1 화면
     );
     expect(mocks.sent).toHaveLength(1);
     expect(shown()).toMatch(/local-/);
+    // 화면이 들고 있던 것을 옮긴다 — 두 번 보이지 않는다.
+    expect(bubbles()).toEqual(['지난질문', '지난답변', '파일 질문(미전송)']);
     expect(failedTexts()).toEqual(['파일 질문']);
   });
 
@@ -744,5 +797,348 @@ describe('서버가 받아들이지 않은 질문을 다시 보내는 1:1 화면
     retry();
     expect(mocks.sent).toHaveLength(3);
     expect(mocks.sent.at(-1)).toMatchObject({ content: '질문' });
+  });
+});
+
+describe('보내지 못한 질문을 "미전송"으로 보이는 1:1 화면(이슈 #564)', () => {
+  const pastRows = past.map((item) => ({ ...item, clientMsgId: null }));
+  const click = (name: string) => fireEvent.click(screen.getByText(name));
+
+  /** 이력을 다 받은 방에서 파일을 붙여 묻고, 서버에 닿기 전에 끊겼다 다시 연결된 화면. */
+  async function loseQuestion() {
+    await enter(pastRows);
+    serverHas(pastRows);
+    click('첨부해 보내기');
+    const lost = lastSent();
+    await setOpen(false);
+    await setOpen(true);
+    return lost;
+  }
+
+  it('보낸 직후 끊겨 닿지 못한 질문은 파일과 함께 미전송으로 보이고, 그대로 다시 보내 한 번만 남는다', async () => {
+    const { clientMsgId } = await loseQuestion();
+    expect(bubbles()).toEqual([
+      '지난질문',
+      '지난답변',
+      '파일 질문+규정.pdf(미전송)',
+    ]);
+    expect(waiting()).toBe(false);
+
+    click('재전송');
+    expect(mocks.sent).toHaveLength(2);
+    expect(lastSent()).toMatchObject({
+      content: '파일 질문',
+      clientMsgId,
+      attachmentIds: ['f1'],
+    });
+    expect(waiting()).toBe(true);
+    // 다시 보내는 동안에는 질문만 보인다.
+    expect(bubbles().at(-1)).toBe('파일 질문+규정.pdf');
+
+    echo('파일 질문', [{ id: 'f1', fileName: '규정.pdf' }]);
+    expect(bubbles()).toEqual(['지난질문', '지난답변', '파일 질문+규정.pdf']);
+    receive(answer(lastTurnId(), 'done', '답'));
+    expect(waiting()).toBe(false);
+  });
+
+  it('모델을 바꾼 뒤 재전송하면 바꾼 모델로 묻는다', async () => {
+    await loseQuestion();
+    click('모델 바꾸기');
+    click('재전송');
+    expect(lastSent()).toMatchObject({ model: '다른 모델' });
+  });
+
+  it('에코만 놓치고 닿은 질문은 한 번만, 미전송이 아닌 채로 보인다', async () => {
+    await enter(pastRows);
+    click('전송');
+    serverHas([
+      ...pastRows,
+      { ...question, clientMsgId: lastSent().clientMsgId },
+      { ...answerRow('답변', 4), clientMsgId: null },
+    ]);
+    await setOpen(false);
+    await setOpen(true);
+    expect(bubbles()).toEqual(['지난질문', '지난답변', '질문', '답변']);
+    expect(waiting()).toBe(false);
+  });
+
+  it('새 대화의 첫 질문도 다시 보낼 수 있고, 대화 목록에는 방에 보인 뒤에 생긴다', async () => {
+    await enter([], true);
+    click('전송');
+    await setOpen(false);
+    await setOpen(true);
+    expect(bubbles()).toEqual(['새 질문(미전송)']);
+
+    click('재전송');
+    expect(useChatSessionsStore.getState().sessions).toEqual([]);
+    echo('새 질문');
+    expect(bubbles()).toEqual(['새 질문']);
+    expect(useChatSessionsStore.getState().sessions).toMatchObject([
+      { id: THREAD, title: '새 질문' },
+    ]);
+  });
+
+  it('미전송 질문은 뒤에 다른 질문을 보내도 보낸 자리에 남고, 지우면 사라진다', async () => {
+    await loseQuestion();
+    click('전송');
+    echo();
+    expect(bubbles()).toEqual([
+      '지난질문',
+      '지난답변',
+      '파일 질문+규정.pdf(미전송)',
+      '질문',
+    ]);
+    click('삭제');
+    expect(bubbles()).toEqual(['지난질문', '지난답변', '질문']);
+  });
+
+  it('앞 질문이 답을 못 받은 채여도, 잃은 질문이 미전송으로 돌아오면 입력창이 풀린다', async () => {
+    const unanswered = [...pastRows, { ...question, clientMsgId: null }];
+    await enter(unanswered);
+    serverHas(unanswered);
+    click('전송');
+    await setOpen(false);
+    await setOpen(true);
+    expect(bubbles().at(-1)).toBe('새 질문(미전송)');
+    expect(waiting()).toBe(false);
+  });
+
+  it('거절됐지만 실은 저장돼 답까지 받은 질문은, 오류 알림으로 다시 보내도 입력창이 잠기지 않는다', async () => {
+    await enter(pastRows);
+    click('전송');
+    const { clientMsgId } = refuse();
+    const notice = noticeButton();
+    serverHas([
+      ...pastRows,
+      { ...question, clientMsgId },
+      { ...answerRow('답변', 4), clientMsgId: null },
+    ]);
+    await setOpen(false);
+    await setOpen(true);
+    expect(bubbles()).toEqual(['지난질문', '지난답변', '질문', '답변']);
+
+    notice.press();
+    expect(mocks.sent).toHaveLength(2);
+    expect(lastSent()).toMatchObject({ clientMsgId });
+    // 서버는 저장된 답을 돌려준다. 이미 화면에 있어 새 말풍선이 생기지 않는다.
+    receive(answer(lastTurnId(), 'done', ''));
+    expect(waiting()).toBe(false);
+  });
+
+  it.each([
+    ['답변을 기다리는', '답변이 오면', undefined],
+    ['실패한 답변을 다시 부른', '다시 부른 답변이 오면', 'FAILED' as const],
+  ])('%s 질문은 %s 입력창이 풀린다', async (_name, _then, failed) => {
+    await enter(pastRows);
+    click('전송');
+    const { clientMsgId } = refuse();
+    const notice = noticeButton();
+    serverHas([
+      ...pastRows,
+      { ...question, clientMsgId },
+      ...(failed
+        ? [{ ...answerRow('실패한 답변', 4, failed), clientMsgId: null }]
+        : []),
+    ]);
+    await setOpen(false);
+    await setOpen(true);
+    notice.press();
+    expect(waiting()).toBe(true);
+    receive(answer(lastTurnId(), 'done', '답'));
+    expect(waiting()).toBe(false);
+  });
+
+  it('미전송 질문이 여럿이면 보낸 순서대로 보인다 — 끊겨 있어 아예 못 보낸 것도', async () => {
+    await enter(pastRows);
+    serverHas(pastRows);
+    click('전송');
+    mocks.online = false;
+    await setOpen(false);
+    click('첨부해 보내기');
+    mocks.online = true;
+    await setOpen(true);
+    expect(bubbles()).toEqual([
+      '지난질문',
+      '지난답변',
+      '새 질문(미전송)',
+      '파일 질문(미전송)',
+    ]);
+  });
+
+  it.each([
+    ['기다리는', 200],
+    ['받지 못한', 500],
+  ])(
+    '이력을 %s 중에 보낸 질문은 지난 대화 아래에 둔다',
+    async (_name, status) => {
+      const answerEntry = holdHistory(pastRows, status);
+      renderChat();
+      await setOpen(true);
+      if (status !== 200) {
+        mocks.fetchThreadMessages.mockResolvedValue({ status, messages: [] });
+        await answerEntry();
+      }
+      click('전송');
+      mocks.online = false;
+      click('첨부해 보내기');
+      mocks.online = true;
+      serverHas(pastRows);
+      await setOpen(false);
+      await setOpen(true);
+      await answerEntry();
+      expect(bubbles()).toEqual([
+        '지난질문',
+        '지난답변',
+        '새 질문(미전송)',
+        '파일 질문(미전송)',
+      ]);
+
+      // 그 뒤에 묻고 답한 것은 아래로 이어진다.
+      click('고쳐 묻기');
+      echo('고친 질문');
+      receive(answer(lastTurnId(), 'done', ''));
+      expect(bubbles()).toEqual([
+        '지난질문',
+        '지난답변',
+        '새 질문(미전송)',
+        '파일 질문(미전송)',
+        '고친 질문',
+        '답',
+      ]);
+    },
+  );
+
+  it('새 대화에서는 이력을 기다리는 중에 보냈어도 뒤에 보낸 질문이 그 아래에 놓인다', async () => {
+    const answerEntry = holdHistory([]);
+    renderChat(true);
+    await setOpen(true);
+    click('전송');
+    serverHas([]);
+    await answerEntry();
+    await setOpen(false);
+    await setOpen(true);
+    click('첨부해 보내기');
+    echo('파일 질문');
+    expect(bubbles()).toEqual(['새 질문(미전송)', '파일 질문']);
+  });
+
+  it('권한을 잃어 닫힌 방에서는, 다시 연결되기를 기다리라고 하지 않는다', async () => {
+    await enter(pastRows);
+    click('전송');
+    refuse('FORBIDDEN');
+    click('재전송');
+    expect(toast.error).toHaveBeenLastCalledWith('메시지를 보내지 못했습니다.');
+    expect(bubbles().at(-1)).toBe('새 질문(미전송)');
+  });
+
+  it.each([
+    ['MODEL_UNAVAILABLE', false],
+    // 까닭을 가리지 않는 오류로 실패하면, 실패한 답변이 먼저 오고 이 오류가 뒤따른다.
+    ['INTERNAL_ERROR', true],
+  ])(
+    '답변이 실패했다는 알림(%s)의 "다시 시도"는, 그 아래에 있는 미전송 질문이 아니라 답을 못 받은 질문을 다시 묻는다',
+    async (code, failedFrame) => {
+      await enter(pastRows);
+      click('전송');
+      const turnId = lastTurnId();
+      echo('새 질문');
+      click('고쳐 묻기');
+      refuse('RATE_LIMITED');
+      expect(bubbles().at(-1)).toBe('고친 질문(미전송)');
+
+      if (failedFrame) {
+        receive({ ...answer(turnId, 'done', ''), status: 'failed' } as WsFrame);
+      }
+      receive({
+        type: 'error',
+        threadId: THREAD,
+        code,
+        message: '',
+        traceId: 't',
+        clientMsgId: null,
+      });
+      retry();
+      expect(lastSent()).toMatchObject({ content: '새 질문' });
+    },
+  );
+
+  it('끊겨 있을 때 재전송을 누르면 알리고 그대로 둔다', async () => {
+    await loseQuestion();
+    mocks.online = false;
+    click('재전송');
+    expect(toast.error).toHaveBeenCalledWith(
+      '연결이 끊겨 있어 메시지를 보내지 못했습니다.',
+    );
+    expect(bubbles().at(-1)).toBe('파일 질문+규정.pdf(미전송)');
+    expect(waiting()).toBe(false);
+  });
+
+  it.each(['재전송', '삭제'])(
+    '거절된 질문도 미전송으로 보이고, %s을 누른 뒤에는 오류 알림의 "다시 시도"가 또 보내지 않는다',
+    async (button) => {
+      await enter(pastRows);
+      click('첨부해 보내기');
+      refuse();
+      expect(bubbles().at(-1)).toBe('파일 질문+규정.pdf(미전송)');
+
+      const notice = noticeButton();
+      click(button);
+      const sent = mocks.sent.length;
+      expect(notice.press()).toBe(false);
+      expect(mocks.sent).toHaveLength(sent);
+      cleanup();
+      expect(notice.press()).toBe(false);
+      expect(failedTexts()).toBeUndefined();
+    },
+  );
+
+  it('첨부를 쓸 수 없어 거절된 질문은 파일 없이 미전송으로 보인다', async () => {
+    await enter(pastRows);
+    click('첨부해 보내기');
+    refuse('INVALID_ATTACHMENT');
+    expect(bubbles().at(-1)).toBe('파일 질문(미전송)');
+    click('재전송');
+    expect(lastSent()).not.toHaveProperty('attachmentIds');
+  });
+
+  it('답변이 실패해 다시 물은 것이 거절돼도, 이미 보이는 질문을 미전송으로 또 보이지 않는다', async () => {
+    await enter(pastRows);
+    click('전송');
+    const { clientMsgId } = lastSent();
+    echo('새 질문');
+    receive({
+      type: 'error',
+      threadId: THREAD,
+      code: 'MODEL_UNAVAILABLE',
+      message: '',
+      traceId: 't',
+      clientMsgId: null,
+    });
+    retry();
+    refuse('RATE_LIMITED');
+    expect(bubbles()).toEqual(['지난질문', '지난답변', '새 질문']);
+
+    retry();
+    expect(mocks.sent).toHaveLength(3);
+    expect(lastSent()).toMatchObject({ content: '새 질문', clientMsgId });
+  });
+
+  it('어느 질문의 것인지 모르는 오류의 "다시 시도"도, 마지막이 미전송 질문이면 그것을 첨부까지 다시 보낸다', async () => {
+    await enter([], true);
+    click('첨부해 보내기');
+    const { clientMsgId } = lastSent();
+    await setOpen(false);
+    await setOpen(true);
+    receive({
+      type: 'error',
+      threadId: THREAD,
+      code: 'INTERNAL_ERROR',
+      message: '',
+      traceId: 't',
+      clientMsgId: null,
+    });
+    retry();
+    expect(lastSent()).toMatchObject({ clientMsgId, attachmentIds: ['f1'] });
+    expect(bubbles()).toEqual(['파일 질문+규정.pdf']);
   });
 });

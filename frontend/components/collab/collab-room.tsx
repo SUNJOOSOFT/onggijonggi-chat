@@ -794,9 +794,11 @@ export function CollabRoom({ threadId }: { threadId: string }) {
             <div className="border-t p-4">
               {/* 대화를 위로 올려 읽는 중에도 보이게 목록 끝이 아니라 입력창 위에 둔다(이슈 #557). */}
               <UnsentMessages
-                messages={unsent}
+                messages={unsent.filter((message) => !message.shown)}
                 canSend={connection === 'open'}
-                onResend={resendUnsent}
+                onResend={(clientMsgId) =>
+                  resendUnsent(clientMsgId) !== 'offline'
+                }
                 onDiscard={discardUnsent}
               />
               <CollabInput
