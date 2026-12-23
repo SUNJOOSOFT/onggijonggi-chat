@@ -21,6 +21,7 @@ import {
   historyCursor,
   initialRoomState,
   isApprovalNotice,
+  isAskPending,
   isForbidden,
   isMembershipNotice,
   isNotice,
@@ -1513,7 +1514,7 @@ describe('applyFrame - 앞 답변을 기다리는 요청(이슈 #551)', () => {
       ).toBe(twoAsked.asked);
     });
 
-    it('오류만으로는 풀지 않는다 — 어느 요청의 것인지 알 수 없고, 방이 닫힌 뒤 새로 물은 것은 살아 있다', () => {
+    it('방이 닫혔다는 오류만으로는 풀지 않는다 — 취소된 것은 하나씩 알려 오고, 그 뒤 새로 물은 것은 살아 있다', () => {
       expect(
         askedAbout(
           fold(
@@ -1522,6 +1523,87 @@ describe('applyFrame - 앞 답변을 기다리는 요청(이슈 #551)', () => {
           ),
         ),
       ).toEqual(['m2']);
+    });
+
+    const refused = (code: string, traceId: string): WsFrame => ({
+      type: 'error',
+      threadId: THREAD,
+      code,
+      message: '',
+      traceId,
+    });
+
+    it.each(['RATE_LIMITED', 'THREAD_LOCKED', 'NOT_FOUND', 'INTERNAL_ERROR'])(
+      '거절되면(%s) 그 턴으로 물은 메시지만 푼다(이슈 #558)',
+      (code) => {
+        expect(askedAbout(fold([refused(code, 't1')], twoAsked))).toEqual([
+          'm2',
+        ]);
+        expect(fold([refused(code, '다른 일')], twoAsked).asked).toBe(
+          twoAsked.asked,
+        );
+      },
+    );
+
+    it('시작한 뒤의 오류로는 풀지 않는다 — 실패한 답변도 물은 것으로 친다(이슈 #558)', () => {
+      expect(
+        askedAbout(
+          fold(
+            [thinking('a1', 't1'), refused('MODEL_UNAVAILABLE', 't1')],
+            twoAsked,
+          ),
+        ),
+      ).toEqual(['m1', 'm2']);
+    });
+
+    it('이미 물은 메시지라서 거절됐으면 풀지 않는다(이슈 #558)', () => {
+      expect(
+        askedAbout(fold([refused('ALREADY_ASKED', 't1')], twoAsked)),
+      ).toEqual(['m1', 'm2']);
+    });
+
+    describe('물은 뒤 신호가 끊기면(이슈 #558)', () => {
+      const dropped = clearLiveProgress(twoAsked);
+      const hidden = (state: RoomState, caughtUp: boolean) =>
+        ['m1', 'm2'].filter((id) => isAskPending(state, id, caughtUp));
+
+      it('끊긴 사이의 이력을 받기 전에는 감추고, 받은 뒤에도 서버가 말하지 않으면 푼다', () => {
+        expect(hidden(twoAsked, true)).toEqual(['m1', 'm2']);
+        expect(hidden(dropped, false)).toEqual(['m1', 'm2']);
+        expect(hidden(dropped, true)).toEqual([]);
+      });
+
+      it('아직 차례를 기다리거나 답변을 만들고 있으면 감춘다 — 도구가 끝나고 글자가 나오기 전에도', () => {
+        const waiting = fold([queued('t1')], dropped);
+        expect(hidden(waiting, true)).toEqual(['m1']);
+
+        const started = fold([thinking('a1', 't1')], waiting);
+        expect(hidden(started, true)).toEqual(['m1']);
+        const search = (active: boolean): WsFrame => ({
+          type: 'chat.activity',
+          threadId: THREAD,
+          msgId: 'a1',
+          turnId: 't1',
+          kind: 'WEB_SEARCH',
+          target: null,
+          active,
+          agent: null,
+        });
+        const toolEnded = fold([search(true), search(false)], started);
+        expect(toolEnded.activity).toBeNull();
+        expect(hidden(toolEnded, true)).toEqual(['m1']);
+        expect(hidden(clearLiveProgress(toolEnded), true)).toEqual(['m1']);
+      });
+
+      it('기다린다고 들은 뒤 또 끊겨도 다시 확인한다', () => {
+        const again = clearLiveProgress(fold([queued('t1')], dropped));
+        expect(hidden(again, true)).toEqual([]);
+        expect(hidden(fold([queued('t1')], again), true)).toEqual(['m1']);
+      });
+
+      it('다시 연결된 뒤 물은 것은 그대로 감춘다', () => {
+        expect(hidden(markAsked(dropped, 'm1', 't3'), true)).toEqual(['m1']);
+      });
     });
 
     it('다시 물은 뒤에 온 앞 턴의 늦은 취소로는 풀지 않는다', () => {

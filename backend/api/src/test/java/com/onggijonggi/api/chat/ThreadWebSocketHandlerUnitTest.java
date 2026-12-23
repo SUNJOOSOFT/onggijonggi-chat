@@ -961,6 +961,85 @@ class ThreadWebSocketHandlerUnitTest {
 		return sent;
 	}
 
+	/**
+	* 거절된 "AI에게 묻기"는 그 요청의 turnId를 traceId로 싣고 연결은 유지한다(이슈 #558) — 화면이 어느 메시지를 다시 물을 수
+	* 있게 할지 이 값으로 찾는다.
+	*/
+	@Test
+	void refusesAnAskWithItsTurnIdAsTraceIdAndKeepsTheConnection() {
+		MsgAskService unused = mock(MsgAskService.class);
+		assertAskRefused("MALFORMED_REQUEST", admittingMembership(), unused, false);
+
+		// 구독할 때는 통과하고, 묻는 사이에 자격을 잃은 경우다.
+		ThreadMembershipService left = admittingMembership();
+		when(left.isActiveParticipant(any(), any())).thenReturn(Mono.just(true), Mono.just(false));
+		assertAskRefused("FORBIDDEN", left, unused, true);
+
+		ThreadMembershipService outsideWorkspace = admittingMembership();
+		when(outsideWorkspace.canEnterWorkspace(any(), any())).thenReturn(Mono.just(true), Mono.just(false));
+		assertAskRefused("FORBIDDEN", outsideWorkspace, unused, true);
+
+		for (MsgAskService.Rejection rejection : MsgAskService.Rejection.values()) {
+			assertAskRefused(rejection.name(), admittingMembership(),
+					answering(MsgAskService.Target.rejected(rejection)), true);
+		}
+
+		ThreadMembershipService locked = admittingMembership();
+		when(locked.isOpenForWriting(any())).thenReturn(Mono.just(false));
+		assertAskRefused("THREAD_LOCKED", locked,
+				answering(new MsgAskService.Target("질문", List.of(), Instant.now(), null)), true);
+
+		MsgAskService failing = mock(MsgAskService.class);
+		when(failing.resolveBlocking(any(), any(), any())).thenThrow(new IllegalStateException("db"));
+		assertAskRefused("INTERNAL_ERROR", admittingMembership(), failing, true);
+	}
+
+	/** 한도를 넘긴 "AI에게 묻기"도 그 요청의 turnId로 거절한다(이슈 #558). */
+	@Test
+	void refusesARateLimitedAskWithItsTurnIdAsTraceId() {
+		UUID threadId = UUID.randomUUID();
+		UUID turnId = UUID.randomUUID();
+		List<String> frames = new java.util.ArrayList<>(List.of(WsTestExchange.subscribeFrame(threadId)));
+		for (int sent = 0; sent < MESSAGES_PER_WINDOW; sent++) {
+			frames.add(askFrame(threadId, UUID.randomUUID()));
+		}
+		frames.add(askFrame(threadId, turnId));
+
+		List<String> sent = runFrames(admittingMembership(), ignored -> {}, mock(MsgFileService.class),
+				answering(MsgAskService.Target.rejected(MsgAskService.Rejection.NOT_FOUND)),
+				Flux.fromIterable(frames), null);
+
+		assertThat(sent).filteredOn(frame -> frame.contains("\"code\":\"RATE_LIMITED\"")).singleElement()
+				.asString().contains("\"traceId\":\"" + turnId + "\"");
+	}
+
+	private static void assertAskRefused(String code, ThreadMembershipService membership, MsgAskService asks,
+			boolean subscribed) {
+		UUID threadId = UUID.randomUUID();
+		UUID turnId = UUID.randomUUID();
+		String ping = "{\"type\":\"ping\"}";
+		Flux<String> frames = subscribed
+				? Flux.just(WsTestExchange.subscribeFrame(threadId), askFrame(threadId, turnId), ping)
+				: Flux.just(askFrame(threadId, turnId), ping);
+
+		List<String> sent = runFrames(membership, ignored -> {}, mock(MsgFileService.class), asks, frames, null);
+
+		assertThat(sent).as(code).filteredOn(frame -> frame.contains("\"type\":\"error\"")).singleElement()
+				.asString().contains("\"code\":\"" + code + "\"", "\"traceId\":\"" + turnId + "\"");
+		assertThat(sent).as(code).anyMatch(frame -> frame.contains("\"type\":\"pong\""));
+	}
+
+	private static MsgAskService answering(MsgAskService.Target target) {
+		MsgAskService asks = mock(MsgAskService.class);
+		when(asks.resolveBlocking(any(), any(), any())).thenReturn(target);
+		return asks;
+	}
+
+	private static String askFrame(UUID threadId, UUID turnId) {
+		return "{\"type\":\"chat.ask\",\"threadId\":\"" + threadId + "\",\"msgId\":\"" + UUID.randomUUID()
+				+ "\",\"turnId\":\"" + turnId + "\"}";
+	}
+
 	/** 인바운드 프레임을 차례로 넣고 나간 프레임을 모은다. */
 	private static List<String> runFrames(ThreadMembershipService membership, String... frames) {
 		return runFrames(membership, mock(MsgFileService.class), frames);
@@ -989,6 +1068,12 @@ class ThreadWebSocketHandlerUnitTest {
 	private static List<String> runFrames(ThreadMembershipService membership,
 			Consumer<CollabAuthorizationRevoker> configure, MsgFileService msgFileService, Flux<String> frames,
 			java.util.function.Predicate<List<String>> done) {
+		return runFrames(membership, configure, msgFileService, mock(MsgAskService.class), frames, done);
+	}
+
+	private static List<String> runFrames(ThreadMembershipService membership,
+			Consumer<CollabAuthorizationRevoker> configure, MsgFileService msgFileService,
+			MsgAskService msgAskService, Flux<String> frames, java.util.function.Predicate<List<String>> done) {
 		RoomSessionRegistry registry = new RoomSessionRegistry(Duration.ofMillis(50));
 		var provisioning = mock(com.onggijonggi.api.auth.UserIdentityService.class);
 		WebSocketSession session = mock(WebSocketSession.class);
@@ -1012,7 +1097,9 @@ class ThreadWebSocketHandlerUnitTest {
 		configure.accept(revoker);
 		Mono<Void> handling = new ThreadWebSocketHandler(new JsonMapper(), registry, dispatcher,
 				revoker, provisioning, membership,
-				mock(DirectChatTurnService.class), noRanks(), msgFileService, mock(MsgAskService.class), Clock.systemUTC(), WINDOW_SECONDS,
+				mock(DirectChatTurnService.class), noRanks(), msgFileService, msgAskService,
+				// 한도는 분마다 새로 센다 — 시계를 세워, 도는 사이 분이 바뀌어도 결과가 같게 한다.
+				Clock.fixed(Instant.now(), java.time.ZoneOffset.UTC), WINDOW_SECONDS,
 				MESSAGES_PER_WINDOW)
 				.handle(session);
 		if (done == null) {
