@@ -20,7 +20,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import type { HistoryPaging } from '@/lib/api/config';
-import { useRateLimitRecovery } from '@/lib/api/rate-limit';
+import { getRateLimitSnapshot, subscribeRateLimit } from '@/lib/api/rate-limit';
 import type { ThreadMessageItem } from '@/lib/api/thread-history';
 import {
   type RoomListenSubscription,
@@ -63,6 +63,9 @@ const STALLED_MS = 5_000;
 /** 이력을 한 번에 받는 건수(이슈 #480). 방에 들어올 때와 위로 스크롤해 이어 받을 때 같다. */
 export const HISTORY_PAGE_SIZE = 50;
 
+/** 따라잡기가 실패하면 이만큼씩 기다렸다 다시 조회한다(이슈 #568). 다 쓰면 다음 재연결이나 한도가 풀리는 때를 기다린다. */
+const CATCH_UP_RETRY_MS = [2_000, 10_000, 30_000];
+
 /** 받은 메시지를 방에 보이지 못했다는 오류 코드(이슈 #557). 보낸 사람에게만 온다. */
 const MESSAGE_NOT_SENT_CODE = 'MESSAGE_NOT_SENT';
 
@@ -87,6 +90,11 @@ function stopSending(messages: UnsentMessage[]) {
   return messages.some((entry) => entry.sending)
     ? messages.map((entry) => ({ ...entry, sending: false }))
     : messages;
+}
+
+/** 받은 최근 이력 한 페이지가 커서까지 거슬러 올라가는지. 아니면 그 사이가 비어 있다. */
+function reaches(items: ThreadMessageItem[], cursor: number | null) {
+  return cursor === null || items.some((item) => item.seq <= cursor);
 }
 
 export type RoomConnection =
@@ -135,7 +143,7 @@ export interface Room {
   connection: RoomConnection;
   /**
    * 끊긴 사이의 이력까지 state에 들어왔는지(이슈 #563). 끊기거나 구독을 잃으면 false가 되고, 그 뒤 이력을 받아야 true로 돌아온다 —
-   * 그 전에는 화면의 마지막 메시지가 서버의 마지막 메시지인지 알 수 없다. 이력을 받지 못하면 다음 연결까지 false다.
+   * 그 전에는 화면의 마지막 메시지가 서버의 마지막 메시지인지 알 수 없다. 이력을 받지 못하면 다시 조회해 받을 때까지 false다.
    */
   caughtUp: boolean;
   /** 진입 때 이력 조회가 실패해 비어 있는 상태(이슈 #442). 빈 방 안내 대신 불러오지 못했다고 알린다. */
@@ -251,11 +259,9 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
   const [closed, setClosed] = useState(false);
   /** 따라잡기 요청에 실을 커서. WS 콜백이 최신 값을 봐야 해서 ref로 따로 둔다. */
   const lastSeqRef = useRef<number | null>(null);
-  /** 진입 이력 조회가 실패해 화면이 비어 있는 상태(이슈 #442). 빈 방 안내를 보이지 않고, 한도가 풀리면 다시 읽는다. */
+  /** 진입 이력 조회가 실패해 화면이 비어 있는 상태(이슈 #442). 빈 방 안내를 보이지 않고, 다시 읽어 받으면 끈다. */
   const [historyFailed, setHistoryFailed] = useState(false);
-  const historyFailedRef = useRef(false);
   const [historyPending, setHistoryPending] = useState(true);
-  const rateLimitRecovery = useRateLimitRecovery();
   const [participantsRevision, setParticipantsRevision] = useState(0);
   const [approvalsRevision, setApprovalsRevision] = useState(0);
   const [typing, setTypingPeers] = useState<TypingPeer[]>([]);
@@ -272,7 +278,7 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
    * `initialCatchUpFired`·`alive`)를 훅 최상단의 ref로 공유하면 StrictMode 이중 마운트나
    * 빠른 재마운트에서 이전 인스턴스의 값이 새 인스턴스로 새는 문제가 생긴다(ref는 인스턴스가
    * 갈려도 안 갈린다). 이 값들은 "이번 마운트에서만" 의미가 있으므로 이펙트 클로저의 지역
-   * 변수로 두는 편이 맞다 — 재연결(`reconnected`)이 원래 그렇게 돼 있던 이유와 같다.
+   * 변수로 두는 편이 맞다 — 재연결(`dropped`)이 원래 그렇게 돼 있던 이유와 같다.
    * 그래서 두 이펙트를 하나로 합쳐 전부 지역 변수로 둔다.
    */
   useEffect(() => {
@@ -285,14 +291,20 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
     setUnsent([]);
     setClosed(false);
     setHistoryPending(true);
-    historyFailedRef.current = false;
     setHistoryFailed(false);
     typingSentRef.current = { active: false, at: 0 };
-    // 재연결의 따라잡기는 최초 연결 따라잡기와 별개다 — 여기서 세는 것은 "그 뒤에 다시
-    // 붙었는가"뿐이다(이슈 #190).
-    let reconnected = false;
-    // 끊기거나 구독을 잃은 횟수. 이력을 요청한 뒤 또 그랬는지 본다(이슈 #563).
-    let drops = 0;
+    // 열렸다가 끊겨 있는지. 재연결의 따라잡기는 최초 연결 따라잡기와 별개라, 처음 열리기 전은 세지 않는다(이슈 #190).
+    let dropped = false;
+    // 최근 이력 한 페이지를 받았는지. 그 전에는 화면에 실시간으로 받은 것뿐이라, 커서 뒤만 받으면 이전 대화가 빠진다.
+    let historyRead = false;
+    // 아직 메우지 못한 구간의 시작 커서(이슈 #568). 메울 것이 없거나, 받은 것이 하나도 없으면(이때 historyRead는 false다)
+    // null이다. lastSeqRef는 새 메시지가 오면 이 구간을 지나쳐 올라가므로, 받을 때까지 따로 든다.
+    let gapFrom: number | null = null;
+    // 마지막으로 보낸 따라잡기의 번호. 그 앞에 보낸 것의 결과는 버린다.
+    let latestCatchUp = 0;
+    // 마지막 조회(첫 이력 포함)가 실패한 채인지.
+    let catchUpFailed = false;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
     setCaughtUp(true);
 
     // 이 마운트가 쓸 이력 조회를 여기서 한 번 집어 든다 — 이펙트의 다른 지역 변수와 수명을
@@ -304,19 +316,23 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
      * 따라잡기를 딱 한 번 쏜다 — 어느 쪽이 먼저 끝나든 상관없다.
      *
      * 재연결과 합치지 않는 이유: 이력이 아직 안 끝난 채 WS가 열리면 커서가 아직 null이다.
-     * 재연결과 똑같이 그 자리에서 바로 쏘면 커서 없는 전체 재조회가 되고, 방이 클수록(=이력
-     * REST가 느릴수록 WS가 먼저 열릴 확률도 같이 오른다) 그 비용이 커진다. 그래서 이력이
+     * 재연결과 똑같이 그 자리에서 바로 쏘면 같은 이력을 겹쳐 또 받는다. 그래서 이력이
      * 아직이면 여기서 안 쏘고, 이력이 끝나 커서가 확정되는 순간 다시 불려 그때 쏜다.
      */
     function maybeFireInitialCatchUp() {
       if (initialCatchUpFired) return;
       if (!historyLoaded || !wsOpenedOnce) return;
       initialCatchUpFired = true;
-      console.info(
-        `[#208][room] 최초 연결 따라잡기 발동 threadId=${threadId} cursor=${lastSeqRef.current ?? 'none'}`,
-      );
+      console.info(`[#208][room] 최초 연결 따라잡기 발동 threadId=${threadId}`);
       catchUp();
     }
+
+    /** 메울 구간의 시작을 돌려준다. 지금 커서가 더 앞이면 그리로 옮긴다 — 준비 중인 답변 앞으로 되돌아갈 수 있다(이슈 #555). */
+    const holdGapFrom = () => {
+      const seen = lastSeqRef.current;
+      if (gapFrom === null || (seen !== null && seen < gapFrom)) gapFrom = seen;
+      return gapFrom;
+    };
 
     /**
      * 과거 대화는 진입할 때 REST로 한 번만 불러온다(이슈 #190). 이후의 실시간은 아래 WS가
@@ -328,43 +344,34 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
      */
     fetchHistoryNow(threadId, undefined, { limit: HISTORY_PAGE_SIZE })
       .then((items) => {
-        // lastSeqRef는 보통 아래 lastSeq 동기화 이펙트가 다음 렌더에서 채운다(#208 이전부터
-        // 있던 별도 이펙트). 하지만 maybeFireInitialCatchUp은 바로 이어지는 .finally()에서
-        // 같은 틱에 불릴 수 있어 그 렌더를 기다리지 못한다 — applyHistory와 같은 규칙
-        // (advanceCursor)으로 여기서 미리 계산해 둔다. state.lastSeq가 실제로 반영하는
-        // 값과는 다음 렌더에서 맞춰진다.
-        //
-        // alive로 반드시 감싼다 — lastSeqRef는 훅 전체가 공유하는 ref라서, 이미 정리된(예:
-        // StrictMode 이중 마운트의 첫 번째) 인스턴스가 뒤늦게 이 줄을 실행하면 살아있는
-        // 인스턴스가 나중에 읽을 커서를 영구히 오염시킨다(advanceCursor는 값을 절대 되돌리지
-        // 않으므로 한 번 부풀려지면 이후 진짜 값이 와도 안 줄어든다) — setState 못지않게
-        // 위험하다.
-        if (alive) {
-          // 아직 만들어지는 중인 답변(PENDING) 앞에서 멈춘다 — 이력과 구독 사이에 그 답이 끝나면 끝 프레임을 못 받아,
-          // 최초 따라잡기가 그 행을 다시 가져와야 한다(이슈 #413). catchUpCursor와 같은 규칙이다.
-          lastSeqRef.current = historyCursor(lastSeqRef.current, items);
-          setState((current) =>
-            applyHistoryPage(current, items, HISTORY_PAGE_SIZE),
-          );
-          historyFailedRef.current = false;
-          setHistoryFailed(false);
-        }
+        // 기다리는 사이 끊겼다 다시 붙어 더 나중의 이력을 이미 받았으면 쓰지 않는다 — 쓰면 둘 사이를 다시 받을 때까지 대화
+        // 중간이 비어 보인다(이슈 #568).
+        if (!alive || historyRead) return;
+        // 빈 이력에는 커서로 삼을 번호가 없어, 이어지는 따라잡기도 최근 이력 한 페이지를 받는다.
+        historyRead = items.length > 0;
+        // 따라잡기는 이 이력의 끝부터다 — 이력보다 먼저 온 실시간 메시지로 앞서간 lastSeqRef를 쓰면 그 사이가 빠진다. 아직
+        // 만들어지는 중인 답변(PENDING)이 있으면 그 앞부터다(이슈 #413). 이 이력이 먼저 받아 둔 것에 닿지 않으면, 그것
+        // 뒤부터 받는다.
+        if (reaches(items, holdGapFrom())) gapFrom = historyCursor(null, items);
+        setState((current) =>
+          applyHistoryPage(current, items, HISTORY_PAGE_SIZE),
+        );
       })
       .catch((error) => {
         console.error('[room] 이력을 불러오지 못했습니다', error);
-        // 못 읽은 것을 "비어 있다"로 그리지 않게 표시하고, 한도가 풀리면 다시 읽는다(이슈 #442).
-        if (alive) {
-          historyFailedRef.current = true;
-          setHistoryFailed(true);
-        }
+        // 못 읽은 것을 "비어 있다"로 그리지 않게 표시하고, 연결이 열리거나 한도가 풀리면 다시 읽는다(이슈 #442).
+        // 그사이 다시 붙어 최근 대화를 받았으면 실패가 아니다(이슈 #568).
+        if (!alive || historyRead) return;
+        catchUpFailed = true;
+        setHistoryFailed(true);
         // 훅은 빈 흐름으로 계속 간다. 이 실패가 "방을 못 연다"인지(404·403)는 호출부만
         // 판단할 수 있어 그대로 넘긴다 — alive로 감싸 떠난 화면에는 알리지 않는다.
-        if (alive) onHistoryErrorRef.current?.(error);
+        onHistoryErrorRef.current?.(error);
       })
       .finally(() => {
         // 성공이든 실패든 "이력 단계는 끝났다"로 친다(#208) — 실패했는데 여기서 안 켜면
-        // 이력이 계속 실패하는 방에서는 최초 따라잡기가 영영 안 켜진다. 커서가 없으니
-        // 사실상 전체 재조회 재시도가 되고, 그게 여기서는 안전망이다.
+        // 이력이 계속 실패하는 방에서는 최초 따라잡기가 영영 안 켜진다. 받은 이력이 없으니
+        // 최근 이력 한 페이지를 다시 받는 것이 되고, 그게 여기서는 안전망이다.
         if (alive) setHistoryPending(false);
         historyLoaded = true;
         maybeFireInitialCatchUp();
@@ -376,32 +383,72 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
      *
      * 마지막으로 받은 seq 이후만 요청한다 — "빠진 번호를 기다린다"가 아니다. 서버가 seq를
      * 블록으로 예약해 쓰지 않은 번호가 구멍으로 남으므로, 다음 번호를 기다리면 영영 멈춘다.
-     * 아직 하나도 못 받았으면(null) 커서 없이 전부 받는다.
+     * 아직 이력을 못 받았으면 커서 없이 최근 이력 한 페이지를 받는다.
+     *
+     * 앞서 메우지 못한 구간이 있으면 그 시작부터 받는다(이슈 #568). 실패하면 간격을 늘려 가며 다시 조회한다 — failures는
+     * 이어서 실패한 횟수다.
      */
-    const catchUp = () => {
-      const cursor = lastSeqRef.current;
-      // 끊긴 채 요청했거나(첫 이력이 늦게 온 방) 요청한 뒤 또 끊겼으면, 이 이력은 끊긴 사이를 다 담지 못한다(이슈 #563).
-      const requestedOffline = reconnected;
-      const dropsAtRequest = drops;
-      // 커서가 없으면 전부 받는 대신 최근 한 분만 받는다 — 이력이 실패한 방이 서버가 힘든 때 통째로 몰리지 않게 한다(이슈 #480).
-      const paging = cursor === null ? { limit: HISTORY_PAGE_SIZE } : undefined;
+    const catchUp = (failures = 0) => {
+      clearTimeout(retryTimer);
+      const from = holdGapFrom();
+      // 받은 것이 하나도 없다. 받을 때까지는 실시간 메시지가 와도 그 앞이 비어 있을 수 있다.
+      if (from === null) historyRead = false;
+      catchUpFailed = false;
+      latestCatchUp += 1;
+      const id = latestCatchUp;
+      // 이력이 없으면 전부 받는 대신 최근 이력 한 페이지만 받는다 — 이력이 실패한 방이 서버가 힘든 때 통째로 몰리지 않게 한다(이슈 #480).
+      const paging = historyRead ? undefined : { limit: HISTORY_PAGE_SIZE };
       (paging === undefined
-        ? fetchHistoryNow(threadId, cursor ?? undefined)
+        ? fetchHistoryNow(threadId, from ?? undefined)
         : fetchHistoryNow(threadId, undefined, paging)
       )
         .then((items) => {
-          if (!alive) return;
+          // 뒤에 보낸 것이 같은 구간을 다시 받는다. 요청한 때가 다른 두 페이지는 서로 이어지지 않아 함께 쓸 수도 없다.
+          if (!alive || id !== latestCatchUp) return;
           setState((current) =>
             paging === undefined
               ? applyHistory(current, items)
               : applyHistoryPage(current, items, paging.limit),
           );
-          if (!requestedOffline && dropsAtRequest === drops) setCaughtUp(true);
+          setHistoryFailed(false);
+          if (paging !== undefined) {
+            // 빈 응답도 받은 것이다 — 빈 방(새 1:1 등)은 그 뒤에 온 것부터 커서로 이어 받으면 된다.
+            historyRead = true;
+            const start = holdGapFrom();
+            // 화면이 다시 그려지기 전에 또 조회할 수 있어, 아래 동기화 이펙트를 기다리지 않고 맞춘다.
+            lastSeqRef.current = historyCursor(lastSeqRef.current, items);
+            // 실시간으로 먼저 받아 둔 것에 닿지 못했으면 그 사이를 마저 받는다.
+            if (!reaches(items, start)) {
+              catchUp();
+              return;
+            }
+          }
+          gapFrom = null;
+          // 끊긴 채 받았으면 다시 연결될 때까지의 대화가 아직 빠져 있다(이슈 #563).
+          if (!dropped) setCaughtUp(true);
         })
         .catch((error) => {
           console.error('[room] 끊긴 동안의 대화를 따라잡지 못했습니다', error);
+          if (!alive || id !== latestCatchUp) return;
+          catchUpFailed = true;
+          // 한도에 걸려 있으면 그 안에 다시 조회해도 또 거절된다 — 풀리면 아래 subscribeRateLimit 콜백이 다시 조회한다(이슈 #442).
+          if (getRateLimitSnapshot().readsLimited) return;
+          if (failures >= CATCH_UP_RETRY_MS.length) return;
+          retryTimer = setTimeout(() => {
+            // 끊겨 있으면 쉰다 — 다시 연결될 때 바로 조회한다.
+            if (!dropped) catchUp(failures + 1);
+          }, CATCH_UP_RETRY_MS[failures]);
         });
     };
+
+    // 한도(429)가 풀리면, 실패한 채인 이력을 다시 조회한다(이슈 #442·#568). 새로고침하지 않아도 회복된다.
+    let seenRecovery = getRateLimitSnapshot().recoveredTick;
+    const stopWatchingRateLimit = subscribeRateLimit(() => {
+      const { recoveredTick } = getRateLimitSnapshot();
+      if (recoveredTick === seenRecovery) return;
+      seenRecovery = recoveredTick;
+      if (catchUpFailed) catchUp();
+    });
 
     // bootstrap 중이면 아직 서버가 모르는 방이라 구독을 걸지 않는다(이슈 #162, §2.1) — 듣기만
     // 하다가 자기 발화의 에코를 보고 승격한다. 이 마운트에서만 의미가 있어 지역 변수로 둔다.
@@ -455,7 +502,6 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
           // 끊긴 사이의 끝·시작 알림도 놓쳤으니 진행 표시를 비운다 — 다시 구독하면 서버가 지금 모습을 보낸다(이슈 #551).
           // 끊긴 것과 같아 이력을 새로 받을 때까지는 따라잡지 못한 화면이다(이슈 #558).
           if (frame.code === 'NOT_SUBSCRIBED') {
-            drops += 1;
             setCaughtUp(false);
             setState(clearLiveProgress);
             catchUp();
@@ -485,8 +531,7 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
         // 연결이 바뀌면 다시 보낸 것이 들어갔는지 알 수 없다 — 내용을 잃지 않게 남겨 두고, 대화에 보이면 사용자가 지운다.
         setUnsent(stopSending);
         if (!open) {
-          reconnected = true;
-          drops += 1;
+          dropped = true;
           setCaughtUp(false);
           // 끊긴 동안 끝·시작 알림을 놓칠 수 있어 진행 중·기다리는 중 표시를 지운다 — 다시 붙으면 서버가 지금 모습을
           // 보낸다(이슈 #397·#551).
@@ -494,14 +539,14 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
           return;
         }
         // 최초 연결 따라잡기(#208) — 이 open이 이 마운트에서 처음이면 wsOpenedOnce를 세우고
-        // maybeFireInitialCatchUp에 판단을 맡긴다. reconnected는 아직 false라 바로 아래
+        // maybeFireInitialCatchUp에 판단을 맡긴다. dropped는 아직 false라 바로 아래
         // 재연결 분기는 여기서 안 탄다 — 같은 open에서 두 따라잡기가 겹쳐 쏘지 않는다.
         if (!wsOpenedOnce) {
           wsOpenedOnce = true;
           maybeFireInitialCatchUp();
         }
-        if (!reconnected) return;
-        reconnected = false;
+        if (!dropped) return;
+        dropped = false;
         catchUp();
       },
     };
@@ -516,6 +561,8 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
 
     return () => {
       alive = false;
+      clearTimeout(retryTimer);
+      stopWatchingRateLimit();
       subscription.close();
       subscriptionRef.current = null;
     };
@@ -746,35 +793,6 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
     (code: string) => setState((current) => dismissNoticeIn(current, code)),
     [],
   );
-
-  // 한도(429)가 풀리면, 진입 때 못 읽은 이력을 다시 읽는다(이슈 #442). 새로고침하지 않아도 회복된다.
-  // 진입 때와 똑같이 커서 없이 최근 한 페이지를 읽는다 — lastSeqRef는 실시간 메시지로 계속 올라가서, 한도에 걸린 사이
-  // 새 메시지가 왔다면 그 이후만 가져와 이전 대화가 빠진 채 "불러오지 못했어요" 안내만 사라진다. 겹치는 것은
-  // applyHistoryPage가 msgId로 거르고, 더 위의 대화는 진입 때처럼 위로 스크롤해 이어 받는다(이슈 #480).
-  useEffect(() => {
-    if (rateLimitRecovery === 0 || !historyFailedRef.current) return;
-    let alive = true;
-    fetchHistoryRef
-      .current(threadId, undefined, { limit: HISTORY_PAGE_SIZE })
-      .then((items) => {
-        if (!alive) return;
-        lastSeqRef.current = historyCursor(lastSeqRef.current, items);
-        setState((current) =>
-          applyHistoryPage(current, items, HISTORY_PAGE_SIZE),
-        );
-        historyFailedRef.current = false;
-        setHistoryFailed(false);
-      })
-      .catch((error) => {
-        console.error(
-          '[room] 한도가 풀린 뒤에도 이력을 불러오지 못했습니다',
-          error,
-        );
-      });
-    return () => {
-      alive = false;
-    };
-  }, [rateLimitRecovery, threadId]);
 
   return {
     state,

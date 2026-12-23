@@ -432,6 +432,27 @@ describe('답변을 기다리는 동안 연결이 끊긴 1:1 화면(이슈 #563)
     expect(waiting()).toBe(false);
   });
 
+  it('다시 연결된 뒤 이력을 받지 못했어도, 잠시 뒤 다시 조회해 받으면 답변을 보이고 푼다(이슈 #568)', async () => {
+    await ask([...past, question, answerRow('답변', 4)]);
+    mocks.fetchThreadMessages.mockResolvedValueOnce({
+      status: 503,
+      messages: [],
+    });
+    await setOpen(false);
+    vi.useFakeTimers();
+    try {
+      await setOpen(true);
+      expect(waiting()).toBe(true);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_000);
+      });
+      expect(shown()).toBe('지난질문 지난답변 질문 답변');
+      expect(waiting()).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('답변이 끝나자마자 끊겨도, 이어서 물은 질문의 답변을 이력으로 받으면 풀린다', async () => {
     await ask([
       ...past,

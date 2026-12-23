@@ -11,11 +11,13 @@
  재연결 뒤 복구 대상에서 빠진다.
  *********************************************************/
 
+import { notifyRateLimited, resetRateLimitForTest } from '@/lib/api/rate-limit';
+import type { HistoryPaging } from '@/lib/api/config';
 import type { ThreadMessageItem } from '@/lib/api/thread-history';
 import type { RoomListener } from '@/lib/api/ws-rooms';
 import type { ChatMessageFrame, WsFrame } from '@/lib/transport/frames';
-import { act, renderHook, waitFor } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { isAskPending } from './room-state';
 import { HISTORY_PAGE_SIZE, useRoom } from './use-room';
 
@@ -73,6 +75,7 @@ function echo(clientMsgId: string | null, msgId: string): WsFrame {
 const emptyHistory = () => Promise.resolve([]);
 
 afterEach(() => {
+  cleanup();
   vi.clearAllMocks();
   capturedListeners = [];
 });
@@ -983,5 +986,696 @@ describe('useRoom — 보내지 못한 메시지(이슈 #557)', () => {
       { clientMsgId: first, content: '첫 말' },
     ]);
     expect(fetchHistory).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('useRoom — 다시 연결한 뒤의 이력 조회가 실패한 방(이슈 #568)', () => {
+  const row = (
+    id: string,
+    seq: number,
+    rest: Partial<ThreadMessageItem> = {},
+  ) => ({
+    id,
+    seq,
+    athKind: 'HUMAN' as const,
+    status: 'COMPLETE' as const,
+    content: id,
+    authorSubject: 'sujin',
+    authorDisplayName: 'sujin 님',
+    createdAt: '2026-09-10T01:00:00Z',
+    completedAt: '2026-09-10T01:00:00Z',
+    attachments: [],
+    ...rest,
+  });
+  const said = (id: string, seq: number): WsFrame => ({
+    ...(echo(null, id) as ChatMessageFrame),
+    seq,
+    content: id,
+  });
+  /** 쓰는 중인 답변 조각. */
+  const streaming = (id: string, seq: number): WsFrame => ({
+    type: 'chat.answer',
+    threadId: THREAD,
+    msgId: id,
+    turnId: 't1',
+    model: 'gemma',
+    seq,
+    delta: '쓰다 만',
+    citations: [],
+    restrictedResultsOmitted: false,
+    status: 'streaming',
+    groundingNotice: null,
+    agent: null,
+  });
+  const setOpen = (open: boolean) =>
+    act(async () => latestListener().onOpenChange?.(open));
+  const reconnect = async () => {
+    await setOpen(false);
+    await setOpen(true);
+  };
+  const receive = (frame: WsFrame) =>
+    act(async () => latestListener().onFrame(frame));
+  const wait = (ms: number) =>
+    act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+
+  /** 서버에 저장된 이력. 커서를 주면 그 뒤를 모두, 안 주면 (beforeSeq 앞의) 최근 한 페이지만 답한다. */
+  let stored: ThreadMessageItem[] = [];
+  const serverAnswer = (afterSeq?: number, paging?: HistoryPaging) =>
+    afterSeq !== undefined
+      ? stored.filter((item) => item.seq > afterSeq)
+      : stored
+          .filter(
+            (item) =>
+              item.seq < (paging?.beforeSeq ?? Number.POSITIVE_INFINITY),
+          )
+          .slice(-(paging?.limit ?? stored.length));
+  /** 참인 동안 이력 조회가 모두 실패한다. */
+  let failing = false;
+  const fetchHistory = vi.fn(
+    async (_threadId: string, afterSeq?: number, paging?: HistoryPaging) => {
+      if (failing) throw new Error('일시 오류');
+      return serverAnswer(afterSeq, paging);
+    },
+  );
+  /** 브라우저처럼, 답을 받아 이어서 조회를 보낸 뒤에 화면을 다시 그린다. */
+  const beforeRender = (settle: () => void) =>
+    act(async () => {
+      settle();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+  /** 다음 이력 조회 하나를 붙잡아 둔다. 답은 요청한 때의 이력으로 정해진다 — readLate면 답하는 때의 이력이다. */
+  function hold({ readLate = false } = {}) {
+    const held = {
+      answer: async () => {},
+      fail: async () => {},
+      resolve: () => {},
+    };
+    fetchHistory.mockImplementationOnce(
+      (_threadId, afterSeq, paging) =>
+        new Promise((resolve, reject) => {
+          const items = serverAnswer(afterSeq, paging);
+          held.resolve = () =>
+            resolve(readLate ? serverAnswer(afterSeq, paging) : items);
+          held.answer = () => beforeRender(held.resolve);
+          held.fail = () => beforeRender(() => reject(new Error('일시 오류')));
+        }),
+    );
+    return held;
+  }
+  /** seq from부터 to까지의 말. id는 번호 그대로다. */
+  const talk = (from: number, to: number) =>
+    Array.from({ length: to - from + 1 }, (_, index) =>
+      row(`${from + index}`, from + index),
+    );
+  /** 방에 들어왔지만 첫 이력을 아직 받지 못한 화면. */
+  function enterWaiting(options?: { readLate: boolean }) {
+    const entry = hold(options);
+    const { result } = renderHook(() => useRoom(THREAD, { fetchHistory }));
+    return {
+      entry,
+      result,
+      /** 화면에 이어서 보이는 번호 구간들. 빠진 곳이 없으면 하나다. */
+      spans: () => {
+        const spans: [number, number][] = [];
+        for (const { seq } of result.current.state.messages) {
+          const last = spans.at(-1);
+          if (last !== undefined && last[1] === seq - 1) last[1] = seq;
+          else spans.push([seq, seq]);
+        }
+        return spans;
+      },
+    };
+  }
+
+  /** 첫 말만 있는 방에 들어와 최초 따라잡기까지 마친 화면. 뒤의 조회 횟수는 0부터 센다. */
+  async function enter() {
+    stored = [row('첫 말', 10)];
+    const { result, unmount } = renderHook(() =>
+      useRoom(THREAD, { fetchHistory }),
+    );
+    await setOpen(true);
+    fetchHistory.mockClear();
+    return {
+      result,
+      unmount,
+      ids: () => result.current.state.messages.map((message) => message.id),
+    };
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    failing = false;
+  });
+
+  afterEach(() => {
+    resetRateLimitForTest();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('잠시 뒤 다시 조회해, 끊긴 사이의 대화를 보인다', async () => {
+    const { result, ids } = await enter();
+    stored.push(row('끊긴 사이', 11));
+    failing = true;
+    await reconnect();
+    expect(result.current.caughtUp).toBe(false);
+
+    failing = false;
+    await wait(2_000);
+
+    expect(fetchHistory).toHaveBeenCalledTimes(2);
+    expect(ids()).toEqual(['첫 말', '끊긴 사이']);
+    expect(result.current.caughtUp).toBe(true);
+    // 받았으니 더 조회하지 않는다.
+    await wait(120_000);
+    expect(fetchHistory).toHaveBeenCalledTimes(2);
+  });
+
+  it('다시 조회하기 전에 새 말이 와도, 빠진 대화가 제자리에 보인다', async () => {
+    const { ids } = await enter();
+    stored.push(row('끊긴 사이', 11));
+    failing = true;
+    await reconnect();
+    stored.push(row('새 말', 12));
+    await receive(said('새 말', 12));
+
+    failing = false;
+    await wait(2_000);
+
+    expect(fetchHistory).toHaveBeenLastCalledWith(THREAD, 10);
+    expect(ids()).toEqual(['첫 말', '끊긴 사이', '새 말']);
+    // 메웠으니 다음에 끊기면 마지막으로 받은 것 뒤부터 받는다.
+    await reconnect();
+    expect(fetchHistory).toHaveBeenLastCalledWith(THREAD, 12);
+  });
+
+  it('다시 조회하기 전에 또 끊겨도, 처음 실패한 구간부터 받는다', async () => {
+    const { ids } = await enter();
+    stored.push(row('끊긴 사이', 11));
+    failing = true;
+    await reconnect();
+    stored.push(row('새 말', 12));
+    await receive(said('새 말', 12));
+
+    failing = false;
+    await reconnect();
+
+    expect(fetchHistory).toHaveBeenLastCalledWith(THREAD, 10);
+    expect(ids()).toEqual(['첫 말', '끊긴 사이', '새 말']);
+    // 다시 연결되며 받았으니, 기다리던 조회는 나가지 않는다.
+    await wait(120_000);
+    expect(fetchHistory).toHaveBeenCalledTimes(2);
+  });
+
+  it('조회하는 중에 새 말이 오고 또 끊긴 뒤 그 조회가 실패해도, 빠진 대화를 받는다', async () => {
+    const { result, ids } = await enter();
+    stored.push(row('끊긴 사이', 11));
+    const early = hold();
+    await reconnect();
+    stored.push(row('새 말', 12));
+    await receive(said('새 말', 12));
+
+    await reconnect();
+    expect(fetchHistory).toHaveBeenLastCalledWith(THREAD, 10);
+    expect(ids()).toEqual(['첫 말', '끊긴 사이', '새 말']);
+
+    // 뒤에 보낸 조회가 이미 받았으니, 앞 조회가 늦게 실패해도 다시 받지 않는다.
+    await early.fail();
+    await wait(120_000);
+    expect(fetchHistory).toHaveBeenCalledTimes(2);
+    expect(result.current.caughtUp).toBe(true);
+  });
+
+  it('앞 조회가 늦게 성공해도, 뒤에 보낸 조회가 실패했으면 그 구간을 다시 받는다', async () => {
+    const { result, ids } = await enter();
+    const early = hold();
+    await reconnect();
+    await setOpen(false);
+    // 앞 조회의 응답에는 없는 말이다.
+    stored.push(row('끊긴 사이', 11), row('새 말', 12));
+    const late = hold();
+    await setOpen(true);
+    await receive(said('새 말', 12));
+
+    await early.answer();
+    expect(result.current.caughtUp).toBe(false);
+    await late.fail();
+    await wait(2_000);
+
+    expect(fetchHistory).toHaveBeenLastCalledWith(THREAD, 10);
+    expect(ids()).toEqual(['첫 말', '끊긴 사이', '새 말']);
+    expect(result.current.caughtUp).toBe(true);
+  });
+
+  it('실패한 뒤 더 앞 번호의 답변이 준비 중이라고 알려 오면, 그 답변 앞에서부터 받는다', async () => {
+    const { ids } = await enter();
+    await receive(said('다른 말', 12));
+    failing = true;
+    await reconnect();
+    expect(fetchHistory).toHaveBeenLastCalledWith(THREAD, 12);
+    await receive({
+      type: 'chat.activity',
+      threadId: THREAD,
+      msgId: '답변',
+      turnId: 't1',
+      kind: 'THINKING',
+      target: null,
+      active: true,
+      agent: null,
+      seq: 11,
+    });
+    stored.push(
+      row('답변', 11, { athKind: 'AGENT', authorSubject: null }),
+      row('다른 말', 12),
+    );
+
+    failing = false;
+    await wait(2_000);
+
+    expect(fetchHistory).toHaveBeenLastCalledWith(THREAD, 10);
+    expect(ids()).toEqual(['첫 말', '답변', '다른 말']);
+  });
+
+  it('계속 실패하면 간격을 늘려 세 번까지만 다시 조회하고, 다음에 연결되면 그 구간부터 받는다', async () => {
+    const { ids } = await enter();
+    stored.push(row('끊긴 사이', 11));
+    failing = true;
+    await reconnect();
+
+    await wait(1_999);
+    expect(fetchHistory).toHaveBeenCalledTimes(1);
+    await wait(1);
+    expect(fetchHistory).toHaveBeenCalledTimes(2);
+    await wait(10_000);
+    expect(fetchHistory).toHaveBeenCalledTimes(3);
+    await wait(30_000);
+    expect(fetchHistory).toHaveBeenCalledTimes(4);
+    await wait(600_000);
+    expect(fetchHistory).toHaveBeenCalledTimes(4);
+
+    await receive(said('새 말', 12));
+    stored.push(row('새 말', 12));
+    failing = false;
+    await reconnect();
+    expect(fetchHistory).toHaveBeenLastCalledWith(THREAD, 10);
+    expect(ids()).toEqual(['첫 말', '끊긴 사이', '새 말']);
+  });
+
+  it('끊겨 있는 동안에는 다시 조회하지 않는다 — 다시 연결되면 바로 받는다', async () => {
+    const { ids } = await enter();
+    stored.push(row('끊긴 사이', 11));
+    failing = true;
+    await reconnect();
+    await setOpen(false);
+    await wait(120_000);
+    expect(fetchHistory).toHaveBeenCalledTimes(1);
+
+    failing = false;
+    await setOpen(true);
+    expect(ids()).toEqual(['첫 말', '끊긴 사이']);
+  });
+
+  it('방을 떠나면 다시 조회하지 않는다', async () => {
+    const { unmount } = await enter();
+    failing = true;
+    await reconnect();
+    unmount();
+    await wait(120_000);
+    expect(fetchHistory).toHaveBeenCalledTimes(1);
+  });
+
+  it('요청 한도에 걸려 실패했으면, 시간을 재지 않고 한도가 풀릴 때 한 번 받는다', async () => {
+    const { result, ids } = await enter();
+    stored.push(row('끊긴 사이', 11));
+    failing = true;
+    act(() => notifyRateLimited('30', 'read'));
+    await reconnect();
+    await wait(30_000);
+    expect(fetchHistory).toHaveBeenCalledTimes(1);
+
+    failing = false;
+    await wait(500);
+    expect(ids()).toEqual(['첫 말', '끊긴 사이']);
+    expect(result.current.caughtUp).toBe(true);
+    await wait(120_000);
+    expect(fetchHistory).toHaveBeenCalledTimes(2);
+  });
+
+  it('다시 조회하기를 기다리는 사이 다른 요청의 한도가 풀리면 그때 받고, 또 조회하지 않는다', async () => {
+    const { ids } = await enter();
+    stored.push(row('끊긴 사이', 11));
+    failing = true;
+    await reconnect();
+    failing = false;
+    act(() => notifyRateLimited('0', 'write'));
+    await wait(500);
+    expect(ids()).toEqual(['첫 말', '끊긴 사이']);
+    await wait(120_000);
+    expect(fetchHistory).toHaveBeenCalledTimes(2);
+  });
+
+  it('조회하는 중에 다른 요청의 한도가 풀려도 겹쳐 조회하지 않는다', async () => {
+    await enter();
+    failing = true;
+    await reconnect();
+    // 다시 조회했고, 아직 답이 오지 않았다.
+    hold();
+    await wait(2_000);
+    expect(fetchHistory).toHaveBeenCalledTimes(2);
+    act(() => notifyRateLimited('0', 'read'));
+    await wait(1_000);
+    expect(fetchHistory).toHaveBeenCalledTimes(2);
+  });
+
+  it('방에 들어올 때부터 이력을 못 읽었으면, 사이에 새 말이 와도 최근 대화를 통째로 다시 받는다', async () => {
+    stored = [row('첫 말', 10), row('둘째 말', 11)];
+    failing = true;
+    const { result } = renderHook(() => useRoom(THREAD, { fetchHistory }));
+    await setOpen(true);
+    expect(result.current.historyFailed).toBe(true);
+    stored.push(row('새 말', 12));
+    await receive(said('새 말', 12));
+
+    failing = false;
+    await wait(2_000);
+
+    expect(fetchHistory).toHaveBeenLastCalledWith(THREAD, undefined, {
+      limit: HISTORY_PAGE_SIZE,
+    });
+    expect(result.current.state.messages.map(({ id }) => id)).toEqual([
+      '첫 말',
+      '둘째 말',
+      '새 말',
+    ]);
+    expect(result.current.historyFailed).toBe(false);
+  });
+
+  it('첫 이력을 받는 중에 끊겼다 연결되면, 첫 이력의 끝부터 받아 그사이 온 대화가 빠지지 않는다', async () => {
+    stored = talk(1, 100);
+    const { entry, result, spans } = enterWaiting();
+    await setOpen(true);
+    await setOpen(false);
+    stored.push(...talk(101, 180));
+    const recent = hold();
+    await setOpen(true);
+
+    await entry.answer();
+    // 앞서 보낸 "최근 한 페이지"의 답은 첫 이력과 이어지지 않으므로 쓰지 않는다.
+    await recent.answer();
+
+    expect(fetchHistory).toHaveBeenLastCalledWith(THREAD, 100);
+    expect(spans()).toEqual([[51, 180]]);
+    expect(result.current.caughtUp).toBe(true);
+  });
+
+  it('첫 이력을 받는 중에 끊긴 뒤 조회가 이어서 실패해도, 첫 이력의 끝부터 다시 받는다', async () => {
+    stored = talk(1, 100);
+    const { entry, spans } = enterWaiting();
+    await setOpen(true);
+    failing = true;
+    await reconnect();
+    await entry.answer();
+    await setOpen(false);
+    stored.push(...talk(101, 180));
+
+    failing = false;
+    await setOpen(true);
+    expect(spans()).toEqual([[51, 180]]);
+  });
+
+  it('다시 연결돼 최근 대화를 받은 뒤 첫 이력이 늦게 오면 쓰지 않는다 — 쓰면 그 사이를 다시 받을 때까지 중간이 비어 보인다', async () => {
+    stored = talk(1, 100);
+    const { entry, result, spans } = enterWaiting();
+    await setOpen(true);
+    await setOpen(false);
+    stored.push(...talk(101, 180));
+    await setOpen(true);
+
+    await entry.answer();
+    expect(spans()).toEqual([[131, 180]]);
+    // 그 앞은 위로 스크롤해 빠짐없이 이어 받는다.
+    await act(async () => result.current.loadOlder());
+    expect(spans()).toEqual([[81, 180]]);
+  });
+
+  it('최근 대화를 받자마자 첫 이력이 와도, 이어지는 조회는 받은 것 뒤부터다', async () => {
+    stored = talk(1, 60);
+    const { entry, spans } = enterWaiting();
+    await setOpen(true);
+    await setOpen(false);
+    const recent = hold();
+    await setOpen(true);
+
+    await beforeRender(() => {
+      recent.resolve();
+      entry.resolve();
+    });
+
+    expect(fetchHistory).toHaveBeenLastCalledWith(THREAD, 60);
+    expect(spans()).toEqual([[11, 60]]);
+  });
+
+  it('다시 연결돼 최근 대화를 받았으면, 첫 이력이 늦게 실패해도 실패로 알리지 않고 받은 것 뒤부터 받는다', async () => {
+    stored = talk(1, 3);
+    const { entry, result, spans } = enterWaiting();
+    await setOpen(true);
+    await reconnect();
+    await setOpen(false);
+    stored.push(...talk(4, 80));
+    failing = true;
+    await setOpen(true);
+    await entry.fail();
+    expect(result.current.historyFailed).toBe(false);
+
+    failing = false;
+    await wait(10_000);
+    expect(spans()).toEqual([[1, 80]]);
+  });
+
+  it('최근 대화를 겹쳐 조회했으면 뒤의 것만 쓴다 — 앞의 것과는 이어지지 않는다', async () => {
+    stored = talk(1, 30);
+    const { entry, spans } = enterWaiting();
+    await entry.fail();
+    const early = hold();
+    await setOpen(true);
+    await setOpen(false);
+    stored.push(...talk(31, 130));
+    const late = hold();
+    await setOpen(true);
+
+    await early.answer();
+    await late.answer();
+    expect(spans()).toEqual([[81, 130]]);
+  });
+
+  it('첫 이력보다 실시간 말이 먼저 와도, 그 사이의 말이 빠지지 않는다', async () => {
+    stored = talk(1, 9);
+    const { entry, spans } = enterWaiting();
+    await setOpen(true);
+    stored.push(...talk(10, 11));
+    await receive(said('11', 11));
+
+    await entry.answer();
+    expect(fetchHistory).toHaveBeenLastCalledWith(THREAD, 9);
+    expect(spans()).toEqual([[1, 11]]);
+  });
+
+  it('첫 이력을 못 읽은 방에서 최근 대화가 화면의 말에 닿지 않으면, 그 사이도 마저 받아 끝난 답변을 끝난 것으로 보인다', async () => {
+    stored = talk(1, 10);
+    const { entry, result, spans } = enterWaiting();
+    await entry.fail();
+    failing = true;
+    await setOpen(true);
+    await receive(said('11', 11));
+    await receive(streaming('12', 12));
+    await setOpen(false);
+    stored.push(
+      row('11', 11),
+      row('12', 12, { athKind: 'AGENT', authorSubject: null }),
+      ...talk(13, 80),
+    );
+
+    failing = false;
+    await setOpen(true);
+
+    expect(spans()).toEqual([[11, 80]]);
+    expect(
+      result.current.state.messages.some(
+        (entry) => 'streaming' in entry && entry.streaming,
+      ),
+    ).toBe(false);
+    expect(result.current.caughtUp).toBe(true);
+    // 그 앞의 대화는 위로 스크롤해 받는다.
+    await act(async () => result.current.loadOlder());
+    expect(spans()).toEqual([[1, 80]]);
+  });
+
+  it('첫 이력을 못 읽은 방에서 끊기기 전과 뒤에 말이 왔으면, 최근 대화가 끊기기 전의 말에 닿을 때까지 받는다', async () => {
+    stored = talk(1, 10);
+    const { entry, result, spans } = enterWaiting();
+    await entry.fail();
+    failing = true;
+    await setOpen(true);
+    stored.push(...talk(11, 80));
+    await receive(said('11', 11));
+    await reconnect();
+    stored.push(...talk(81, 81));
+    await receive(said('81', 81));
+    expect(spans()).toEqual([
+      [11, 11],
+      [81, 81],
+    ]);
+
+    failing = false;
+    await wait(2_000);
+    expect(spans()).toEqual([[11, 81]]);
+    expect(result.current.caughtUp).toBe(true);
+  });
+
+  it('첫 이력이 빈 방에서 이력보다 실시간 말이 먼저 와도, 그 앞에 빠진 말부터 받는다', async () => {
+    stored = [];
+    const { entry, spans } = enterWaiting();
+    await setOpen(true);
+    stored.push(...talk(0, 3));
+    await receive(said('3', 3));
+
+    await entry.answer();
+    expect(spans()).toEqual([[0, 3]]);
+  });
+
+  it('첫 이력을 서버가 늦게 읽어 끊기기 전에 온 말에 닿지 않으면, 그 말 뒤부터 받는다', async () => {
+    stored = talk(1, 11);
+    const { entry, spans } = enterWaiting({ readLate: true });
+    await setOpen(true);
+    await receive(said('11', 11));
+    await setOpen(false);
+    stored.push(...talk(12, 80));
+    hold();
+    await setOpen(true);
+    stored.push(...talk(81, 81));
+    await receive(said('81', 81));
+
+    await entry.answer();
+    expect(fetchHistory).toHaveBeenLastCalledWith(THREAD, 11);
+    expect(spans()).toEqual([[11, 81]]);
+  });
+
+  it('최근 대화를 받는 중에 새 말이 오고 끊겨, 받은 것이 그 말에 닿지 않아도 그 사이를 받는다', async () => {
+    stored = talk(1, 10);
+    const { entry, spans } = enterWaiting();
+    await entry.fail();
+    const recent = hold({ readLate: true });
+    await setOpen(true);
+    stored.push(...talk(11, 11));
+    await receive(said('11', 11));
+    await setOpen(false);
+    stored.push(...talk(12, 80));
+
+    await recent.answer();
+    await setOpen(true);
+    expect(spans()).toEqual([[11, 80]]);
+  });
+
+  it('첫 이력과 최근 대화가 한꺼번에 와도, 그 사이의 말이 빠지지 않는다', async () => {
+    stored = talk(1, 100);
+    const { entry, spans } = enterWaiting();
+    await setOpen(true);
+    await setOpen(false);
+    stored.push(...talk(101, 180));
+    const recent = hold();
+    await setOpen(true);
+
+    await beforeRender(() => {
+      entry.resolve();
+      recent.resolve();
+    });
+    expect(spans()).toEqual([[51, 180]]);
+  });
+
+  it('최근 대화보다 앞에서 쓰던 답변이 끊긴 사이 실패로 끝났으면, 받자마자 다시 연결돼도 끝난 것으로 보인다', async () => {
+    const answer = { athKind: 'AGENT' as const, authorSubject: null };
+    stored = [
+      ...talk(1, 9),
+      row('10', 10, { ...answer, status: 'PENDING', content: '' }),
+      ...talk(11, 70),
+    ];
+    const { entry, result, spans } = enterWaiting();
+    await entry.fail();
+    const recent = hold();
+    await setOpen(true);
+    await receive(streaming('10', 10));
+    stored[9] = row('10', 10, { ...answer, status: 'FAILED' });
+    await setOpen(false);
+
+    await beforeRender(() => {
+      recent.resolve();
+      // 답을 받은 뒤, 화면이 다시 그려지기 전에 연결된다.
+      setTimeout(() => latestListener().onOpenChange?.(true), 0);
+    });
+    expect(spans()).toEqual([[10, 70]]);
+    expect(result.current.state.messages[0]).toMatchObject({
+      streaming: false,
+      terminalStatus: 'failed',
+    });
+  });
+
+  it('빈 방에서 조회가 실패한 뒤 새 말이 와도, 그 앞에 빠진 말부터 받는다', async () => {
+    stored = [];
+    const { entry, spans } = enterWaiting();
+    await setOpen(true);
+    await entry.answer();
+    failing = true;
+    await setOpen(false);
+    stored.push(...talk(0, 3));
+    await setOpen(true);
+    await receive(said('3', 3));
+
+    failing = false;
+    await wait(2_000);
+    expect(spans()).toEqual([[0, 3]]);
+  });
+
+  it('첫 이력을 받는 중에 끊긴 사이 답변이 끝났으면, 그 답변이 첫 이력보다 앞에 있어도 끝난 것으로 보인다', async () => {
+    const answer = { athKind: 'AGENT' as const, authorSubject: null };
+    stored = [
+      row('1', 1, { ...answer, status: 'PENDING', content: '' }),
+      ...talk(2, 60),
+    ];
+    const { entry, result, spans } = enterWaiting();
+    await setOpen(true);
+    await receive(streaming('1', 1));
+    await setOpen(false);
+    stored[0] = row('1', 1, answer);
+    const recent = hold();
+    await setOpen(true);
+
+    await entry.answer();
+    await recent.answer();
+
+    expect(spans()).toEqual([[1, 60]]);
+    expect(result.current.state.messages[0]).toMatchObject({
+      streaming: false,
+      content: '1',
+    });
+    expect(result.current.caughtUp).toBe(true);
+  });
+
+  it('끊기기 전에 누른 "AI에게 묻기"는, 다시 조회해 시작하지 않은 것이 확인되면 다시 누를 수 있다', async () => {
+    const { result } = await enter();
+    act(() => {
+      result.current.ask('첫 말');
+    });
+    const pending = () =>
+      isAskPending(result.current.state, '첫 말', result.current.caughtUp);
+    failing = true;
+    await reconnect();
+    expect(pending()).toBe(true);
+
+    failing = false;
+    await wait(2_000);
+    expect(pending()).toBe(false);
   });
 });
