@@ -102,6 +102,7 @@ function room(approvalsRevision = 0) {
     loadOlder: vi.fn(),
     loadingOlder: false,
     olderFailed: false,
+    closed: false,
     unsent: [],
     resendUnsent: vi.fn(),
     discardUnsent: vi.fn(),

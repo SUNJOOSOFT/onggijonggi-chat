@@ -24,6 +24,7 @@ export type BffErrorCode =
   | 'AI_TOOL_CALL_NOT_EXECUTED' // WS CORE — 모델이 도구를 부르지 않고 호출문을 본문 글자로만 씀(이슈 #441)
   | 'MESSAGE_DELIVERY_FAILED' // WS — 방의 AI 작업이 닫혀(DB·방송 실패, 서버 종료) 시작하지 못한 AI 요청이 취소됨
   | 'MESSAGE_NOT_SENT' // WS — 서버가 받은 협업방 메시지를 방에 보이지 못함. 보낸 사람에게만 옴(이슈 #557)
+  | 'THREAD_LOCKED' // WS — 잠기거나 보관된 방에 메시지를 보냄
   | 'UNSUPPORTED_FILE' // 400·415 CORE — 첨부·방 문서 형식이 txt·md·csv·pdf·docx가 아님(방 문서는 415)
   | 'FILE_TOO_LARGE' // 413 CORE — 첨부·방 문서가 크기 상한을 넘음
   | 'EMPTY_FILE_TEXT' // 422 CORE — 첨부에서 글자를 못 찾음(스캔 PDF 등)
@@ -73,6 +74,8 @@ const FRIENDLY_BY_CODE: Record<string, string> = {
   // 남이 먼저 바꿨거나 방이 잠겼다 — 다시 불러오면 지금 할 수 있는 작업이 보인다.
   DOCUMENT_STATE_CONFLICT:
     '방이나 문서 상태가 방금 바뀌었어요. 목록을 새로고침한 뒤 다시 시도해 주세요.',
+  // 다시 시도해도 같다 — 방이 다시 열려야 풀린다(이슈 #561).
+  THREAD_LOCKED: '잠기거나 보관된 방이라 메시지를 보낼 수 없어요.',
   // 같은 글에 대기 중인 요청이 있다 — 그 요청이 승인이나 반려로 끝나야 다시 요청할 수 있어 새로고침만으로는 풀리지 않는다.
   APPROVAL_ALREADY_PENDING:
     '이 글에는 이미 승인 대기 중인 요청이 있어요. 처리가 끝난 뒤에 다시 요청해 주세요.',

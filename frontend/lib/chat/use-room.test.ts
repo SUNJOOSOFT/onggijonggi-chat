@@ -823,9 +823,9 @@ describe('useRoom — 보내지 못한 메시지(이슈 #557)', () => {
     ];
     const failures: [string, () => void][] = [
       ['또 잃음', () => receive(notSent(first))],
-      // 서버가 받기 전에 거절하면 오류에 clientMsgId가 없다.
+      // 옛 서버는 거절한 메시지의 clientMsgId를 싣지 않아 어느 것인지 모른다(이슈 #561).
       [
-        '받기 전에 거절',
+        '옛 서버가 거절',
         () =>
           receive({
             type: 'error',
@@ -913,5 +913,75 @@ describe('useRoom — 보내지 못한 메시지(이슈 #557)', () => {
       );
       act(() => result.current.dismissError());
     }
+  });
+
+  /** 받아들이기 전에 거절했다는 오류(이슈 #561). */
+  function refused(clientMsgId: string, code: string): WsFrame {
+    return {
+      type: 'error',
+      threadId: THREAD,
+      code,
+      message: '',
+      traceId: 't',
+      clientMsgId,
+    };
+  }
+
+  it.each(['INTERNAL_ERROR', 'RATE_LIMITED'])(
+    '받아들이기 전에 거절된 메시지는 이유를 알리면서 내용도 되돌려 준다 — %s(이슈 #561)',
+    (code) => {
+      const { result, say, receive } = openRoom();
+      const first = say('첫 말', ['f1']);
+      receive(refused(first, code));
+
+      expect(result.current.unsent).toEqual([
+        {
+          clientMsgId: first,
+          content: '첫 말',
+          attachmentIds: ['f1'],
+          sending: false,
+        },
+      ]);
+      expect(result.current.state.error).toMatchObject({
+        code,
+        clientMsgId: first,
+      });
+    },
+  );
+
+  it('다시 보낸 것이 거절되면 그것만 되돌리고, 함께 다시 보낸 다른 것은 기다린다(이슈 #561)', () => {
+    const { result, say, receive } = openRoom();
+    const first = say('첫 말');
+    const second = say('둘째 말');
+    receive(notSent(first));
+    receive(notSent(second));
+    act(() => {
+      result.current.resendUnsent(first);
+      result.current.resendUnsent(second);
+    });
+
+    receive(refused(first, 'RATE_LIMITED'));
+
+    expect(result.current.unsent).toMatchObject([
+      { clientMsgId: first, sending: false },
+      { clientMsgId: second, sending: true },
+    ]);
+  });
+
+  it('서버가 구독을 잃어 거절해도, 내용을 되돌려 주면서 놓친 대화도 받는다(이슈 #561)', () => {
+    const fetchHistory = vi.fn(emptyHistory);
+    const { result } = renderHook(() => useRoom(THREAD, { fetchHistory }));
+    let first = '';
+    act(() => {
+      first = result.current.send('첫 말')?.clientMsgId ?? '';
+    });
+    expect(fetchHistory).toHaveBeenCalledTimes(1);
+
+    act(() => latestListener().onFrame(refused(first, 'NOT_SUBSCRIBED')));
+
+    expect(result.current.unsent).toMatchObject([
+      { clientMsgId: first, content: '첫 말' },
+    ]);
+    expect(fetchHistory).toHaveBeenCalledTimes(2);
   });
 });

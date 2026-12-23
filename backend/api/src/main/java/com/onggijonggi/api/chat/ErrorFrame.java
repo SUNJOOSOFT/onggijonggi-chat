@@ -29,8 +29,12 @@ import java.util.UUID;
  *               보낸 사람에게만 간다 — 방 전체가 한 sink를 나눠 받으므로, 연결마다 내보내는 자리(ThreadWebSocketHandler)가
  *               recipientSubject로 거른다.
  *
- * @param clientMsgId 잃은 발화에 클라이언트가 실은 임시 메시지 id. 지금은 MESSAGE_NOT_SENT만 싣는다. 그 밖의 오류나 발화에 id가
- *        없었으면 null
+ * @param clientMsgId 서버가 잃었거나(MESSAGE_NOT_SENT) 받아들이기 전에 거절한(이슈 #561) 발화에 클라이언트가 실은 임시 메시지
+ *        id. 화면이 이것으로 내용을 되돌려 주므로, 그 발화가 방에 보인 뒤의 오류에는 싣지 않는다 — 실으면 같은 말을 두 번 올리게
+ *        된다. 1:1은 질문을 저장한 뒤 보이기 전에 거절될 수도 있지만, 같은 id로 다시 보내면 그 질문을 이어 쓰므로 싣는다
+ *        (첨부는 그 질문에 이미 붙어 있어 빼고 보내야 받는다).
+ *        다시 보내도 받을 수 없는 거절(MALFORMED_REQUEST·IDEMPOTENCY_KEY_CONFLICT)에는 싣지 않는다. 첨부를 쓸 수 없다는
+ *        거절은 첨부를 빼면 보낼 수 있어 싣는다. 싣지 않는 오류이거나 발화에 id가 없었으면 null
  * @param recipientSubject 방으로 보낼 때 받을 사람. null이면 거르지 않는다. 보낸 연결에 바로 답하는 오류는 거를 일이 없어 비운다.
  *        서버 안에서만 들고 직렬화하지 않는다
  */
@@ -40,6 +44,11 @@ public record ErrorFrame(UUID threadId, String code, String message, String trac
 	/** 임시 메시지 id와 받을 사람을 싣지 않는 오류. */
 	public ErrorFrame(UUID threadId, String code, String message, String traceId) {
 		this(threadId, code, message, traceId, null, null);
+	}
+
+	/** 발화를 거절한다고 보낸 연결에 바로 답하는 오류(이슈 #561). */
+	public ErrorFrame(UUID threadId, String code, String message, String traceId, String clientMsgId) {
+		this(threadId, code, message, traceId, clientMsgId, null);
 	}
 
 	/** 방으로 보낸 이 오류를 그 사람에게 내보내도 되는지. */

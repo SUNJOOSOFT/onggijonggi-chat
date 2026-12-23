@@ -313,7 +313,7 @@ public class ThreadMessageDispatcher {
 								MsgStatus.CANCELLED);
 					}
 					return Optional.of(new ErrorFrame(command.threadId(), "RATE_LIMITED",
-							"이 방의 메시지 대기열이 가득 찼습니다.", command.traceId()));
+							"이 방의 메시지 대기열이 가득 찼습니다.", command.traceId(), command.clientMsgId()));
 				}
 				state.queuedMessages += 1;
 				if (prompt != null) {
