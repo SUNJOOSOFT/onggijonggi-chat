@@ -76,6 +76,7 @@ function deferred<T>() {
 }
 
 afterEach(() => {
+  cleanup();
   vi.clearAllMocks();
   capturedListeners = [];
 });
@@ -175,7 +176,6 @@ describe('useCollabRoom — 최초 연결 따라잡기(#208)', () => {
   });
 
   it('진입 이력을 읽는 동안만 historyPending이 켜진다 — 성공해도 실패해도 끝나면 꺼진다(이슈 #442)', async () => {
-    cleanup();
     mocks.fetchCollabMessages.mockReset();
     const ok = deferred<ThreadMessageItem[]>();
     mocks.fetchCollabMessages.mockReturnValueOnce(ok.promise);
@@ -203,8 +203,7 @@ describe('useCollabRoom — 최초 연결 따라잡기(#208)', () => {
   });
 
   it('진입 이력을 못 읽으면 historyFailed로 표시하고, 요청 한도가 풀리면 다시 읽어 회복한다(이슈 #442)', async () => {
-    // 앞선 테스트가 마운트해 둔 훅(이력 실패 상태인 것)도 한도 신호를 듣는다 — 이 테스트의 응답을 가로채지 않게 치우고 비운다.
-    cleanup();
+    // 앞선 테스트가 넣어 두고 쓰지 않은 응답을 비운다.
     mocks.fetchCollabMessages.mockReset();
     mocks.fetchCollabMessages
       .mockRejectedValueOnce(new Error('429'))
@@ -226,7 +225,6 @@ describe('useCollabRoom — 최초 연결 따라잡기(#208)', () => {
   });
 
   it('이력을 못 읽은 사이 실시간 메시지가 와도, 한도가 풀린 뒤에는 커서 없이 다시 읽어 이전 대화를 되찾는다(이슈 #442)', async () => {
-    cleanup();
     mocks.fetchCollabMessages.mockReset();
     mocks.fetchCollabMessages
       .mockRejectedValueOnce(new Error('429'))
@@ -301,6 +299,51 @@ describe('useCollabRoom — 최초 연결 따라잡기(#208)', () => {
     await waitFor(() => {
       expect(mocks.fetchCollabMessages).toHaveBeenCalledTimes(3);
     });
+  });
+
+  it('재연결 따라잡기가 실패하면 잠시 뒤 다시 조회해, 그사이 온 새 메시지 앞에 빠진 대화를 보인다(이슈 #568)', async () => {
+    vi.useFakeTimers();
+    try {
+      mocks.fetchCollabMessages
+        .mockReset()
+        .mockResolvedValueOnce([item('본 말', 1)]) // 진입 이력
+        .mockResolvedValueOnce([]) // 최초 따라잡기
+        .mockRejectedValueOnce(new Error('일시 오류')) // 재연결 따라잡기
+        .mockResolvedValueOnce([item('빠진 말', 2), item('새 말', 3)]);
+      const { result } = renderHook(() => useCollabRoom(THREAD));
+      for (const open of [true, false, true]) {
+        await act(async () => latestListener().onOpenChange?.(open));
+      }
+      await act(async () =>
+        latestListener().onFrame({
+          type: 'chat.message',
+          threadId: THREAD,
+          msgId: '새 말',
+          clientMsgId: null,
+          turnId: null,
+          seq: 3,
+          from: 'user-1',
+          fromDisplayName: '사용자',
+          content: '내용-새 말',
+          attachments: [],
+        }),
+      );
+      expect(mocks.fetchCollabMessages).toHaveBeenCalledTimes(3);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_000);
+      });
+
+      expect(mocks.fetchCollabMessages).toHaveBeenCalledTimes(4);
+      expect(mocks.fetchCollabMessages).toHaveBeenLastCalledWith(THREAD, 1);
+      expect(result.current.state.messages.map(({ id }) => id)).toEqual([
+        '본 말',
+        '빠진 말',
+        '새 말',
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('threadId가 바뀌면(방 이동) 래치가 리셋돼 새 방에서도 한 번 더 발동한다', async () => {

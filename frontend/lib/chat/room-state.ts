@@ -249,7 +249,7 @@ export interface RoomState {
   /**
    * 지금까지 받은 가장 큰 seq — 재접속 따라잡기의 커서다(이슈 #190).
    *
-   * 아직 아무것도 못 받았으면 null이고, 그때 재접속하면 커서 없이 전부 다시 받는다.
+   * 아직 아무것도 못 받았으면 null이고, 그때 재접속하면 커서 없이 최근 이력 한 페이지를 다시 받는다.
    * 연속성은 가정하지 않는다: 블록 예약이 구멍을 남기므로 "다음 번호"가 아니라 "이 번호보다
    * 큰 것"을 요구하는 값으로만 쓴다.
    */
@@ -558,7 +558,7 @@ export function catchUpCursor(state: RoomState): number | null {
   return cursor;
 }
 
-/** 이력을 받은 직후의 커서 — 상태가 반영되기 전에 최초 따라잡기를 쏠 때 쓴다(use-room). catchUpCursor와 같은 규칙이다. */
+/** 이력을 받은 직후의 커서 — 상태가 반영되기 전에 따라잡기를 쏠 때 쓴다(use-room). catchUpCursor와 같은 규칙이다. */
 export function historyCursor(
   current: number | null,
   items: ThreadMessageItem[],

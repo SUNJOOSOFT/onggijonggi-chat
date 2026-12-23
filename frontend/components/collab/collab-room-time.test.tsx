@@ -292,7 +292,7 @@ describe('CollabRoom — 보낸 사람 구분', () => {
 });
 
 describe('CollabRoom — 이력을 못 읽은 빈 방(이슈 #442)', () => {
-  it('1:1 채팅과 같은 안내를 보인다 — 자동으로 다시 읽는 것은 요청 한도(429)일 때뿐이라는 조건을 드러낸다', () => {
+  it('1:1 채팅과 같은 안내를 보인다 — 받을 때까지 자동으로 다시 읽는 것은 요청 한도(429)일 때뿐이라는 조건을 드러낸다', () => {
     useRoom.mockReturnValue({ ...room([]), historyFailed: true });
 
     render(<CollabRoom threadId="room-1" />);
