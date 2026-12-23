@@ -90,7 +90,7 @@ export interface ChatMessageFrame {
    * 같은 메시지를 알아본다. */
   msgId: string;
   /** 보낸 사람이 발화에 실은 임시 메시지 id를 서버가 그대로 돌려준 것(이슈 #160). 보낸 화면은 먼저
-   * 그려둔 말풍선을 이 값으로 찾아 서버 msgId로 바꾼다. 저장하지 않아 REST 이력에는 없다. */
+   * 그려둔 말풍선을 이 값으로 찾아 서버 msgId로 바꾼다. 메시지와 함께 저장해 REST 이력에도 싣는다(이슈 #564). */
   clientMsgId: string | null;
   /** 보낸 사람이 발화에 실은 턴 식별자(이슈 #160). 방의 모든 화면이 이 값으로 이 발화와 그 턴의
    * chat.answer·chat.queued를 잇는다. 없었으면 null이다. */

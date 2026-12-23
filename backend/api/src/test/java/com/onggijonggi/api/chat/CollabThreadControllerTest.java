@@ -264,7 +264,7 @@ class CollabThreadControllerTest {
 		UUID ownerId = userIdentityService.resolveOrProvision("messages-owner").block();
 		ThrMbr ownerMembership = thrMbrRepository.findByThrIdAndUserIdAndStatus(thrId, ownerId, ThrMbrStatus.ACTIVE)
 				.orElseThrow();
-		msgRepository.save(Msg.human(UUID.randomUUID(), thrId, 0, ownerMembership.getId(), "안녕 AI야"));
+		msgRepository.save(Msg.human(UUID.randomUUID(), thrId, 0, ownerMembership.getId(), "안녕 AI야", "client-1"));
 		Msg agentMsg = Msg.pendingAgent(UUID.randomUUID(), thrId, 1);
 		agentMsg.complete("안녕하세요! 무엇을 도와드릴까요?");
 		msgRepository.save(agentMsg);
@@ -281,6 +281,8 @@ class CollabThreadControllerTest {
 
 		assertThat(body).contains("\"안녕 AI야\"");
 		assertThat(body).contains("\"안녕하세요! 무엇을 도와드릴까요?\"");
+		// 보낸 화면이 붙인 id(이슈 #564). 없는 메시지에도 칸은 있어야 화면이 옛 서버의 응답과 가른다.
+		assertThat(body).contains("\"clientMsgId\":\"client-1\"", "\"clientMsgId\":null");
 		assertThat(body.indexOf("안녕 AI야")).isLessThan(body.indexOf("안녕하세요! 무엇을 도와드릴까요?"));
 	}
 

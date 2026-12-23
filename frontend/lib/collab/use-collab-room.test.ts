@@ -346,6 +346,37 @@ describe('useCollabRoom — 최초 연결 따라잡기(#208)', () => {
     }
   });
 
+  it('보낸 직후 끊긴 메시지는, 다시 연결해 받은 이력에 없는 것만 보낸 사람에게 되돌려 준다(이슈 #564)', async () => {
+    mocks.fetchCollabMessages.mockResolvedValue([
+      { ...item('본 말', 1), clientMsgId: null },
+    ]);
+    const { result } = renderHook(() => useCollabRoom(THREAD));
+    await act(async () => latestListener().onOpenChange?.(true));
+    const say = (content: string) => {
+      let id: string | undefined;
+      act(() => {
+        id = result.current.send(content)?.clientMsgId;
+      });
+      return id;
+    };
+    const lost = say('잃은 말');
+    const saved = say('에코만 놓친 말');
+    mocks.fetchCollabMessages.mockResolvedValue([
+      { ...item('에코만 놓친 말', 2), clientMsgId: saved },
+    ]);
+    for (const open of [false, true]) {
+      await act(async () => latestListener().onOpenChange?.(open));
+    }
+
+    expect(result.current.unsent).toMatchObject([
+      { clientMsgId: lost, content: '잃은 말', sending: false },
+    ]);
+    expect(result.current.state.messages.map(({ id }) => id)).toEqual([
+      '본 말',
+      '에코만 놓친 말',
+    ]);
+  });
+
   it('threadId가 바뀌면(방 이동) 래치가 리셋돼 새 방에서도 한 번 더 발동한다', async () => {
     mocks.fetchCollabMessages.mockResolvedValueOnce([]); // 방 A 이력
     const { rerender } = renderHook(

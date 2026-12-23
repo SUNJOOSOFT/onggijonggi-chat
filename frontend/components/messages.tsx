@@ -163,7 +163,10 @@ function PureMessages({
                 ? messages
                     .slice(0, index)
                     .reverse()
-                    .find((candidate) => candidate.role === 'user')?.content
+                    .find(
+                      (candidate) =>
+                        candidate.role === 'user' && !candidate.unsent,
+                    )?.content
                 : undefined
             }
           />

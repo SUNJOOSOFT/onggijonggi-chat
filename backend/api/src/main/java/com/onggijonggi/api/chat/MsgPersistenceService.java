@@ -78,15 +78,16 @@ public class MsgPersistenceService {
 	*
 	* id·seq는 호출부가 방송 프레임에 실은 값 그대로여야 한다 — 화면에 보인 것과 이력이 같은
 	* 메시지를 가리켜야 하기 때문이다(이슈 #190). fileIds는 같은 트랜잭션에서 이 메시지에 붙인다.
+	* clientMsgId는 보낸 화면이 이력에서 자기 메시지를 알아보는 값이다(이슈 #564). 없으면 null.
 	*/
 	@Transactional
 	public Optional<Msg> persistHumanMessageBlocking(UUID msgId, long seq, UUID thrId, UUID userId,
-			String content, List<UUID> fileIds) {
+			String content, List<UUID> fileIds, String clientMsgId) {
 		Optional<ThrMbr> member = thrMbrRepository.findByThrIdAndUserIdAndStatus(thrId, userId, ThrMbrStatus.ACTIVE);
 		if (member.isEmpty()) {
 			return Optional.empty();
 		}
-		Msg saved = msgRepository.save(Msg.human(msgId, thrId, seq, member.get().getId(), content));
+		Msg saved = msgRepository.save(Msg.human(msgId, thrId, seq, member.get().getId(), content, clientMsgId));
 		msgFileService.attachBlocking(userId, msgId, fileIds);
 		return Optional.of(saved);
 	}
@@ -98,9 +99,9 @@ public class MsgPersistenceService {
 	*/
 	@Transactional
 	public List<Msg> persistHumanMessageAndFetchContextBlocking(UUID msgId, long seq, UUID thrId, UUID userId,
-			String content, List<UUID> fileIds, int contextLimit) {
+			String content, List<UUID> fileIds, String clientMsgId, int contextLimit) {
 		List<Msg> priorContext = recentCompleteContextBlocking(thrId, contextLimit);
-		persistHumanMessageBlocking(msgId, seq, thrId, userId, content, fileIds);
+		persistHumanMessageBlocking(msgId, seq, thrId, userId, content, fileIds, clientMsgId);
 		return priorContext;
 	}
 

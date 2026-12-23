@@ -1,11 +1,15 @@
 package com.onggijonggi.api.chat;
 
 import com.onggijonggi.common.chat.domain.MsgFile;
+import com.onggijonggi.common.chat.domain.MsgIdmKey;
 import com.onggijonggi.common.chat.persistence.MsgFileRepository;
+import com.onggijonggi.common.chat.persistence.MsgIdmKeyRepository;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
@@ -20,6 +24,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -41,6 +46,9 @@ class MsgFileServiceTest {
 	private MsgFileRepository msgFileRepository;
 
 	@Mock
+	private MsgIdmKeyRepository msgIdmKeyRepository;
+
+	@Mock
 	private JdbcTemplate jdbc;
 
 	private MsgFileService service;
@@ -49,7 +57,7 @@ class MsgFileServiceTest {
 
 	@BeforeEach
 	void setUp() {
-		service = new MsgFileService(msgFileRepository, jdbc);
+		service = new MsgFileService(msgFileRepository, msgIdmKeyRepository, jdbc);
 		lenient().when(msgFileRepository.save(any(MsgFile.class))).thenAnswer(invocation -> invocation.getArgument(0));
 	}
 
@@ -135,7 +143,7 @@ class MsgFileServiceTest {
 		MsgFile second = new MsgFile(UUID.randomUUID(), userId, "b.txt", "B");
 		when(msgFileRepository.findAllById(List.of(second.getId(), first.getId()))).thenReturn(List.of(first, second));
 
-		assertThat(service.resolveForMessageBlocking(userId, List.of(second.getId(), first.getId())))
+		assertThat(service.resolveForMessageBlocking(userId, List.of(second.getId(), first.getId()), null))
 				.containsExactly(second, first);
 	}
 
@@ -144,7 +152,7 @@ class MsgFileServiceTest {
 		MsgFile others = new MsgFile(UUID.randomUUID(), UUID.randomUUID(), "a.txt", "A");
 		when(msgFileRepository.findAllById(List.of(others.getId()))).thenReturn(List.of(others));
 
-		assertThatThrownBy(() -> service.resolveForMessageBlocking(userId, List.of(others.getId())))
+		assertThatThrownBy(() -> service.resolveForMessageBlocking(userId, List.of(others.getId()), null))
 				.isInstanceOfSatisfying(MsgFileRejectedException.class,
 						error -> assertThat(error.getCode()).isEqualTo("INVALID_ATTACHMENT"));
 	}
@@ -155,7 +163,30 @@ class MsgFileServiceTest {
 		sent.attachTo(UUID.randomUUID());
 		when(msgFileRepository.findAllById(List.of(sent.getId()))).thenReturn(List.of(sent));
 
-		assertThatThrownBy(() -> service.resolveForMessageBlocking(userId, List.of(sent.getId())))
+		assertThatThrownBy(() -> service.resolveForMessageBlocking(userId, List.of(sent.getId()), "client-1"))
+				.isInstanceOf(MsgFileRejectedException.class);
+	}
+
+	/** 에코를 놓친 화면이 다시 보낸 1:1 질문이다 — 첨부는 앞의 저장에 이미 붙어 있다(이슈 #564). */
+	@Test
+	void acceptsFilesOfTheSameQuestionSentAgain() {
+		MsgFile sent = new MsgFile(UUID.randomUUID(), userId, "a.txt", "A");
+		MsgIdmKey stored = new MsgIdmKey(userId, "client-1", "질문", UUID.randomUUID(), UUID.randomUUID(), 1L,
+				UUID.randomUUID(), 2L);
+		sent.attachTo(stored.getHumanMsgId());
+		when(msgFileRepository.findAllById(List.of(sent.getId()))).thenReturn(List.of(sent));
+		when(msgIdmKeyRepository.findByUserIdAndKey(userId, "client-1")).thenReturn(Optional.of(stored));
+
+		assertThat(service.resolveForMessageBlocking(userId, List.of(sent.getId()), "client-1")).containsExactly(sent);
+
+		// 다른 질문에 붙은 파일이거나, 오래돼 앞의 저장을 이어 쓸 수 없으면 거절한다.
+		sent.attachTo(UUID.randomUUID());
+		assertThatThrownBy(() -> service.resolveForMessageBlocking(userId, List.of(sent.getId()), "client-1"))
+				.isInstanceOf(MsgFileRejectedException.class);
+		sent.attachTo(stored.getHumanMsgId());
+		ReflectionTestUtils.setField(stored, "createdAt",
+				Instant.now().minus(DirectChatTurnService.IDEMPOTENCY_KEY_TTL).minusSeconds(1));
+		assertThatThrownBy(() -> service.resolveForMessageBlocking(userId, List.of(sent.getId()), "client-1"))
 				.isInstanceOf(MsgFileRejectedException.class);
 	}
 
@@ -164,14 +195,14 @@ class MsgFileServiceTest {
 		List<UUID> tooMany = java.util.stream.Stream.generate(UUID::randomUUID)
 				.limit(MsgFileService.MAX_FILES_PER_MESSAGE + 1).toList();
 
-		assertThatThrownBy(() -> service.resolveForMessageBlocking(userId, tooMany))
+		assertThatThrownBy(() -> service.resolveForMessageBlocking(userId, tooMany, null))
 				.isInstanceOf(MsgFileRejectedException.class);
 	}
 
 	@Test
 	void resolvesNothingWhenNoAttachmentIdsAreSent() {
-		assertThat(service.resolveForMessageBlocking(userId, null)).isEmpty();
-		assertThat(service.resolveForMessageBlocking(userId, List.of())).isEmpty();
+		assertThat(service.resolveForMessageBlocking(userId, null, null)).isEmpty();
+		assertThat(service.resolveForMessageBlocking(userId, List.of(), null)).isEmpty();
 	}
 
 	@Test

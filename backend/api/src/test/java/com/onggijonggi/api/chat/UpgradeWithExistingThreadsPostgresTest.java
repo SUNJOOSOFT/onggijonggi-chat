@@ -7,6 +7,7 @@ import com.onggijonggi.api.support.MigrationVersions;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.onggijonggi.api.authz.RbacBootstrapService;
+import com.onggijonggi.common.chat.persistence.MsgRepository;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.UUID;
@@ -64,7 +65,8 @@ class UpgradeWithExistingThreadsPostgresTest {
 		registry.add("spring.datasource.driver-class-name", () -> "org.postgresql.Driver");
 		// 올리는 절차(SPRING_FLYWAY_TARGET)로 스키마가 절체 migration 앞에 머문 상태를 재현한다. 앱은 Flyway 없이 그 스키마 위에서 뜬다.
 		registry.add("spring.flyway.enabled", () -> "false");
-		registry.add("spring.jpa.hibernate.ddl-auto", () -> "validate");
+		// 배포 설정(application.properties)과 같다. 이 스키마에는 그 뒤 migration이 더하는 칸(msg.idm_key, #564)이 없어 검사하면 뜨지 않는다.
+		registry.add("spring.jpa.hibernate.ddl-auto", () -> "none");
 		registry.add("app.rbac.workspace-setup-path", SETUP::toString);
 	}
 
@@ -72,6 +74,8 @@ class UpgradeWithExistingThreadsPostgresTest {
 	private RbacBootstrapService bootstrap;
 	@Autowired
 	private JdbcTemplate jdbc;
+	@Autowired
+	private MsgRepository msgRepository;
 
 	@Test
 	@Order(1)
@@ -109,6 +113,11 @@ class UpgradeWithExistingThreadsPostgresTest {
 		assertThat(jdbc.queryForObject("select tnn_id from thr_mbr where thr_id = ? limit 1", UUID.class, DIRECT)).isEqualTo(tenant);
 		assertThat(jdbc.queryForObject("select count(*) from msg where tnn_id = ?", Integer.class, tenant)).isEqualTo(messages);
 		assertThat(jdbc.queryForObject("select count(*) from msg where content = 'legacy question'", Integer.class)).isEqualTo(1);
+		// 앱이 올린 뒤의 스키마로 기존 대화를 읽는다. 뒤에 더한 칸은 비어 있다(#564).
+		assertThat(msgRepository.findByThrIdOrderBySeqAsc(DIRECT)).singleElement().satisfies(msg -> {
+			assertThat(msg.getContent()).isEqualTo("legacy question");
+			assertThat(msg.getClientMsgId()).isNull();
+		});
 		// 배포 전의 대화는 모두 읽은 것으로 채운다(#236).
 		assertThat(jdbc.queryForObject("select last_read_seq from thr_mbr where thr_id = ?", Long.class, DIRECT)).isEqualTo(1);
 		assertThat(jdbc.queryForObject("select is_nullable from information_schema.columns where table_name = 'thr' and column_name = 'tnn_id'",

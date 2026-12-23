@@ -99,18 +99,21 @@ public class DirectChatTurnService {
 	* (고아) 경우를 복구한다(이슈 #233). 그 msg를 FAILED로 닫고, 옛 idempotency key 행을
 	* 지운 뒤(같은 키로 새 행을 다시 넣어야 해서 soft-invalidate가 아니라 DELETE다), 이번
 	* 요청을 처음부터 다시(키가 없었던 것처럼) 진행한다 — 결과는 평범한 첫 이어쓰기 발화와
-	* 같다. 호출부가 "PENDING인데 메모리엔 없다"를 이미 확인한 뒤에만 불러야 한다.
+	* 같다. 첨부는 앞의 질문에 붙은 것을 옮긴다 — 다시 보내는 화면이 첨부를 늘 싣지는 않는다(이슈 #564). 호출부가
+	* "PENDING인데 메모리엔 없다"를 이미 확인한 뒤에만 불러야 한다.
 	*/
 	@Transactional
-	public StoredTurn recoverOrphanedTurnBlocking(UUID threadId, UUID userId, String content, List<UUID> fileIds,
-			String idempotencyKey, UUID orphanedAgentMsgId) {
+	public StoredTurn recoverOrphanedTurnBlocking(UUID threadId, UUID userId, String content, String idempotencyKey,
+			UUID orphanedAgentMsgId) {
 		Msg orphaned = msgRepository.findById(orphanedAgentMsgId).orElseThrow(DirectChatTurnService::notFound);
 		orphaned.fail(MsgStatus.FAILED);
-		msgRepository.save(orphaned);
+		// 아래 삭제가 영속성 컨텍스트를 비운다 — 바로 내보내지 않으면 FAILED가 사라지고 PENDING으로 남는다(이슈 #564).
+		msgRepository.saveAndFlush(orphaned);
 		// 즉시 실행되는 삭제여야 한다 — 아래에서 appendToExisting이 곧 같은 키로 새 행을
 		// 저장하는데, 일반 delete()는 flush까지 미뤄져 Hibernate 기본 순서(INSERT 먼저)상
 		// 새 INSERT가 옛 행이 남은 채로 나가 유니크 인덱스와 충돌한다.
 		msgIdmKeyRepository.deleteImmediatelyByUserIdAndKey(userId, idempotencyKey);
+		List<UUID> fileIds = msgFileService.detachBlocking(orphaned.getRplMsgId());
 
 		Thr thread = thrRepository.findByIdForSeqUpdate(threadId).orElseThrow(DirectChatTurnService::notFound);
 		return appendToExisting(thread, userId, content, fileIds, idempotencyKey);
@@ -147,7 +150,7 @@ public class DirectChatTurnService {
 				key.getThrId(), key.getAgentSeq(), true, agentMsg.getStatus()));
 	}
 
-	private boolean isExpired(MsgIdmKey key) {
+	static boolean isExpired(MsgIdmKey key) {
 		return key.getCreatedAt().isBefore(Instant.now().minus(IDEMPOTENCY_KEY_TTL));
 	}
 
@@ -182,7 +185,8 @@ public class DirectChatTurnService {
 		long agentSeq = humanSeq + 1;
 		UUID humanMsgId = UUID.randomUUID();
 		UUID agentMsgId = UUID.randomUUID();
-		Msg human = msgRepository.save(Msg.human(humanMsgId, thread.getId(), humanSeq, owner.getId(), content));
+		Msg human = msgRepository.save(Msg.human(humanMsgId, thread.getId(), humanSeq, owner.getId(), content,
+				idempotencyKey));
 		msgFileService.attachBlocking(userId, humanMsgId, fileIds);
 		Msg agent = msgRepository.save(Msg.pendingAgent(agentMsgId, thread.getId(), agentSeq, humanMsgId));
 		msgIdmKeyRepository.save(new MsgIdmKey(userId, idempotencyKey, content, thread.getId(), humanMsgId, humanSeq,
@@ -217,6 +221,12 @@ public class DirectChatTurnService {
 		public StoredTurn(UUID humanMessageId, long humanSeq, UUID agentMessageId, UUID threadId, long agentSeq,
 				boolean replay, MsgStatus agentStatus) {
 			this(humanMessageId, humanSeq, agentMessageId, threadId, agentSeq, replay, agentStatus, null, null);
+		}
+
+		/** 답변의 상태를 다시 읽은 것(이슈 #564). */
+		StoredTurn withAgentStatus(MsgStatus status) {
+			return new StoredTurn(humanMessageId, humanSeq, agentMessageId, threadId, agentSeq, replay, status,
+					humanCreatedAt, agentCreatedAt);
 		}
 	}
 

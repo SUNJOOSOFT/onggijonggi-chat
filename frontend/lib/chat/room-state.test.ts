@@ -415,6 +415,7 @@ describe('applyFrame - chat.message', () => {
     expect(state.messages).toEqual([
       {
         id: 'msg-sujin-1',
+        clientMsgId: null,
         seq: expect.any(Number),
         from: person('sujin'),
         content: '이 계약서 확인 부탁해요',
@@ -431,6 +432,16 @@ describe('applyFrame - chat.message', () => {
         createdAt: null,
       },
     ]);
+  });
+
+  it('다시 보내 돌려받은 처음의 에코는, 그 뒤에 온 대화 앞에 둔다(이슈 #564)', () => {
+    const state = fold([
+      say('minho', '먼저 한 말', 'm1', 1),
+      say('minho', '나중에 한 말', 'm3', 3),
+      say('sujin', '에코를 놓친 말', 'm2', 2),
+    ]);
+    expect(state.messages.map((entry) => entry.id)).toEqual(['m1', 'm2', 'm3']);
+    expect(state.lastSeq).toBe(3);
   });
 
   it('프레임이 실은 생성 시각을 남긴다(이슈 #417)', () => {
@@ -483,7 +494,7 @@ describe('applyFrame - chat.answer', () => {
     // 협업방에서는 흔한 순서다. 맨 끝만 보고 이어붙이면 답변이 둘로 갈린다(PR #80 리뷰).
     const state = fold([
       answer('제12조에 ', 'streaming'),
-      say('minho', '저도 그거 궁금했어요'),
+      say('minho', '저도 그거 궁금했어요', undefined, 1001),
       answer('따르면 10%입니다.', 'done'),
     ]);
 

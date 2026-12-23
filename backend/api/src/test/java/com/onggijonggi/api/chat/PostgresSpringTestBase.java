@@ -54,6 +54,8 @@ abstract class PostgresSpringTestBase {
 		// 기존 관리·채팅 테스트는 nullable Tenant를 쓰는 절체 전 운영 상태의 회귀다.
 		// #262 이후 스키마 업그레이드는 별도 migration fixture에서 검사한다.
 		registry.add("spring.flyway.target", () -> MigrationVersions.BEFORE_CUTOVER);
+		// 그 뒤에 엔티티가 얻은 칸은 테스트 전용 migration이 만든다.
+		registry.add("spring.flyway.locations", () -> "classpath:db/migration,classpath:db/pre-cutover");
 		registry.add("spring.jpa.hibernate.ddl-auto", () -> "validate");
 		registry.add("app.rbac.workspace-setup-path", BOOTSTRAP_CONFIG::toString);
 	}

@@ -2,6 +2,7 @@ package com.onggijonggi.api.chat;
 
 import com.onggijonggi.common.chat.domain.MsgFile;
 import com.onggijonggi.common.chat.persistence.MsgFileRepository;
+import com.onggijonggi.common.chat.persistence.MsgIdmKeyRepository;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
@@ -60,10 +61,14 @@ public class MsgFileService {
 
 	private final MsgFileRepository msgFileRepository;
 
+	private final MsgIdmKeyRepository msgIdmKeyRepository;
+
 	private final JdbcTemplate jdbc;
 
-	public MsgFileService(MsgFileRepository msgFileRepository, JdbcTemplate jdbc) {
+	public MsgFileService(MsgFileRepository msgFileRepository, MsgIdmKeyRepository msgIdmKeyRepository,
+			JdbcTemplate jdbc) {
 		this.msgFileRepository = msgFileRepository;
+		this.msgIdmKeyRepository = msgIdmKeyRepository;
 		this.jdbc = jdbc;
 	}
 
@@ -98,9 +103,12 @@ public class MsgFileService {
 	/**
 	* 발화에 실린 첨부를 확인한다 — 본인이 올렸고 아직 다른 메시지에 붙지 않은 것만 받는다. 방송 프레임에
 	* 파일 이름을 실어야 해서 저장 전에 미리 읽는다. 돌려주는 순서는 요청한 순서다.
+	*
+	* 다시 보낸 1:1 질문이면 첨부가 앞의 저장에 이미 붙어 있다 — clientMsgId가 그 질문의 것이면 받는다(이슈 #564). 뒤에서 새로
+	* 저장하지 않고 앞의 저장을 이어 쓴다(DirectChatTurnService).
 	*/
 	@Transactional(readOnly = true)
-	public List<MsgFile> resolveForMessageBlocking(UUID userId, List<UUID> fileIds) {
+	public List<MsgFile> resolveForMessageBlocking(UUID userId, List<UUID> fileIds, String clientMsgId) {
 		if (fileIds == null || fileIds.isEmpty()) {
 			return List.of();
 		}
@@ -112,12 +120,34 @@ public class MsgFileService {
 				.collect(Collectors.toMap(MsgFile::getId, Function.identity()));
 		return fileIds.stream().map(id -> {
 			MsgFile file = byId.get(id);
-			if (file == null || !file.getUserId().equals(userId) || file.getMsgId() != null) {
+			if (file == null || !file.getUserId().equals(userId)
+					|| (file.getMsgId() != null && !storedAs(file.getMsgId(), userId, clientMsgId))) {
 				throw rejected(HttpStatus.BAD_REQUEST, "INVALID_ATTACHMENT",
 						"첨부 파일을 찾을 수 없습니다. 다시 올려 주세요.");
 			}
 			return file;
 		}).toList();
+	}
+
+	/** 이 메시지가 clientMsgId로 방금 저장한 1:1 질문인지. */
+	private boolean storedAs(UUID msgId, UUID userId, String clientMsgId) {
+		return clientMsgId != null && msgIdmKeyRepository.findByUserIdAndKey(userId, clientMsgId)
+				.filter(key -> !DirectChatTurnService.isExpired(key) && key.getHumanMsgId().equals(msgId)).isPresent();
+	}
+
+	/**
+	* 답하지 못하고 끝난 질문에서 첨부를 모두 떼고 그 id를 돌려준다(이슈 #564). 같은 질문을 새로 저장할 때 attachBlocking으로 다시
+	* 붙인다 — 떼지 않으면 새 질문에는 파일이 없고, 답하지 못한 질문은 AI 문맥에서 빠져 파일도 함께 빠진다. attachBlocking처럼
+	* 호출부의 트랜잭션 안에서 부른다.
+	*/
+	@Transactional
+	public List<UUID> detachBlocking(UUID msgId) {
+		if (msgId == null) {
+			return List.of();
+		}
+		List<MsgFile> files = msgFileRepository.findByMsgIdInOrderByCreatedAtAsc(List.of(msgId));
+		files.forEach(file -> file.attachTo(null));
+		return files.stream().map(MsgFile::getId).toList();
 	}
 
 	/**

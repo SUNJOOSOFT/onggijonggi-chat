@@ -98,6 +98,8 @@ class DirectChatTurnServiceTest {
 		assertThat(messages.getAllValues()).extracting(Msg::getThrId).containsOnly(threadId);
 		assertThat(messages.getAllValues()).extracting(Msg::getAthKind).containsExactly(AthKind.HUMAN, AthKind.AGENT);
 		assertThat(messages.getAllValues().get(1).getStatus()).isEqualTo(MsgStatus.PENDING);
+		// 에코를 놓친 화면이 이력에서 자기 질문을 알아보게 질문 행에만 남긴다(이슈 #564).
+		assertThat(messages.getAllValues()).extracting(Msg::getClientMsgId).containsExactly("key-1", null);
 		assertThat(turn.threadId()).isEqualTo(threadId);
 		assertThat(turn.agentSeq()).isEqualTo(1L);
 		assertThat(turn.replay()).isFalse();
@@ -219,7 +221,7 @@ class DirectChatTurnServiceTest {
 		when(msgRepository.save(any(Msg.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
 		DirectChatTurnService.StoredTurn fresh = service.recoverOrphanedTurnBlocking(threadId, userId, "다시 보냄",
-				List.of(), "key-1", orphanedAgentMsgId);
+				"key-1", orphanedAgentMsgId);
 
 		assertThat(fresh.replay()).isFalse();
 		assertThat(orphaned.getStatus()).isEqualTo(MsgStatus.FAILED);

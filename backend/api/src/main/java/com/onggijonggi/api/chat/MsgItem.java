@@ -35,6 +35,8 @@ import tools.jackson.databind.ObjectMapper;
  *        authorSubject로 가린다. 실제 질의 때 서버가 다시 확인한다
  * @param askedMsgId AI 답변이 응한 사람 메시지의 id(이슈 #486). 화면이 그 메시지에 "AI 질의됨" 표식을 단다. 멘션을 붙여 보낸 메시지와
  *        나중에 그대로 물은 메시지가 같다. 사람 메시지·옛 답변(응한 메시지가 저장되기 전)은 null이다
+ * @param clientMsgId 보낸 화면이 실은 임시 메시지 id(이슈 #564). WS chat.message의 같은 필드와 짝이다 — 에코를 놓친 화면이 이 값으로
+ *        자기 메시지가 닿았는지 안다. AGENT·SYSTEM, 싣지 않은 메시지, 저장하기 전의 옛 메시지는 null이다
  */
 public record MsgItem(
 		UUID id,
@@ -52,7 +54,8 @@ public record MsgItem(
 		Membership membership,
 		Approval approval,
 		boolean askable,
-		UUID askedMsgId
+		UUID askedMsgId,
+		String clientMsgId
 ) {
 
 	/**
@@ -82,7 +85,7 @@ public record MsgItem(
 				msg.getContent(), authorSubject, authorDisplayName, msg.getCreatedAt(), msg.getCompletedAt(),
 				attachments, Citation.fromSrcJson(objectMapper, msg.getSrcJson()),
 				msg.getAthKind() == AthKind.AGENT ? Agent.fromPylJson(objectMapper, msg.getPylJson()) : null,
-				membership, approval, askable, askedMsgId);
+				membership, approval, askable, askedMsgId, msg.getClientMsgId());
 	}
 
 }

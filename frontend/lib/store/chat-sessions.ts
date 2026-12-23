@@ -28,7 +28,8 @@ export interface ServerChatSession {
 export interface FailedMessage {
   id: string;
   content: string;
-  /** 실패한 시점에 화면에 있던 마지막 서버 메시지의 seq(없었으면 0). 보낸 자리에 그대로 보이게 하는 자리표다. 옛 항목엔 없다. */
+  /** 실패한 시점에 화면에 있던 마지막 서버 메시지의 seq(빈 대화였으면 0). 보낸 자리에 그대로 보이게 하는 자리표다. 옛
+   * 항목과 이력을 받기 전에 보낸 것엔 없다. */
   afterSeq?: number;
 }
 

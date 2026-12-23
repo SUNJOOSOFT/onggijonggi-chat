@@ -21,4 +21,6 @@ export interface RenderedMessage {
   attachments: MessageAttachment[];
   /** 서버가 저장한 생성 시각(ISO-8601). 모르면(전송 실패한 로컬 메시지 등) null·생략(이슈 #417). */
   createdAt?: string | null;
+  /** 서버가 받지 못해 방에는 없는 질문이다(이슈 #564). 답변을 다시 만들 때 그 답변의 질문으로 세지 않는다. */
+  unsent?: boolean;
 }

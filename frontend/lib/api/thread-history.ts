@@ -26,6 +26,9 @@ export interface ThreadMessageItem {
   authorSubject: string | null;
   /** HUMAN 메시지 작성자의 표시 이름. AGENT·SYSTEM은 작성자가 없어 null이다. */
   authorDisplayName: string | null;
+  /** 보낸 화면이 붙인 임시 메시지 id(이슈 #564). WS chat.message의 같은 필드와 짝이다. AI 답변·알림 줄, 저장하기 전의 옛 메시지는
+   * null이고, 옛 서버의 응답에는 칸이 없다. */
+  clientMsgId?: string | null;
   createdAt: string;
   completedAt: string | null;
   /** HUMAN 메시지에 실린 첨부. 없으면 빈 배열이다. WS chat.message의 같은 필드와 짝이다. */

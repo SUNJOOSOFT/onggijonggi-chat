@@ -800,9 +800,14 @@ describe('useRoom — 보내지 못한 메시지(이슈 #557)', () => {
     expect(result.current.state.error).not.toBeNull();
 
     act(() => {
-      expect(result.current.resendUnsent(first)).toBe(true);
+      expect(result.current.resendUnsent(first)).toMatchObject({
+        clientMsgId: first,
+      });
+      // 다시 그리기 전에 또 눌러도 한 번만 보낸다.
+      expect(result.current.resendUnsent(first)).toBe('already');
     });
     expect(result.current.unsent).toMatchObject([{ sending: true }]);
+    expect(send).toHaveBeenCalledTimes(2);
     expect(send.mock.lastCall?.[0]).toMatchObject({
       type: 'chat.message',
       clientMsgId: first,
@@ -839,7 +844,6 @@ describe('useRoom — 보내지 못한 메시지(이슈 #557)', () => {
             clientMsgId: null,
           }),
       ],
-      ['연결 끊김', () => act(() => latestListener().onOpenChange?.(false))],
       // 토큰을 갱신하며 연결을 갈아 끼우면 끊겼다는 알림 없이 열렸다고만 온다.
       ['연결 교체', () => act(() => latestListener().onOpenChange?.(true))],
     ];
@@ -898,12 +902,13 @@ describe('useRoom — 보내지 못한 메시지(이슈 #557)', () => {
 
     send.mockReturnValue(false);
     act(() => {
-      expect(result.current.resendUnsent(first)).toBe(false);
+      expect(result.current.resendUnsent(first)).toBe('offline');
     });
     expect(result.current.unsent).toHaveLength(1);
 
     act(() => result.current.discardUnsent(first));
     expect(result.current.unsent).toEqual([]);
+    expect(result.current.resendUnsent(first)).toBe('already');
   });
 
   it('이 화면이 모르는 메시지면 배너로 알린다 — 새로고침했거나 다른 탭에서 보냈다', () => {
@@ -951,6 +956,37 @@ describe('useRoom — 보내지 못한 메시지(이슈 #557)', () => {
       });
     },
   );
+
+  it('첨부를 쓸 수 없어 거절되면 빼고 되돌려 준다 — 남는 글이 없으면 다시 보낼 것도 없다(이슈 #564)', () => {
+    const { result, send, say, receive } = openRoom();
+    const withText = say('요약해줘', ['f1']);
+    const other = say('다른 말');
+    const fileOnly = say('', ['f2']);
+    receive(notSent(other));
+    receive(notSent(fileOnly));
+    act(() => {
+      result.current.resendUnsent(other);
+      result.current.resendUnsent(fileOnly);
+    });
+
+    receive(refused(withText, 'INVALID_ATTACHMENT'));
+    receive(refused(fileOnly, 'INVALID_ATTACHMENT'));
+
+    expect(result.current.unsent).toMatchObject([
+      { clientMsgId: other, sending: true },
+      { clientMsgId: withText, content: '요약해줘', attachmentIds: [] },
+    ]);
+    expect(result.current.state.error).toMatchObject({ clientMsgId: fileOnly });
+    // 같은 메시지의 알림이 또 오거나, 다시 보낸 것을 또 잃어도 쓸 수 없는 첨부가 되살아나지 않는다.
+    receive(notSent(withText));
+    expect(result.current.unsent[1]).toMatchObject({ attachmentIds: [] });
+    act(() => {
+      result.current.resendUnsent(withText);
+    });
+    expect(send.mock.lastCall?.[0]).not.toHaveProperty('attachmentIds');
+    receive(notSent(withText));
+    expect(result.current.unsent[1]).toMatchObject({ attachmentIds: [] });
+  });
 
   it('다시 보낸 것이 거절되면 그것만 되돌리고, 함께 다시 보낸 다른 것은 기다린다(이슈 #561)', () => {
     const { result, say, receive } = openRoom();
@@ -1677,5 +1713,586 @@ describe('useRoom — 다시 연결한 뒤의 이력 조회가 실패한 방(이
     failing = false;
     await wait(2_000);
     expect(pending()).toBe(false);
+  });
+});
+
+describe('useRoom — 보낸 직후 연결이 끊긴 메시지(이슈 #564)', () => {
+  const row = (
+    id: string,
+    seq: number,
+    clientMsgId: string | null | undefined = null,
+  ): ThreadMessageItem => ({
+    id,
+    seq,
+    athKind: 'HUMAN',
+    status: 'COMPLETE',
+    content: id,
+    authorSubject: 'me',
+    authorDisplayName: '나',
+    clientMsgId,
+    createdAt: '2026-09-10T01:00:00Z',
+    completedAt: '2026-09-10T01:00:00Z',
+    attachments: [],
+  });
+  /** 서버에 저장된 이력. 커서를 주면 그 뒤를 모두, 안 주면 (beforeSeq 앞의) 최근 한 페이지만 답한다. */
+  let stored: ThreadMessageItem[] = [];
+  let failing = false;
+  const read = (afterSeq?: number, paging?: HistoryPaging) =>
+    afterSeq !== undefined
+      ? stored.filter((item) => item.seq > afterSeq)
+      : stored
+          .filter(
+            (item) =>
+              item.seq < (paging?.beforeSeq ?? Number.POSITIVE_INFINITY),
+          )
+          .slice(-(paging?.limit ?? stored.length));
+  const fetchHistory = vi.fn(
+    async (_threadId: string, afterSeq?: number, paging?: HistoryPaging) => {
+      if (failing) throw new Error('일시 오류');
+      return read(afterSeq, paging);
+    },
+  );
+  /** 다음 이력 조회 하나를 붙잡아 둔다. 돌려준 함수를 부르면 그때의 이력으로 답한다. */
+  function hold() {
+    let answer = () => {};
+    fetchHistory.mockImplementationOnce(
+      (_threadId, afterSeq, paging) =>
+        new Promise((resolve) => {
+          answer = () => resolve(read(afterSeq, paging));
+        }),
+    );
+    return () => act(async () => answer());
+  }
+  const setOpen = (open: boolean) =>
+    act(async () => latestListener().onOpenChange?.(open));
+  const reconnect = async () => {
+    await setOpen(false);
+    await setOpen(true);
+  };
+  const receive = (frame: WsFrame) =>
+    act(async () => latestListener().onFrame(frame));
+
+  /** 이력을 다 받은 방. draft면 서버가 아직 모르는 새 1:1이다. */
+  async function enter({ draft = false } = {}) {
+    const send = vi.fn((_frame: unknown) => true);
+    (draft ? mocks.listenRoom : mocks.subscribeRoom).mockImplementationOnce(
+      captureAnd(draft ? { send, promote: mocks.promote } : { send }),
+    );
+    const { result, rerender, unmount } = renderHook(
+      ({ threadId }) =>
+        useRoom(threadId, { fetchHistory, startPromoted: !draft }),
+      { initialProps: { threadId: THREAD } },
+    );
+    await setOpen(true);
+    const say = (
+      content: string,
+      model?: string,
+      reuse?: string,
+      attachmentIds?: string[],
+    ) => {
+      let id = '';
+      act(() => {
+        id =
+          result.current.send(content, model, reuse, attachmentIds)
+            ?.clientMsgId ?? '';
+      });
+      return id;
+    };
+    return {
+      result,
+      rerender,
+      unmount,
+      send,
+      say,
+      /** 못 보낸 것으로 보이는 글. */
+      unsentTexts: () =>
+        result.current.unsent
+          .filter((entry) => !entry.shown)
+          .map((entry) => entry.content),
+    };
+  }
+
+  beforeEach(() => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    stored = [row('첫 말', 1)];
+    failing = false;
+    fetchHistory.mockClear();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.mocked(console.error).mockRestore();
+  });
+
+  it('다시 연결해 받은 이력에 없으면 되돌려 주고, 같은 id로 다시 보내 방에 보이면 뺀다', async () => {
+    const { result, send, say, unsentTexts } = await enter();
+    const lost = say('@AI 요약해줘', 'gemma', undefined, ['f1']);
+    const answer = hold();
+    await reconnect();
+    // 이력을 받기 전에는 닿았는지 모른다.
+    expect(unsentTexts()).toEqual([]);
+
+    await answer();
+    expect(result.current.unsent).toEqual([
+      {
+        clientMsgId: lost,
+        content: '@AI 요약해줘',
+        model: 'gemma',
+        attachmentIds: ['f1'],
+        sending: false,
+      },
+    ]);
+    act(() => {
+      result.current.resendUnsent(lost);
+    });
+    expect(send.mock.lastCall?.[0]).toMatchObject({
+      type: 'chat.message',
+      clientMsgId: lost,
+      content: '@AI 요약해줘',
+      model: 'gemma',
+      attachmentIds: ['f1'],
+    });
+    await receive(echo(lost, 'server-1'));
+    expect(unsentTexts()).toEqual([]);
+  });
+
+  it('토큰을 갱신하며 연결을 갈아 끼워도, 조용히 죽어 있던 옛 연결로 보내 잃은 것은 되돌려 준다', async () => {
+    vi.useFakeTimers();
+    const { say, unsentTexts } = await enter();
+    fetchHistory.mockClear();
+    say('잃은 말');
+    const saved = say('닿은 말');
+    const late = say('에코가 조금 늦은 말');
+    // 끊겼다는 알림 없이 열렸다고만 온다.
+    await setOpen(true);
+    say('갈아 끼운 뒤의 말');
+    await receive(echo(late, 'server-3'));
+    stored.push(row('닿은 말', 2, saved));
+
+    // 살아 있던 연결이면 에코가 곧 온다. 그 전에는 잃었다고 하지 않는다.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_999);
+    });
+    expect(fetchHistory).not.toHaveBeenCalled();
+    expect(unsentTexts()).toEqual([]);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(unsentTexts()).toEqual(['잃은 말']);
+  });
+
+  it('연결을 갈아 끼울 때 기다리는 에코가 없거나 곧 오면, 이력을 또 받지 않는다', async () => {
+    vi.useFakeTimers();
+    const { say, unsentTexts } = await enter();
+    say('이미 되돌려 준 말');
+    const saved = say('이력으로 닿은 것을 안 말');
+    stored.push(row('이력으로 닿은 것을 안 말', 2, saved));
+    await reconnect();
+    expect(unsentTexts()).toEqual(['이미 되돌려 준 말']);
+    fetchHistory.mockClear();
+
+    await setOpen(true);
+    const quick = say('곧 닿을 말');
+    await setOpen(true);
+    await receive(echo(quick, 'server-2'));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(fetchHistory).not.toHaveBeenCalled();
+  });
+
+  it('갈아 끼운 뒤 확인하기 전에 끊기거나 방을 나가면, 그 확인은 하지 않는다', async () => {
+    vi.useFakeTimers();
+    const { say, unsentTexts, unmount } = await enter();
+    say('잃은 말');
+    await setOpen(true);
+    await setOpen(false);
+    fetchHistory.mockClear();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000);
+    });
+    expect(fetchHistory).not.toHaveBeenCalled();
+    await setOpen(true);
+    expect(unsentTexts()).toEqual(['잃은 말']);
+
+    say('나가기 전의 말');
+    await setOpen(true);
+    unmount();
+    fetchHistory.mockClear();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(fetchHistory).not.toHaveBeenCalled();
+  });
+
+  it('다시 보낼 때 모델을 고르면 그 모델로, 아니면 처음 보낸 모델로 나간다', async () => {
+    const { result, send, say } = await enter();
+    const first = say('첫 말', 'gemma');
+    const second = say('둘째 말', 'gemma');
+    await reconnect();
+    act(() => {
+      result.current.resendUnsent(first, 'qwen');
+    });
+    expect(send.mock.lastCall?.[0]).toMatchObject({ model: 'qwen' });
+    act(() => {
+      result.current.resendUnsent(second);
+    });
+    expect(send.mock.lastCall?.[0]).toMatchObject({ model: 'gemma' });
+  });
+
+  it('서버에는 닿고 에코만 놓친 것은 되돌려 주지 않는다 — 닿지 못한 것만, 보낸 순서대로', async () => {
+    const { say, unsentTexts } = await enter();
+    say('잃은 말 1');
+    const saved = say('닿은 말');
+    say('잃은 말 2');
+    stored.push(row('닿은 말', 2, saved), row('남의 말', 3, '남의-id'));
+
+    await reconnect();
+    expect(unsentTexts()).toEqual(['잃은 말 1', '잃은 말 2']);
+    // 다음에 또 끊겨도 같다. 그때의 이력에는 닿은 말이 없다 — 이미 받은 것이라 그 뒤부터 받는다.
+    await reconnect();
+    expect(fetchHistory.mock.lastCall?.[1]).toBe(3);
+    expect(unsentTexts()).toEqual(['잃은 말 1', '잃은 말 2']);
+  });
+
+  it('다시 연결된 뒤 보낸 것은 그때 받은 이력으로 가리지 않는다 — 다음에 끊기면 가린다', async () => {
+    const { say, unsentTexts } = await enter();
+    say('끊기며 잃은 말');
+    const answer = hold();
+    await reconnect();
+    say('다시 연결된 뒤의 말');
+    await answer();
+    expect(unsentTexts()).toEqual(['끊기며 잃은 말']);
+
+    await reconnect();
+    expect(unsentTexts()).toEqual(['끊기며 잃은 말', '다시 연결된 뒤의 말']);
+  });
+
+  it('같은 id로 다시 보낸 것도 앞의 끊김으로 가리지 않는다', async () => {
+    const { result, say, unsentTexts } = await enter();
+    const id = say('한 말');
+    const answer = hold();
+    await reconnect();
+    say('한 말', undefined, id);
+    await answer();
+    expect(unsentTexts()).toEqual([]);
+
+    await reconnect();
+    expect(unsentTexts()).toEqual(['한 말']);
+
+    // 목록에 있던 것도 같다.
+    const answerNext = hold();
+    await reconnect();
+    act(() => {
+      result.current.resendUnsent(id);
+    });
+    await answerNext();
+    expect(result.current.unsent).toMatchObject([{ sending: true }]);
+  });
+
+  it('이력을 기다리는 사이 또 끊기면, 앞 연결의 이력으로 가리지 않는다', async () => {
+    const { say, unsentTexts } = await enter();
+    const answerFirst = hold();
+    await reconnect();
+    const saved = say('뒤늦게 저장된 말');
+    await setOpen(false);
+    await answerFirst();
+    expect(unsentTexts()).toEqual([]);
+
+    stored.push(row('뒤늦게 저장된 말', 2, saved));
+    await setOpen(true);
+    expect(unsentTexts()).toEqual([]);
+  });
+
+  it('이력을 받지 못하면 가리지 않고, 다시 조회해 받았을 때 가린다', async () => {
+    vi.useFakeTimers();
+    const { say, unsentTexts } = await enter();
+    say('잃은 말');
+    failing = true;
+    await reconnect();
+    expect(unsentTexts()).toEqual([]);
+
+    failing = false;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000);
+    });
+    expect(unsentTexts()).toEqual(['잃은 말']);
+  });
+
+  it('되돌려 준 뒤에라도 에코가 오면 뺀다', async () => {
+    const { result, say, unsentTexts } = await enter();
+    const late = say('늦게 닿은 말');
+    await reconnect();
+    expect(unsentTexts()).toEqual(['늦게 닿은 말']);
+
+    await receive(echo(late, 'server-1'));
+    expect(unsentTexts()).toEqual([]);
+    expect(result.current.state.messages).toHaveLength(2);
+    await reconnect();
+    expect(unsentTexts()).toEqual([]);
+  });
+
+  it('저장이 늦어 잃은 것으로 보였어도, 뒤에 받은 이력에 있으면 뺀다', async () => {
+    const { result, say, unsentTexts } = await enter();
+    const saved = say('저장이 늦은 말');
+    const answerFirst = hold();
+    await reconnect();
+    await reconnect();
+    expect(unsentTexts()).toEqual(['저장이 늦은 말']);
+
+    stored.push(row('저장이 늦은 말', 2, saved));
+    // 늦게 와서 대화에 넣지 않는 이력으로는 빼지 않는다 — 빼면 대화에도 목록에도 없다.
+    await answerFirst();
+    expect(result.current.state.messages).toHaveLength(1);
+    expect(unsentTexts()).toEqual(['저장이 늦은 말']);
+
+    await reconnect();
+    expect(result.current.state.messages).toHaveLength(2);
+    expect(unsentTexts()).toEqual([]);
+  });
+
+  it('다시 보내다 끊기면 이력을 받을 때까지 보내는 중으로 두고, 그 이력에 없으면 또 보낼 수 있게 푼다', async () => {
+    const { result, say, unsentTexts } = await enter();
+    const lost = say('잃은 말');
+    const saved = say('닿은 말');
+    await reconnect();
+    act(() => {
+      result.current.resendUnsent(lost);
+      result.current.resendUnsent(saved);
+    });
+    stored.push(row('닿은 말', 2, saved));
+
+    const answer = hold();
+    await reconnect();
+    expect(result.current.unsent).toMatchObject([
+      { content: '잃은 말', sending: true },
+      { content: '닿은 말', sending: true },
+    ]);
+    await answer();
+    expect(unsentTexts()).toEqual(['잃은 말']);
+    expect(result.current.unsent[0].sending).toBe(false);
+    expect(result.current.resendUnsent(lost)).not.toBe('already');
+  });
+
+  it('다시 조회해도 끝내 이력을 받지 못하면 되돌려 준다 — 잃었는지 몰라도 내용을 볼 수 없게 두지 않는다', async () => {
+    vi.useFakeTimers();
+    const { say, unsentTexts } = await enter();
+    say('닿았는지 모르는 말');
+    failing = true;
+    await reconnect();
+    const wait = (ms: number) =>
+      act(async () => {
+        await vi.advanceTimersByTimeAsync(ms);
+      });
+    await wait(2_000);
+    await wait(10_000);
+    expect(unsentTexts()).toEqual([]);
+
+    await wait(30_000);
+    expect(unsentTexts()).toEqual(['닿았는지 모르는 말']);
+  });
+
+  it('끊긴 채로 마지막 조회가 실패하면, 다시 연결해 받은 이력으로 가린다', async () => {
+    vi.useFakeTimers();
+    const { say, unsentTexts } = await enter();
+    const saved = say('닿은 말');
+    failing = true;
+    await reconnect();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(12_000);
+    });
+    let fail = () => {};
+    fetchHistory.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          fail = () => reject(new Error('일시 오류'));
+        }),
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000);
+    });
+    await setOpen(false);
+    await act(async () => fail());
+    expect(unsentTexts()).toEqual([]);
+
+    failing = false;
+    stored.push(row('닿은 말', 2, saved));
+    await setOpen(true);
+    expect(unsentTexts()).toEqual([]);
+  });
+
+  it('거절된 것이 이력에 있으면 목록에서 보이지 않지만, 오류 알림으로 다시 보낼 수는 있다', async () => {
+    const { result, say, unsentTexts } = await enter();
+    const refused = say('저장된 뒤 거절된 말');
+    await receive({
+      type: 'error',
+      threadId: THREAD,
+      code: 'INTERNAL_ERROR',
+      message: '',
+      traceId: 't',
+      clientMsgId: refused,
+    });
+    expect(unsentTexts()).toEqual(['저장된 뒤 거절된 말']);
+
+    stored.push(row('저장된 뒤 거절된 말', 2, refused));
+    await reconnect();
+    expect(unsentTexts()).toEqual([]);
+    let resent: unknown;
+    act(() => {
+      resent = result.current.resendUnsent(refused);
+    });
+    expect(resent).toMatchObject({ clientMsgId: refused });
+  });
+
+  it('빈 글과, 쓸 수 없는 첨부만 있던 것은 다음에 끊겨도 되돌아오지 않는다 — 되돌려 줄 것이 없다', async () => {
+    const { say, unsentTexts } = await enter();
+    say(' ');
+    const fileOnly = say('', undefined, undefined, ['f1']);
+    await receive({
+      type: 'error',
+      threadId: THREAD,
+      code: 'INVALID_ATTACHMENT',
+      message: '',
+      traceId: 't',
+      clientMsgId: fileOnly,
+    });
+    await reconnect();
+    expect(unsentTexts()).toEqual([]);
+  });
+
+  it('최근 한 페이지보다 앞에 있던 것은, 위로 스크롤해 받으면 뺀다', async () => {
+    // 첫 이력을 받지 못해, 다시 연결된 뒤에도 최근 한 페이지만 받는 방이다.
+    failing = true;
+    const { result, say, unsentTexts } = await enter();
+    const saved = say('닿은 말');
+    stored = [
+      row('닿은 말', 1, saved),
+      ...Array.from({ length: 50 }, (_, index) =>
+        row(`${index + 2}`, index + 2),
+      ),
+    ];
+    failing = false;
+    await reconnect();
+    expect(unsentTexts()).toEqual(['닿은 말']);
+
+    await act(async () => result.current.loadOlder());
+    expect(unsentTexts()).toEqual([]);
+  });
+
+  it('늦게 와서 대화에 넣지 않는 첫 이력으로는 빼지 않는다 — 빼면 대화에도 목록에도 없다', async () => {
+    const answerEntry = hold();
+    const { result, say, unsentTexts } = await enter();
+    const saved = say('저장이 늦은 말');
+    await reconnect();
+    expect(unsentTexts()).toEqual(['저장이 늦은 말']);
+
+    stored.push(row('저장이 늦은 말', 2, saved));
+    // 이어지는 조회도 실패해, 대화에 넣을 기회가 없다.
+    failing = true;
+    await answerEntry();
+    expect(result.current.state.messages).toHaveLength(1);
+    expect(unsentTexts()).toEqual(['저장이 늦은 말']);
+  });
+
+  it('첫 이력에서 찾아도 닿은 것이다 — 이어지는 조회는 그 뒤부터라 거기에는 없다', async () => {
+    vi.useFakeTimers();
+    const answerEntry = hold();
+    const { say, unsentTexts } = await enter();
+    const saved = say('닿은 말');
+    stored = [row('닿은 말', 1, saved)];
+    failing = true;
+    await reconnect();
+    await answerEntry();
+
+    failing = false;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000);
+    });
+    expect(fetchHistory.mock.lastCall?.[1]).toBe(1);
+    expect(unsentTexts()).toEqual([]);
+  });
+
+  it('지운 것은 다음에 끊겨도 되돌아오지 않는다', async () => {
+    const { result, say, unsentTexts } = await enter();
+    const lost = say('지울 말');
+    await reconnect();
+    act(() => result.current.discardUnsent(lost));
+    await reconnect();
+    expect(unsentTexts()).toEqual([]);
+  });
+
+  it('방을 옮기면 앞 방에서 보낸 것을 새 방의 못 보낸 메시지로 되돌려 주지 않는다', async () => {
+    const { rerender, say, unsentTexts } = await enter();
+    say('앞 방의 말');
+    rerender({ threadId: 'thread-2' });
+    await setOpen(true);
+    await reconnect();
+    expect(unsentTexts()).toEqual([]);
+  });
+
+  it('이력에 id를 싣지 않는 옛 서버면 되돌려 주지 않는다 — 닿았는지 알 수 없다. 이미 되돌려 준 것은 또 보낼 수 있게 푼다', async () => {
+    const { result, say, unsentTexts } = await enter();
+    const lost = say('서버가 잃은 말');
+    await receive({
+      type: 'error',
+      threadId: THREAD,
+      code: 'MESSAGE_NOT_SENT',
+      message: '',
+      traceId: 't',
+      clientMsgId: lost,
+    });
+    act(() => {
+      result.current.resendUnsent(lost);
+    });
+    say('닿았는지 모르는 말');
+    const { clientMsgId: _omitted, ...old } = row('닿았는지 모르는 말', 2);
+    stored.push(old);
+    await reconnect();
+    expect(unsentTexts()).toEqual(['서버가 잃은 말']);
+    expect(result.current.unsent[0].sending).toBe(false);
+  });
+
+  it('이미 보이는 질문을 다시 물은 것은, 끊겨도 잃은 메시지로 보이지 않고 거절돼도 이미 보인다고 알린다', async () => {
+    const { result, say, unsentTexts } = await enter();
+    const asked = say('질문');
+    await receive({ ...(echo(asked, 'q') as ChatMessageFrame), seq: 2 });
+    say('질문', undefined, asked);
+    await reconnect();
+    expect(unsentTexts()).toEqual([]);
+
+    say('질문', undefined, asked);
+    await receive({
+      type: 'error',
+      threadId: THREAD,
+      code: 'RATE_LIMITED',
+      message: '',
+      traceId: 't',
+      clientMsgId: asked,
+    });
+    expect(result.current.unsent).toMatchObject([
+      { clientMsgId: asked, shown: true, sending: false },
+    ]);
+    // 이력에서 또 보여도, 다시 물을 수 있게 남는다.
+    stored.push(row('질문', 3, asked));
+    await reconnect();
+    expect(result.current.unsent).toMatchObject([{ clientMsgId: asked }]);
+  });
+
+  it('새 1:1의 첫 메시지도 되돌려 준다', async () => {
+    stored = [];
+    const { say, unsentTexts } = await enter({ draft: true });
+    say('첫 질문');
+    await reconnect();
+    expect(unsentTexts()).toEqual(['첫 질문']);
+  });
+
+  it('새 1:1의 첫 메시지가 에코보다 이력에 먼저 보여도, 에코가 오면 승격한다', async () => {
+    stored = [];
+    const answerEntry = hold();
+    const { say } = await enter({ draft: true });
+    const first = say('첫 질문');
+    stored = [row('첫 질문', 1, first)];
+    await answerEntry();
+    expect(mocks.promote).not.toHaveBeenCalled();
+
+    await receive(echo(first, '첫 질문'));
+    expect(mocks.promote).toHaveBeenCalledTimes(1);
   });
 });

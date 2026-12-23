@@ -58,6 +58,9 @@ public class ThreadWebSocketHandler implements WebSocketHandler {
 	/** DIRECT 자동 생성 제목 상한(#158/#159와 동일). */
 	private static final int TITLE_MAX_LENGTH = 50;
 
+	/** 답변이 DB에는 PENDING인데 메모리에 없을 때, 고아로 단정하기 전에 기다리는 시간(이슈 #564). */
+	private static final Duration ORPHAN_RECHECK_DELAY = Duration.ofSeconds(1);
+
 	private static final CloseStatus TOKEN_EXPIRED = new CloseStatus(4000, "token expired");
 
 	/** 종료 사유가 정해진 뒤 session.send(outbound)가 스스로 완료돼 정상 close로 이어질 시간(이슈 #181).
@@ -366,18 +369,27 @@ public class ThreadWebSocketHandler implements WebSocketHandler {
 					"메시지를 너무 빠르게 보내고 있습니다. 잠시 후 다시 시도해 주세요.", traceId, inbound.clientMsgId()));
 		}
 
+		// 방금 방에 보인 메시지를 다시 보냈으면 그때의 에코를 이 연결에만 돌려준다(이슈 #564) — 끊긴 사이 에코를 놓친 화면이 다시
+		// 보낸 것이라, 또 올리면 방에 두 번 보인다. 첨부는 앞의 메시지에 이미 붙어 아래 확인에서 거절되므로 그 전에 본다.
+		Optional<WsFrame> shown = shownEcho(inbound, connection);
+		if (shown.isPresent()) {
+			return Mono.just(shown.get());
+		}
+
 		// 첨부는 방송 프레임에 이름을 실어야 해서 저장 전에 확인한다. 본인이 올렸고 아직 다른 발화에
 		// 실리지 않은 것만 받는다 — 아니면 이 프레임만 거절하고 연결은 유지한다.
 		// 첨부가 없으면 부르지 않는다 — 트랜잭션이라 빈 목록으로 불러도 DB 연결을 얻는다(이슈 #561).
 		Mono<List<MsgFile>> resolved = hasAttachments
 				? Mono.fromCallable(() -> msgFileService.resolveForMessageBlocking(connection.userId(),
-								inbound.attachmentIds()))
+								inbound.attachmentIds(), inbound.clientMsgId()))
 						.subscribeOn(Schedulers.boundedElastic())
 				: Mono.just(List.of());
 		return resolved
 				.flatMap(files -> routeChatMessage(inbound, files, connection, actor, traceId))
-				.onErrorResume(MsgFileRejectedException.class, error -> Mono.just(
-						new ErrorFrame(threadId, error.getCode(), error.getMessage(), traceId, inbound.clientMsgId())))
+				// 대기열에 있던 앞의 메시지가 첨부를 확인하는 사이에 올라가 첨부를 가져갔을 수 있다 — 그러면 거절이 아니라 그 에코다.
+				.onErrorResume(MsgFileRejectedException.class, error -> Mono.just(shownEcho(inbound, connection)
+						.orElseGet(() -> new ErrorFrame(threadId, error.getCode(), error.getMessage(), traceId,
+								inbound.clientMsgId()))))
 				// 여기서 놓치면 인바운드 처리 전체가 에러로 끝나 이 연결의 다른 방까지 끊긴다(이슈 #561).
 				.onErrorResume(error -> {
 					log.error("WebSocket chat message failed threadId={} traceId={} connectionId={} attachments={}",
@@ -385,6 +397,17 @@ public class ThreadWebSocketHandler implements WebSocketHandler {
 					return Mono.just(new ErrorFrame(threadId, "INTERNAL_ERROR", "메시지를 처리하지 못했습니다.", traceId,
 							inbound.clientMsgId()));
 				});
+	}
+
+	/** 이 메시지가 방금 방에 보였으면 그때의 에코. 구독 중인 연결에만 준다 — 나갔거나 권한을 잃은 뒤에는 방의 글을 돌려주지 않는다. */
+	private Optional<WsFrame> shownEcho(InboundChatMessage inbound, Connection connection) {
+		if (inbound.clientMsgId() == null
+				|| roomSessionRegistry.generationFor(inbound.threadId(), connection.id()).isEmpty()) {
+			return Optional.empty();
+		}
+		String subject = connection.actor().subject();
+		return threadMessageDispatcher.shownMessage(inbound.threadId(), subject, inbound.clientMsgId())
+				.map(message -> message.forRecipient(subject));
 	}
 
 	private Mono<WsFrame> routeChatMessage(InboundChatMessage inbound, List<MsgFile> files, Connection connection,
@@ -466,12 +489,17 @@ public class ThreadWebSocketHandler implements WebSocketHandler {
 	*
 	* idempotencyKey가 이미 쓰인 적 있으면(이슈 #233) 새로 저장하지 않고 StoredTurn.replay()=true로
 	* 기존 값을 그대로 돌려준다 — 호출부가 그 경우를 보고 별도로 분기한다.
+	*
+	* 끊긴 연결로 보낸 것이 아직 저장되는 중에 다시 보내면 뒤의 저장이 같은 키로 부딪힌다. 앞의 저장은 끝났으므로 한 번 더 하면
+	* 그 결과를 이어 쓴다(이슈 #564, bootstrapDirect와 같다).
 	*/
 	private Mono<DirectChatTurnService.StoredTurn> prepareDirectTurn(UUID threadId, UUID userId, String content,
 			List<UUID> fileIds, String idempotencyKey) {
-		return Mono.fromCallable(() -> directChatTurnService.prepareExistingWithPendingAgentBlocking(threadId,
-						userId, content, fileIds, idempotencyKey))
+		Mono<DirectChatTurnService.StoredTurn> turn = Mono
+				.fromCallable(() -> directChatTurnService.prepareExistingWithPendingAgentBlocking(threadId, userId,
+						content, fileIds, idempotencyKey))
 				.subscribeOn(Schedulers.boundedElastic());
+		return turn.onErrorResume(DataIntegrityViolationException.class, error -> turn);
 	}
 
 	private static List<UUID> fileIdsOf(List<MsgFile> files) {
@@ -497,8 +525,8 @@ public class ThreadWebSocketHandler implements WebSocketHandler {
 	* ThreadMessageDispatcher.liveAnswer 참고) 지금까지 누적된 내용(대기 중이면 빈 문자열)을 content에 담아 보낸다 —
 	* 화면은 content로 앞부분을 맞추고 이어 오는 조각은 위치로 붙인다(이슈 #413). 이미 끝났으면(COMPLETE·CANCELLED·DENIED)
 	* 저장된 결과를, FAILED면 failed 프레임과 배너용 ErrorFrame을 함께 보낸다(옛 화면은 failed를 몰라 ErrorFrame만 본다). DB는
-	* PENDING인데 메모리 어디에도(활성·대기·인플라이트) 없으면(서버 재시작 등으로 진짜 고아)
-	* 새 발화로 복구한다.
+	* PENDING인데 메모리 어디에도(활성·대기·인플라이트) 없으면 잠깐 뒤 다시 보고(recheckOrphan), 그대로면(서버 재시작 등으로
+	* 진짜 고아) 새 발화로 복구한다.
 	*/
 	private Mono<WsFrame> handleDirectReplay(UUID threadId, UUID roomGeneration, Connection connection,
 			PresenceParticipant actor, InboundChatMessage inbound, List<MsgFile> files, String traceId,
@@ -512,7 +540,13 @@ public class ThreadWebSocketHandler implements WebSocketHandler {
 		} catch (RuntimeException ignored) {
 			// echo 재방송 실패는 무시한다 — 낙관적 렌더링이 이미 화면에 있어 치명적이지 않다.
 		}
+		return answerDirectReplay(threadId, roomGeneration, connection, actor, inbound, files, traceId, stored, false);
+	}
 
+	/** 답변의 지금 상태로 답한다. rechecked는 고아로 보인 것을 이미 다시 봤다는 뜻이다. */
+	private Mono<WsFrame> answerDirectReplay(UUID threadId, UUID roomGeneration, Connection connection,
+			PresenceParticipant actor, InboundChatMessage inbound, List<MsgFile> files, String traceId,
+			DirectChatTurnService.StoredTurn stored, boolean rechecked) {
 		// 지금까지 내용은 delta가 아니라 content에 싣는다(이슈 #413 결정 12) — delta에 실으면 이어 오는 조각과 겹쳐
 		// 글자가 두 번 보였다(이슈 #413). 화면은 content로 앞부분을 맞추고 조각은 위치(offset)로 이어 붙인다.
 		// 이미 끝 프레임을 냈지만 다음 턴으로 넘어가기 전이면 그 끝 프레임으로 답한다 — 흐르는 중으로 답하면 끝 프레임이
@@ -553,9 +587,25 @@ public class ThreadWebSocketHandler implements WebSocketHandler {
 				yield Mono.<WsFrame>just(new ErrorFrame(threadId, "INTERNAL_ERROR",
 						"이전 시도에서 응답을 만들지 못했습니다.", traceId));
 			}
-			case PENDING -> recoverOrphanedDirect(threadId, roomGeneration, connection, actor, inbound, files,
-					traceId, stored);
+			case PENDING -> rechecked
+					? recoverOrphanedDirect(threadId, roomGeneration, connection, actor, inbound, files, traceId, stored)
+					: recheckOrphan(threadId, roomGeneration, connection, actor, inbound, files, traceId, stored);
 		};
+	}
+
+	/**
+	* PENDING인데 메모리에 없다고 다 고아는 아니다(이슈 #564) — 앞의 연결로 온 같은 질문이 저장을 마치고 dispatcher에 들어가기
+	* 직전이거나, 답이 끝나 결과를 저장하는 중일 수 있다. 바로 복구하면 살아 있는 답변을 실패로 닫고 같은 질문을 하나 더 만든다.
+	* 잠깐 뒤 상태를 다시 읽고, 그대로일 때만 복구한다.
+	*/
+	private Mono<WsFrame> recheckOrphan(UUID threadId, UUID roomGeneration, Connection connection,
+			PresenceParticipant actor, InboundChatMessage inbound, List<MsgFile> files, String traceId,
+			DirectChatTurnService.StoredTurn stored) {
+		return Mono.delay(ORPHAN_RECHECK_DELAY)
+				.then(Mono.fromCallable(() -> directChatTurnService.findAgentMessage(stored.agentMessageId()))
+						.subscribeOn(Schedulers.boundedElastic()))
+				.flatMap(found -> answerDirectReplay(threadId, roomGeneration, connection, actor, inbound, files, traceId,
+						found.map(message -> stored.withAgentStatus(message.getStatus())).orElse(stored), true));
 	}
 
 	/**
@@ -568,8 +618,7 @@ public class ThreadWebSocketHandler implements WebSocketHandler {
 			PresenceParticipant actor, InboundChatMessage inbound, List<MsgFile> files, String traceId,
 			DirectChatTurnService.StoredTurn orphaned) {
 		return Mono.fromCallable(() -> directChatTurnService.recoverOrphanedTurnBlocking(threadId,
-						connection.userId(), inbound.content(), fileIdsOf(files), inbound.clientMsgId(),
-						orphaned.agentMessageId()))
+						connection.userId(), inbound.content(), inbound.clientMsgId(), orphaned.agentMessageId()))
 				.subscribeOn(Schedulers.boundedElastic())
 				.flatMap(fresh -> rejectIfLocked(
 						new ChatMessageCommand(threadId, ThrKind.DIRECT, connection.userId(), actor.subject(),
