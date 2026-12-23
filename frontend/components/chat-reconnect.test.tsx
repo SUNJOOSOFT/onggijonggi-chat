@@ -5,11 +5,16 @@
  설 명 : 1:1 화면이 답변을 기다리는 동안 연결이 끊겼을 때 입력창이 풀리는지 검증한다(이슈 #563).
  방 상태가 프레임·이력으로 바뀌는 순서가 핵심이라 useRoom은 실제 것을 쓰고, 커넥션(ws-rooms)과
  이력 조회는 흉내 낸다. 입력창·메시지 목록은 "답변 중인지"와 보이는 메시지만 드러내는 단순한 것으로 바꿔 둔다.
+ 서버가 받아들이지 않은 질문을 오류 알림의 "다시 시도"로 다시 보내는 것도 여기서 본다(이슈 #561).
  *********************************************************/
 
 import type { ThreadMessageItem } from '@/lib/api/thread-history';
 import type { RoomListener } from '@/lib/api/ws-rooms';
-import type { ClientFrame, WsFrame } from '@/lib/transport/frames';
+import type {
+  ClientFrame,
+  MessageAttachment,
+  WsFrame,
+} from '@/lib/transport/frames';
 import {
   act,
   cleanup,
@@ -18,7 +23,9 @@ import {
   screen,
   waitFor,
 } from '@testing-library/react';
+import { toast } from 'sonner';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { useChatSessionsStore } from '@/lib/store/chat-sessions';
 import { Chat } from './chat';
 
 const THREAD = 'thread-1';
@@ -26,6 +33,7 @@ const THREAD = 'thread-1';
 const mocks = vi.hoisted(() => ({
   listener: null as null | RoomListener,
   sent: [] as ClientFrame[],
+  online: true,
   fetchThreadMessages: vi.fn(),
 }));
 
@@ -38,10 +46,14 @@ vi.mock('@/lib/store/chat-sessions', async (importOriginal) => ({
 vi.mock('@/lib/api/ws-rooms', () => {
   const subscribe = (_threadId: string, listener: RoomListener) => {
     mocks.listener = listener;
+    let closed = false;
     return {
-      close: vi.fn(),
+      close: () => {
+        closed = true;
+      },
       promote: vi.fn(),
       send: (frame: ClientFrame) => {
+        if (!mocks.online || closed) return false;
         mocks.sent.push(frame);
         return true;
       },
@@ -64,16 +76,32 @@ vi.mock('./multimodal-input', () => ({
     onSend,
     isLoading,
   }: {
-    onSend: (text: string, attachments: []) => void;
+    onSend: (text: string, attachments: MessageAttachment[]) => void;
     isLoading: boolean;
   }) => (
-    <button
-      type="button"
-      disabled={isLoading}
-      onClick={() => onSend('새 질문', [])}
-    >
-      {isLoading ? '답변 중' : '전송'}
-    </button>
+    <>
+      <button
+        type="button"
+        disabled={isLoading}
+        onClick={() => onSend('새 질문', [])}
+      >
+        {isLoading ? '답변 중' : '전송'}
+      </button>
+      <button
+        type="button"
+        onClick={() =>
+          onSend('파일 질문', [{ id: 'f1', fileName: '규정.pdf' }])
+        }
+      >
+        첨부해 보내기
+      </button>
+      <button
+        type="button"
+        onClick={() => onSend('', [{ id: 'f1', fileName: '규정.pdf' }])}
+      >
+        파일만 보내기
+      </button>
+    </>
   ),
 }));
 vi.mock('./messages', () => ({
@@ -141,7 +169,7 @@ function lastTurnId(): string {
   return frame.turnId;
 }
 
-function echo() {
+function echo(content = '질문', attachments: MessageAttachment[] = []) {
   const frame = mocks.sent.at(-1);
   if (frame?.type !== 'chat.message') throw new Error('보낸 질문이 없다');
   receive({
@@ -153,8 +181,8 @@ function echo() {
     seq: 3,
     from: 'me',
     fromDisplayName: '나',
-    content: '질문',
-    attachments: [],
+    content,
+    attachments,
   });
 }
 
@@ -250,7 +278,10 @@ async function ask(history: ThreadMessageItem[], items = past) {
 beforeEach(() => {
   mocks.listener = null;
   mocks.sent = [];
+  mocks.online = true;
   mocks.fetchThreadMessages.mockReset();
+  vi.mocked(toast.error).mockClear();
+  useChatSessionsStore.setState({ sessions: [] });
 });
 afterEach(cleanup);
 
@@ -432,5 +463,265 @@ describe('답변을 기다리는 동안 연결이 끊긴 1:1 화면(이슈 #563)
     receive(answer(lastTurnId(), 'streaming', '답'));
     receive(answer(lastTurnId(), 'done', ''));
     expect(waiting()).toBe(false);
+  });
+});
+
+describe('서버가 받아들이지 않은 질문을 다시 보내는 1:1 화면(이슈 #561)', () => {
+  /** 방금 보낸 질문을 방에 보이지 않고 거절한다. 보낸 프레임을 돌려준다. */
+  function refuse(code = 'INTERNAL_ERROR') {
+    const frame = mocks.sent.at(-1);
+    if (frame?.type !== 'chat.message') throw new Error('보낸 질문이 없다');
+    receive({
+      type: 'error',
+      threadId: THREAD,
+      code,
+      message: '',
+      traceId: 't',
+      clientMsgId: frame.clientMsgId,
+    });
+    return frame;
+  }
+
+  /** 마지막 오류 알림의 버튼. press는 누른 뒤에도 알림이 남아 있는지를 돌려준다. */
+  function noticeButton() {
+    const options = vi.mocked(toast.error).mock.lastCall?.[1] as unknown as {
+      action?: {
+        label: string;
+        onClick: (event: { preventDefault: () => void }) => void;
+      };
+    };
+    return {
+      label: options.action?.label,
+      press: () => {
+        const preventDefault = vi.fn();
+        act(() => options.action?.onClick({ preventDefault }));
+        return preventDefault.mock.calls.length > 0;
+      },
+    };
+  }
+
+  /** 이 대화에 "미전송"으로 남은 글. */
+  const failedTexts = () =>
+    useChatSessionsStore
+      .getState()
+      .sessions.find((session) => session.id === THREAD)
+      ?.failedMessages?.map((entry) => entry.content);
+
+  /** 마지막 오류 알림의 "다시 시도"를 누른다. */
+  function retry() {
+    const button = noticeButton();
+    expect(button.label).toBe('다시 시도');
+    button.press();
+  }
+
+  it.each([
+    ['지난 대화가 있는 방', past, false],
+    ['새 대화의 첫 질문', [], true],
+  ])(
+    '"다시 시도"는 거절된 질문을 같은 id와 첨부로 다시 보낸다 — %s',
+    async (_name, items, isNewDraft) => {
+      await enter(items, isNewDraft);
+      fireEvent.click(screen.getByText('첨부해 보내기'));
+      expect(waiting()).toBe(true);
+
+      // 다시 보낸 것이 또 거절돼도 같다.
+      for (let resent = 1; resent <= 2; resent += 1) {
+        const { clientMsgId } = refuse();
+        expect(waiting()).toBe(false);
+        retry();
+        expect(mocks.sent).toHaveLength(1 + resent);
+        expect(mocks.sent.at(-1)).toMatchObject({
+          type: 'chat.message',
+          content: '파일 질문',
+          clientMsgId,
+          attachmentIds: ['f1'],
+        });
+        expect(waiting()).toBe(true);
+      }
+    },
+  );
+
+  it('끊긴 채 "다시 시도"를 누르면 알림과 질문을 남겨, 다시 연결된 뒤 첨부까지 그대로 보낸다', async () => {
+    await enter();
+    fireEvent.click(screen.getByText('첨부해 보내기'));
+    const { clientMsgId } = refuse();
+    const button = noticeButton();
+
+    mocks.online = false;
+    await setOpen(false);
+    expect(button.press()).toBe(true);
+    expect(waiting()).toBe(false);
+    mocks.online = true;
+    await setOpen(true);
+    expect(button.press()).toBe(false);
+
+    expect(mocks.sent).toHaveLength(2);
+    expect(mocks.sent.at(-1)).toMatchObject({
+      content: '파일 질문',
+      clientMsgId,
+      attachmentIds: ['f1'],
+    });
+    expect(waiting()).toBe(true);
+  });
+
+  it('새 대화의 첫 질문은 권한이 없어 거절돼도 구독이 살아 있어, 끊긴 채 눌러도 알림과 첨부가 남는다', async () => {
+    await enter([], true);
+    fireEvent.click(screen.getByText('첨부해 보내기'));
+    refuse('FORBIDDEN');
+    const button = noticeButton();
+
+    mocks.online = false;
+    await setOpen(false);
+    expect(button.press()).toBe(true);
+    mocks.online = true;
+    await setOpen(true);
+    expect(button.press()).toBe(false);
+    expect(mocks.sent.at(-1)).toMatchObject({
+      content: '파일 질문',
+      attachmentIds: ['f1'],
+    });
+  });
+
+  it.each([
+    [
+      '보낸 뒤 나갔다 와서 이 화면이 모르는 질문',
+      'INTERNAL_ERROR',
+      '모르는 id',
+    ],
+    ['서버가 읽을 수 없는 요청', 'MALFORMED_REQUEST', null],
+    ['답을 다 받은 방의 구독이 실패한 오류', 'INTERNAL_ERROR', null],
+    ['답을 다 받은 방의 구독이 풀린 오류', 'NOT_SUBSCRIBED', null],
+    ['방에 들어갈 권한이 없다는 오류', 'FORBIDDEN', null],
+  ])(
+    '다시 보낼 질문을 모르면 버튼이 없다 — %s',
+    async (_name, code, clientMsgId) => {
+      await enter();
+      receive({
+        type: 'error',
+        threadId: THREAD,
+        code,
+        message: '',
+        traceId: 't',
+        clientMsgId,
+      });
+      expect(toast.error).toHaveBeenCalledTimes(1);
+      expect(noticeButton().label).toBeUndefined();
+    },
+  );
+
+  it('권한을 잃어 구독이 닫혔으면 "다시 시도"는 알림을 닫고 글을 "미전송"으로 남긴다 — 기다려도 보낼 수 없다', async () => {
+    useChatSessionsStore.getState().createSession({ id: THREAD, modelId: 'm' });
+    await enter();
+    fireEvent.click(screen.getByText('첨부해 보내기'));
+    refuse('FORBIDDEN');
+
+    expect(noticeButton().press()).toBe(false);
+    expect(vi.mocked(toast.error).mock.lastCall?.[0]).toBe(
+      '메시지를 보내지 못했습니다.',
+    );
+    expect(mocks.sent).toHaveLength(1);
+    expect(shown()).toMatch(/local-/);
+    expect(failedTexts()).toEqual(['파일 질문']);
+  });
+
+  it('그 대화를 떠난 뒤 누른 "다시 시도"도 알림을 닫고, 글은 돌아왔을 때 "미전송"으로 보인다', async () => {
+    useChatSessionsStore.getState().createSession({ id: THREAD, modelId: 'm' });
+    await enter();
+    fireEvent.click(screen.getByText('첨부해 보내기'));
+    refuse();
+    const button = noticeButton();
+    cleanup();
+
+    expect(button.press()).toBe(false);
+    expect(mocks.sent).toHaveLength(1);
+    renderChat();
+    expect(shown()).toMatch(/local-/);
+    expect(failedTexts()).toEqual(['파일 질문']);
+  });
+
+  it('"다시 시도"를 연달아 눌러도 한 번만 보낸다', async () => {
+    await enter();
+    fireEvent.click(screen.getByText('첨부해 보내기'));
+    refuse();
+    const button = noticeButton();
+    button.press();
+    button.press();
+    expect(mocks.sent).toHaveLength(2);
+  });
+
+  it('첨부를 쓸 수 없어 거절됐으면 파일을 빼고 보내게 한다 — 그대로 보내면 또 거절된다', async () => {
+    await enter();
+    fireEvent.click(screen.getByText('첨부해 보내기'));
+    const { clientMsgId } = refuse('INVALID_ATTACHMENT');
+    const button = noticeButton();
+    expect(button.label).toBe('파일 없이 보내기');
+    button.press();
+    expect(mocks.sent.at(-1)).toMatchObject({
+      content: '파일 질문',
+      clientMsgId,
+    });
+    expect(mocks.sent.at(-1)).not.toHaveProperty('attachmentIds');
+  });
+
+  it('파일만 보냈는데 그 첨부를 쓸 수 없으면 다시 보내는 버튼이 없다', async () => {
+    await enter();
+    fireEvent.click(screen.getByText('파일만 보내기'));
+    refuse('INVALID_ATTACHMENT');
+    expect(noticeButton().label).toBeUndefined();
+  });
+
+  it('새 대화의 제목은 거절된 질문이 아니라 방에 처음 보인 질문으로 정한다', async () => {
+    await enter([], true);
+    fireEvent.click(screen.getByText('첨부해 보내기'));
+    refuse();
+    fireEvent.click(screen.getByText('전송'));
+    refuse();
+    const button = noticeButton();
+    fireEvent.click(screen.getByText('파일만 보내기'));
+    echo('', [{ id: 'f1', fileName: '규정.pdf' }]);
+    button.press();
+    expect(useChatSessionsStore.getState().sessions).toMatchObject([
+      { id: THREAD, title: '규정.pdf' },
+    ]);
+  });
+
+  it.each([
+    ['답변이 실패한 오류', [...past, question, answerRow('답변', 4, 'FAILED')]],
+    ['질문에 아직 답변이 없는 방의 오류', [...past, question]],
+  ])(
+    '답을 받지 못한 마지막 질문은 다시 물을 수 있다 — %s',
+    async (_name, items) => {
+      await enter(items);
+      receive({
+        type: 'error',
+        threadId: THREAD,
+        code: 'INTERNAL_ERROR',
+        message: '',
+        traceId: 't',
+        clientMsgId: null,
+      });
+      retry();
+      expect(mocks.sent.at(-1)).toMatchObject({ content: '질문' });
+    },
+  );
+
+  it('앞서 거절된 질문이 있어도, 답변이 실패한 오류의 "다시 시도"는 방에 보인 마지막 질문을 다시 묻는다', async () => {
+    await enter();
+    fireEvent.click(screen.getByText('첨부해 보내기'));
+    refuse();
+    fireEvent.click(screen.getByText('전송'));
+    echo();
+    receive({
+      type: 'error',
+      threadId: THREAD,
+      code: 'MODEL_UNAVAILABLE',
+      message: '',
+      traceId: 't',
+      clientMsgId: null,
+    });
+
+    retry();
+    expect(mocks.sent).toHaveLength(3);
+    expect(mocks.sent.at(-1)).toMatchObject({ content: '질문' });
   });
 });

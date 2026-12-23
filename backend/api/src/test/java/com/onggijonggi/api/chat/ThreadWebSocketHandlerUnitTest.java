@@ -21,8 +21,12 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.reactivestreams.Subscription;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.core.io.buffer.DefaultDataBufferFactory;
+import org.springframework.transaction.CannotCreateTransactionException;
 import org.springframework.web.reactive.socket.CloseStatus;
 import org.springframework.web.reactive.socket.HandshakeInfo;
 import org.springframework.web.reactive.socket.WebSocketMessage;
@@ -268,6 +272,7 @@ class ThreadWebSocketHandlerUnitTest {
 	void answersRateLimitedAndKeepsTheConnectionWhenMessagesComeTooFast() throws InterruptedException {
 		UUID threadId = UUID.randomUUID();
 		UUID userId = UUID.randomUUID();
+		UUID clientMsgId = UUID.randomUUID();
 		RoomSessionRegistry registry = new RoomSessionRegistry(Duration.ofMillis(50));
 		var provisioning = mock(com.onggijonggi.api.auth.UserIdentityService.class);
 		WebSocketSession session = mock(WebSocketSession.class);
@@ -297,13 +302,15 @@ class ThreadWebSocketHandlerUnitTest {
 		completion.subscribe();
 		inbound.tryEmitNext(inboundText(WsTestExchange.subscribeFrame(threadId)));
 		inbound.tryEmitNext(inboundText(WsTestExchange.chatMessageFrame(threadId, "first message")));
-		inbound.tryEmitNext(inboundText(WsTestExchange.chatMessageFrame(threadId, "second message")));
+		inbound.tryEmitNext(inboundText(WsTestExchange.chatMessageFrame(threadId, "second message", clientMsgId,
+				UUID.randomUUID())));
 		assertThat(rateLimited.await(2, TimeUnit.SECONDS)).isTrue();
 		inbound.tryEmitComplete();
 		completion.block();
 
-		// 초과한 발화에는 RATE_LIMITED가 돌아간다.
-		assertThat(sent).anyMatch(text -> text.contains("\"code\":\"RATE_LIMITED\""));
+		// 초과한 발화에는 RATE_LIMITED가 어느 메시지인지와 함께 돌아간다(이슈 #561).
+		assertThat(sent).anyMatch(text -> text.contains("\"code\":\"RATE_LIMITED\"")
+				&& text.contains("\"clientMsgId\":\"" + clientMsgId + "\""));
 		// 연결은 정상 종료다 — 한도를 넘겼다고 끊지 않는다(이슈 #74). 끊으면 클라이언트가
 		// 백오프로 다시 붙어 핸드셰이크 부하로 옮겨갈 뿐이다.
 		verify(session, times(1)).close(CloseStatus.NORMAL);
@@ -317,6 +324,7 @@ class ThreadWebSocketHandlerUnitTest {
 	@Test
 	void answersNotSubscribedWhenDirectBootstrapRejectsAnExistingNonDirectThread() {
 		UUID threadId = UUID.randomUUID();
+		UUID clientMsgId = UUID.randomUUID();
 		RoomSessionRegistry registry = new RoomSessionRegistry(Duration.ofMillis(50));
 		var provisioning = mock(com.onggijonggi.api.auth.UserIdentityService.class);
 		var directChatTurnService = mock(DirectChatTurnService.class);
@@ -332,7 +340,8 @@ class ThreadWebSocketHandlerUnitTest {
 				.thenThrow(new org.springframework.web.server.ResponseStatusException(
 						org.springframework.http.HttpStatus.NOT_FOUND));
 		stubTextMessages(session);
-		when(session.receive()).thenReturn(Flux.just(inboundText(WsTestExchange.chatMessageFrame(threadId, "여기요"))));
+		when(session.receive()).thenReturn(Flux.just(inboundText(WsTestExchange.chatMessageFrame(threadId, "여기요",
+				clientMsgId, UUID.randomUUID()))));
 		when(session.send(any())).thenAnswer(invocation -> Flux.from(
 				invocation.<org.reactivestreams.Publisher<WebSocketMessage>>getArgument(0))
 				.doOnNext(message -> sent.add(message.getPayloadAsText())).then());
@@ -341,17 +350,22 @@ class ThreadWebSocketHandlerUnitTest {
 		handler(registry, provisioning, MESSAGES_PER_WINDOW, directChatTurnService).handle(session).block();
 
 		assertThat(sent).singleElement().asString()
-				.contains("\"code\":\"NOT_SUBSCRIBED\"", "\"threadId\":\"" + threadId + "\"");
+				.contains("\"code\":\"NOT_SUBSCRIBED\"", "\"threadId\":\"" + threadId + "\"",
+						"\"clientMsgId\":\"" + clientMsgId + "\"");
 	}
 
 	@Test
-	void directBootstrapPreservesForbiddenAndUnavailableErrors() {
-		assertBootstrapError(HttpStatus.FORBIDDEN, "FORBIDDEN");
-		assertBootstrapError(HttpStatus.SERVICE_UNAVAILABLE, "SERVICE_UNAVAILABLE");
+	void directBootstrapReportsWhyItFailedAndWhichMessageItRefused() {
+		assertBootstrapError(new ResponseStatusException(HttpStatus.FORBIDDEN), "FORBIDDEN", true);
+		assertBootstrapError(new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE), "SERVICE_UNAVAILABLE", true);
+		assertBootstrapError(new CannotCreateTransactionException("db down"), "INTERNAL_ERROR", true);
+		// 그 id는 이미 다른 내용으로 쓰였다 — 같은 id로는 다시 보내도 받을 수 없어 되돌려 주라고 하지 않는다(이슈 #561).
+		assertBootstrapError(new IdempotencyKeyConflictException(), "IDEMPOTENCY_KEY_CONFLICT", false);
 	}
 
-	private static void assertBootstrapError(HttpStatus status, String expectedCode) {
+	private static void assertBootstrapError(RuntimeException failure, String expectedCode, boolean namesTheMessage) {
 		UUID threadId = UUID.randomUUID();
+		UUID clientMsgId = UUID.randomUUID();
 		RoomSessionRegistry registry = new RoomSessionRegistry(Duration.ofMillis(50));
 		var provisioning = mock(com.onggijonggi.api.auth.UserIdentityService.class);
 		var directChatTurnService = mock(DirectChatTurnService.class);
@@ -363,9 +377,10 @@ class ThreadWebSocketHandlerUnitTest {
 		when(session.getHandshakeInfo()).thenReturn(handshakeInfo);
 		when(provisioning.resolveOrProvision("bootstrap-user")).thenReturn(Mono.just(UUID.randomUUID()));
 		when(directChatTurnService.prepareOrCreateWithPendingAgentBlocking(any(), any(), any(), any(), any(), any()))
-				.thenThrow(new ResponseStatusException(status));
+				.thenThrow(failure);
 		stubTextMessages(session);
-		when(session.receive()).thenReturn(Flux.just(inboundText(WsTestExchange.chatMessageFrame(threadId, "hello"))));
+		when(session.receive()).thenReturn(Flux.just(inboundText(WsTestExchange.chatMessageFrame(threadId, "hello",
+				clientMsgId, UUID.randomUUID()))));
 		when(session.send(any())).thenAnswer(invocation -> Flux.from(
 				invocation.<org.reactivestreams.Publisher<WebSocketMessage>>getArgument(0))
 				.doOnNext(message -> sent.add(message.getPayloadAsText())).then());
@@ -374,7 +389,8 @@ class ThreadWebSocketHandlerUnitTest {
 		handler(registry, provisioning, MESSAGES_PER_WINDOW, directChatTurnService).handle(session).block();
 
 		assertThat(sent).singleElement().asString()
-				.contains("\"code\":\"" + expectedCode + "\"", "\"threadId\":\"" + threadId + "\"")
+				.contains("\"code\":\"" + expectedCode + "\"", "\"threadId\":\"" + threadId + "\"",
+						"\"clientMsgId\":" + (namesTheMessage ? "\"" + clientMsgId + "\"" : "null"))
 				.doesNotContain("NOT_SUBSCRIBED");
 	}
 
@@ -559,8 +575,9 @@ class ThreadWebSocketHandlerUnitTest {
 
 		handler.handle(session).block();
 
+		// 질문은 이미 저장돼 있다 — clientMsgId를 실으면 화면이 보내지 못한 메시지로 되돌려 준다(이슈 #561).
 		assertThat(sent).anyMatch(frame -> frame.contains("\"type\":\"error\"")
-				&& frame.contains("\"code\":\"INTERNAL_ERROR\""));
+				&& frame.contains("\"code\":\"INTERNAL_ERROR\"") && frame.contains("\"clientMsgId\":null"));
 		assertThat(sent).noneMatch(frame -> frame.contains("MODEL_UNAVAILABLE"));
 		// 그 답이 실패였다는 것은 msgId를 단 failed 프레임으로도 온다(이슈 #413) — 말풍선에 실패가 뜬다.
 		assertThat(sent).anyMatch(frame -> frame.contains("\"type\":\"chat.answer\"")
@@ -764,14 +781,16 @@ class ThreadWebSocketHandlerUnitTest {
 	@Test
 	void refusesCollabMessageWhenTheWorkspaceBecameInvisibleAfterSubscribing() {
 		UUID threadId = UUID.randomUUID();
+		UUID clientMsgId = UUID.randomUUID();
 		ThreadMembershipService membership = admittingMembership();
 		when(membership.canEnterWorkspace(any(), any())).thenReturn(Mono.just(true), Mono.just(false));
 
 		List<String> sent = runFrames(membership, WsTestExchange.subscribeFrame(threadId),
-				"{\"type\":\"chat.message\",\"threadId\":\"" + threadId + "\",\"content\":\"hello\"}");
+				WsTestExchange.chatMessageFrame(threadId, "hello", clientMsgId, UUID.randomUUID()));
 
 		assertThat(sent).anyMatch(frame -> frame.contains("\"code\":\"FORBIDDEN\"")
-				&& frame.contains("메시지를 보낼 권한이 없습니다"));
+				&& frame.contains("메시지를 보낼 권한이 없습니다")
+				&& frame.contains("\"clientMsgId\":\"" + clientMsgId + "\""));
 		assertThat(sent).noneMatch(frame -> frame.contains("\"type\":\"chat.message\""));
 	}
 
@@ -792,6 +811,7 @@ class ThreadWebSocketHandlerUnitTest {
 	@Test
 	void refusesCollabMessageRevokedAfterTheWorkspaceCheckStarted() {
 		UUID threadId = UUID.randomUUID();
+		UUID clientMsgId = UUID.randomUUID();
 		ThreadMembershipService membership = admittingMembership();
 		List<String> sent = runFrames(membership, revoker ->
 				when(membership.canEnterWorkspace(any(), any())).thenReturn(Mono.just(true),
@@ -799,9 +819,10 @@ class ThreadWebSocketHandlerUnitTest {
 							revoker.revoke("collab-member");
 							return true;
 						})), WsTestExchange.subscribeFrame(threadId),
-				"{\"type\":\"chat.message\",\"threadId\":\"" + threadId + "\",\"content\":\"hello\"}");
+				WsTestExchange.chatMessageFrame(threadId, "hello", clientMsgId, UUID.randomUUID()));
 
-		assertThat(sent).anyMatch(frame -> frame.contains("\"code\":\"FORBIDDEN\""));
+		assertThat(sent).anyMatch(frame -> frame.contains("\"code\":\"FORBIDDEN\"")
+				&& frame.contains("\"clientMsgId\":\"" + clientMsgId + "\""));
 		assertThat(sent).noneMatch(frame -> frame.contains("\"type\":\"chat.message\""));
 	}
 
@@ -810,6 +831,7 @@ class ThreadWebSocketHandlerUnitTest {
 	void refusesAMessageCarryingAnAttachmentTheSenderCannotUse() {
 		UUID threadId = UUID.randomUUID();
 		UUID fileId = UUID.randomUUID();
+		UUID clientMsgId = UUID.randomUUID();
 		MsgFileService msgFileService = mock(MsgFileService.class);
 		when(msgFileService.resolveForMessageBlocking(any(), eq(List.of(fileId))))
 				.thenThrow(new MsgFileRejectedException(org.springframework.http.HttpStatus.BAD_REQUEST,
@@ -817,10 +839,10 @@ class ThreadWebSocketHandlerUnitTest {
 
 		List<String> sent = runFrames(admittingMembership(), msgFileService, WsTestExchange.subscribeFrame(threadId),
 				"{\"type\":\"chat.message\",\"threadId\":\"" + threadId + "\",\"content\":\"요약해줘\","
-						+ "\"attachmentIds\":[\"" + fileId + "\"]}");
+						+ "\"clientMsgId\":\"" + clientMsgId + "\",\"attachmentIds\":[\"" + fileId + "\"]}");
 
 		assertThat(sent).anyMatch(frame -> frame.contains("\"code\":\"INVALID_ATTACHMENT\"")
-				&& frame.contains(threadId.toString()));
+				&& frame.contains(threadId.toString()) && frame.contains("\"clientMsgId\":\"" + clientMsgId + "\""));
 		assertThat(sent).noneMatch(frame -> frame.contains("\"type\":\"chat.message\""));
 	}
 
@@ -842,6 +864,203 @@ class ThreadWebSocketHandlerUnitTest {
 				&& frame.contains("\"fileName\":\"규정.pdf\"") && frame.contains(file.getId().toString()));
 		assertThat(sent).noneMatch(frame -> frame.contains("추출한 본문"));
 		assertThat(sent).noneMatch(frame -> frame.contains("MALFORMED_REQUEST"));
+	}
+
+	/**
+	* 첨부를 확인하다 DB 오류가 나면 어느 메시지인지 보낸 사람에게 알리고, 연결은 유지한다(이슈 #561). 여기서 놓치면 인바운드
+	* 처리가 끝나 다른 방까지 함께 끊긴다 — 뒤이은 발화가 방에 보이는 것으로 확인한다.
+	*/
+	@Test
+	void answersInternalErrorAndKeepsTheConnectionWhenTheAttachmentCheckFails() {
+		UUID threadId = UUID.randomUUID();
+		UUID clientMsgId = UUID.randomUUID();
+
+		List<String> sent = runFramesUntil(admittingMembership(), unreachableFiles(), seen("\"type\":\"chat.message\""),
+				WsTestExchange.subscribeFrame(threadId),
+				attachmentMessageFrame(threadId, "요약해줘", clientMsgId, UUID.randomUUID()),
+				WsTestExchange.chatMessageFrame(threadId, "다음 말"));
+
+		assertThat(errors(sent)).singleElement().asString().contains("\"code\":\"INTERNAL_ERROR\"",
+				"\"threadId\":\"" + threadId + "\"", "\"clientMsgId\":\"" + clientMsgId + "\"");
+		assertThat(sent).filteredOn(frame -> frame.contains("\"type\":\"chat.message\"")).singleElement().asString()
+				.contains("다음 말");
+	}
+
+	/** 1:1도 같다 — 이미 있는 방과, 첫 발화가 방을 만드는 새 대화(구독하지 않은 방) 모두(이슈 #561). */
+	@Test
+	void keepsTheConnectionWhenTheAttachmentCheckFailsInADirectRoom() {
+		UUID threadId = UUID.randomUUID();
+		UUID clientMsgId = UUID.randomUUID();
+		String message = attachmentMessageFrame(threadId, "요약해줘", clientMsgId, UUID.randomUUID());
+		String ping = "{\"type\":\"ping\"}";
+
+		for (List<String> frames : List.of(List.of(WsTestExchange.subscribeFrame(threadId), message, ping),
+				List.of(message, ping))) {
+			List<String> sent = runFramesUntil(admittingDirectOwner(), unreachableFiles(), seen("\"type\":\"pong\""),
+					frames.toArray(String[]::new));
+
+			assertThat(errors(sent)).singleElement().asString().contains("\"code\":\"INTERNAL_ERROR\"",
+					"\"threadId\":\"" + threadId + "\"", "\"clientMsgId\":\"" + clientMsgId + "\"");
+			assertThat(sent).anyMatch(frame -> frame.contains("\"type\":\"pong\""));
+		}
+	}
+
+	/** 첨부가 없으면 첨부를 확인하러 DB에 가지 않는다 — 확인이 트랜잭션이라 빈 목록이어도 DB 연결을 얻는다(이슈 #561). */
+	@Test
+	void doesNotCheckAttachmentsWhenAMessageHasNone() {
+		UUID threadId = UUID.randomUUID();
+		MsgFileService msgFileService = unreachableFiles();
+
+		List<String> sent = runFramesUntil(admittingMembership(), msgFileService, seen("\"type\":\"chat.message\""),
+				WsTestExchange.subscribeFrame(threadId), WsTestExchange.chatMessageFrame(threadId, "첨부 없는 말"));
+
+		assertThat(sent).anyMatch(frame -> frame.contains("첨부 없는 말"));
+		verify(msgFileService, never()).resolveForMessageBlocking(any(), any());
+	}
+
+	/** 처리하지 못한 메시지는 어느 방의 어떤 요청인지 로그에 남긴다. 내용은 남기지 않는다(이슈 #561). */
+	@Test
+	@ExtendWith(OutputCaptureExtension.class)
+	void logsWhichMessageFailedWithoutItsContent(CapturedOutput output) {
+		UUID threadId = UUID.randomUUID();
+		UUID turnId = UUID.randomUUID();
+
+		runFramesUntil(admittingMembership(), unreachableFiles(), seen("\"type\":\"error\""),
+				WsTestExchange.subscribeFrame(threadId),
+				attachmentMessageFrame(threadId, "남기면 안 되는 내용", UUID.randomUUID(), turnId));
+
+		assertThat(output.getAll().lines()).anyMatch(line -> line.contains("ERROR")
+				&& line.contains("threadId=" + threadId) && line.contains("traceId=" + turnId)
+				&& line.contains("attachments=1"));
+		assertThat(output.getAll()).contains("CannotCreateTransactionException").doesNotContain("남기면 안 되는 내용");
+	}
+
+	/** 받아들이기 전에 거절하면 어느 메시지인지(clientMsgId) 함께 알린다 — 화면이 내용을 되돌려 준다(이슈 #561). */
+	@Test
+	void namesTheMessageItRefuses() {
+		ThreadMembershipService left = admittingMembership();
+		when(left.isActiveParticipant(any(), any())).thenReturn(Mono.just(true), Mono.just(false));
+		assertRefusalNamesTheMessage(left, "FORBIDDEN");
+
+		ThreadMembershipService roomGone = admittingMembership();
+		when(roomGone.kindOf(any())).thenReturn(Mono.just(Optional.of(ThrKind.COLLAB)), Mono.just(Optional.empty()));
+		assertRefusalNamesTheMessage(roomGone, "FORBIDDEN");
+
+		ThreadMembershipService notOwner = admittingDirectOwner();
+		when(notOwner.canUseDirect(any(), any(), any())).thenReturn(Mono.just(true), Mono.just(false));
+		assertRefusalNamesTheMessage(notOwner, "FORBIDDEN");
+
+		ThreadMembershipService databaseDown = admittingMembership();
+		when(databaseDown.kindOf(any())).thenReturn(Mono.just(Optional.of(ThrKind.COLLAB)),
+				Mono.error(new CannotCreateTransactionException("db down")));
+		assertRefusalNamesTheMessage(databaseDown, "INTERNAL_ERROR");
+
+		ThreadMembershipService locked = admittingMembership();
+		when(locked.isOpenForWriting(any())).thenReturn(Mono.just(false));
+		assertRefusalNamesTheMessage(locked, "THREAD_LOCKED");
+	}
+
+	private static void assertRefusalNamesTheMessage(ThreadMembershipService membership, String code) {
+		UUID threadId = UUID.randomUUID();
+		UUID clientMsgId = UUID.randomUUID();
+
+		List<String> sent = runFrames(membership, WsTestExchange.subscribeFrame(threadId),
+				WsTestExchange.chatMessageFrame(threadId, "hello", clientMsgId, UUID.randomUUID()));
+
+		assertThat(errors(sent)).singleElement().asString()
+				.contains("\"code\":\"" + code + "\"", "\"clientMsgId\":\"" + clientMsgId + "\"");
+	}
+
+	/** 방 대기열에 넣다 예외가 나도 어느 메시지인지 알린다(이슈 #561). */
+	@Test
+	void namesTheMessageThatCouldNotBeQueued() {
+		UUID threadId = UUID.randomUUID();
+		UUID clientMsgId = UUID.randomUUID();
+		ThreadMessageDispatcher dispatcher = mock(ThreadMessageDispatcher.class);
+		when(dispatcher.dispatch(any())).thenThrow(new IllegalStateException("queue failure"));
+
+		List<String> sent = connect(new RoomSessionRegistry(Duration.ofMillis(50)), dispatcher, "collab-member",
+				Flux.concat(Flux.just(WsTestExchange.subscribeFrame(threadId),
+						WsTestExchange.chatMessageFrame(threadId, "hello", clientMsgId, UUID.randomUUID())), Flux.never()),
+				seen("\"type\":\"error\""));
+
+		assertThat(errors(sent)).singleElement().asString()
+				.contains("\"code\":\"INTERNAL_ERROR\"", "\"clientMsgId\":\"" + clientMsgId + "\"");
+	}
+
+	/**
+	* AI를 부르기만 하고 물은 말이 없는 메시지는 방에 그대로 보인다 — 오류에 clientMsgId를 실으면 화면이 "보내지 못했다"며
+	* 되돌려 줘 같은 말을 두 번 올리게 된다(이슈 #561).
+	*/
+	@Test
+	void doesNotNameAMessageThatWasShownInTheRoom() {
+		UUID threadId = UUID.randomUUID();
+		UUID clientMsgId = UUID.randomUUID();
+
+		List<String> sent = runFramesUntil(admittingMembership(), mock(MsgFileService.class),
+				seen("\"type\":\"chat.message\"").and(seen("\"type\":\"error\"")), WsTestExchange.subscribeFrame(threadId),
+				WsTestExchange.chatMessageFrame(threadId, "@AI", clientMsgId, UUID.randomUUID()));
+
+		assertThat(sent).anyMatch(frame -> frame.contains("\"type\":\"chat.message\"")
+				&& frame.contains("\"clientMsgId\":\"" + clientMsgId + "\""));
+		assertThat(errors(sent)).singleElement().asString()
+				.contains("\"code\":\"MALFORMED_REQUEST\"", "\"clientMsgId\":null");
+	}
+
+	/** 형식이 틀린 발화는 그대로 다시 보내도 받을 수 없어, 되돌려 주라고 하지 않는다(이슈 #561). */
+	@Test
+	void doesNotNameAMalformedMessage() {
+		UUID threadId = UUID.randomUUID();
+
+		List<String> sent = runFrames(admittingMembership(), WsTestExchange.subscribeFrame(threadId),
+				WsTestExchange.chatMessageFrame(threadId, "   "));
+
+		assertThat(errors(sent)).singleElement().asString()
+				.contains("\"code\":\"MALFORMED_REQUEST\"", "\"clientMsgId\":null");
+	}
+
+	/**
+	* 멈추려는 순간 DB 오류가 나도 연결은 유지한다(이슈 #561). 화면에는 알리지 않는다 — 답변이 계속 흐르고 중지 버튼도 남아
+	* 있어 다시 누르면 된다.
+	*/
+	@Test
+	void keepsTheConnectionWhenAStopRequestFails() {
+		UUID threadId = UUID.randomUUID();
+		ThreadMembershipService membership = admittingMembership();
+		when(membership.kindOf(any())).thenReturn(Mono.just(Optional.of(ThrKind.COLLAB)),
+				Mono.error(new CannotCreateTransactionException("db down")));
+
+		List<String> sent = runFramesUntil(membership, mock(MsgFileService.class), seen("\"type\":\"pong\""),
+				WsTestExchange.subscribeFrame(threadId),
+				"{\"type\":\"chat.cancel\",\"threadId\":\"" + threadId + "\",\"turnId\":\"" + UUID.randomUUID() + "\"}",
+				"{\"type\":\"ping\"}");
+
+		assertThat(sent).anyMatch(frame -> frame.contains("\"type\":\"pong\""));
+		assertThat(errors(sent)).isEmpty();
+		verify(membership, times(2)).kindOf(threadId);
+	}
+
+	/** DB 연결을 얻지 못하는 첨부 확인. 실제 서비스는 트랜잭션을 여는 자리에서 같은 예외를 낸다. */
+	private static MsgFileService unreachableFiles() {
+		MsgFileService msgFileService = mock(MsgFileService.class);
+		when(msgFileService.resolveForMessageBlocking(any(), any()))
+				.thenThrow(new CannotCreateTransactionException("Connection is not available"));
+		return msgFileService;
+	}
+
+	/** 첨부 하나를 실은 발화 한 장. */
+	private static String attachmentMessageFrame(UUID threadId, String content, UUID clientMsgId, UUID turnId) {
+		return "{\"type\":\"chat.message\",\"threadId\":\"" + threadId + "\",\"content\":\"" + content
+				+ "\",\"clientMsgId\":\"" + clientMsgId + "\",\"turnId\":\"" + turnId + "\",\"attachmentIds\":[\""
+				+ UUID.randomUUID() + "\"]}";
+	}
+
+	private static List<String> errors(List<String> sent) {
+		return sent.stream().filter(frame -> frame.contains("\"type\":\"error\"")).toList();
+	}
+
+	private static java.util.function.Predicate<List<String>> seen(String marker) {
+		return frames -> frames.stream().anyMatch(frame -> frame.contains(marker));
 	}
 
 	/**

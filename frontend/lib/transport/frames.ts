@@ -167,7 +167,8 @@ export interface PresenceSnapshotFrame {
  * threadId가 null일 수 있다.
  *
  * MESSAGE_NOT_SENT는 서버가 받은 협업방 메시지를 방에 보이기 전에 잃었다는 뜻이다(이슈 #557). 잃은 메시지마다 보낸 사람에게만
- * 오고, clientMsgId가 어느 메시지인지 가리킨다. 그 밖의 오류나 옛 서버의 프레임에는 clientMsgId가 null이거나 없다. */
+ * 온다. clientMsgId는 그렇게 잃었거나 서버가 받아들이지 않은 메시지를 가리킨다(이슈 #561). 그 밖의 오류나 옛 서버의
+ * 프레임에는 null이거나 없다. */
 export interface WsErrorFrame {
   type: 'error';
   threadId: string | null;

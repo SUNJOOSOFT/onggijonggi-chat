@@ -66,7 +66,7 @@ export const HISTORY_PAGE_SIZE = 50;
 /** 받은 메시지를 방에 보이지 못했다는 오류 코드(이슈 #557). 보낸 사람에게만 온다. */
 const MESSAGE_NOT_SENT_CODE = 'MESSAGE_NOT_SENT';
 
-/** 서버가 방에 보이지 못한 내 메시지(이슈 #557). 그대로 다시 보낼 수 있게 보낸 값을 든다. */
+/** 서버가 잃었거나(이슈 #557) 받아들이지 않아(이슈 #561) 방에 보이지 못한 내 메시지. 그대로 다시 보낼 수 있게 보낸 값을 든다. */
 export interface UnsentMessage {
   clientMsgId: string;
   content: string;
@@ -163,7 +163,12 @@ export interface Room {
     reuseClientMsgId?: string,
     attachmentIds?: string[],
   ) => { clientMsgId: string; turnId: string } | null;
-  /** 이 화면에서 보냈지만 서버가 방에 보이지 못한 메시지(이슈 #557). 방을 나가거나 새로고침하면 사라진다. */
+  /** 권한을 잃어 이 방의 구독을 닫았는지(이슈 #561). 다시 연결돼도 풀리지 않아, 방에 다시 들어오기 전에는 보낼 수 없다. */
+  closed: boolean;
+  /**
+   * 이 화면에서 보냈지만 서버가 잃었거나(이슈 #557) 받아들이지 않은(이슈 #561) 메시지. 받아들이지 않은 이유는 state.error로
+   * 온다. 방을 나가거나 새로고침하면 사라진다.
+   */
   unsent: UnsentMessage[];
   /** 보내지 못한 메시지를 그대로 다시 보낸다. 방에 보이면 목록에서 빠지고, 또 실패하면 남는다. 끊겨 있어 못 보냈으면 false. */
   resendUnsent: (clientMsgId: string) => boolean;
@@ -240,9 +245,10 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
   fetchHistoryRef.current = fetchHistory;
   const onHistoryErrorRef = useRef(onHistoryError);
   onHistoryErrorRef.current = onHistoryError;
-  /** 아직 에코를 못 받은 내 메시지. bootstrap 승격 판단과 보내지 못한 메시지를 되찾는 데(이슈 #557) 쓰고, 에코를 받는 즉시 지운다. */
+  /** 아직 에코를 못 받은 내 메시지. bootstrap 승격 판단과 보내지 못한 메시지를 되찾는 데(이슈 #557·#561) 쓰고, 에코를 받는 즉시 지운다. */
   const pendingEchoesRef = useRef<Map<string, UnsentMessage>>(new Map());
   const [unsent, setUnsent] = useState<UnsentMessage[]>([]);
+  const [closed, setClosed] = useState(false);
   /** 따라잡기 요청에 실을 커서. WS 콜백이 최신 값을 봐야 해서 ref로 따로 둔다. */
   const lastSeqRef = useRef<number | null>(null);
   /** 진입 이력 조회가 실패해 화면이 비어 있는 상태(이슈 #442). 빈 방 안내를 보이지 않고, 한도가 풀리면 다시 읽는다. */
@@ -277,6 +283,7 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
     // 방을 바꾸면 이전 방에서 입력 중이던 사람을 지운다.
     setTypingPeers([]);
     setUnsent([]);
+    setClosed(false);
     setHistoryPending(true);
     historyFailedRef.current = false;
     setHistoryFailed(false);
@@ -418,26 +425,31 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
         }
         if (frame.type === 'error') {
           console.error(`[room] WS error traceId=${frame.traceId}`);
-          // 내가 보낸 메시지면 배너 대신 그 메시지를 되돌려 준다(이슈 #557). 이 화면이 모르는 것(보낸 뒤 방을 나갔다 왔거나
-          // 새로고침했거나 다른 탭에서 보낸 것)은 아래로 흘려보내 배너로 알린다.
-          const lost =
-            frame.code === MESSAGE_NOT_SENT_CODE && frame.clientMsgId
-              ? pendingEchoesRef.current.get(frame.clientMsgId)
-              : undefined;
-          if (lost !== undefined) {
+          // 서버가 잃었거나(이슈 #557) 받아들이지 않은(이슈 #561) 내 메시지면 되돌려 준다. 이 화면이 모르는 것(보낸 뒤 방을
+          // 나갔다 왔거나 새로고침했거나 다른 탭에서 보낸 것)은 배너로만 알린다.
+          const returned = frame.clientMsgId
+            ? pendingEchoesRef.current.get(frame.clientMsgId)
+            : undefined;
+          if (returned !== undefined) {
             // 기억은 지우지 않는다 — 같은 알림이 두 번 오거나(연결을 갈아 끼우는 동안), 다시 보낸 것이 이 알림 뒤에 보일 수 있다.
             setUnsent((current) =>
-              current.some((entry) => entry.clientMsgId === lost.clientMsgId)
+              current.some(
+                (entry) => entry.clientMsgId === returned.clientMsgId,
+              )
                 ? current.map((entry) =>
-                    entry.clientMsgId === lost.clientMsgId ? lost : entry,
+                    entry.clientMsgId === returned.clientMsgId
+                      ? returned
+                      : entry,
                   )
-                : [...current, lost],
+                : [...current, returned],
             );
-            return;
+            // 잃은 것은 되돌려 준 목록으로 충분하다. 거절은 이유가 따로 있어 아래로 흘려보내 함께 알린다(이슈 #561).
+            if (frame.code === MESSAGE_NOT_SENT_CODE) return;
+          } else if (!isAnswerError(frame.code)) {
+            // 다시 보낸 메시지의 오류일 수 있지만 어느 것인지 모른다(거절에 clientMsgId를 싣지 않는 옛 서버, 구독이 풀려
+            // 에코를 놓친 때). 모두 되돌린다 — 실패한 것이 아니면 에코가 올 때 목록에서 뺀다.
+            setUnsent(stopSending);
           }
-          // 다시 보낸 메시지가 받기 전에 거절됐을 수 있다. 거절 오류에는 clientMsgId가 없어 어느 것인지 몰라 모두 되돌린다 —
-          // 거절된 것이 아니면 에코가 올 때 목록에서 뺀다.
-          if (!isAnswerError(frame.code)) setUnsent(stopSending);
           // 서버가 이 방 구독을 잃었다(이슈 #161). 다시 거는 것은 허브가 이미 했고, 그 사이의
           // 구멍은 재연결과 같은 방법으로 메운다.
           // 끊긴 사이의 끝·시작 알림도 놓쳤으니 진행 표시를 비운다 — 다시 구독하면 서버가 지금 모습을 보낸다(이슈 #551).
@@ -561,6 +573,7 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
   useEffect(() => {
     if (isForbidden(state.error) && promotedRef.current) {
       subscriptionRef.current?.close();
+      setClosed(true);
     }
   }, [state.error]);
 
@@ -767,6 +780,7 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
     historyFailed,
     historyPending,
     send,
+    closed,
     unsent,
     resendUnsent,
     discardUnsent,

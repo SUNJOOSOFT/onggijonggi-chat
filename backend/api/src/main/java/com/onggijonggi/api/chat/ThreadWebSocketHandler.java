@@ -363,17 +363,28 @@ public class ThreadWebSocketHandler implements WebSocketHandler {
 		if (!messageRateLimiter.tryAcquire(actor.subject())) {
 			log.debug("WebSocket message rate limited threadId={} traceId={}", threadId, traceId);
 			return Mono.just(new ErrorFrame(threadId, "RATE_LIMITED",
-					"메시지를 너무 빠르게 보내고 있습니다. 잠시 후 다시 시도해 주세요.", traceId));
+					"메시지를 너무 빠르게 보내고 있습니다. 잠시 후 다시 시도해 주세요.", traceId, inbound.clientMsgId()));
 		}
 
 		// 첨부는 방송 프레임에 이름을 실어야 해서 저장 전에 확인한다. 본인이 올렸고 아직 다른 발화에
 		// 실리지 않은 것만 받는다 — 아니면 이 프레임만 거절하고 연결은 유지한다.
-		return Mono.fromCallable(() -> msgFileService.resolveForMessageBlocking(connection.userId(),
-						inbound.attachmentIds()))
-				.subscribeOn(Schedulers.boundedElastic())
+		// 첨부가 없으면 부르지 않는다 — 트랜잭션이라 빈 목록으로 불러도 DB 연결을 얻는다(이슈 #561).
+		Mono<List<MsgFile>> resolved = hasAttachments
+				? Mono.fromCallable(() -> msgFileService.resolveForMessageBlocking(connection.userId(),
+								inbound.attachmentIds()))
+						.subscribeOn(Schedulers.boundedElastic())
+				: Mono.just(List.of());
+		return resolved
 				.flatMap(files -> routeChatMessage(inbound, files, connection, actor, traceId))
-				.onErrorResume(MsgFileRejectedException.class,
-						error -> Mono.just(new ErrorFrame(threadId, error.getCode(), error.getMessage(), traceId)));
+				.onErrorResume(MsgFileRejectedException.class, error -> Mono.just(
+						new ErrorFrame(threadId, error.getCode(), error.getMessage(), traceId, inbound.clientMsgId())))
+				// 여기서 놓치면 인바운드 처리 전체가 에러로 끝나 이 연결의 다른 방까지 끊긴다(이슈 #561).
+				.onErrorResume(error -> {
+					log.error("WebSocket chat message failed threadId={} traceId={} connectionId={} attachments={}",
+							threadId, traceId, connection.id(), hasAttachments ? inbound.attachmentIds().size() : 0, error);
+					return Mono.just(new ErrorFrame(threadId, "INTERNAL_ERROR", "메시지를 처리하지 못했습니다.", traceId,
+							inbound.clientMsgId()));
+				});
 	}
 
 	private Mono<WsFrame> routeChatMessage(InboundChatMessage inbound, List<MsgFile> files, Connection connection,
@@ -399,11 +410,11 @@ public class ThreadWebSocketHandler implements WebSocketHandler {
 					Optional<ThrKind> kind = check.getT2();
 					if (!participant) {
 						return Mono.just(new ErrorFrame(threadId, "FORBIDDEN",
-								"이 방에 메시지를 보낼 권한이 없습니다.", traceId));
+								"이 방에 메시지를 보낼 권한이 없습니다.", traceId, inbound.clientMsgId()));
 					}
 					if (kind.isEmpty()) {
 						return Mono.just(new ErrorFrame(threadId, "FORBIDDEN",
-								"이 방에 메시지를 보낼 권한이 없습니다.", traceId));
+								"이 방에 메시지를 보낼 권한이 없습니다.", traceId, inbound.clientMsgId()));
 					}
 					if (kind.get() == ThrKind.DIRECT) {
 						if (inbound.clientMsgId() == null || inbound.turnId() == null) {
@@ -428,7 +439,7 @@ public class ThreadWebSocketHandler implements WebSocketHandler {
 								.onErrorResume(error -> reportDirectReserveFailure(threadId, roomGeneration.get(),
 										inbound.turnId(), traceId, error))
 										: Mono.just(new ErrorFrame(threadId, "FORBIDDEN",
-												"이 방에 메시지를 보낼 권한이 없습니다.", traceId)));
+												"이 방에 메시지를 보낼 권한이 없습니다.", traceId, inbound.clientMsgId())));
 					}
 					ChatMessageCommand command = new ChatMessageCommand(threadId, kind.get(), connection.userId(),
 							actor.subject(), actor.displayName(), inbound.content(), files, inbound.model(),
@@ -438,13 +449,13 @@ public class ThreadWebSocketHandler implements WebSocketHandler {
 							.flatMap(inWorkspace -> inWorkspace
 									? rejectIfLocked(command, traceId, authorizationEpoch)
 									: Mono.just(new ErrorFrame(threadId, "FORBIDDEN",
-											"이 방에 메시지를 보낼 권한이 없습니다.", traceId)));
+											"이 방에 메시지를 보낼 권한이 없습니다.", traceId, inbound.clientMsgId())));
 				})
 				.onErrorResume(error -> {
 					log.error("WebSocket membership re-check failed threadId={} traceId={}",
 							threadId, traceId, error);
 					return Mono.just(new ErrorFrame(threadId, "INTERNAL_ERROR",
-							"메시지를 처리하지 못했습니다.", traceId));
+							"메시지를 처리하지 못했습니다.", traceId, inbound.clientMsgId()));
 				});
 	}
 
@@ -618,16 +629,20 @@ public class ThreadWebSocketHandler implements WebSocketHandler {
 						error -> Mono.just(idempotencyConflict(threadId, traceId)))
 				.onErrorResume(ResponseStatusException.class, error -> {
 					int status = error.getStatusCode().value();
-					if (status == HttpStatus.NOT_FOUND.value()) return Mono.just(notSubscribed(threadId, traceId));
+					if (status == HttpStatus.NOT_FOUND.value())
+						return Mono.just(notSubscribed(threadId, traceId, inbound.clientMsgId()));
 					if (status == HttpStatus.FORBIDDEN.value())
-						return Mono.just(new ErrorFrame(threadId, "FORBIDDEN", "이 방에 메시지를 보낼 권한이 없습니다.", traceId));
+						return Mono.just(new ErrorFrame(threadId, "FORBIDDEN", "이 방에 메시지를 보낼 권한이 없습니다.", traceId,
+								inbound.clientMsgId()));
 					if (status == HttpStatus.SERVICE_UNAVAILABLE.value())
-						return Mono.just(new ErrorFrame(threadId, "SERVICE_UNAVAILABLE", "대화 서비스를 사용할 수 없습니다.", traceId));
+						return Mono.just(new ErrorFrame(threadId, "SERVICE_UNAVAILABLE", "대화 서비스를 사용할 수 없습니다.", traceId,
+								inbound.clientMsgId()));
 					return Mono.error(error);
 				})
 				.onErrorResume(error -> {
 					log.error("DIRECT bootstrap 실패 threadId={} traceId={}", threadId, traceId, error);
-					return Mono.just(new ErrorFrame(threadId, "INTERNAL_ERROR", "방을 시작하지 못했습니다.", traceId));
+					return Mono.just(new ErrorFrame(threadId, "INTERNAL_ERROR", "방을 시작하지 못했습니다.", traceId,
+							inbound.clientMsgId()));
 				});
 	}
 
@@ -659,11 +674,14 @@ public class ThreadWebSocketHandler implements WebSocketHandler {
 	}
 
 	/**
-	* 취소는 DB를 보지 않는다 — 멈출 대상은 메모리에 있는 턴이고, 누가 불렀는지도 디스패처가
+	* DB에서는 방 종류와 1:1의 소유자만 본다 — 멈출 대상은 메모리에 있는 턴이고, 누가 불렀는지도 디스패처가
 	* 들고 있다. 보낸 연결이 아니라 사람(subject)으로 찾아, 요청한 사람은 방을 떠났다 돌아와도 멈출 수 있다(이슈 #413). 참가자 재확인을 하지 않는 이유도 같다: 방에서 빠진 사람이 자기가 띄운 턴을 거두는 것을
 	* 막을 이유가 없다. 발화 빈도 제한(#74)에도 세지 않는다 — 발화가 아니고 비용도 없다.
 	*
 	* 이 커넥션이 구독하지 않은 방의 취소는 찾을 턴이 없는 것과 같다 — 조용히 넘어간다.
+	*
+	* DB 오류로 멈추지 못하면 로그만 남기고 연결은 유지한다(이슈 #561). 화면에는 알리지 않는다 — 중지 버튼이 남아 있어 다시
+	* 누르면 되고, 오류를 보내면 1:1 화면이 "다시 시도"를 붙여 질문을 또 보내게 한다.
 	*/
 	private Mono<WsFrame> handleCancel(InboundChatCancel inbound, Connection connection, String traceId) {
 		if (inbound.threadId() == null || inbound.turnId() == null) {
@@ -674,7 +692,7 @@ public class ThreadWebSocketHandler implements WebSocketHandler {
 			return Mono.empty();
 		}
 		return threadMembershipService.kindOf(inbound.threadId())
-				.flatMap(kind -> {
+				.<WsFrame>flatMap(kind -> {
 					if (kind.filter(value -> value == ThrKind.DIRECT).isPresent()) {
 						return threadMembershipService.isActiveDirectOwner(inbound.threadId(), connection.userId())
 								.flatMap(owner -> owner
@@ -686,6 +704,10 @@ public class ThreadWebSocketHandler implements WebSocketHandler {
 					if (kind.isPresent()) {
 						threadMessageDispatcher.cancel(inbound.threadId(), inbound.turnId(), connection.actor().subject());
 					}
+					return Mono.empty();
+				})
+				.onErrorResume(error -> {
+					log.error("WebSocket cancel failed threadId={} traceId={}", inbound.threadId(), traceId, error);
 					return Mono.empty();
 				});
 	}
@@ -802,7 +824,7 @@ public class ThreadWebSocketHandler implements WebSocketHandler {
 				.doOnSuccess(ignored -> {
 					log.warn("Unsubscribing slow room consumer threadId={} connectionId={}", threadId,
 							connection.id());
-					endSubscription(connection, threadId, membership.left(), notSubscribed(threadId, newTraceId()));
+					endSubscription(connection, threadId, membership.left(), notSubscribed(threadId, newTraceId(), null));
 				})
 				.subscribe();
 	}
@@ -849,7 +871,7 @@ public class ThreadWebSocketHandler implements WebSocketHandler {
 				.flatMap(open -> open
 						? dispatch(command, traceId, authorizationEpoch)
 						: Mono.just(new ErrorFrame(command.threadId(), "THREAD_LOCKED",
-								"잠기거나 보관된 방에는 메시지를 보낼 수 없습니다.", traceId)));
+								"잠기거나 보관된 방에는 메시지를 보낼 수 없습니다.", traceId, command.clientMsgId())));
 	}
 
 	/**
@@ -866,7 +888,7 @@ public class ThreadWebSocketHandler implements WebSocketHandler {
 						() -> threadMessageDispatcher.dispatch(command));
 				if (!result.current()) {
 					return Mono.just(new ErrorFrame(command.threadId(), "FORBIDDEN",
-							"이 방에 메시지를 보낼 권한이 없습니다.", traceId));
+							"이 방에 메시지를 보낼 권한이 없습니다.", traceId, command.clientMsgId()));
 				}
 				return Mono.justOrEmpty(result.value());
 			}
@@ -875,7 +897,7 @@ public class ThreadWebSocketHandler implements WebSocketHandler {
 			log.error("WebSocket room broadcast failed threadId={} traceId={}",
 					command.threadId(), traceId, error);
 			return Mono.just(new ErrorFrame(command.threadId(), "INTERNAL_ERROR",
-					"메시지를 방송하지 못했습니다.", traceId));
+					"메시지를 방송하지 못했습니다.", traceId, command.clientMsgId()));
 		}
 	}
 
@@ -895,9 +917,10 @@ public class ThreadWebSocketHandler implements WebSocketHandler {
 	/**
 	* 이 커넥션에 그 방 구독이 없다(이슈 #161). 구독하지 않은 방에 보낸 발화에도, 버퍼가 넘쳐 서버가
 	* 구독을 푼 때에도 같은 코드로 알린다 — 클라이언트는 둘 다 "다시 구독하고 따라잡는다"로 답하면 된다.
+	* 버퍼가 넘친 때는 거절한 발화가 없어 clientMsgId가 null이다.
 	*/
-	private ErrorFrame notSubscribed(UUID threadId, String traceId) {
-		return new ErrorFrame(threadId, "NOT_SUBSCRIBED", "이 방을 구독하고 있지 않습니다.", traceId);
+	private ErrorFrame notSubscribed(UUID threadId, String traceId, String clientMsgId) {
+		return new ErrorFrame(threadId, "NOT_SUBSCRIBED", "이 방을 구독하고 있지 않습니다.", traceId, clientMsgId);
 	}
 
 	private String serialize(WsFrame frame) {

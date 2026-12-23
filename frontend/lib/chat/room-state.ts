@@ -233,6 +233,8 @@ export interface RoomError {
   code: string;
   message: string;
   traceId: string;
+  /** 서버가 잃었거나 받아들이지 않은 메시지(이슈 #561). 그 밖의 오류에는 없다. */
+  clientMsgId?: string | null;
 }
 
 export interface RoomState {
@@ -1275,6 +1277,7 @@ export function applyFrame(state: RoomState, frame: WsFrame): RoomState {
           code: frame.code,
           message: friendlyMessageForCode(frame.code),
           traceId: frame.traceId,
+          clientMsgId: frame.clientMsgId,
         },
       };
     }

@@ -451,6 +451,33 @@ class ThreadMessageDispatcherTest {
 				any(), anyList());
 	}
 
+	/** 방의 메시지 대기열이 가득 차 받지 못한 메시지는 어느 것인지 함께 답한다 — 화면이 내용을 되돌려 준다(이슈 #561). */
+	@Test
+	void namesTheMessageRefusedByAFullInbox() throws InterruptedException {
+		FailingRoomSessionRegistry registry = new FailingRoomSessionRegistry();
+		TestRoom room = new TestRoom(registry);
+		ThreadMessageDispatcher dispatcher = dispatcher(registry, mock(LlmChatStreamService.class));
+		registry.blockOnContent = "붙잡힌 발화";
+
+		try {
+			dispatcher.dispatch(command(room, "붙잡힌 발화"));
+			assertThat(registry.workerBlocked.await(1, TimeUnit.SECONDS)).isTrue();
+			// 대기열은 100건이고 워커가 한 건을 미리 꺼내 둘 수 있다.
+			Optional<ErrorFrame> refusal = Optional.empty();
+			int sent = 0;
+			while (refusal.isEmpty() && sent < 102) {
+				sent++;
+				refusal = dispatcher.dispatch(command(room, "뒤의 발화", "client-" + sent, null, null));
+			}
+
+			assertThat(refusal).isPresent();
+			assertThat(refusal.get().code()).isEqualTo("RATE_LIMITED");
+			assertThat(refusal.get().clientMsgId()).isEqualTo("client-" + sent);
+		} finally {
+			registry.releaseWorker.countDown();
+		}
+	}
+
 	/** 방이 지워지면 다시 보낼 곳이 없다 — 기다리던 메시지를 다시 보내 달라고 알리지 않는다(이슈 #557). */
 	@Test
 	void doesNotAskToResendWhenTheRoomIsDeleted() throws InterruptedException {
@@ -928,13 +955,14 @@ class ThreadMessageDispatcherTest {
 
 		assertThat(dispatcher.dispatch(command(room, "@AI first"))).isEmpty();
 		verify(llm, timeout(1000)).streamChat(any());
-		assertThat(dispatcher.dispatch(command(room, "@AI second"))).isEmpty();
+		assertThat(dispatcher.dispatch(command(room, "@AI second", "client-2", null, null))).isEmpty();
 
 		// AI 대기열이 찼는지는 워커가 순서대로 처리해봐야 정확하다 — 동기 반환이 아니라 방송으로 온다(#190).
 		awaitFrameCount(room.frames, 3);
 		assertThat(room.frames).filteredOn(ErrorFrame.class::isInstance)
-				.extracting(frame -> ((ErrorFrame) frame).code())
-				.containsExactly("RATE_LIMITED");
+				.extracting(frame -> ((ErrorFrame) frame).code(), frame -> ((ErrorFrame) frame).clientMsgId())
+				// 메시지는 방에 보였고 AI만 부르지 못했다 — clientMsgId를 실으면 화면이 되돌려 준다(이슈 #561).
+				.containsExactly(tuple("RATE_LIMITED", null));
 	}
 
 	/** 공백뿐인 출력은 실패다 — done 없이, 그 답을 가리키는 failed 끝 프레임(빈 내용)과 배너용 오류 프레임이 간다(이슈 #413). */
