@@ -280,6 +280,27 @@ describe('CollabRoom — 이미 올린 메시지를 AI에게 묻기(이슈 #486)
     fireEvent.click(askButtons()[0]);
     expect(released.ask).toHaveBeenCalledWith('m1');
   });
+
+  it('물은 뒤 끊겼으면 그사이의 이력을 받은 다음에, 서버가 진행 중이라고 하지 않는 것만 다시 보인다(이슈 #558)', () => {
+    const messages = [myMessage('m1', true), myMessage('m2', true)];
+    const interrupted = {
+      asked: new Map([
+        ['m1', 't1'],
+        ['m2', 't2'],
+      ]),
+      interruptedAsks: new Set(['t1', 't2']),
+      waiting: [{ turnId: 't2', agent: null }],
+    };
+    const current = room(messages, null, interrupted);
+    useRoom.mockReturnValue({ ...current, caughtUp: false });
+    const { rerender } = render(<CollabRoom threadId="room-1" />);
+    expect(screen.queryByRole('button', { name: 'AI에게 묻기' })).toBeNull();
+
+    useRoom.mockReturnValue(current);
+    rerender(<CollabRoom threadId="room-1" />);
+    fireEvent.click(screen.getByRole('button', { name: 'AI에게 묻기' }));
+    expect(current.ask).toHaveBeenCalledWith('m1');
+  });
 });
 
 describe('CollabRoom — "AI 질의됨" 표식(이슈 #486)', () => {

@@ -134,7 +134,7 @@ export interface Room {
   state: RoomState;
   connection: RoomConnection;
   /**
-   * 끊긴 사이의 이력까지 state에 들어왔는지(이슈 #563). 끊기면 false가 되고, 다시 연결된 뒤 이력을 받아야 true로 돌아온다 —
+   * 끊긴 사이의 이력까지 state에 들어왔는지(이슈 #563). 끊기거나 구독을 잃으면 false가 되고, 그 뒤 이력을 받아야 true로 돌아온다 —
    * 그 전에는 화면의 마지막 메시지가 서버의 마지막 메시지인지 알 수 없다. 이력을 받지 못하면 다음 연결까지 false다.
    */
   caughtUp: boolean;
@@ -284,7 +284,7 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
     // 재연결의 따라잡기는 최초 연결 따라잡기와 별개다 — 여기서 세는 것은 "그 뒤에 다시
     // 붙었는가"뿐이다(이슈 #190).
     let reconnected = false;
-    // 끊긴 횟수. 이력을 요청한 뒤 또 끊겼는지 본다(이슈 #563).
+    // 끊기거나 구독을 잃은 횟수. 이력을 요청한 뒤 또 그랬는지 본다(이슈 #563).
     let drops = 0;
     setCaughtUp(true);
 
@@ -441,7 +441,10 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
           // 서버가 이 방 구독을 잃었다(이슈 #161). 다시 거는 것은 허브가 이미 했고, 그 사이의
           // 구멍은 재연결과 같은 방법으로 메운다.
           // 끊긴 사이의 끝·시작 알림도 놓쳤으니 진행 표시를 비운다 — 다시 구독하면 서버가 지금 모습을 보낸다(이슈 #551).
+          // 끊긴 것과 같아 이력을 새로 받을 때까지는 따라잡지 못한 화면이다(이슈 #558).
           if (frame.code === 'NOT_SUBSCRIBED') {
+            drops += 1;
+            setCaughtUp(false);
             setState(clearLiveProgress);
             catchUp();
           }

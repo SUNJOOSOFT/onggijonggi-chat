@@ -66,6 +66,7 @@ import type { RoomMembershipNotice, RoomMessage } from '@/lib/chat/room-state';
 import {
   THINKING_ACTIVITY,
   isApprovalNotice,
+  isAskPending,
   isForbidden,
   isMembershipNotice,
   isNotice,
@@ -380,6 +381,7 @@ export function CollabRoom({ threadId }: { threadId: string }) {
   const {
     state,
     connection,
+    caughtUp,
     historyFailed,
     historyPending,
     send,
@@ -744,7 +746,7 @@ export function CollabRoom({ threadId }: { threadId: string }) {
                       quote={resolveReplyQuote(entry, messageById)}
                       onAsk={
                         connection === 'open' &&
-                        !state.asked.has(entry.id) &&
+                        !isAskPending(state, entry.id, caughtUp) &&
                         !askedMessageIds.has(entry.id)
                           ? ask
                           : undefined
