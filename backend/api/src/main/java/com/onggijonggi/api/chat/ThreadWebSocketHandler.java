@@ -957,7 +957,10 @@ public class ThreadWebSocketHandler implements WebSocketHandler {
 		return UUID.randomUUID().toString();
 	}
 
-	/** 턴 식별자가 있으면 그 값을 traceId로 쓴다(이슈 #160) — 한 턴이 내는 프레임과 로그를 이어 볼 수 있게. */
+	/**
+	* 턴 식별자가 있으면 그 값을 traceId로 쓴다(이슈 #160) — 한 턴이 내는 프레임과 로그를 이어 볼 수 있게. 화면은 거절된
+	* "AI에게 묻기"(chat.ask)가 어느 것인지 이 값으로 찾아 다시 물을 수 있게 하므로(이슈 #558) 거절 오류에도 그대로 싣는다.
+	*/
 	private static String traceIdOf(UUID turnId, String fallback) {
 		return turnId == null ? fallback : turnId.toString();
 	}

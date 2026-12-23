@@ -66,6 +66,8 @@ const TERMINAL_AI_ERROR_CODES = new Set([
 ]);
 /** 방의 AI 작업이 닫혀 기다리던 요청이 모두 취소됐다는 오류 코드. */
 const WAITING_CANCELLED_CODE = 'MESSAGE_DELIVERY_FAILED';
+/** 이미 AI에게 물은 메시지라서 "AI에게 묻기"를 거절한다는 오류 코드. */
+const ALREADY_ASKED_CODE = 'ALREADY_ASKED';
 
 /** 방의 AI 답변·요청에 관한 오류인지. 방 모두에게 오므로 내가 보낸 메시지의 결과로 읽으면 안 된다. */
 export function isAnswerError(code: string): boolean {
@@ -277,9 +279,14 @@ export interface RoomState {
   leftQueue: ReadonlySet<string>;
   /**
    * 이 화면에서 "AI에게 묻기"로 보낸 메시지 id → 그 턴(이슈 #486). 답변이 생기기까지 버튼을 감춰 연달아 누르는 것을
-   * 막는다 — 판정은 서버가 한다. 시작하지 못하고 취소되면 지워 다시 물을 수 있게 한다(이슈 #556).
+   * 막는다 — 판정은 서버가 한다. 시작하지 못하고 취소되거나(이슈 #556) 거절되면(이슈 #558) 지워 다시 물을 수 있게 한다.
    */
   asked: ReadonlyMap<string, string>;
+  /**
+   * asked 중 물은 뒤 신호가 끊긴 턴의 turnId(이슈 #558). 끊긴 사이의 취소·거절은 다시 오지 않아, 다시 붙은 뒤에는 서버가
+   * 말해 주는 것만 믿는다(isAskPending).
+   */
+  interruptedAsks: ReadonlySet<string>;
   /**
    * 지금까지 이력으로 받은 가장 작은 seq(이슈 #480) — 위로 스크롤해 이전 분을 이어 받을 때의 커서다. 이력을 한 건도 못
    * 받았으면 null이다. 화면에 그린 줄이 아니라 서버가 준 행 기준이라, 그리지 않는 줄(SYSTEM·빈 예약 행)만 있는 분도
@@ -320,6 +327,7 @@ export const initialRoomState: RoomState = {
   waiting: [],
   leftQueue: new Set(),
   asked: new Map(),
+  interruptedAsks: new Set(),
   oldestSeq: null,
   hasMoreHistory: false,
 };
@@ -331,11 +339,15 @@ function clearActivity(state: RoomState): RoomState {
 
 /**
  * 이 방의 신호가 끊겼을 때(연결 끊김·구독 해지) 진행 중 표시와 기다리는 요청을 지운다 — 끊긴 동안 끝·시작 알림을 놓칠 수
- * 있다(이슈 #397·#551). 다시 붙으면 서버가 지금 모습을 새로 보낸다.
+ * 있다(이슈 #397·#551). 다시 붙으면 서버가 지금 모습을 새로 보낸다. 그때까지 물어 둔 것은 끊긴 적이 있다고 적는다(이슈 #558).
  */
 export function clearLiveProgress(state: RoomState): RoomState {
   const cleared = clearActivity(state);
-  return cleared.waiting.length === 0 ? cleared : { ...cleared, waiting: [] };
+  const quiet =
+    cleared.waiting.length === 0 ? cleared : { ...cleared, waiting: [] };
+  return quiet.asked.size === 0
+    ? quiet
+    : { ...quiet, interruptedAsks: new Set(quiet.asked.values()) };
 }
 
 /** 그 턴이 대기열을 떠났다고 적고(시작·취소) 기다리는 표시를 지운다. 답변 조각마다 불리므로 바뀔 것이 없으면 그대로 둔다. */
@@ -357,12 +369,32 @@ export function markAsked(
   return { ...state, asked: new Map(state.asked).set(msgId, turnId) };
 }
 
-/** 취소된 턴으로 물었던 메시지를 다시 물을 수 있게 푼다. 그 뒤 다시 물었으면 턴이 달라 풀지 않는다. */
+/** 취소되거나 거절된 턴으로 물었던 메시지를 다시 물을 수 있게 푼다. 그 뒤 다시 물었으면 턴이 달라 풀지 않는다. */
 function releaseAsked(state: RoomState, turnId: string | null): RoomState {
   const left = [...state.asked].filter(([, asked]) => asked !== turnId);
   return left.length === state.asked.size
     ? state
     : { ...state, asked: new Map(left) };
+}
+
+/**
+ * 이 화면에서 물은 것이 아직 살아 있어 "AI에게 묻기"를 감춰야 하는지(이슈 #558). 물은 뒤 신호가 끊긴 적이 없으면 물은 대로
+ * 믿는다. 끊겼으면 그사이의 이력을 받을 때까지(caughtUp) 기다린 뒤, 시작했거나 차례를 기다린다고 서버가 알린 것만 감춘다 —
+ * 취소·거절된 것과 서버에 닿지 못한 것은 다시 물을 수 있어야 한다. 끝난 답변은 이력의 askedMsgId로 화면이 따로 안다.
+ */
+export function isAskPending(
+  state: RoomState,
+  msgId: string,
+  caughtUp: boolean,
+): boolean {
+  const turnId = state.asked.get(msgId);
+  if (turnId === undefined) return false;
+  return (
+    !caughtUp ||
+    !state.interruptedAsks.has(turnId) ||
+    state.leftQueue.has(turnId) ||
+    state.waiting.some((entry) => entry.turnId === turnId)
+  );
 }
 
 /** 그 msgId의 답변이 이미 있고 더 흐르지 않는지. 말풍선이 아직 없으면(도구가 첫 글자보다 먼저 돎) false다. */
@@ -1265,12 +1297,18 @@ export function applyFrame(state: RoomState, frame: WsFrame): RoomState {
           : state;
       // 종결 오류는 턴을 끝내므로 도구 진행 표시도 지운다(이슈 #397). 답변 말풍선이 생기기 전에 끝났을 수도 있다.
       // 기다리는 요청은 앞 답변의 오류와 관계없이 남는다 — 방의 AI 작업이 통째로 닫혔다는 오류에서만 모두 지운다(이슈 #551).
-      // 물었다는 표시(asked)는 여기서 풀지 않는다 — 그 사이 새로 보낸 요청은 살아 있고, 취소된 것은 하나씩 알려 온다(이슈 #556).
       const settled = terminal ? clearActivity(ended) : ended;
-      const nextState =
+      const waitingSettled =
         frame.code === WAITING_CANCELLED_CODE
           ? { ...settled, waiting: [] }
           : settled;
+      // "AI에게 묻기"가 거절되면 traceId가 그 턴의 turnId다(이슈 #558) — 그 메시지만 다시 물을 수 있게 푼다. 방이 닫혔다는
+      // 오류는 턴을 가리키지 않아 걸리지 않고, 취소된 것은 하나씩 알려 온다(이슈 #556). 이미 물은 메시지라는 거절과 시작한 뒤의
+      // 오류는 풀지 않는다 — 실패한 답변도 물은 것으로 친다.
+      const nextState =
+        frame.code === ALREADY_ASKED_CODE || state.leftQueue.has(frame.traceId)
+          ? waitingSettled
+          : releaseAsked(waitingSettled, frame.traceId);
       return {
         ...nextState,
         error: {

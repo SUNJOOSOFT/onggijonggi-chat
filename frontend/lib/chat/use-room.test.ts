@@ -16,6 +16,7 @@ import type { RoomListener } from '@/lib/api/ws-rooms';
 import type { ChatMessageFrame, WsFrame } from '@/lib/transport/frames';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { isAskPending } from './room-state';
 import { HISTORY_PAGE_SIZE, useRoom } from './use-room';
 
 const THREAD = 'thread-1';
@@ -583,6 +584,57 @@ describe('useRoom.ask — 이미 올린 메시지를 그대로 AI에게 묻기(�
     });
     expect(result.current.state.asked.size).toBe(0);
   });
+
+  it.each(['끊겼다 다시 연결되면', '서버가 방 구독을 잃으면'])(
+    '%s 이력을 다시 받을 때까지 감추고, 서버가 말하지 않은 요청은 다시 물을 수 있게 한다(이슈 #558)',
+    async (how) => {
+      capturedListeners = [];
+      mocks.subscribeRoom.mockImplementationOnce(
+        captureAnd({ send: vi.fn(() => true) }),
+      );
+      const fetchHistory = vi.fn().mockResolvedValue([]);
+      const { result } = renderHook(() => useRoom(THREAD, { fetchHistory }));
+      const listener = capturedListeners[0];
+      const pending = () => {
+        const { state, caughtUp } = result.current;
+        return isAskPending(state, 'msg-1', caughtUp);
+      };
+      act(() => listener.onOpenChange?.(true));
+      await waitFor(() => expect(fetchHistory).toHaveBeenCalledTimes(2));
+      act(() => {
+        result.current.ask('msg-1');
+      });
+      expect(pending()).toBe(true);
+
+      let release: (items: ThreadMessageItem[]) => void = () => undefined;
+      fetchHistory.mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            release = resolve;
+          }),
+      );
+      if (how.startsWith('서버')) {
+        act(() =>
+          listener.onFrame({
+            type: 'error',
+            threadId: THREAD,
+            code: 'NOT_SUBSCRIBED',
+            message: '',
+            traceId: '구독',
+          }),
+        );
+      } else {
+        act(() => listener.onOpenChange?.(false));
+        expect(pending()).toBe(true);
+        act(() => listener.onOpenChange?.(true));
+      }
+      expect(fetchHistory).toHaveBeenCalledTimes(3);
+      expect(pending()).toBe(true);
+
+      await act(async () => release([]));
+      expect(pending()).toBe(false);
+    },
+  );
 });
 
 describe('이전 대화 이어 받기(이슈 #480)', () => {
