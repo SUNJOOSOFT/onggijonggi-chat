@@ -4,7 +4,7 @@
  파일명 : collab-input.tsx (components/collab)
  설 명 : 협업방 입력창과 `@AI`·`@SOL`·`@FIN`·`@LAW` 안내(이슈 #19 완료 기준 ③, #357). 부를 에이전트를 버튼으로
  고르면 입력 앞머리의 멘션을 그것 하나로 바꾼다(서버는 종류가 섞이면 거절한다). 대화 상대 목록처럼 바깥에서도 같은 일을
- 할 수 있게 ref로 insertMention을 연다.
+ 할 수 있게 ref로 insertMention을 연다. 답변 아래 넘겨주기 버튼은 startHandoff로 글과 연결 칩을 채운다(이슈 #547).
 
  협업방은 1:1 채팅과 달리 "보냈는데 AI가 답하지 않는" 것이 정상 동작이라, 지금 쓰는 문장이
  AI를 부르는지 아닌지를 보내기 전에 보여주는 것이 이 화면의 핵심 안내다. 판정은 어디까지나
@@ -25,20 +25,33 @@ import {
 import { toast } from 'sonner';
 
 import { AttachButton, PendingAttachments } from '@/components/attachments';
-import { ArrowUpIcon, StopIcon } from '@/components/icons';
+import { ArrowUpIcon, CrossSmallIcon, StopIcon } from '@/components/icons';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { TYPING_RESEND_MS } from '@/lib/chat/typing';
 import { useAttachments } from '@/lib/chat/use-attachments';
-import { CALLABLE_AGENTS, callableInfo } from '@/lib/collab/agents';
+import {
+  type AgentKey,
+  CALLABLE_AGENTS,
+  agentInfo,
+  callableInfo,
+} from '@/lib/collab/agents';
+import {
+  handoffDraft,
+  handoffLabel,
+  withHandoffDraft,
+} from '@/lib/collab/handoff';
 import { mentionedKinds, withMention } from '@/lib/collab/mention';
+import type { HandoffRef } from '@/lib/transport/frames';
 import { cn } from '@/lib/utils';
 import { agentStyle } from './agent-style';
 
-/** 바깥(대화 상대 목록)이 입력창에 시키는 일. */
+/** 바깥(대화 상대 목록·답변 말풍선)이 입력창에 시키는 일. */
 export interface CollabInputHandle {
   /** 입력 앞머리의 멘션을 이것 하나로 바꾸고 입력창에 포커스를 준다. */
   insertMention: (mention: string) => void;
+  /** 앞 답변을 target에게 넘기는 글과 연결 칩을 채우고 입력창에 포커스를 준다. 보내지는 않는다. */
+  startHandoff: (answer: HandoffRef, target: AgentKey) => void;
   /** 입력창에 포커스를 준다. */
   focus: () => void;
 }
@@ -53,8 +66,13 @@ export function CollabInput({
 }: {
   /** 연결이 열려 있는지. 닫혀 있으면 보내기를 막는다. */
   canSend: boolean;
-  /** 실제 전송. 끊겨 있어 못 보냈으면 false를 돌려준다(큐잉하지 않는다). attachmentIds는 다 올라간 첨부다. */
-  onSend: (content: string, attachmentIds: string[]) => boolean;
+  /** 실제 전송. 끊겨 있어 못 보냈으면 false를 돌려준다(큐잉하지 않는다). attachmentIds는 다 올라간 첨부이고, handoffMsgId는
+   * 연결 칩이 붙어 있을 때 그 앞 답변이다. */
+  onSend: (
+    content: string,
+    attachmentIds: string[],
+    handoffMsgId?: string,
+  ) => boolean;
   /** 내가 부른 AI 답변이 흐르는 동안만 주어진다. 있으면 보내기 대신 중지를 그린다. */
   onCancel?: () => void;
   /** 다른 사람이 입력 중이면 그 문구(lib/chat/typing.ts의 typingLabel). 안내 줄 자리에 대신 보인다. */
@@ -62,10 +80,13 @@ export function CollabInput({
   /** 입력창에 글자가 있는지 바뀔 때마다(키를 누를 때마다) 부른다. 첨부가 올라가는 동안에도 부른다.
    * 얼마나 자주 알릴지는 받는 쪽이 정한다. */
   onTyping?: (active: boolean) => void;
-  /** insertMention·focus를 받는 ref. */
+  /** insertMention·startHandoff·focus를 받는 ref. */
   handleRef?: Ref<CollabInputHandle>;
 }) {
   const [input, setInput] = useState('');
+  const [handoff, setHandoff] = useState<HandoffRef | null>(null);
+  // 넘겨주기로 마지막에 채운 글. 다른 버튼을 이어 누르면 이것만 바꾼다.
+  const filledRef = useRef('');
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const attachments = useAttachments();
   const kinds = mentionedKinds(input);
@@ -99,6 +120,7 @@ export function CollabInput({
       !onSend(
         input,
         attachments.uploaded.map((attachment) => attachment.id),
+        handoff?.msgId,
       )
     ) {
       // 재연결될 때까지 쌓아 두지 않는다 — 뒤늦게 나가면 대화 순서가 어긋난다(ws-connection.ts).
@@ -106,6 +128,7 @@ export function CollabInput({
       return;
     }
     setInput('');
+    setHandoff(null);
     attachments.clear();
   };
 
@@ -114,8 +137,19 @@ export function CollabInput({
     setInput((current) => withMention(current, mention));
     textareaRef.current?.focus();
   };
+  const startHandoff = (answer: HandoffRef, target: AgentKey) => {
+    const previous = filledRef.current;
+    const draft = handoffDraft(answer.agent, target);
+    filledRef.current = draft;
+    setInput((current) =>
+      withHandoffDraft(current, previous, draft, agentInfo(target).mention),
+    );
+    setHandoff(answer);
+    textareaRef.current?.focus();
+  };
   useImperativeHandle(handleRef, () => ({
     insertMention,
+    startHandoff,
     focus: () => textareaRef.current?.focus(),
   }));
 
@@ -179,6 +213,32 @@ export function CollabInput({
         </div>
       </div>
 
+      {/* 문구가 처음부터 든 채로 생긴 줄은 읽히지 않을 수 있어, 늘 있는 자리의 글을 바꿔 알린다(이슈 #551과 같다). */}
+      <div role="status" className="sr-only">
+        {handoff &&
+          `${agentInfo(handoff.agent).label} 답변을 이어서 묻도록 연결했습니다.`}
+      </div>
+      {handoff && (
+        <div className="flex w-fit items-center gap-1.5 rounded-md border bg-background py-1 pl-2 pr-1 text-xs">
+          <span
+            aria-hidden="true"
+            className={cn('size-2 rounded-full', agentStyle(handoff.agent).dot)}
+          />
+          {handoffLabel(handoff.agent)}
+          <button
+            type="button"
+            className="shrink-0 rounded p-0.5 text-muted-foreground hover:bg-muted"
+            aria-label={`${agentInfo(handoff.agent).label} 답변 연결 지우기`}
+            onClick={() => {
+              setHandoff(null);
+              // 누른 버튼이 사라지므로 포커스를 이어 쓸 자리로 옮긴다.
+              textareaRef.current?.focus();
+            }}
+          >
+            <CrossSmallIcon size={12} />
+          </button>
+        </div>
+      )}
       <PendingAttachments
         items={attachments.items}
         onRemove={attachments.remove}

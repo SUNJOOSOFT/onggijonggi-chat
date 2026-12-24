@@ -58,6 +58,8 @@ export interface CollabThreadSummary {
   /** 방이 놓인 워크스페이스. 워크스페이스 트리가 없는 배포의 방은 null이다. */
   workspaceId: string | null;
   workspaceName: string | null;
+  /** 방의 상태. ACTIVE가 아니면 메시지를 보낼 수 없다(이슈 #547). 옛 서버는 보내지 않는다. */
+  status?: 'ACTIVE' | 'LOCKED' | 'ARCHIVED';
 }
 
 /**

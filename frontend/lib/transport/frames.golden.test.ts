@@ -73,6 +73,7 @@ const INBOUND_SAMPLES: {
     turnId: '',
     attachmentIds: [],
     timeZone: '',
+    handoffMsgId: '',
   },
   'chat.ask': {
     type: 'chat.ask',

@@ -13,5 +13,9 @@
     "fileName" : "보고서.pdf"
   } ],
   "askable" : true,
-  "createdAt" : "2026-10-16T05:41:07Z"
+  "createdAt" : "2026-10-16T05:41:07Z",
+  "handoff" : {
+    "msgId" : "77777777-7777-4777-8777-777777777777",
+    "agent" : "fin"
+  }
 }
