@@ -5,6 +5,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.UnaryOperator;
 import org.springframework.ai.tool.annotation.ToolParam;
 
 /**
@@ -31,6 +32,25 @@ public record ThreadDocumentPlan(String title, String format, List<Block> blocks
 			@ToolParam(required = false, description = "bullet_list와 numbered_list의 항목들.") List<String> items,
 			@ToolParam(required = false, description = "table의 열 제목들.") List<String> columns,
 			@ToolParam(required = false, description = "table의 행들. 각 행은 열 제목과 같은 개수의 칸을 가진다.") List<List<String>> rows) { }
+
+	/** 문서에 쓰일 글(제목·본문·항목·칸)을 모두 다듬은 새 계획. 검증 전이라 처음부터 비어 있던 값은 그대로 둔다. */
+	ThreadDocumentPlan withTexts(UnaryOperator<String> clean) {
+		return new ThreadDocumentPlan(cleaned(title, clean), format, blocks == null ? null : blocks.stream()
+				.map(block -> block == null ? null : new Block(block.type(), block.level(), cleaned(block.text(), clean),
+						each(block.items(), clean), each(block.columns(), clean),
+						block.rows() == null ? null : block.rows().stream().map(row -> each(row, clean)).toList()))
+				.toList());
+	}
+
+	private static List<String> each(List<String> texts, UnaryOperator<String> clean) {
+		return texts == null ? null : texts.stream().map(text -> cleaned(text, clean)).toList();
+	}
+
+	/** 다듬다가 비게 된 글은 "-"로 둔다. 빈 글이면 계획 전체가 거절되는데, 모델이 넘긴 글은 비어 있지 않아 무엇을 고칠지 알 수 없다. */
+	private static String cleaned(String text, UnaryOperator<String> clean) {
+		String result = clean.apply(text);
+		return result == null || !result.isBlank() || text.isBlank() ? result : "-";
+	}
 
 	/** 파일 확장자. 검증을 통과한 계획에서만 쓴다. */
 	String extension() {

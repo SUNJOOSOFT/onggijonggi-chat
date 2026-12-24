@@ -15,8 +15,8 @@ interface Options {
   /** 지금 불러온 가장 오래된 seq. 이어 받은 뒤 달라졌는지로 실패를 알아본다. */
   oldestSeq: number | null;
   loadOlder: () => void;
-  /** 끝까지 찾지 못했을 때. */
-  onNotFound: () => void;
+  /** 끝까지 찾지 못했을 때. more면 상한에 닿아 멈춘 것이라, 다시 누르면 더 앞에서 이어 찾는다. */
+  onNotFound: (more: boolean) => void;
 }
 
 /**
@@ -40,6 +40,9 @@ export function useJumpToMessage({
   const jump = useCallback(
     (messageId: string) => {
       if (has(messageId)) {
+        // 다른 메시지를 찾던 중이면 그만둔다 — 두면 이동한 뒤에 앞서 누른 메시지로 끌려간다.
+        progress.current = null;
+        setSeekingId(null);
         jumpToEntry(messageId);
         return;
       }
@@ -51,13 +54,12 @@ export function useJumpToMessage({
 
   useEffect(() => {
     if (seekingId === null || loading) return;
-    const stop = (notFound: boolean) => {
+    const stop = () => {
       progress.current = null;
       setSeekingId(null);
-      if (notFound) onNotFound();
     };
     if (has(seekingId)) {
-      stop(false);
+      stop();
       // 새로 그려진 뒤에 이동해야 그 요소가 있다.
       window.requestAnimationFrame(() => jumpToEntry(seekingId));
       return;
@@ -67,7 +69,8 @@ export function useJumpToMessage({
     // 한 번 받았는데 가장 오래된 seq가 그대로면 받기가 실패한 것이다.
     const failed = state.pages > 0 && state.seqAtCall === oldestSeq;
     if (!hasMore || failed || state.pages >= MAX_SEEK_PAGES) {
-      stop(true);
+      stop();
+      onNotFound(hasMore && !failed);
       return;
     }
     state.pages += 1;

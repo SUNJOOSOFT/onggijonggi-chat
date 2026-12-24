@@ -66,6 +66,9 @@ public class LlmChatStreamService {
 		if (request.createTool() != null) {
 			tools.add(request.createTool());
 		}
+		if (request.conversationTool() != null) {
+			tools.add(request.conversationTool());
+		}
 
 		// 모든 도구 호출이 이 턴의 공통 지점을 지나게 감싼다(이슈 #390). 감싸도 모델이 보는 도구 정의는 그대로고,
 		// 도구 루프(ToolCallingAdvisor)·스트림은 손대지 않는다.

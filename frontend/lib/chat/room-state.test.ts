@@ -594,6 +594,22 @@ describe('applyFrame - chat.answer 근거 합치기(이슈 #401)', () => {
       'https://b.com/',
     ]);
   });
+
+  it('방 대화 출처는 메시지마다 하나씩 남고, 끝 프레임이 다시 와도 겹치지 않는다(이슈 #531)', () => {
+    const said = (msgId: string): Citation => ({
+      kind: 'CONVERSATION',
+      docId: null,
+      title: '12/24 09:00 황정민 대리',
+      snippet: msgId,
+      score: 0,
+      msgId,
+    });
+    const done = answer('', 'done', { citations: [said('m1'), said('m2')] });
+
+    const state = fold([answer('답', 'streaming'), done, done]);
+
+    expect(chats(state)[0].citations.map((c) => c.msgId)).toEqual(['m1', 'm2']);
+  });
 });
 
 describe('applyFrame - chat.answer의 중지·거부(이슈 #162, §3.2)', () => {

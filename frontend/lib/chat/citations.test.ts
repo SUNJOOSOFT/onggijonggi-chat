@@ -36,6 +36,13 @@ describe('citationKey', () => {
     ).toBe('https://a.com/');
     expect(citationKey({ ...base, kind: 'WEB', docId: null })).toBeNull();
   });
+
+  it('방 대화 출처는 메시지로 가리고, 없으면 null이다(이슈 #531)', () => {
+    expect(citationKey({ ...base, kind: 'CONVERSATION', msgId: 'm1' })).toBe(
+      'm1',
+    );
+    expect(citationKey({ ...base, kind: 'CONVERSATION' })).toBeNull();
+  });
 });
 
 describe('safeWebUrl', () => {

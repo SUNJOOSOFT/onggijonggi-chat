@@ -27,26 +27,37 @@ record SpeakerLabels(ZoneId zone, Instant now) {
 
 	/** 사람이 쓴 메시지. name이 없으면 "알 수 없는 참여자"로 적는다. 여러 줄인 첨부는 이름표 아래 줄부터 온다. */
 	String human(String name, Instant at, String body, boolean withFiles) {
+		return "[" + humanLabel(name, at) + "]" + (withFiles ? "\n" : " ") + body;
+	}
+
+	/** 사람 이름표의 대괄호 안 글(`12/21 14:03 황정민 대리`). 대화 출처의 제목으로도 쓴다(이슈 #531). */
+	String humanLabel(String name, Instant at) {
 		// 이름은 사용자가 바꿀 수 있는 값이라 이름표를 닫거나 줄을 바꾸는 글자, 전문가로 보이게 하는 앞머리 @를 뺀다.
 		String shown = name == null ? ""
 				: name.replaceAll("[\\[\\]\\p{C}\\p{Zl}\\p{Zp}]", " ").replaceFirst("^[@\\s]+", "").strip();
-		return label(shown.isEmpty() ? UNKNOWN : shown, at) + (withFiles ? "\n" : " ") + body;
+		return time(at) + " " + (shown.isEmpty() ? UNKNOWN : shown);
 	}
 
 	/** 지금 부른 쪽이 예전에 한 답. */
 	String own(Agent agent, Instant at, String body) {
-		return label(mention(agent), at) + "\n" + body;
+		return "[" + time(at) + " " + mention(agent) + "]\n" + body;
 	}
 
 	/** 지금 부르지 않은 다른 전문가(또는 `@AI`)가 한 답. */
 	String other(Agent agent, Instant at, String body) {
-		return label(mention(agent) + "의 답변", at) + "\n" + body;
+		return "[" + answerLabel(agent, at) + "]\n" + body;
 	}
 
-	private String label(String speaker, Instant at) {
+	/** 다른 전문가 답 이름표의 대괄호 안 글(`12/21 14:05 @FIN의 답변`). */
+	String answerLabel(Agent agent, Instant at) {
+		return time(at) + " " + mention(agent) + "의 답변";
+	}
+
+	/** 이름표에 적는 시각. 올해가 아니면 연도를 붙인다. */
+	String time(Instant at) {
 		ZonedDateTime time = at.atZone(zone);
 		boolean thisYear = time.getYear() == now.atZone(zone).getYear();
-		return "[" + (thisYear ? THIS_YEAR : OTHER_YEAR).format(time) + " " + speaker + "]";
+		return (thisYear ? THIS_YEAR : OTHER_YEAR).format(time);
 	}
 
 	private static String mention(Agent agent) {

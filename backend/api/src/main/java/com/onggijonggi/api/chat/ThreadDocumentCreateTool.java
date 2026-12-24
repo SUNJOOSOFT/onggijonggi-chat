@@ -5,6 +5,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.UnaryOperator;
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.ai.tool.annotation.ToolParam;
 
@@ -22,14 +23,18 @@ public class ThreadDocumentCreateTool {
 	private final UUID thread;
 	private final CurrentActor actor;
 	private final String turnKey;
+	/** 문서에 쓰기 전에 글을 다듬는 처리 — 대화 근거 번호 표시(이슈 #531)를 지운다. */
+	private final UnaryOperator<String> clean;
 	/** 이 턴에서 만든 계획의 요청 키. 같은 계획의 재호출과 턴당 문서 수 제한을 판단하는 데 쓴다. */
 	private final Set<UUID> created = new LinkedHashSet<>();
 
-	ThreadDocumentCreateTool(ThreadDocumentCreation creation, UUID thread, CurrentActor actor, String turnKey) {
+	ThreadDocumentCreateTool(ThreadDocumentCreation creation, UUID thread, CurrentActor actor, String turnKey,
+			UnaryOperator<String> clean) {
 		this.creation = creation;
 		this.thread = thread;
 		this.actor = actor;
 		this.turnKey = turnKey;
+		this.clean = clean;
 	}
 
 	@Tool(name = NAME, description = "사용자가 처음부터 새 문서(보고서·정리본·회의록 등)를 만들어 달라고 할 때 DOCX 또는 Markdown 파일을 만들어 "
@@ -42,6 +47,6 @@ public class ThreadDocumentCreateTool {
 			@ToolParam(description = "문서 제목. 파일 이름도 이 제목으로 정해진다.") String title,
 			@ToolParam(description = "파일 형식. DOCX 또는 MD(Markdown) 중 하나. 사용자가 정하지 않았으면 DOCX.") String format,
 			@ToolParam(description = "본문 요소를 위에서 아래 순서대로 나열한 목록.") List<ThreadDocumentPlan.Block> blocks) {
-		return creation.create(thread, actor, turnKey, new ThreadDocumentPlan(title, format, blocks), created).message();
+		return creation.create(thread, actor, turnKey, new ThreadDocumentPlan(title, format, blocks).withTexts(clean), created).message();
 	}
 }

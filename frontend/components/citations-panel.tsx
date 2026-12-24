@@ -15,6 +15,7 @@
  웹 출처(kind WEB, 이슈 #401)는 방 문서 근거와 섞지 않고 "🌐 웹 출처" 버튼을 따로 둔다 — 문서에서
  근거를 못 찾고 웹으로 답했을 때 "근거 N건"과 "근거를 찾지 못했다"가 함께 보이지 않게 한다. 웹 항목은
  http·https 주소만 새 탭 링크로 열고, 점수는 없어 보이지 않는다. 모르는 종류의 근거는 보이지 않는다.
+ 방 대화 출처(kind CONVERSATION, 이슈 #531)도 "💬 방 대화" 버튼을 따로 두고, 항목을 누르면 그 메시지로 이동한다.
  *********************************************************/
 
 import { AnimatePresence, motion } from 'framer-motion';
@@ -22,6 +23,7 @@ import { type ReactNode, useId, useState } from 'react';
 
 import type { Citation } from '@/lib/api/chat';
 import {
+  CONVERSATION_CITATION,
   DOCUMENT_CITATION,
   WEB_CITATION,
   citationKey,
@@ -40,6 +42,7 @@ import {
   InfoIcon,
   LoaderIcon,
   LockIcon,
+  MessageIcon,
 } from './icons';
 
 /** groundingNotice 값을 사람이 읽는 안내 문구로 바꾼다. */
@@ -90,15 +93,23 @@ export interface CitationsState {
 export function CitationsPanel({
   state,
   align = 'start',
+  onJumpToMessage,
+  seekingMessageId = null,
 }: {
   state: CitationsState;
   /** end면 패널과 버튼 줄을 오른쪽에 붙인다 — 사용자 말풍선 아래에서 목록을 펼쳐도 버튼이 말풍선을 따라 움직이지 않게 한다(이슈 #443). */
   align?: 'start' | 'end';
+  /** 방 대화 출처를 누르면 그 메시지로 이동한다(이슈 #531). 없으면 항목을 누를 수 없다. */
+  onJumpToMessage?: (messageId: string) => void;
+  /** 이전 대화를 이어 불러오며 찾고 있는 메시지. */
+  seekingMessageId?: string | null;
 }) {
   const [documentsExpanded, setDocumentsExpanded] = useState(false);
   const [webExpanded, setWebExpanded] = useState(false);
+  const [conversationExpanded, setConversationExpanded] = useState(false);
   const documentsListId = useId();
   const webListId = useId();
+  const conversationListId = useId();
 
   if (state.status === 'loading') {
     return (
@@ -119,10 +130,14 @@ export function CitationsPanel({
   const web = citations.filter(
     (citation) => citationKind(citation) === WEB_CITATION,
   );
+  const conversation = citations.filter(
+    (citation) => citationKind(citation) === CONVERSATION_CITATION,
+  );
   const noticeText = groundingNoticeText(state.groundingNotice ?? null);
   if (
     documents.length === 0 &&
     web.length === 0 &&
+    conversation.length === 0 &&
     !state.restrictedResultsOmitted &&
     noticeText === null
   ) {
@@ -136,7 +151,7 @@ export function CitationsPanel({
     <div
       className={`relative text-xs w-fit max-w-full ${align === 'end' ? 'self-end' : ''}`}
     >
-      {(documents.length > 0 || web.length > 0) && (
+      {(documents.length > 0 || web.length > 0 || conversation.length > 0) && (
         <div
           className={`flex flex-wrap items-center ${align === 'end' ? 'justify-end' : ''}`}
         >
@@ -158,6 +173,16 @@ export function CitationsPanel({
               icon={<GlobeIcon size={12} />}
             >
               웹 출처 ({web.length}건)
+            </PanelToggle>
+          )}
+          {conversation.length > 0 && (
+            <PanelToggle
+              expanded={conversationExpanded}
+              onToggle={() => setConversationExpanded((prev) => !prev)}
+              controls={conversationListId}
+              icon={<MessageIcon size={12} />}
+            >
+              방 대화 ({conversation.length}건)
             </PanelToggle>
           )}
         </div>
@@ -225,6 +250,34 @@ export function CitationsPanel({
                 <WebSourceItem
                   key={citationKey(citation) ?? `web-${index}`}
                   citation={citation}
+                />
+              ))}
+            </ul>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence initial={false}>
+        {conversationExpanded && conversation.length > 0 && (
+          <motion.div
+            id={conversationListId}
+            initial={{ height: 0, opacity: 0 }}
+            animate={{ height: 'auto', opacity: 1 }}
+            exit={{ height: 0, opacity: 0 }}
+            transition={{ duration: 0.15 }}
+            className="flex flex-col gap-2 px-2 pb-2 max-w-md overflow-hidden"
+          >
+            <p className={SECTION_HEADING}>방 대화</p>
+            <ul className={`${LIST_SCROLL} flex min-w-0 flex-col gap-2`}>
+              {conversation.map((citation, index) => (
+                <ConversationSourceItem
+                  key={citationKey(citation) ?? `conversation-${index}`}
+                  citation={citation}
+                  seeking={
+                    seekingMessageId !== null &&
+                    citation.msgId === seekingMessageId
+                  }
+                  onJump={onJumpToMessage}
                 />
               ))}
             </ul>
@@ -375,6 +428,51 @@ function WebSourceItem({ citation }: { citation: Citation }) {
         </div>
       )}
       {citation.snippet && <div>{withoutDisguising(citation.snippet)}</div>}
+    </li>
+  );
+}
+
+/**
+ * 방 대화 출처 한 건(이슈 #531) — 누가 언제 한 말인지와 발췌. 누르면 그 메시지로 이동한다. 아직 불러오지 않은 과거면 찾는 동안
+ * 표시를 바꾼다(소리로는 방이 알린다). 이름과 발췌는 사람이 쓴 글이라 방향 바꾸기 문자를 뺀다 — 줄바꿈은 남긴다.
+ */
+function ConversationSourceItem({
+  citation,
+  seeking,
+  onJump,
+}: {
+  citation: Citation;
+  seeking: boolean;
+  onJump?: (messageId: string) => void;
+}) {
+  const messageId = citation.msgId;
+  const body = (
+    <>
+      <span className="block font-medium text-foreground">
+        {withoutDisguising(citation.title)}
+      </span>
+      {citation.snippet && (
+        <span className="line-clamp-3 whitespace-pre-line">
+          {citation.snippet.split('\n').map(withoutDisguising).join('\n')}
+        </span>
+      )}
+      {seeking && <span className="block text-[11px]">메시지를 찾는 중…</span>}
+    </>
+  );
+  return (
+    <li className="min-w-0 rounded-md border border-l-2 border-l-violet-500/70 bg-muted/40 text-muted-foreground [overflow-wrap:anywhere]">
+      {messageId && onJump ? (
+        <button
+          type="button"
+          title="이 메시지로 이동"
+          onClick={() => onJump(messageId)}
+          className="w-full rounded-md p-2 text-left hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        >
+          {body}
+        </button>
+      ) : (
+        <div className="p-2">{body}</div>
+      )}
     </li>
   );
 }

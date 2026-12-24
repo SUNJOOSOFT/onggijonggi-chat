@@ -3,6 +3,7 @@ package com.onggijonggi.api.chat;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.util.List;
+import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
@@ -59,6 +60,19 @@ class CitationTest {
 		assertThat(restored).containsExactly(web);
 		assertThat(web.kind()).isEqualTo(Citation.WEB);
 		assertThat(web.docId()).isNull();
+		assertThat(web.msgId()).isNull();
+	}
+
+	/** 방 대화 출처(이슈 #531)는 이동할 메시지 id를 갖는다. */
+	@Test
+	void roundTripsConversationCitations() {
+		UUID msgId = UUID.randomUUID();
+		Citation conversation = Citation.conversation("12/24 14:03 황정민 대리", "A사로 합시다", msgId);
+
+		assertThat(Citation.fromSrcJson(objectMapper, objectMapper.writeValueAsString(List.of(conversation))))
+				.containsExactly(conversation);
+		assertThat(conversation.kind()).isEqualTo(Citation.CONVERSATION);
+		assertThat(conversation.msgId()).isEqualTo(msgId.toString());
 	}
 
 }

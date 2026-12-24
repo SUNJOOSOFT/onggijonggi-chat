@@ -9,7 +9,7 @@
 import { z } from 'zod';
 import type { WsFrame } from './frames';
 
-/** 방 문서 근거와 웹 출처(이슈 #401)를 함께 받는다. 웹 출처는 docId·chunkId·loc가 null이고, kind가 없던
+/** 방 문서 근거·웹 출처(이슈 #401)·방 대화 출처(이슈 #531)를 함께 받는다. 웹 출처는 docId·chunkId·loc가 null이고, kind가 없던
  * 과거 근거도 통과해야 한다 — 하나라도 어긋나면 chat.answer 프레임 전체가 버려진다. zod는 모르는 키를
  * 버리므로 새 필드는 여기 적어야 화면까지 간다. */
 const citationSchema = z.object({
@@ -26,6 +26,7 @@ const citationSchema = z.object({
   url: z.string().nullable().optional(),
   query: z.string().nullable().optional(),
   read: z.boolean().nullable().optional(),
+  msgId: z.string().nullable().optional(),
 });
 
 /** 이슈 #10 코멘트에서 확정된 통합 답변 패킷 — chat.token/chat.done/(제안했던)chat.citation을

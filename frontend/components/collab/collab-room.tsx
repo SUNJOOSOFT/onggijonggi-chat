@@ -182,6 +182,7 @@ function MessageRow({
   quote,
   onJumpToOriginal,
   seekingOriginal = false,
+  seekingMessageId = null,
   activity = null,
   mine = false,
   speakerOrder,
@@ -203,6 +204,8 @@ function MessageRow({
   onJumpToOriginal?: (messageId: string) => void;
   /** 이 답변의 원 메시지를 찾는 중인지. */
   seekingOriginal?: boolean;
+  /** 이전 대화를 이어 불러오며 찾고 있는 메시지 — 이 답변의 방 대화 출처를 눌렀으면 그 항목에 표시한다(이슈 #531). */
+  seekingMessageId?: string | null;
   /** 이 답변의 턴이 지금 실행 중인 도구의 문구(이슈 #397). */
   activity?: string | null;
   /** 내가 쓴 메시지인지. 이름 옆에 "(나)"를 단다. 배경은 사람마다 다른 색이다(speaker-color.ts). */
@@ -286,6 +289,8 @@ function MessageRow({
                   restrictedResultsOmitted: message.restrictedResultsOmitted,
                   groundingNotice: message.groundingNotice,
                 }}
+                onJumpToMessage={onJumpToOriginal}
+                seekingMessageId={seekingMessageId}
               />
             )}
             {activity && <ActivityLine label={activity} className="" />}
@@ -425,7 +430,12 @@ export function CollabRoom({ threadId }: { threadId: string }) {
     [messageById],
   );
   const notifyOriginalNotFound = useCallback(
-    () => toast.error('원 메시지를 찾지 못했어요'),
+    (more: boolean) =>
+      toast.error(
+        more
+          ? '더 오래된 메시지예요. 다시 누르면 이어서 찾아요'
+          : '원 메시지를 찾지 못했어요',
+      ),
     [],
   );
   const { seekingId, jump: jumpToOriginal } = useJumpToMessage({
@@ -671,6 +681,9 @@ export function CollabRoom({ threadId }: { threadId: string }) {
               <div role="status" className="sr-only">
                 {waitingText(state.waiting)}
               </div>
+              <div role="status" className="sr-only">
+                {seekingId === null ? '' : '메시지를 찾는 중…'}
+              </div>
               <OlderHistoryBar
                 containerRef={containerRef}
                 firstEntryId={state.messages[0]?.id ?? null}
@@ -743,6 +756,7 @@ export function CollabRoom({ threadId }: { threadId: string }) {
                       seekingOriginal={
                         seekingId !== null && entry.askedMsgId === seekingId
                       }
+                      seekingMessageId={seekingId}
                       quote={resolveReplyQuote(entry, messageById)}
                       onAsk={
                         connection === 'open' &&

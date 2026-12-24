@@ -77,6 +77,9 @@ public class ThreadMessageDispatcher {
 
 	private final SpeakerNames speakerNames;
 
+	/** 협업방 대화 구간 읽기(이슈 #531). 없으면(테스트용 생성자) 도구를 붙이지 않는다. */
+	private final ThreadConversationReader conversationReader;
+
 	private final ObjectMapper json;
 
 	private final String modelId;
@@ -161,6 +164,7 @@ public class ThreadMessageDispatcher {
 			AgentDefinitions agentDefinitions,
 			CurrentTimeTool currentTimeTool,
 			SpeakerNames speakerNames,
+			ThreadConversationReader conversationReader,
 			ObjectMapper json,
 			@Value("${app.thread.ai.model:${spring.ai.openai.chat.options.model}}") String modelId,
 			@Value("${app.thread.ai.turn-timeout:120s}") Duration turnTimeout,
@@ -168,7 +172,7 @@ public class ThreadMessageDispatcher {
 			@Value("${app.thread.ai.max-context-messages:20}") int maxContextMessages) {
 		this(roomSessionRegistry, llmChatStreamService, msgPersistenceService, threadDocumentSearch, json, modelId,
 				turnTimeout, maxPendingPerRoom, maxContextMessages, Schedulers.parallel(), webTools.enabled(), documentRevision,
-				documentCreation, agentDefinitions, currentTimeTool, speakerNames);
+				documentCreation, agentDefinitions, currentTimeTool, speakerNames, conversationReader);
 	}
 
 	/** 웹 도구가 켜진 배포(기본값)로 만든다. */
@@ -204,6 +208,17 @@ public class ThreadMessageDispatcher {
 			Scheduler deadlineScheduler, boolean webEnabled, ThreadDocumentRevision documentRevision,
 			ThreadDocumentCreation documentCreation, AgentDefinitions agentDefinitions, CurrentTimeTool currentTimeTool,
 			SpeakerNames speakerNames) {
+		this(roomSessionRegistry, llmChatStreamService, msgPersistenceService, threadDocumentSearch, json, modelId,
+				turnTimeout, maxPendingPerRoom, maxContextMessages, deadlineScheduler, webEnabled, documentRevision,
+				documentCreation, agentDefinitions, currentTimeTool, speakerNames, null);
+	}
+
+	ThreadMessageDispatcher(RoomSessionRegistry roomSessionRegistry, LlmChatStreamService llmChatStreamService,
+			MsgPersistenceService msgPersistenceService, ThreadDocumentSearch threadDocumentSearch, ObjectMapper json,
+			String modelId, Duration turnTimeout, int maxPendingPerRoom, int maxContextMessages,
+			Scheduler deadlineScheduler, boolean webEnabled, ThreadDocumentRevision documentRevision,
+			ThreadDocumentCreation documentCreation, AgentDefinitions agentDefinitions, CurrentTimeTool currentTimeTool,
+			SpeakerNames speakerNames, ThreadConversationReader conversationReader) {
 		if (modelId == null || modelId.isBlank()) {
 			throw new IllegalArgumentException("app.thread.ai.model must not be blank");
 		}
@@ -233,6 +248,7 @@ public class ThreadMessageDispatcher {
 		this.agentDefinitions = agentDefinitions;
 		this.currentTimeTool = currentTimeTool;
 		this.speakerNames = speakerNames;
+		this.conversationReader = conversationReader;
 		// 방 프레임은 registry의 대기열에서 비동기로 나가 실패를 방송한 자리로 돌려받을 수 없다(이슈 #405) — 실패한
 		// 프레임의 세대를 registry가 알려 주면 그 방의 AI 작업을 실패로 닫는다(예전에 방송이 예외를 던질 때 하던 처리와 같다).
 		roomSessionRegistry.onBroadcastFailure(this::closeAfterBroadcastFailure);
@@ -952,8 +968,9 @@ public class ThreadMessageDispatcher {
 		// 앞 단계가 멈추면 이 방의 다음 턴과 상태 정리가 영영 막힌다. 예전엔 방이 비면 세대를 닫아 끊겼다.
 		Disposable subscription = withTotalDeadline(activeTurn.turn.context()
 				.flatMap(context -> withoutUnansweredRequests(activeTurn.turn.threadId(), context))
-				.flatMap(context -> promptMessages(activeTurn.turn, context, activeTurn.webGuard))
-				.flatMap(messages -> withDocumentTool(activeTurn, messages))
+				.flatMap(context -> promptMessages(activeTurn.turn, context, activeTurn.webGuard)
+						.flatMap(messages -> withDocumentTool(activeTurn, messages))
+						.flatMap(prompt -> withConversationTool(activeTurn, context, prompt)))
 				.flatMapMany(prompt -> {
 					if (abandoned(activeTurn)) {
 						return Flux.<String>never();
@@ -961,7 +978,7 @@ public class ThreadMessageDispatcher {
 					return Flux.defer(() -> llmChatStreamService.streamChat(
 							new ChatStreamRequest(activeTurn.turn.threadId(), modelIdFor(activeTurn.turn),
 									prompt.messages(), activeTurn.turn.timeZone(), prompt.documentTool(),
-									activeTurn.toolExecutions, activeTurn.webSources, createTool(activeTurn))));
+									activeTurn.toolExecutions, activeTurn.webSources, createTool(activeTurn), activeTurn.conversation)));
 				}))
 				.filter(delta -> !delta.isEmpty())
 				.doOnNext(delta -> {
@@ -971,7 +988,7 @@ public class ThreadMessageDispatcher {
 						// content는 걸러낸 본문(화면에 나간 것)이고, 받은 그대로는 raw에 쌓는다. 걸러낸 본문은 앞부분이 변하지 않고
 						// 늘어나기만 하므로 새로 늘어난 부분만 방송한다.
 						activeTurn.raw.append(delta);
-						String visible = ModelOutputFilter.streaming(activeTurn.raw, activeTurn.ownLabelName());
+						String visible = ModelOutputFilter.streaming(activeTurn.raw, activeTurn.ownLabelName(), activeTurn.marksFrom());
 						int offset = activeTurn.content.length();
 						if (visible.length() > offset && visible.startsWith(activeTurn.content.toString())) {
 							String shown = visible.substring(offset);
@@ -981,10 +998,10 @@ public class ThreadMessageDispatcher {
 					}
 				})
 				.concatWith(Flux.defer(() -> {
-					String finished = ModelOutputFilter.finished(activeTurn.raw, activeTurn.ownLabelName());
+					String finished = ModelOutputFilter.finished(activeTurn.raw, activeTurn.ownLabelName(), activeTurn.marksFrom());
 					if (finished.isBlank()) return Flux.error(new EmptyLlmOutputException());
-					// 본문 전체가 실행되지 않은 도구 호출문이면 성공 답변으로 남기지 않는다.
-					if (ModelOutputFilter.isUnexecutedToolCall(finished)) return Flux.error(new UnexecutedToolCallException());
+					// 본문 전체가 실행되지 않은 도구 호출문이면 성공 답변으로 남기지 않는다. 번호 표시를 지우면 인자의 [[1, 2]]도 지워져 알아보지 못한다.
+					if (ModelOutputFilter.isUnexecutedToolCall(ModelOutputFilter.finished(activeTurn.raw, activeTurn.ownLabelName()))) return Flux.error(new UnexecutedToolCallException());
 					return Flux.empty();
 				}))
 				.subscribe(ignored -> {
@@ -1134,6 +1151,31 @@ public class ThreadMessageDispatcher {
 	}
 
 	/**
+	* 협업방 턴에 대화 구간 읽기 도구(이슈 #531)를 붙이고, 문맥보다 앞선 대화가 있으면 그 사실을 이번 발화 바로 앞에 알린다. 1:1은
+	* 지금처럼 최근 메시지만 읽는다(#522). 앞선 대화가 있는지 알아보지 못하면 알리지 않고 도구만 붙인다.
+	*/
+	private Mono<TurnPrompt> withConversationTool(ActiveTurn activeTurn, List<Msg> context, TurnPrompt prompt) {
+		PendingTurn turn = activeTurn.turn;
+		if (conversationReader == null || turn.labels() == null) {
+			return Mono.just(prompt);
+		}
+		// 문맥 사이에 빠진 메시지(대기열에 든 뒤 끝난 앞 턴의 답변 등)는 모델이 보지 못했으므로 하나씩 더한다.
+		SeqSpans visible = context.stream().map(msg -> SeqSpans.of(msg.getSeq(), msg.getSeq())).reduce(SeqSpans.EMPTY, SeqSpans::plus);
+		activeTurn.conversation = new ThreadConversationTool(conversationReader, turn.threadId(), actorOf(turn), turn.labels(),
+				turn.humanMsgId(), activeTurn.seq, visible);
+		long before = context.isEmpty() ? activeTurn.seq : context.get(0).getSeq();
+		return Mono.fromCallable(() -> Optional.ofNullable(conversationReader.extent(turn.threadId(),
+						ThreadConversationReader.Range.seqs(0, before - 1), turn.humanMsgId())))
+				.subscribeOn(Schedulers.boundedElastic())
+				.map(earlier -> earlier.map(extent -> new TurnPrompt(withSystem(prompt.messages(),
+						ThreadConversationTool.earlierGuide(extent, turn.labels())), prompt.documentTool())).orElse(prompt))
+				.onErrorResume(error -> {
+					log.warn("앞선 대화 조회 실패 — 알리지 않고 답한다 threadId={} traceId={}", turn.threadId(), turn.traceId(), error);
+					return Mono.just(prompt);
+				});
+	}
+
+	/**
 	* 모델이 부른 방 문서 검색(#344)을 실행하고, 모델에 돌려줄 문장을 만든다. 도구 실행 스레드(boundedElastic)에서 불리므로
 	* 결과를 기다려도 된다. 검색어는 모델이 대화를 보고 이미 독립 문장으로 썼으므로 이력을 넘기지 않는다(다시 쓰기 생략).
 	*
@@ -1201,7 +1243,9 @@ public class ThreadMessageDispatcher {
 				return REVISION_GAVE_UP;
 			}
 			log.info("개정본 만들기 threadId={} traceId={} edits={}", turn.threadId(), turn.traceId(), edits == null ? 0 : edits.size());
-			String result = documentRevision.revise(turn.threadId(), actorOf(turn), fileName, edits);
+			List<ThreadDocumentTool.Edit> clean = edits == null ? null : edits.stream()
+					.map(edit -> edit == null ? null : new ThreadDocumentTool.Edit(edit.before(), activeTurn.withoutMarks(edit.before(), edit.after()))).toList();
+			String result = documentRevision.revise(turn.threadId(), actorOf(turn), fileName, clean);
 			if (result.startsWith(ThreadDocumentRevision.FAILED)) activeTurn.revisionFailures++;
 			else activeTurn.revisionResult = result;
 			return result;
@@ -1216,7 +1260,8 @@ public class ThreadMessageDispatcher {
 		if (documentCreation == null) return null;
 		PendingTurn turn = activeTurn.turn;
 		Object key = turn.turnId() != null ? turn.turnId() : turn.traceId() != null ? turn.traceId() : turn.humanMsgId();
-		return new ThreadDocumentCreateTool(documentCreation, turn.threadId(), actorOf(turn), String.valueOf(key));
+		return new ThreadDocumentCreateTool(documentCreation, turn.threadId(), actorOf(turn), String.valueOf(key),
+				activeTurn::withoutMarks);
 	}
 
 	private static CurrentActor actorOf(PendingTurn turn) {
@@ -1309,8 +1354,11 @@ public class ThreadMessageDispatcher {
 		List<ChatMessage> messages = new ArrayList<>(context.size() + 2);
 		if (labels != null) {
 			// 역할별 페르소나(이슈 #357)는 대화 이력보다 앞에 둬 전체 발화를 그 역할의 관점으로 보게 한다.
-			messages.add(new ChatMessage("system", turn.agent() == null ? SpeakerLabels.GUIDE
-					: SpeakerLabels.GUIDE + "\n\n" + agentDefinitions.get(turn.agent()).systemPrompt()));
+			// 회의록 지시문(이슈 #531)은 누가 불려도 같아야 해서 @AI에도 넣는다.
+			String guide = conversationReader == null ? SpeakerLabels.GUIDE
+					: SpeakerLabels.GUIDE + "\n\n" + ThreadConversationTool.MINUTES_GUIDE;
+			messages.add(new ChatMessage("system", turn.agent() == null ? guide
+					: guide + "\n\n" + agentDefinitions.get(turn.agent()).systemPrompt()));
 		}
 		boolean humanInContext = false;
 		for (Msg msg : context) {
@@ -1398,10 +1446,11 @@ public class ThreadMessageDispatcher {
 
 	/**
 	 * 끝난 답변의 최종 본문(이슈 #441). 스트리밍 중 기다리던 끝부분까지 포함해 걸러낸 본문이며, content를 이것으로 맞춰 끝 프레임·저장·
-	 * 늦게 들어온 연결이 같은 값을 보게 한다.
+	 * 늦게 들어온 연결이 같은 값을 보게 한다. 대화가 길어 다 읽지 못했으면 읽지 못한 부분을 끝에 적는다(이슈 #531).
 	 */
 	private static String finalContent(ActiveTurn activeTurn) {
-		String finished = ModelOutputFilter.finished(activeTurn.raw, activeTurn.ownLabelName());
+		String finished = ModelOutputFilter.finished(activeTurn.raw, activeTurn.ownLabelName(), activeTurn.marksFrom());
+		if (activeTurn.conversation != null) finished += activeTurn.conversation.unreadNote();
 		activeTurn.content.replace(0, activeTurn.content.length(), finished);
 		return finished;
 	}
@@ -1754,7 +1803,8 @@ public class ThreadMessageDispatcher {
 	}
 
 	/**
-	* 답변에 남길 근거 — 방 문서 근거 뒤에 이 턴의 웹 출처(이슈 #401)를 붙인다. 완료 프레임과 저장이 같은 값을 쓴다.
+	* 답변에 남길 근거 — 방 문서 근거 뒤에 이 턴의 웹 출처(이슈 #401)와 방 대화 출처(이슈 #531)를 붙인다. 방 대화 출처는 "문서 근거
+	* 없음" 안내에 영향을 주지 않게 activeTurn.citations에 섞지 않고 여기서만 더한다. 완료 프레임과 저장이 같은 값을 쓴다.
 	* 웹 출처는 답변이 끝날 때 한 번에 싣는다 — 방 문서 근거처럼 STREAMING·취소 프레임에는 없다. 턴이 끝날 때 한 번만 만들어
 	* 프레임과 저장에 같이 넘긴다 — 그 사이 늦게 끝난 도구가 출처를 더해도 둘이 어긋나지 않는다.
 	* 웹 출처가 있으면 개수만 로그에 남긴다(주소·검색어는 남기지 않는다) — "새로고침하니 출처가 없다"를 진단할 때
@@ -1762,14 +1812,19 @@ public class ThreadMessageDispatcher {
 	*/
 	private static List<Citation> answerCitations(ActiveTurn activeTurn) {
 		List<WebSources.Source> web = activeTurn.webSources.sources();
-		if (web.isEmpty()) return activeTurn.citations;
-		log.info("웹 출처 threadId={} traceId={} collected={} kept={} read={}", activeTurn.turn.threadId(),
-				activeTurn.turn.traceId(), activeTurn.webSources.collected(), web.size(),
-				web.stream().filter(WebSources.Source::read).count());
+		List<Citation> conversation = activeTurn.conversation == null ? List.of()
+				: activeTurn.conversation.citations(activeTurn.citedNumbers());
+		if (web.isEmpty() && conversation.isEmpty()) return activeTurn.citations;
+		if (!web.isEmpty()) {
+			log.info("웹 출처 threadId={} traceId={} collected={} kept={} read={}", activeTurn.turn.threadId(),
+					activeTurn.turn.traceId(), activeTurn.webSources.collected(), web.size(),
+					web.stream().filter(WebSources.Source::read).count());
+		}
 		List<Citation> citations = new ArrayList<>(activeTurn.citations);
 		for (WebSources.Source source : web) {
 			citations.add(Citation.web(source.url(), source.title(), source.snippet(), source.query(), source.read()));
 		}
+		citations.addAll(conversation);
 		return List.copyOf(citations);
 	}
 
@@ -1939,6 +1994,12 @@ public class ThreadMessageDispatcher {
 		 * LLM 호출 전에, 검색 도구가 근거를 못 찾으면 그 호출 뒤에 정해져 이후 프레임부터 실린다. citations와 같이 volatile이다. */
 		private volatile GroundingNotice groundingNotice;
 
+		/** 이 턴의 대화 구간 읽기 도구(이슈 #531). 모델을 부르기 전에 정하고, 읽은 기록은 답변이 끝날 때 출처가 된다. 1:1이면 null이다. */
+		private volatile ThreadConversationTool conversation;
+
+		/** 메시지 번호 표시를 지우기 시작할 자리. marksFrom()이 정한다. */
+		private int marksFrom = ModelOutputFilter.NO_MARKS;
+
 		/** 이 턴의 개정본 만들기를 한 줄로 세운다. revisionResult는 이 잠금 안에서만 읽고 쓴다. */
 		private final Object revisionLock = new Object();
 
@@ -1976,6 +2037,33 @@ public class ThreadMessageDispatcher {
 		/** 이 턴의 답에 흉내 낸 이름표를 지울 때 쓰는 자기 이름(이슈 #530). 이름표를 붙이지 않는 1:1이면 null이다. */
 		String ownLabelName() {
 			return turn.labels() == null ? null : SpeakerLabels.nameOf(turn.agent());
+		}
+
+		/**
+		* 메시지 번호 표시(이슈 #531)를 지우기 시작할 자리. 대화를 읽은 뒤의 첫 조각에서 그때까지 내보낸 길이로 정하고 바꾸지 않는다 —
+		* 이미 내보낸 글을 나중에 지우면 화면이 이어 붙일 수 없다. 조각을 받는 스레드만 부른다.
+		*/
+		int marksFrom() {
+			if (marksFrom == ModelOutputFilter.NO_MARKS && conversation != null && conversation.used()) {
+				marksFrom = content.length();
+			}
+			return marksFrom;
+		}
+
+		/** 문서로 만들 글에 섞인 메시지 번호 표시를 지운다. 답변에만 적으라고 해도 모델이 문서에 적을 수 있다. */
+		String withoutMarks(String text) {
+			return text == null || conversation == null || !conversation.used() ? text : ConversationMarks.strip(text, 0, true);
+		}
+
+		/** 문서의 before를 바꿀 글 after에서도 지운다. 고칠 문장에 처음부터 있던 [[1]]은 문서 내용이므로, 그때는 손대지 않는다. */
+		String withoutMarks(String before, String after) {
+			return before == null || before.equals(withoutMarks(before)) ? withoutMarks(after) : after;
+		}
+
+		/** 모델이 답변에 근거로 적은 메시지 번호들. */
+		List<SeqSpans.Span> citedNumbers() {
+			return marksFrom == ModelOutputFilter.NO_MARKS ? List.of()
+					: ConversationMarks.numbers(ModelOutputFilter.finished(raw, ownLabelName()), marksFrom);
 		}
 
 		boolean claimTerminal() {

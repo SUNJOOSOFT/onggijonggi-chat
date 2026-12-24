@@ -29,6 +29,7 @@ import {
 import { useCollabRoom } from '@/lib/collab/use-collab-room';
 import { CollabRoom } from './collab-room';
 import { SPEAKER_COLORS } from './speaker-color';
+import { MAX_SEEK_PAGES } from './use-jump-to-message';
 
 vi.mock('sonner', () => ({
   toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }),
@@ -156,9 +157,12 @@ describe('CollabRoom — 첫 글자가 나오기 전의 답변(이슈 #551)', ()
     { turnId: 't2', agent: 'fin' },
     { turnId: 't3', agent: null },
   ];
-  /** 화면 읽기 프로그램이 읽는 자리의 글. */
+  /** 화면 읽기 프로그램이 읽는 자리의 글. 셋째 자리는 메시지 찾기(이슈 #531)라 뺀다. */
   const announced = () =>
-    screen.getAllByRole('status').map((region) => region.textContent);
+    screen
+      .getAllByRole('status')
+      .slice(0, 2)
+      .map((region) => region.textContent);
 
   it('준비 중인 답변은 전문가 배지와 함께 보이고, 도구를 쓰면 도구 문구로 바뀐다', () => {
     useRoom.mockReturnValue(room([], thinking));
@@ -494,6 +498,121 @@ describe('CollabRoom — 인용을 눌러 원 메시지로 이동(이슈 #488)',
 
     expect(toast.error).toHaveBeenCalledTimes(1);
     expect(first.loadOlder).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('CollabRoom — 방 대화 출처를 눌러 그 메시지로 이동(이슈 #531)', () => {
+  const human = (id: string, content: string): RoomMessage => ({
+    ...aiAnswer(id, content, null),
+    from: { subject: 'kim', displayName: '김' },
+  });
+  const answerCiting = (msgId: string): RoomMessage => ({
+    ...aiAnswer('a1', '정리한 답', null),
+    citations: [
+      {
+        kind: 'CONVERSATION',
+        docId: null,
+        title: '12/24 09:00 김',
+        snippet: '근거가 된 말',
+        score: 0,
+        msgId,
+      },
+    ],
+  });
+  const openSource = () => {
+    fireEvent.click(screen.getByRole('button', { name: '방 대화 (1건)' }));
+    fireEvent.click(screen.getByRole('button', { name: /근거가 된 말/ }));
+  };
+
+  it('불러온 메시지면 그 메시지를 강조한다', () => {
+    useRoom.mockReturnValue(
+      room([human('m1', '근거'), human('m2', '딴 말'), answerCiting('m1')]),
+    );
+    render(<CollabRoom threadId="room-1" />);
+
+    openSource();
+
+    expect(document.getElementById('entry-m1')?.className).toContain('ring-2');
+    expect(document.getElementById('entry-m2')?.className).not.toContain(
+      'ring-2',
+    );
+  });
+
+  it('불러오지 않은 과거면 이전 대화를 불러오며 찾는 중이라고 알린다', () => {
+    const current = room([human('m2', '딴 말'), answerCiting('old')], null, {
+      hasMoreHistory: true,
+      oldestSeq: 10,
+    });
+    useRoom.mockReturnValue(current);
+    render(<CollabRoom threadId="room-1" />);
+
+    openSource();
+
+    expect(current.loadOlder).toHaveBeenCalledTimes(1);
+    // 누른 항목과, 늘 있는 안내 자리에서 함께 알린다.
+    const notices = screen.getAllByText('메시지를 찾는 중…');
+    expect(notices).toHaveLength(2);
+    expect(notices.filter((it) => it.getAttribute('role'))).toHaveLength(1);
+  });
+
+  it('찾는 중에 불러온 메시지로 이동하면 찾기를 그만둔다', () => {
+    const answer = answerCiting('old');
+    const current = room(
+      [
+        human('m1', '근거'),
+        {
+          ...answer,
+          citations: [
+            ...(answer.citations ?? []),
+            {
+              kind: 'CONVERSATION',
+              docId: null,
+              title: '12/24 09:01 김',
+              snippet: '불러온 말',
+              score: 0,
+              msgId: 'm1',
+            },
+          ],
+        },
+      ],
+      null,
+      { hasMoreHistory: true, oldestSeq: 10 },
+    );
+    useRoom.mockReturnValue(current);
+    const { rerender } = render(<CollabRoom threadId="room-1" />);
+    fireEvent.click(screen.getByRole('button', { name: '방 대화 (2건)' }));
+    fireEvent.click(screen.getByRole('button', { name: /근거가 된 말/ }));
+
+    fireEvent.click(screen.getByRole('button', { name: /불러온 말/ }));
+
+    expect(document.getElementById('entry-m1')?.className).toContain('ring-2');
+    expect(screen.queryByText('메시지를 찾는 중…')).toBeNull();
+    useRoom.mockReturnValue({
+      ...current,
+      state: { ...current.state, oldestSeq: 5 },
+    });
+    rerender(<CollabRoom threadId="room-1" />);
+    expect(current.loadOlder).toHaveBeenCalledTimes(1);
+  });
+
+  it('한 번에 볼 수 있는 만큼 찾아도 없으면 다시 누르라고 알린다', () => {
+    let oldestSeq = 5000;
+    const messages = [human('m2', '딴 말'), answerCiting('old')];
+    const at = (seq: number) =>
+      room(messages, null, { hasMoreHistory: true, oldestSeq: seq });
+    useRoom.mockReturnValue(at(oldestSeq));
+    const { rerender } = render(<CollabRoom threadId="room-1" />);
+    openSource();
+
+    for (let page = 0; page < MAX_SEEK_PAGES; page++) {
+      oldestSeq -= 50;
+      useRoom.mockReturnValue(at(oldestSeq));
+      rerender(<CollabRoom threadId="room-1" />);
+    }
+
+    expect(toast.error).toHaveBeenCalledExactlyOnceWith(
+      '더 오래된 메시지예요. 다시 누르면 이어서 찾아요',
+    );
   });
 });
 

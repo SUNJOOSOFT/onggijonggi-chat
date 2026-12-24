@@ -29,6 +29,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Stream;
 import java.util.function.Consumer;
 import org.assertj.core.groups.Tuple;
 import org.junit.jupiter.api.Test;
@@ -59,6 +60,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -2452,6 +2454,14 @@ class ThreadMessageDispatcherTest {
 		return new ToolTurn(room, request.get(), toolResults, documents, msgPersistenceService, pending);
 	}
 
+	private static void awaitError(TestRoom room) {
+		long deadline = System.currentTimeMillis() + 2000;
+		while (room.frames.stream().noneMatch(ErrorFrame.class::isInstance)) {
+			if (System.currentTimeMillis() > deadline) throw new AssertionError("오류 프레임이 오지 않았다");
+			java.util.concurrent.locks.LockSupport.parkNanos(10_000_000);
+		}
+	}
+
 	/** 답변 완료(DONE) 프레임을 기다린다. */
 	private static ChatAnswerFrame awaitDone(TestRoom room) {
 		long deadline = System.currentTimeMillis() + 2000;
@@ -4043,6 +4053,313 @@ class ThreadMessageDispatcherTest {
 		assertThat(room.frames).filteredOn(ChatAnswerFrame.class::isInstance).map(ChatAnswerFrame.class::cast)
 				.last().extracting(ChatAnswerFrame::content).isEqualTo("계약서를 보세요");
 		verify(msgPersistenceService, timeout(1000)).completeBlocking(any(), eq("계약서를 보세요"), any(), any());
+	}
+
+	/**
+	 * 문맥보다 앞선 대화가 있으면 이번 요청 바로 앞에 알리고 읽기 도구를 붙인다(이슈 #531). 회의록 지시문은 누가 불려도 형식 안내 뒤에 온다.
+	 * 앞선 대화가 없거나 알아보지 못하면 알리지 않고 도구만 붙인다.
+	 */
+	@Test
+	void collabTurnsLearnAboutTheHiddenPartOfTheConversation() {
+		Msg shown = Msg.human(UUID.randomUUID(), UUID.randomUUID(), 35, UUID.randomUUID(), "보이는 말");
+		ThreadConversationReader reader = conversation();
+		when(reader.extent(any(), any(), any())).thenReturn(new ThreadConversationReader.Extent(32, 3, 34, Instant.now(), Instant.now()));
+
+		ConversationTurn turn = conversationTurn("@FIN 회의록 만들어줘", List.of(shown), reader, tool -> Flux.just("답"));
+
+		List<ChatMessage> messages = turn.request().messages();
+		assertThat(messages.get(0).content()).isEqualTo(SpeakerLabels.GUIDE + "\n\n" + ThreadConversationTool.MINUTES_GUIDE + "\n\n"
+				+ new AgentDefinitions().get(Agent.FIN).systemPrompt());
+		assertThat(messages.get(messages.size() - 2)).satisfies(guide -> {
+			assertThat(guide.role()).isEqualTo("system");
+			assertThat(guide.content()).contains("메시지 32개").contains(ThreadConversationTool.NAME);
+		});
+		assertThat(messages.get(messages.size() - 1).content()).endsWith("@FIN 회의록 만들어줘");
+		ArgumentCaptor<ThreadConversationReader.Range> range = ArgumentCaptor.forClass(ThreadConversationReader.Range.class);
+		UUID requestId = requestId(turn);
+		verify(reader).extent(eq(turn.room().threadId), range.capture(), eq(requestId));
+		assertThat(range.getValue()).isEqualTo(ThreadConversationReader.Range.seqs(0, 34));
+
+		for (ThreadConversationReader none : List.of(conversation(), failingConversation())) {
+			ChatStreamRequest quiet = conversationTurn("@AI 안녕", List.of(shown), none, tool -> Flux.just("답")).request();
+			assertThat(quiet.conversationTool()).isNotNull();
+			assertThat(quiet.messages()).hasSize(3);
+			assertThat(quiet.messages().get(0).content()).isEqualTo(SpeakerLabels.GUIDE + "\n\n" + ThreadConversationTool.MINUTES_GUIDE);
+		}
+	}
+
+	/** 도구는 이 방을, 부른 사람의 접근으로, 이 답변보다 앞까지만 읽는다. 지금 답하는 요청은 뺀다(이슈 #531). */
+	@Test
+	void theToolReadsThisRoomAsTheCallerUpToTheAnswer() {
+		ThreadConversationReader reader = conversation(entry(0, "처음"));
+
+		ConversationTurn turn = conversationTurn("@SOL 정리해줘", List.of(), reader, request -> Flux.defer(() -> {
+			request.conversationTool().readConversation(null, null, null, null);
+			return Flux.just("답");
+		}));
+
+		ArgumentCaptor<CurrentActor> actor = ArgumentCaptor.forClass(CurrentActor.class);
+		verify(reader).mayRead(eq(turn.room().threadId), actor.capture());
+		assertThat(actor.getValue().userId()).isEqualTo(turn.room().userId);
+		assertThat(actor.getValue().subject()).isEqualTo(turn.room().participant.subject());
+		ThreadConversationReader.Range beforeTheAnswer = ThreadConversationReader.Range.seqs(0, lastAnswer(turn.room()).seq() - 1);
+		UUID requestId = requestId(turn);
+		verify(reader).read(eq(turn.room().threadId), eq(beforeTheAnswer), eq(requestId), eq(true), any());
+	}
+
+	private static UUID requestId(ConversationTurn turn) {
+		ArgumentCaptor<UUID> id = ArgumentCaptor.forClass(UUID.class);
+		verify(turn.persistence()).persistHumanMessageAndFetchContextBlocking(id.capture(), anyLong(), any(), any(), any(), anyList(),
+				any(), anyInt());
+		return id.getValue();
+	}
+
+	/** 1:1에는 붙이지 않는다(#522) — 도구도 지시도 없다. */
+	@Test
+	void directTurnsDoNotGetTheConversationTool() {
+		TestRoom room = new TestRoom();
+		ChatMessageCommand.ReservedTurn reserved = reservedTurn();
+		LlmChatStreamService llm = mock(LlmChatStreamService.class);
+		when(llm.streamChat(any())).thenReturn(Flux.just("답 [[3]]"));
+		MsgPersistenceService msgPersistenceService = mock(MsgPersistenceService.class);
+		when(msgPersistenceService.recentCompleteContextBlocking(eq(room.threadId), anyInt())).thenReturn(List.of());
+		ThreadConversationReader reader = conversation();
+		ThreadMessageDispatcher dispatcher = conversationDispatcher(room, llm, msgPersistenceService, reader);
+
+		dispatcher.dispatch(directCommand(room, "회의록", UUID.randomUUID(), reserved));
+
+		awaitDone(room);
+		ArgumentCaptor<ChatStreamRequest> request = ArgumentCaptor.forClass(ChatStreamRequest.class);
+		verify(llm).streamChat(request.capture());
+		assertThat(request.getValue().conversationTool()).isNull();
+		assertThat(request.getValue().messages()).containsExactly(new ChatMessage("user", "회의록"));
+		verify(reader, never()).extent(any(), any(), any());
+		assertThat(lastAnswer(room).content()).isEqualTo("답 [[3]]");
+	}
+
+	/**
+	 * 읽은 대화를 근거로 답하면 번호 표시는 화면·저장에서 빠지고 그 메시지가 출처로 남는다(이슈 #531). 읽기 전에 나간 글은 그대로 이어지고,
+	 * 문서 검색이 근거를 못 찾았다는 안내는 대화 출처가 있어도 사라지지 않는다.
+	 */
+	@Test
+	void citedMessagesReplaceTheNumbersAndKeepTheNoEvidenceNotice() {
+		ThreadConversationReader.Entry cited = entry(8, "A사로 합시다");
+		ThreadConversationReader reader = conversation(entry(7, "후보는 셋"), cited);
+		ThreadDocumentSearch documents = mock(ThreadDocumentSearch.class);
+		when(documents.searchableDocuments(any(), any())).thenReturn(Mono.just(List.of(SearchableDocument.untagged("규정.docx"))));
+		when(documents.search(any(), any(), any(), any(), any())).thenReturn(Mono.just(new SearchResult(
+				SearchResult.Status.NO_EVIDENCE, SearchResult.Reason.NO_MATCH, "q", false, List.of())));
+
+		ConversationTurn turn = conversationTurn("@SOL 정리해줘", List.of(), reader, documents, request -> Flux.concat(
+				Flux.just("대화를 [[7]] 읽겠습니다. "),
+				Flux.defer(() -> {
+					request.documentTool().searchThreadDocuments("q");
+					assertThat(request.conversationTool().readConversation(null, null, null, null)).contains("#8 [");
+					return Flux.just("A사로 결정 ", "[", "[8", "]", "]", ". 끝 [[99]]");
+				})));
+
+		// 읽기 전에 나간 글의 번호는 지우지도, 출처로 세지도 않는다.
+		String expected = "대화를 [[7]] 읽겠습니다. A사로 결정. 끝";
+		assertThat(turn.frames()).filteredOn(frame -> frame.status() == ChatAnswerStatus.STREAMING)
+				.extracting(ChatAnswerFrame::delta).containsExactly("대화를 [[7]] 읽겠습니다. ", "A사로 결정", ". 끝");
+		assertThat(lastAnswer(turn.room())).satisfies(done -> {
+			assertThat(done.status()).isEqualTo(ChatAnswerStatus.DONE);
+			assertThat(done.content()).isEqualTo(expected);
+			assertThat(done.citations()).containsExactly(Citation.conversation(cited.label(), "A사로 합시다", cited.msgId()));
+			assertThat(done.groundingNotice()).isEqualTo(GroundingNotice.NO_EVIDENCE);
+		});
+		ArgumentCaptor<String> stored = ArgumentCaptor.forClass(String.class);
+		verify(turn.persistence(), timeout(1000)).completeBlocking(any(), eq(expected), stored.capture(), any());
+		assertThat(Citation.fromSrcJson(new ObjectMapper(), stored.getValue())).isEqualTo(lastAnswer(turn.room()).citations());
+	}
+
+	/** 번호 표시를 지운 글로 판정하면 인자의 [[1, 2]]까지 지워져, 실행되지 않은 호출문(#441)이 정상 답변으로 저장된다. */
+	@Test
+	void anUnexecutedCallWithNumbersInItStillFailsTheTurn() {
+		TestRoom room = new TestRoom();
+		LlmChatStreamService llm = mock(LlmChatStreamService.class);
+		when(llm.streamChat(any())).thenAnswer(invocation -> Flux.defer(() -> {
+			invocation.<ChatStreamRequest>getArgument(0).conversationTool().readConversation(null, null, null, null);
+			return Flux.just("{\"name\": \"createThreadDocument\", \"arguments\": {\"title\": \"표\", \"rows\": [[1, 2]]}}");
+		}));
+
+		conversationDispatcher(room, llm, mock(MsgPersistenceService.class), conversation(entry(8, "A사로 합시다")))
+				.dispatch(command(room, "@SOL 표 만들어줘"));
+
+		awaitError(room);
+		assertThat(lastAnswer(room).status()).isEqualTo(ChatAnswerStatus.FAILED);
+		assertThat(room.frames.get(room.frames.size() - 1)).isInstanceOfSatisfying(ErrorFrame.class,
+				error -> assertThat(error.code()).isEqualTo("AI_TOOL_CALL_NOT_EXECUTED"));
+	}
+
+	/** 대화를 먼저 읽고 문서를 찾아도 안내는 같다(이슈 #531). */
+	@Test
+	void readingTheConversationFirstDoesNotHideTheNoEvidenceNotice() {
+		ThreadDocumentSearch documents = mock(ThreadDocumentSearch.class);
+		when(documents.searchableDocuments(any(), any())).thenReturn(Mono.just(List.of(SearchableDocument.untagged("규정.docx"))));
+		when(documents.search(any(), any(), any(), any(), any())).thenReturn(Mono.just(new SearchResult(
+				SearchResult.Status.NO_EVIDENCE, SearchResult.Reason.NO_MATCH, "q", false, List.of())));
+
+		ConversationTurn turn = conversationTurn("@SOL 정리해줘", List.of(), conversation(entry(8, "A사로 합시다")), documents,
+				request -> Flux.defer(() -> {
+					request.conversationTool().readConversation(null, null, null, null);
+					request.documentTool().searchThreadDocuments("q");
+					return Flux.just("A사로 결정 [[8]]");
+				}));
+
+		assertThat(lastAnswer(turn.room()).citations()).hasSize(1);
+		assertThat(lastAnswer(turn.room()).groundingNotice()).isEqualTo(GroundingNotice.NO_EVIDENCE);
+	}
+
+	/** 번호를 밝히지 않으면 읽은 범위가 출처로 남고, 분량 상한으로 읽지 못한 부분은 답변 끝에 적혀 저장된다(이슈 #531). */
+	@Test
+	void theUnreadPartIsWrittenAtTheEndOfTheAnswer() {
+		ThreadConversationReader.Entry first = entry(3, "처음");
+		ThreadConversationReader reader = conversation(first);
+		ThreadConversationReader.Extent rest = new ThreadConversationReader.Extent(12, 4, 20,
+				Instant.parse("2025-12-24T00:10:00Z"), Instant.parse("2025-12-24T01:00:00Z"));
+		when(reader.read(any(), any(), any(), anyBoolean(), any())).thenReturn(new ThreadConversationReader.Slice(List.of(first), 3, 3, rest));
+		when(reader.extent(any(), eq(ThreadConversationReader.Range.seqs(4, 20)), any())).thenReturn(rest);
+
+		ConversationTurn turn = conversationTurn("@SOL 정리해줘", List.of(), reader, request -> Flux.defer(() -> {
+			request.conversationTool().readConversation("2025-12-24", null, null, null);
+			return Flux.just("정리했습니다");
+		}));
+
+		String expected = "정리했습니다\n\n※ 대화가 길어 메시지 12개(2025/12/24 09:10 ~ 2025/12/24 10:00)는 읽지 않고 답했습니다.";
+		assertThat(lastAnswer(turn.room()).content()).isEqualTo(expected);
+		assertThat(lastAnswer(turn.room()).citations()).singleElement().satisfies(range -> {
+			assertThat(range.title()).isEqualTo("읽은 대화 범위");
+			assertThat(range.msgId()).isEqualTo(first.msgId().toString());
+		});
+		verify(turn.persistence(), timeout(1000)).completeBlocking(any(), eq(expected), any(), any());
+	}
+
+	/** 문맥 사이에 빠진 메시지(대기하는 동안 끝난 앞 턴의 답변)는 모델이 보지 못했으므로, 읽지 못했으면 그것도 알린다(이슈 #531). */
+	@Test
+	void aMessageMissingFromTheContextCountsAsUnread() {
+		ThreadConversationReader.Entry first = entry(3, "처음");
+		ThreadConversationReader reader = conversation(first);
+		Instant at = Instant.parse("2025-12-24T00:10:00Z");
+		ThreadConversationReader.Extent rest = new ThreadConversationReader.Extent(3, 9, 11, at, at);
+		when(reader.read(any(), any(), any(), anyBoolean(), any())).thenReturn(new ThreadConversationReader.Slice(List.of(first), 3, 3, rest));
+		when(reader.extent(any(), eq(ThreadConversationReader.Range.seqs(10, 10)), any()))
+				.thenReturn(new ThreadConversationReader.Extent(1, 10, 10, at, at));
+		List<Msg> context = Stream.of(9, 11)
+				.map(seq -> Msg.human(UUID.randomUUID(), UUID.randomUUID(), seq, UUID.randomUUID(), "보이는 말")).toList();
+
+		ConversationTurn turn = conversationTurn("@SOL 정리해줘", context, reader, request -> Flux.defer(() -> {
+			request.conversationTool().readConversation("2025-12-24", null, null, null);
+			return Flux.just("정리했습니다");
+		}));
+
+		assertThat(lastAnswer(turn.room()).content()).endsWith("※ 대화가 길어 메시지 1개(2025/12/24 09:10 ~ 2025/12/24 09:10)는 읽지 않고 답했습니다.");
+	}
+
+	/** 대화를 읽은 턴이면 모델이 문서에 적은 번호 표시도 파일에 남지 않는다. 개정할 문장에 처음부터 있던 표시는 문서 내용이라 둔다(이슈 #531). */
+	@Test
+	void theNumbersDoNotEndUpInFiles() {
+		ThreadDocumentCreation creation = mock(ThreadDocumentCreation.class);
+		when(creation.create(any(), any(), any(), any(), any())).thenReturn(new ThreadDocumentCreation.Result(true, "등록했습니다"));
+		ThreadDocumentRevision revision = mock(ThreadDocumentRevision.class);
+		when(revision.revise(any(), any(), any(), any())).thenReturn("등록했습니다");
+		ThreadDocumentSearch documents = mock(ThreadDocumentSearch.class);
+		when(documents.searchableDocuments(any(), any())).thenReturn(Mono.just(List.of(SearchableDocument.untagged("규정.docx"))));
+		List<ThreadDocumentPlan.Block> blocks = List.of(new ThreadDocumentPlan.Block("paragraph", null, "A사로 결정 [[8]]", null, null, null));
+
+		conversationTurn("@SOL 회의록 파일로 만들어줘", List.of(), conversation(entry(8, "A사로 합시다")), documents, revision, creation,
+				request -> Flux.defer(() -> {
+					request.createTool().createThreadDocument("읽기 전 [[8]]", "MD", blocks);
+					request.conversationTool().readConversation(null, null, null, null);
+					request.createTool().createThreadDocument("회의록", "MD", blocks);
+					request.documentTool().reviseThreadDocument("규정.docx", List.of(
+							new ThreadDocumentTool.Edit("표", "표 고침 [[8]]"), new ThreadDocumentTool.Edit("별표 [[1]]을 참조", "별표 [[1]]을 따름")));
+					return Flux.just("만들었습니다");
+				}));
+
+		ArgumentCaptor<ThreadDocumentPlan> plans = ArgumentCaptor.forClass(ThreadDocumentPlan.class);
+		verify(creation, times(2)).create(any(), any(), any(), plans.capture(), any());
+		assertThat(plans.getAllValues()).extracting(plan -> plan.title() + "|" + plan.blocks().get(0).text())
+				.containsExactly("읽기 전 [[8]]|A사로 결정 [[8]]", "회의록|A사로 결정");
+		verify(revision).revise(any(), any(), eq("규정.docx"), eq(List.of(new ThreadDocumentTool.Edit("표", "표 고침"),
+				new ThreadDocumentTool.Edit("별표 [[1]]을 참조", "별표 [[1]]을 따름"))));
+	}
+
+	private record ConversationTurn(TestRoom room, ChatStreamRequest request, MsgPersistenceService persistence) {
+
+		List<ChatAnswerFrame> frames() {
+			return room.frames.stream().filter(ChatAnswerFrame.class::isInstance).map(ChatAnswerFrame.class::cast).toList();
+		}
+	}
+
+	private static ChatAnswerFrame lastAnswer(TestRoom room) {
+		List<ChatAnswerFrame> answers = room.frames.stream().filter(ChatAnswerFrame.class::isInstance)
+				.map(ChatAnswerFrame.class::cast).toList();
+		return answers.get(answers.size() - 1);
+	}
+
+	/** 늘 이 메시지들을 돌려주는 대화. 비우면 읽을 것이 없는 방이다. */
+	private static ThreadConversationReader conversation(ThreadConversationReader.Entry... entries) {
+		ThreadConversationReader reader = mock(ThreadConversationReader.class);
+		when(reader.maxCalls()).thenReturn(5);
+		when(reader.mayRead(any(), any())).thenReturn(true);
+		when(reader.read(any(), any(), any(), anyBoolean(), any())).thenReturn(new ThreadConversationReader.Slice(List.of(entries),
+				entries.length == 0 ? 1 : entries[0].seq(), entries.length == 0 ? 0 : entries[entries.length - 1].seq(), null));
+		return reader;
+	}
+
+	private static ThreadConversationReader failingConversation() {
+		ThreadConversationReader reader = conversation();
+		when(reader.extent(any(), any(), any())).thenThrow(new IllegalStateException("db down"));
+		return reader;
+	}
+
+	private static ThreadConversationReader.Entry entry(long seq, String body) {
+		return new ThreadConversationReader.Entry(seq, UUID.randomUUID(), Instant.parse("2025-12-24T00:00:00Z"),
+				"2025/12/24 09:00 황정민 대리", body, false);
+	}
+
+	private static ConversationTurn conversationTurn(String content, List<Msg> context, ThreadConversationReader reader,
+			java.util.function.Function<ChatStreamRequest, Flux<String>> model) {
+		return conversationTurn(content, context, reader, noOpDocumentSearch(), model);
+	}
+
+	private static ConversationTurn conversationTurn(String content, List<Msg> context, ThreadConversationReader reader,
+			ThreadDocumentSearch documents, java.util.function.Function<ChatStreamRequest, Flux<String>> model) {
+		return conversationTurn(content, context, reader, documents, null, null, model);
+	}
+
+	private static ConversationTurn conversationTurn(String content, List<Msg> context, ThreadConversationReader reader,
+			ThreadDocumentSearch documents, ThreadDocumentRevision revision, ThreadDocumentCreation creation,
+			java.util.function.Function<ChatStreamRequest, Flux<String>> model) {
+		TestRoom room = new TestRoom();
+		AtomicReference<ChatStreamRequest> sent = new AtomicReference<>();
+		LlmChatStreamService llm = mock(LlmChatStreamService.class);
+		when(llm.streamChat(any())).thenAnswer(invocation -> {
+			sent.set(invocation.getArgument(0));
+			return model.apply(sent.get());
+		});
+		MsgPersistenceService persistence = mock(MsgPersistenceService.class);
+		when(persistence.persistHumanMessageAndFetchContextBlocking(any(), anyLong(), eq(room.threadId), eq(room.userId), any(),
+				anyList(), any(), anyInt())).thenReturn(context);
+		when(persistence.createPendingAgentMessageBlocking(any(), anyLong(), eq(room.threadId), any()))
+				.thenReturn(Msg.pendingAgent(UUID.randomUUID(), room.threadId, 1));
+		conversationDispatcher(room, llm, persistence, documents, reader, revision, creation).dispatch(command(room, content));
+		awaitDone(room);
+		return new ConversationTurn(room, sent.get(), persistence);
+	}
+
+	private static ThreadMessageDispatcher conversationDispatcher(TestRoom room, LlmChatStreamService llm,
+			MsgPersistenceService persistence, ThreadConversationReader reader) {
+		return conversationDispatcher(room, llm, persistence, noOpDocumentSearch(), reader, null, null);
+	}
+
+	private static ThreadMessageDispatcher conversationDispatcher(TestRoom room, LlmChatStreamService llm,
+			MsgPersistenceService persistence, ThreadDocumentSearch documents, ThreadConversationReader reader,
+			ThreadDocumentRevision revision, ThreadDocumentCreation creation) {
+		return new ThreadMessageDispatcher(room.registry, llm, persistence, documents, new ObjectMapper(), "test-model",
+				Duration.ofSeconds(120), 20, 20, VirtualTimeScheduler.create(), true, revision, creation, new AgentDefinitions(),
+				new CurrentTimeTool("Asia/Seoul"), ids -> Mono.just(Map.of()), reader);
 	}
 
 	private static List<ChatMessage> labelledTurn(String content, String timeZone, List<Msg> context, SpeakerNames names) {

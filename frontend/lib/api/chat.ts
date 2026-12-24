@@ -22,9 +22,9 @@ export async function fetchChatSessions(): Promise<ChatSessionSummary[]> {
 }
 
 /** 와이어 메시지 모양. */
-/** 인용 응답. 방 문서 근거와 웹 출처(이슈 #401)를 kind로 나눠 한 배열에 담는다. */
+/** 인용 응답. 방 문서 근거·웹 출처(이슈 #401)·방 대화 출처(이슈 #531)를 kind로 나눠 한 배열에 담는다. */
 export interface Citation {
-  /** 근거 종류 — 'DOCUMENT'(방 문서) 또는 'WEB'(웹 출처). 이 필드가 없던 과거 메시지는 DOCUMENT로
+  /** 근거 종류 — 'DOCUMENT'(방 문서), 'WEB'(웹 출처), 'CONVERSATION'(방 대화). 이 필드가 없던 과거 메시지는 DOCUMENT로
    * 본다(lib/chat/citations.ts citationKind). 나중에 종류가 늘 수 있어 string으로 둔다. */
   kind?: string;
   /** 방 문서 id. 웹 출처는 null이다. */
@@ -46,6 +46,8 @@ export interface Citation {
   query?: string | null;
   /** 웹 출처의 본문을 웹 읽기로 실제로 읽었는지. */
   read?: boolean | null;
+  /** 방 대화 출처가 가리키는 메시지 id(이슈 #531). 누르면 그 메시지로 이동한다. 다른 종류는 null이다. */
+  msgId?: string | null;
 }
 
 export interface CitationsResponse {

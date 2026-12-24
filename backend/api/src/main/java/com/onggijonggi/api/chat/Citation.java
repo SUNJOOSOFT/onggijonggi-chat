@@ -1,6 +1,7 @@
 package com.onggijonggi.api.chat;
 
 import java.util.List;
+import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import tools.jackson.databind.ObjectMapper;
@@ -9,8 +10,8 @@ import tools.jackson.databind.ObjectMapper;
  * Class Name : Citation.java
  * Description : 근거 인용 한 건. ChatAnswerFrame.citations의 원소 타입이다. 프론트엔드
  *               CitationsResponse 타입(frontend/lib/api/chat.ts)의 citation 항목과 필드
- *               구성이 같다. 방 문서 근거와 웹 출처(이슈 #401)를 kind로 나눠 한 배열에 담는다.
- * @param kind 근거 종류 — DOCUMENT(방 문서) 또는 WEB(웹 출처). 이 필드가 없던 과거 메시지는 DOCUMENT로 읽는다
+ *               구성이 같다. 방 문서 근거·웹 출처(이슈 #401)·방 대화 출처(이슈 #531)를 kind로 나눠 한 배열에 담는다.
+ * @param kind 근거 종류 — DOCUMENT(방 문서), WEB(웹 출처), CONVERSATION(방 대화). 이 필드가 없던 과거 메시지는 DOCUMENT로 읽는다
  * @param docId 방 문서 id. 웹 출처는 null이다
  * @param score 방 문서 검색 점수. 웹 출처는 0이고 화면에 보이지 않는다
  * @param chunkId 이 근거가 나온 청크의 식별자(이슈 #352). 같은 문서에서 청크 여러 개가 근거로
@@ -23,12 +24,14 @@ import tools.jackson.databind.ObjectMapper;
  * @param read 웹 출처의 본문을 웹 읽기로 실제로 읽었는지. 방 문서 근거는 false다. 이 필드가 없던 과거 메시지를
  *        읽을 수 있게 boolean이 아니라 Boolean으로 받는다 — Jackson 3는 없는 primitive 필드를 거부한다
  *        (FAIL_ON_NULL_FOR_PRIMITIVES 기본 켬).
+ * @param msgId 방 대화 출처가 가리키는 메시지 id. 누르면 그 메시지로 이동한다. 다른 종류는 null이다
  */
 public record Citation(String kind, String docId, String title, String snippet, double score, String chunkId,
-		String loc, String url, String query, Boolean read) {
+		String loc, String url, String query, Boolean read, String msgId) {
 
 	public static final String DOCUMENT = "DOCUMENT";
 	public static final String WEB = "WEB";
+	public static final String CONVERSATION = "CONVERSATION";
 
 	private static final Logger log = LoggerFactory.getLogger(Citation.class);
 
@@ -39,12 +42,17 @@ public record Citation(String kind, String docId, String title, String snippet, 
 
 	/** 방 문서 근거. */
 	public Citation(String docId, String title, String snippet, double score, String chunkId, String loc) {
-		this(DOCUMENT, docId, title, snippet, score, chunkId, loc, null, null, false);
+		this(DOCUMENT, docId, title, snippet, score, chunkId, loc, null, null, false, null);
 	}
 
 	/** 웹 출처(이슈 #401). */
 	static Citation web(String url, String title, String snippet, String query, boolean read) {
-		return new Citation(WEB, null, title, snippet, 0.0, null, null, url, query, read);
+		return new Citation(WEB, null, title, snippet, 0.0, null, null, url, query, read, null);
+	}
+
+	/** 방 대화 출처(이슈 #531). title은 누가 언제 한 말인지(`12/21 14:03 황정민 대리`)다. */
+	static Citation conversation(String title, String snippet, UUID msgId) {
+		return new Citation(CONVERSATION, null, title, snippet, 0.0, null, null, null, null, false, msgId.toString());
 	}
 
 	/**
