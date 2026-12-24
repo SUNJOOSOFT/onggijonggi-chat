@@ -17,10 +17,12 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -409,7 +411,7 @@ public class ThreadMessageDispatcher {
 					command.turnId(), seq, command.fromSubject(), command.fromDisplayName(), command.content(),
 					command.fileViews(), askable,
 					// 1:1은 이미 저장된 행의 시각을, 협업방은 방송하는 지금을 싣는다(이슈 #417).
-					direct ? reserved.humanCreatedAt() : receivedAt);
+					direct ? reserved.humanCreatedAt() : receivedAt, command.handoffRef());
 			// 1:1은 저장할 때 idempotency key로 거른다(DirectChatTurnService).
 			if (!direct && !shownMessages.add(message)) {
 				dropRepeated(state, queued);
@@ -443,7 +445,7 @@ public class ThreadMessageDispatcher {
 				command.fromDisplayName(), TurnRef.of(command.turnId(), command.fromSubject()), command.model(),
 				command.timeZone(), context, direct ? reserved : null, queued.terminalPersisted(), queued.agent(), direct ? null : msgId,
 				direct ? null : new SpeakerLabels(currentTimeTool.zoneOf(command.timeZone()), receivedAt),
-				ask ? command.askMsgCreatedAt() : receivedAt);
+				ask ? command.askMsgCreatedAt() : receivedAt, command.handoff());
 		ActiveTurn turnToStart = null;
 		boolean admitted = false;
 		// 받아들이지 못했을 때 그 요청이 어떻게 끝났는지 — 협업방은 답변 행이 없어 따로 적는다(이슈 #505).
@@ -968,9 +970,13 @@ public class ThreadMessageDispatcher {
 		// 앞 단계가 멈추면 이 방의 다음 턴과 상태 정리가 영영 막힌다. 예전엔 방이 비면 세대를 닫아 끊겼다.
 		Disposable subscription = withTotalDeadline(activeTurn.turn.context()
 				.flatMap(context -> withoutUnansweredRequests(activeTurn.turn.threadId(), context))
-				.flatMap(context -> promptMessages(activeTurn.turn, context, activeTurn.webGuard)
-						.flatMap(messages -> withDocumentTool(activeTurn, messages))
-						.flatMap(prompt -> withConversationTool(activeTurn, context, prompt)))
+				.flatMap(context -> {
+					List<Msg> seen = withHandoff(context, activeTurn.turn.handoff());
+					return promptMessages(activeTurn.turn, seen, activeTurn.webGuard)
+							.flatMap(messages -> withDocumentTool(activeTurn, messages))
+							.flatMap(prompt -> withConversationTool(activeTurn, context, seen, prompt))
+							.map(prompt -> withHandoffGuide(activeTurn.turn, seen, prompt));
+				})
 				.flatMapMany(prompt -> {
 					if (abandoned(activeTurn)) {
 						return Flux.<String>never();
@@ -1050,6 +1056,48 @@ public class ThreadMessageDispatcher {
 	/** 발화가 모델을 지정하지 않았으면 서버 기본값(app.thread.ai.model)으로 돌아간다(이슈 #160). */
 	private String modelIdFor(PendingTurn turn) {
 		return resolveModelId(turn.model());
+	}
+
+	/**
+	* 문맥 창에 이어받은 앞 답과 그 원 질문(이슈 #547)을 더한다. 창 안에 이미 있으면 한 번만 두고, 창 밖이면 대화 순서대로 앞에 온다 —
+	* 앞 답 뒤에 오간 정정이 앞 답보다 먼저 보이면 안 된다.
+	*/
+	private static List<Msg> withHandoff(List<Msg> context, Handoff handoff) {
+		if (handoff == null) {
+			return context;
+		}
+		Map<UUID, Msg> seen = new LinkedHashMap<>();
+		context.forEach(msg -> seen.put(msg.getId(), msg));
+		handoff.messages().forEach(msg -> seen.putIfAbsent(msg.getId(), msg));
+		return seen.values().stream().sorted(Comparator.comparingLong(Msg::getSeq)).toList();
+	}
+
+	/**
+	* 앞 전문가의 답을 이어받은 턴(이슈 #547)에 할 일을 이번 발화 바로 앞에 알린다. 다른 전문가에게 넘길 때의 지시라, 멘션을 `@AI`나 앞 답을
+	* 쓴 전문가로 바꿔 보냈으면 넣지 않는다. 이름표는 분까지만 적어 같은 분의 두 답이 똑같이 보이므로, 그때는 몇 번째인지 덧붙인다.
+	*/
+	private TurnPrompt withHandoffGuide(PendingTurn turn, List<Msg> seen, TurnPrompt prompt) {
+		Handoff handoff = turn.handoff();
+		if (handoff == null || turn.agent() == null || turn.agent() == handoff.ref().agent()) {
+			return prompt;
+		}
+		String label = answerLabelOf(turn, handoff.answer());
+		List<UUID> sameLabel = seen.stream()
+				.filter(msg -> msg.getAthKind() == AthKind.AGENT && ModelOutputFilter.forPrompt(msg.getContent()) != null
+						&& label.equals(answerLabelOf(turn, msg)))
+				.map(Msg::getId).toList();
+		int order = sameLabel.indexOf(handoff.answer().getId()) + 1;
+		if (order == 0) {
+			// 실행되지 않은 도구 호출문만 남은 옛 답변이라 모델에 싣지 않았다(buildPromptMessages).
+			return prompt;
+		}
+		String which = sameLabel.size() == 1 ? "" : "(같은 이름표의 답 " + sameLabel.size() + "개 가운데 " + order + "번째)";
+		return new TurnPrompt(withSystem(prompt.messages(), "이번 요청은 [" + label + "]" + which + "을 이어받은 것입니다. "
+				+ "앞 답을 되풀이하지 말고, 자기 분야의 관점에서 검토·보완할 점만 말하세요."), prompt.documentTool());
+	}
+
+	private String answerLabelOf(PendingTurn turn, Msg answer) {
+		return turn.labels().answerLabel(Agent.fromPylJson(json, answer.getPylJson()), answer.getCreatedAt());
 	}
 
 	/**
@@ -1153,22 +1201,30 @@ public class ThreadMessageDispatcher {
 	/**
 	* 협업방 턴에 대화 구간 읽기 도구(이슈 #531)를 붙이고, 문맥보다 앞선 대화가 있으면 그 사실을 이번 발화 바로 앞에 알린다. 1:1은
 	* 지금처럼 최근 메시지만 읽는다(#522). 앞선 대화가 있는지 알아보지 못하면 알리지 않고 도구만 붙인다.
+	*
+	* context는 문맥 창이고 seen은 거기에 이어받은 앞 답과 원 질문을 더한 것이다(withHandoff). 앞선 대화가 어디까지인지는 창으로 정한다 —
+	* seen으로 정하면 옛 질문과 창 사이의 읽지 않은 대화가 빠진다. 대신 창 밖에서 실어 보낸 것은 읽지 않은 수에서 뺀다.
 	*/
-	private Mono<TurnPrompt> withConversationTool(ActiveTurn activeTurn, List<Msg> context, TurnPrompt prompt) {
+	private Mono<TurnPrompt> withConversationTool(ActiveTurn activeTurn, List<Msg> context, List<Msg> seen,
+			TurnPrompt prompt) {
 		PendingTurn turn = activeTurn.turn;
 		if (conversationReader == null || turn.labels() == null) {
 			return Mono.just(prompt);
 		}
 		// 문맥 사이에 빠진 메시지(대기열에 든 뒤 끝난 앞 턴의 답변 등)는 모델이 보지 못했으므로 하나씩 더한다.
-		SeqSpans visible = context.stream().map(msg -> SeqSpans.of(msg.getSeq(), msg.getSeq())).reduce(SeqSpans.EMPTY, SeqSpans::plus);
+		SeqSpans visible = seen.stream().map(msg -> SeqSpans.of(msg.getSeq(), msg.getSeq())).reduce(SeqSpans.EMPTY, SeqSpans::plus);
 		activeTurn.conversation = new ThreadConversationTool(conversationReader, turn.threadId(), actorOf(turn), turn.labels(),
 				turn.humanMsgId(), activeTurn.seq, visible);
 		long before = context.isEmpty() ? activeTurn.seq : context.get(0).getSeq();
+		long alreadySent = seen.stream().filter(msg -> msg.getSeq() < before).count();
 		return Mono.fromCallable(() -> Optional.ofNullable(conversationReader.extent(turn.threadId(),
 						ThreadConversationReader.Range.seqs(0, before - 1), turn.humanMsgId())))
 				.subscribeOn(Schedulers.boundedElastic())
-				.map(earlier -> earlier.map(extent -> new TurnPrompt(withSystem(prompt.messages(),
-						ThreadConversationTool.earlierGuide(extent, turn.labels())), prompt.documentTool())).orElse(prompt))
+				.map(earlier -> earlier.filter(extent -> extent.total() > alreadySent)
+						.map(extent -> new ThreadConversationReader.Extent(extent.total() - alreadySent, extent.firstSeq(),
+								extent.lastSeq(), extent.firstAt(), extent.lastAt()))
+						.map(unread -> new TurnPrompt(withSystem(prompt.messages(),
+								ThreadConversationTool.earlierGuide(unread, turn.labels())), prompt.documentTool())).orElse(prompt))
 				.onErrorResume(error -> {
 					log.warn("앞선 대화 조회 실패 — 알리지 않고 답한다 threadId={} traceId={}", turn.threadId(), turn.traceId(), error);
 					return Mono.just(prompt);
@@ -1717,7 +1773,8 @@ public class ThreadMessageDispatcher {
 	*/
 	private void persistHumanMessageAsync(UUID msgId, long seq, ChatMessageCommand command) {
 		Mono.fromCallable(() -> msgPersistenceService.persistHumanMessageBlocking(msgId, seq,
-					command.threadId(), command.from(), command.content(), command.fileIds(), command.clientMsgId()))
+					command.threadId(), command.from(), command.content(), command.fileIds(), command.clientMsgId(),
+					HandoffRef.toPylJson(json, command.handoffRef())))
 				.subscribeOn(Schedulers.boundedElastic())
 				.doOnError(e -> onHumanMessageNotSaved(command, e))
 				.onErrorComplete()
@@ -1730,7 +1787,8 @@ public class ThreadMessageDispatcher {
 	*/
 	private void persistEndedRequestAsync(UUID msgId, long seq, ChatMessageCommand command, MsgStatus status) {
 		Mono<Optional<Msg>> saved = Mono.fromCallable(() -> msgPersistenceService.persistHumanMessageBlocking(msgId, seq,
-					command.threadId(), command.from(), command.content(), command.fileIds(), command.clientMsgId()))
+					command.threadId(), command.from(), command.content(), command.fileIds(), command.clientMsgId(),
+					HandoffRef.toPylJson(json, command.handoffRef())))
 				.subscribeOn(Schedulers.boundedElastic())
 				.doOnError(e -> onHumanMessageNotSaved(command, e));
 		recordEndedBeforeStart(command.threadId(), msgId, saved, status);
@@ -1773,7 +1831,7 @@ public class ThreadMessageDispatcher {
 		return Mono
 				.fromCallable(() -> msgPersistenceService.persistHumanMessageAndFetchContextBlocking(
 						msgId, seq, command.threadId(), command.from(), command.content(), command.fileIds(),
-						command.clientMsgId(), maxContextMessages))
+						command.clientMsgId(), HandoffRef.toPylJson(json, command.handoffRef()), maxContextMessages))
 				.subscribeOn(Schedulers.boundedElastic())
 				.onErrorResume(e -> {
 					onHumanMessageNotSaved(command, e);
@@ -1941,12 +1999,13 @@ public class ThreadMessageDispatcher {
 	* `@LAW`로 멘션됐을 때만 채워진다(이슈 #357) — `@AI`거나 DIRECT면 null이다.
 	* labels는 이 턴을 부른 사람·시각 기준의 이름표다(이슈 #530). 이름표를 붙이지 않는 DIRECT면 null이다.
 	* sentAt은 이번 메시지의 이름표에 적을 시각이다 — 이미 올라온 메시지를 묻는 턴(이슈 #486)은 묻는 때가 아니라 그 메시지를 올린 때다.
+	* handoff는 이 발화가 이어받은 앞 전문가 답변이다(이슈 #547). 없으면 null이다.
 	*/
 	private record PendingTurn(UUID threadId, String prompt, UUID humanMsgId,
 			List<MsgFile> files, String traceId, UUID fromUserId, String fromSubject, String fromDisplayName,
 			TurnRef ref, String model, String timeZone, Mono<List<Msg>> context,
 			ChatMessageCommand.ReservedTurn reservedTurn, AtomicBoolean terminalPersisted, Agent agent, UUID askedMsgId,
-			SpeakerLabels labels, Instant sentAt) {
+			SpeakerLabels labels, Instant sentAt, Handoff handoff) {
 
 		UUID turnId() {
 			return ref == null ? null : ref.turnId();

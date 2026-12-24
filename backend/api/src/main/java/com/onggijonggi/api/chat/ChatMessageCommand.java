@@ -32,10 +32,20 @@ import java.util.UUID;
  * @param askMsgId 협업방에서 이미 올라온 이 메시지를 그대로 AI에게 묻는 발화면 그 메시지의 id(이슈 #486). 아니면 null.
  *                  이때 content·files는 저장된 메시지의 것이고, dispatcher는 사람 메시지를 방송·저장하지 않는다
  * @param askMsgCreatedAt askMsgId 메시지를 올린 시각. 이름표에 적는다(이슈 #530). askMsgId가 null이면 null
+ * @param handoff 이 발화가 이어받은 앞 전문가 답변(이슈 #547). WS 핸들러가 확인을 마친 것이다. 없으면 null
  */
 record ChatMessageCommand(UUID threadId, ThrKind kind, UUID from, String fromSubject, String fromDisplayName,
 		String content, List<MsgFile> files, String model, String timeZone, String clientMsgId, UUID turnId, UUID connectionId,
-		String traceId, ReservedTurn reservedTurn, UUID askMsgId, Instant askMsgCreatedAt) {
+		String traceId, ReservedTurn reservedTurn, UUID askMsgId, Instant askMsgCreatedAt,
+		Handoff handoff) {
+
+	/** 이어받은 답변이 없는 발화. */
+	ChatMessageCommand(UUID threadId, ThrKind kind, UUID from, String fromSubject, String fromDisplayName,
+			String content, List<MsgFile> files, String model, String timeZone, String clientMsgId, UUID turnId,
+			UUID connectionId, String traceId, ReservedTurn reservedTurn, UUID askMsgId, Instant askMsgCreatedAt) {
+		this(threadId, kind, from, fromSubject, fromDisplayName, content, files, model, timeZone, clientMsgId, turnId,
+				connectionId, traceId, reservedTurn, askMsgId, askMsgCreatedAt, null);
+	}
 
 	/** 평범한 발화 — 이미 올라온 메시지를 묻는 것(askMsgId)이 아니다. */
 	ChatMessageCommand(UUID threadId, ThrKind kind, UUID from, String fromSubject, String fromDisplayName,
@@ -47,6 +57,11 @@ record ChatMessageCommand(UUID threadId, ThrKind kind, UUID from, String fromSub
 
 	List<UUID> fileIds() {
 		return files.stream().map(MsgFile::getId).toList();
+	}
+
+	/** 프레임과 저장에 남길 참조. 이어받은 답변이 없으면 null이다. */
+	HandoffRef handoffRef() {
+		return handoff == null ? null : handoff.ref();
 	}
 
 	/** 방송 프레임에 싣는 모양 — 추출한 텍스트는 빼고 이름만 보인다. */

@@ -29,6 +29,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import java.util.function.Consumer;
 import org.assertj.core.groups.Tuple;
@@ -117,7 +118,7 @@ class ThreadMessageDispatcherTest {
 		CountDownLatch humanStored = new CountDownLatch(1);
 		MsgPersistenceService msgPersistenceService = mock(MsgPersistenceService.class);
 		when(msgPersistenceService.persistHumanMessageAndFetchContextBlocking(any(), anyLong(), eq(room.threadId),
-				eq(room.userId), eq("@AI 질문"), anyList(), any(), anyInt())).thenAnswer(invocation -> {
+				eq(room.userId), eq("@AI 질문"), anyList(), any(), any(), anyInt())).thenAnswer(invocation -> {
 					// 질문 저장이 느린 경우 — 이 사이 답변 자리를 만들면 외래키가 깨진다.
 					humanStored.await(5, TimeUnit.SECONDS);
 					return List.<Msg>of();
@@ -191,7 +192,7 @@ class ThreadMessageDispatcherTest {
 		assertThat(room.frames).filteredOn(ChatAnswerFrame.class::isInstance)
 				.extracting(frame -> ((ChatAnswerFrame) frame).askedMsgId()).containsOnly(askedMsgId);
 		verify(msgPersistenceService, never()).persistHumanMessageAndFetchContextBlocking(any(), anyLong(), any(),
-				any(), any(), any(), any(), anyInt());
+				any(), any(), any(), any(), any(), anyInt());
 	}
 
 	/** 같은 메시지를 이미 대기 중이거나 도는 질의가 있으면 두 번째는 거절한다 — 답변 행은 턴이 시작돼야 생겨 DB로는 못 본다. */
@@ -384,9 +385,9 @@ class ThreadMessageDispatcherTest {
 		dispatcher.dispatch(command(room, "먼저 한 말", "client-4", null, null));
 		eventually(() -> assertThat(contents(room)).containsExactly("먼저 한 말"));
 		verify(msgPersistenceService, timeout(1000)).persistHumanMessageBlocking(any(), anyLong(), any(), any(),
-				eq("먼저 한 말"), anyList(), any());
+				eq("먼저 한 말"), anyList(), any(), any());
 		verify(msgPersistenceService, after(200).times(1)).persistHumanMessageBlocking(any(), anyLong(), any(), any(),
-				any(), anyList(), any());
+				any(), anyList(), any(), any());
 		assertThat(unsent(room.frames)).hasSize(3);
 	}
 
@@ -427,7 +428,7 @@ class ThreadMessageDispatcherTest {
 		String subject = room.participant.subject();
 		if (allocates) {
 			verify(msgPersistenceService, timeout(1000)).persistHumanMessageBlocking(any(), anyLong(), any(), any(),
-					eq("번호를 받던 말"), anyList(), any());
+					eq("번호를 받던 말"), anyList(), any(), any());
 			eventually(() -> assertThat(contents(room)).containsExactly("번호를 받던 말"));
 			assertThat(unsent(room.frames)).containsExactly(tuple("client-2", subject));
 		} else {
@@ -435,7 +436,7 @@ class ThreadMessageDispatcherTest {
 					tuple("client-2", subject)));
 			assertThat(contents(room)).isEmpty();
 			verify(msgPersistenceService, after(200).never()).persistHumanMessageBlocking(any(), anyLong(), any(), any(),
-					any(), anyList(), any());
+					any(), anyList(), any(), any());
 		}
 	}
 
@@ -453,7 +454,7 @@ class ThreadMessageDispatcherTest {
 		eventually(() -> assertThat(unsent(room.frames))
 				.containsExactly(tuple("client-1", room.participant.subject())));
 		verify(msgPersistenceService, after(200).never()).persistHumanMessageBlocking(any(), anyLong(), any(), any(),
-				any(), anyList(), any());
+				any(), anyList(), any(), any());
 	}
 
 	/** 같은 메시지가 두 번 와도 방에는 한 번만 보이고 한 번만 저장된다 — 화면이 이력에서 자기 메시지를 알아보게 임시 id도 남긴다(이슈 #564). */
@@ -471,10 +472,10 @@ class ThreadMessageDispatcherTest {
 		dispatcher.dispatch(command(room, "다음 말", "client-2", UUID.randomUUID(), null));
 
 		verify(msgPersistenceService, timeout(1000)).persistHumanMessageBlocking(any(), anyLong(), any(), any(),
-				eq("다음 말"), anyList(), eq("client-2"));
+				eq("다음 말"), anyList(), eq("client-2"), any());
 		eventually(() -> assertThat(contents(room)).containsExactly("한 말", "다음 말"));
 		verify(msgPersistenceService, after(200).times(1)).persistHumanMessageBlocking(any(), anyLong(), any(), any(),
-				eq("한 말"), anyList(), eq("client-1"));
+				eq("한 말"), anyList(), eq("client-1"), any());
 		assertThat(dispatcher.shownMessage(room.threadId, subject, "client-1")).get()
 				.extracting(ChatMessageFrame::msgId).isEqualTo(messageId(room, "한 말"));
 	}
@@ -530,7 +531,7 @@ class ThreadMessageDispatcherTest {
 				&& answer.status() == ChatAnswerStatus.DONE).hasSize(2));
 		verify(llm, after(200).times(2)).streamChat(any());
 		verify(msgPersistenceService).persistHumanMessageAndFetchContextBlocking(any(), anyLong(), any(), any(),
-				eq("@AI 질문"), anyList(), eq("client-1"), anyInt());
+				eq("@AI 질문"), anyList(), eq("client-1"), any(), anyInt());
 		assertThat(contents(room)).containsExactly("@AI 질문", "@AI 다음 질문");
 
 		dispatcher.closeAll();
@@ -600,9 +601,9 @@ class ThreadMessageDispatcherTest {
 			return invocation.getMethod().getReturnType() == List.class ? List.of() : Optional.empty();
 		};
 		when(msgPersistenceService.persistHumanMessageBlocking(any(), anyLong(), any(), any(), eq(content), anyList(),
-				eq("client-1"))).thenAnswer(failsOnce);
+				eq("client-1"), any())).thenAnswer(failsOnce);
 		when(msgPersistenceService.persistHumanMessageAndFetchContextBlocking(any(), anyLong(), any(), any(),
-				eq(content), anyList(), eq("client-1"), anyInt())).thenAnswer(failsOnce);
+				eq(content), anyList(), eq("client-1"), any(), anyInt())).thenAnswer(failsOnce);
 		ThreadMessageDispatcher dispatcher = dispatcher(room.registry, llm, msgPersistenceService, maxPending);
 		if (maxPending == 0) {
 			dispatcher.dispatch(command(room, "@AI 앞의 질문", "client-0", UUID.randomUUID(), null));
@@ -633,7 +634,7 @@ class ThreadMessageDispatcherTest {
 		dispatcher.dispatch(command(room, "@AI 다음 질문", "client-2", UUID.randomUUID(), null));
 
 		verify(msgPersistenceService, timeout(1000)).persistHumanMessageBlocking(any(), anyLong(), any(), any(),
-				eq("@AI 다음 질문"), anyList(), eq("client-2"));
+				eq("@AI 다음 질문"), anyList(), eq("client-2"), any());
 	}
 
 	/** 혼자 있던 사람이 끊겨 방이 비었다가 다시 들어와 보내도 한 번만 올라간다(이슈 #564). */
@@ -645,7 +646,7 @@ class ThreadMessageDispatcherTest {
 				msgPersistenceService);
 		dispatcher.dispatch(command(room, "한 말", "client-1", UUID.randomUUID(), null));
 		verify(msgPersistenceService, timeout(1000)).persistHumanMessageBlocking(any(), anyLong(), any(), any(),
-				eq("한 말"), anyList(), eq("client-1"));
+				eq("한 말"), anyList(), eq("client-1"), any());
 
 		room.subscription.dispose();
 		room.registry.leave(room.threadId, room.connectionId, room.participant)
@@ -658,7 +659,7 @@ class ThreadMessageDispatcherTest {
 		dispatcher.dispatch(command(room, "한 말", "client-1", UUID.randomUUID(), null));
 
 		verify(msgPersistenceService, after(300).times(1)).persistHumanMessageBlocking(any(), anyLong(), any(), any(),
-				eq("한 말"), anyList(), any());
+				eq("한 말"), anyList(), any(), any());
 	}
 
 	/** 방에 보이지 못했다고 알린 메시지(이슈 #557)는 다시 보내면 올라간다 — 보인 것만 기억한다(이슈 #564). */
@@ -778,11 +779,11 @@ class ThreadMessageDispatcherTest {
 		verify(msgPersistenceService, timeout(1000)).markRequestEndedBlocking(room.threadId, msgId, MsgStatus.FAILED);
 		InOrder inOrder = inOrder(msgPersistenceService);
 		inOrder.verify(msgPersistenceService).persistHumanMessageAndFetchContextBlocking(eq(msgId), eq(1099L),
-				eq(room.threadId), eq(room.userId), eq("@AI 마지막 번호"), anyList(), any(), anyInt());
+				eq(room.threadId), eq(room.userId), eq("@AI 마지막 번호"), anyList(), any(), any(), anyInt());
 		inOrder.verify(msgPersistenceService).markRequestEndedBlocking(room.threadId, msgId, MsgStatus.FAILED);
 		// 저장하는 길이 둘이라 다른 쪽으로 한 번 더 저장하지 않았는지 본다.
 		verify(msgPersistenceService, never()).persistHumanMessageBlocking(eq(msgId), anyLong(), any(), any(), any(),
-				anyList(), any());
+				anyList(), any(), any());
 		verify(llm, never()).streamChat(any());
 	}
 
@@ -883,7 +884,7 @@ class ThreadMessageDispatcherTest {
 		when(llm.streamChat(any())).thenReturn(Flux.just("답"));
 		MsgPersistenceService msgPersistenceService = mock(MsgPersistenceService.class);
 		when(msgPersistenceService.persistHumanMessageAndFetchContextBlocking(any(), anyLong(), eq(room.threadId),
-				eq(room.userId), eq("@AI 요약해줘"), anyList(), any(), anyInt())).thenReturn(List.of(
+				eq(room.userId), eq("@AI 요약해줘"), anyList(), any(), any(), anyInt())).thenReturn(List.of(
 						MembershipNoticeService.newNotice(room.threadId, 0L, MembershipNotice.Event.JOINED, "kc-9",
 								new ObjectMapper()),
 						Msg.system(room.threadId, 1L, "위험할 수 있는 발화가 감지되었습니다.")));
@@ -1268,7 +1269,7 @@ class ThreadMessageDispatcherTest {
 		when(llm.streamChat(any())).thenReturn(Flux.just("답변"));
 		MsgPersistenceService msgPersistenceService = mock(MsgPersistenceService.class);
 		when(msgPersistenceService.persistHumanMessageAndFetchContextBlocking(any(), anyLong(), eq(room.threadId), eq(room.userId),
-				eq("@AI 이어서"), anyList(), any(), anyInt())).thenReturn(List.of(humanHistory, agentHistory));
+				eq("@AI 이어서"), anyList(), any(), any(), anyInt())).thenReturn(List.of(humanHistory, agentHistory));
 		when(msgPersistenceService.createPendingAgentMessageBlocking(any(), anyLong(), eq(room.threadId), any())).thenReturn(pending);
 		ThreadMessageDispatcher dispatcher = dispatcher(room.registry, llm, msgPersistenceService);
 
@@ -1294,7 +1295,7 @@ class ThreadMessageDispatcherTest {
 		when(llm.streamChat(any())).thenReturn(Flux.just("답변"));
 		MsgPersistenceService msgPersistenceService = mock(MsgPersistenceService.class);
 		when(msgPersistenceService.persistHumanMessageAndFetchContextBlocking(any(), anyLong(), eq(room.threadId), eq(room.userId),
-				any(), anyList(), any(), anyInt())).thenReturn(List.of(failedRequest, chat));
+				any(), anyList(), any(), any(), anyInt())).thenReturn(List.of(failedRequest, chat));
 		when(msgPersistenceService.unansweredRequestIdsBlocking(room.threadId, List.of(failedRequest.getId(), chat.getId())))
 				.thenReturn(Set.of(failedRequest.getId()))
 				.thenThrow(new IllegalStateException("db down"));
@@ -1692,9 +1693,9 @@ class ThreadMessageDispatcherTest {
 		}
 
 		verify(msgPersistenceService, timeout(1000)).persistHumanMessageBlocking(any(), anyLong(), eq(room.threadId),
-				eq(room.userId), eq("붙잡힌 발화"), anyList(), any());
+				eq(room.userId), eq("붙잡힌 발화"), anyList(), any(), any());
 		verify(msgPersistenceService, timeout(1000)).persistHumanMessageBlocking(any(), anyLong(), eq(room.threadId),
-				eq(room.userId), eq("뒤의 발화"), anyList(), any());
+				eq(room.userId), eq("뒤의 발화"), anyList(), any(), any());
 	}
 
 	/** 방이 지워지면 진행 턴을 저장 없이 끊는다 — 저장할 행이 cascade로 이미 없다(이슈 #413). */
@@ -1731,7 +1732,7 @@ class ThreadMessageDispatcherTest {
 		when(llm.streamChat(any())).thenReturn(Flux.never());
 		MsgPersistenceService msgPersistenceService = mock(MsgPersistenceService.class);
 		when(msgPersistenceService.persistHumanMessageAndFetchContextBlocking(any(), anyLong(), eq(room.threadId), eq(room.userId),
-				eq("@AI first"), anyList(), any(), anyInt())).thenAnswer(invocation -> {
+				eq("@AI first"), anyList(), any(), any(), anyInt())).thenAnswer(invocation -> {
 			contextStarted.countDown();
 			releaseContext.await(1, TimeUnit.SECONDS);
 			return List.of();
@@ -1767,7 +1768,7 @@ class ThreadMessageDispatcherTest {
 		when(llm.streamChat(any())).thenReturn(Flux.never());
 		MsgPersistenceService msgPersistenceService = mock(MsgPersistenceService.class);
 		when(msgPersistenceService.persistHumanMessageAndFetchContextBlocking(any(), anyLong(), eq(room.threadId),
-				eq(room.userId), eq("@AI first"), anyList(), any(), anyInt())).thenAnswer(invocation -> {
+				eq(room.userId), eq("@AI first"), anyList(), any(), any(), anyInt())).thenAnswer(invocation -> {
 			contextStarted.countDown();
 			releaseContext.await(1, TimeUnit.SECONDS);
 			return List.of();
@@ -1817,7 +1818,7 @@ class ThreadMessageDispatcherTest {
 		dispatcher.dispatch(command(room, "일반 발화"));
 
 		verify(msgPersistenceService, timeout(1000)).persistHumanMessageBlocking(any(), anyLong(),
-				eq(room.threadId), eq(room.userId), eq("일반 발화"), anyList(), any());
+				eq(room.threadId), eq(room.userId), eq("일반 발화"), anyList(), any(), any());
 	}
 
 	@Test
@@ -1831,7 +1832,7 @@ class ThreadMessageDispatcherTest {
 
 		dispatcher.dispatch(command(room, "일반 발화"));
 
-		verify(msgPersistenceService, never()).persistHumanMessageBlocking(any(), anyLong(), any(), any(), any(), anyList(), any());
+		verify(msgPersistenceService, never()).persistHumanMessageBlocking(any(), anyLong(), any(), any(), any(), anyList(), any(), any());
 	}
 
 	@Test
@@ -1860,7 +1861,7 @@ class ThreadMessageDispatcherTest {
 		when(llm.streamChat(any())).thenReturn(Flux.just("답변"));
 		MsgPersistenceService msgPersistenceService = mock(MsgPersistenceService.class);
 		when(msgPersistenceService.persistHumanMessageAndFetchContextBlocking(any(), anyLong(), eq(room.threadId), eq(room.userId),
-				eq("@AI 이어서"), anyList(), any(), anyInt())).thenReturn(List.of(humanHistory, agentHistory));
+				eq("@AI 이어서"), anyList(), any(), any(), anyInt())).thenReturn(List.of(humanHistory, agentHistory));
 		when(msgPersistenceService.createPendingAgentMessageBlocking(any(), anyLong(), eq(room.threadId), any())).thenReturn(pending);
 		ThreadMessageDispatcher dispatcher = dispatcher(room.registry, llm, msgPersistenceService);
 
@@ -1886,7 +1887,7 @@ class ThreadMessageDispatcherTest {
 		when(llm.streamChat(any())).thenReturn(Flux.just("답변"));
 		MsgPersistenceService msgPersistenceService = mock(MsgPersistenceService.class);
 		when(msgPersistenceService.persistHumanMessageAndFetchContextBlocking(any(), anyLong(), eq(room.threadId),
-				eq(room.userId), eq("@AI 요약해줘"), eq(List.of(currentFile.getId())), any(), anyInt()))
+				eq(room.userId), eq("@AI 요약해줘"), eq(List.of(currentFile.getId())), any(), any(), anyInt()))
 				.thenReturn(List.of(earlier));
 		when(msgPersistenceService.filesByMessageBlocking(List.of(earlier.getId())))
 				.thenReturn(Map.of(earlier.getId(), List.of(earlierFile)));
@@ -1926,7 +1927,7 @@ class ThreadMessageDispatcherTest {
 		});
 		MsgPersistenceService msgPersistenceService = mock(MsgPersistenceService.class);
 		when(msgPersistenceService.persistHumanMessageAndFetchContextBlocking(any(), anyLong(), eq(room.threadId),
-				eq(room.userId), any(), any(), any(), anyInt())).thenReturn(List.of());
+				eq(room.userId), any(), any(), any(), any(), anyInt())).thenReturn(List.of());
 		when(msgPersistenceService.createPendingAgentMessageBlocking(any(), anyLong(), eq(room.threadId), any()))
 				.thenReturn(Msg.pendingAgent(UUID.randomUUID(), room.threadId, 1));
 		ThreadMessageDispatcher dispatcher = dispatcher(room.registry, llm, msgPersistenceService);
@@ -1940,7 +1941,7 @@ class ThreadMessageDispatcherTest {
 		results.clear();
 		TestRoom typingRoom = new TestRoom();
 		when(msgPersistenceService.persistHumanMessageAndFetchContextBlocking(any(), anyLong(), eq(typingRoom.threadId),
-				eq(typingRoom.userId), any(), any(), any(), anyInt())).thenReturn(List.of());
+				eq(typingRoom.userId), any(), any(), any(), any(), anyInt())).thenReturn(List.of());
 		when(msgPersistenceService.createPendingAgentMessageBlocking(any(), anyLong(), eq(typingRoom.threadId), any()))
 				.thenReturn(Msg.pendingAgent(UUID.randomUUID(), typingRoom.threadId, 1));
 		ThreadMessageDispatcher typingDispatcher = dispatcher(typingRoom.registry, llm, msgPersistenceService);
@@ -2919,7 +2920,7 @@ class ThreadMessageDispatcherTest {
 		// 메시지를 먼저 저장하고 기록한다 — 기록은 메시지 행이 있어야 남는다.
 		InOrder order = inOrder(msgPersistenceService);
 		order.verify(msgPersistenceService).persistHumanMessageBlocking(eq(second), anyLong(), eq(room.threadId),
-				eq(room.userId), eq("@AI second"), anyList(), any());
+				eq(room.userId), eq("@AI second"), anyList(), any(), any());
 		order.verify(msgPersistenceService).markRequestEndedBlocking(room.threadId, second, MsgStatus.DENIED);
 	}
 
@@ -2933,7 +2934,7 @@ class ThreadMessageDispatcherTest {
 		CountDownLatch storing = new CountDownLatch(1);
 		CountDownLatch releaseStore = new CountDownLatch(1);
 		when(msgPersistenceService.persistHumanMessageAndFetchContextBlocking(any(), anyLong(), any(), any(),
-				eq("@AI queued"), anyList(), any(), anyInt())).thenAnswer(invocation -> {
+				eq("@AI queued"), anyList(), any(), any(), anyInt())).thenAnswer(invocation -> {
 					storing.countDown();
 					releaseStore.await(2, TimeUnit.SECONDS);
 					return List.of();
@@ -2960,7 +2961,7 @@ class ThreadMessageDispatcherTest {
 				MsgStatus.CANCELLED);
 		InOrder order = inOrder(msgPersistenceService);
 		order.verify(msgPersistenceService).persistHumanMessageAndFetchContextBlocking(eq(queuedMsgId), anyLong(), any(),
-				any(), eq("@AI queued"), anyList(), any(), anyInt());
+				any(), eq("@AI queued"), anyList(), any(), any(), anyInt());
 		order.verify(msgPersistenceService).markRequestEndedBlocking(room.threadId, queuedMsgId, MsgStatus.CANCELLED);
 	}
 
@@ -3035,7 +3036,7 @@ class ThreadMessageDispatcherTest {
 
 		verify(msgPersistenceService, timeout(1000)).markRequestEndedBlocking(room.threadId, askedMsgId,
 				MsgStatus.DENIED);
-		verify(msgPersistenceService, never()).persistHumanMessageBlocking(any(), anyLong(), any(), any(), any(), anyList(), any());
+		verify(msgPersistenceService, never()).persistHumanMessageBlocking(any(), anyLong(), any(), any(), any(), anyList(), any(), any());
 	}
 
 	/** 워커가 발화를 꺼내기 전에 온 취소도 받는다 — 그래서 에코를 기다리지 않고 중단할 수 있다. */
@@ -3067,7 +3068,7 @@ class ThreadMessageDispatcherTest {
 		assertQueuedFrame(room.frames.get(1), turnId, ChatQueuedStatus.CANCELLED);
 		// 발화 자체는 받은 것이라 저장한다 — 턴만 만들지 않는다. 답변 행이 없으니 저장한 뒤 시작 전에 취소됐다고 적는다(이슈 #505).
 		verify(msgPersistenceService, timeout(1000)).persistHumanMessageBlocking(any(), anyLong(), eq(room.threadId),
-				eq(room.userId), eq("@AI stop me"), anyList(), any());
+				eq(room.userId), eq("@AI stop me"), anyList(), any(), any());
 		verify(msgPersistenceService, timeout(1000)).markRequestEndedBlocking(room.threadId, messageId(room, "@AI stop me"),
 				MsgStatus.CANCELLED);
 		verify(llm, never()).streamChat(any());
@@ -3118,9 +3119,9 @@ class ThreadMessageDispatcherTest {
 				.extracting(frame -> ((ChatAnswerFrame) frame).msgId(), frame -> ((ChatAnswerFrame) frame).seq())
 				.containsOnly(tuple(reserved.agentMsgId(), reserved.agentSeq()));
 		// HUMAN을 다시 저장하지 않는다 — DirectChatTurnService가 이미 저장했다.
-		verify(msgPersistenceService, never()).persistHumanMessageBlocking(any(), anyLong(), any(), any(), any(), anyList(), any());
+		verify(msgPersistenceService, never()).persistHumanMessageBlocking(any(), anyLong(), any(), any(), any(), anyList(), any(), any());
 		verify(msgPersistenceService, never()).persistHumanMessageAndFetchContextBlocking(any(), anyLong(), any(),
-				any(), any(), anyList(), any(), anyInt());
+				any(), any(), anyList(), any(), any(), anyInt());
 		// PENDING AGENT도 새로 만들지 않는다 — 이미 예약된 msgId를 그대로 쓴다.
 		verify(msgPersistenceService, never()).createPendingAgentMessageBlocking(any(), anyLong(), any(), any());
 	}
@@ -4107,10 +4108,294 @@ class ThreadMessageDispatcherTest {
 		verify(reader).read(eq(turn.room().threadId), eq(beforeTheAnswer), eq(requestId), eq(true), any());
 	}
 
+	/**
+	 * 앞 답이 문맥 창 밖으로 밀려나도 넘겨받은 전문가는 원 질문(쓴 사람·첨부까지)과 앞 답을 받는다(이슈 #547). 대화 순서대로 앞에 오고, 할 일은
+	 * 이번 요청 바로 앞에 온다. 앞선 대화가 어디까지인지는 창으로 정하고, 이미 실어 보낸 두 메시지는 읽지 않은 수에서 뺀다.
+	 */
+	@Test
+	void theNextAgentReceivesTheQuestionAndAnswerFromOutsideTheWindow() {
+		String at = Instant.now().toString();
+		Handoff handoff = finHandoff(at);
+		MsgFile quote = new MsgFile(UUID.randomUUID(), UUID.randomUUID(), "견적.txt", "장비 3억");
+		ThreadConversationReader reader = conversation();
+		when(reader.extent(any(), any(), any())).thenReturn(new ThreadConversationReader.Extent(29, 1, 29, Instant.now(), Instant.now()));
+
+		ConversationTurn turn = handoffTurn("@LAW 위 FIN 답변을 법률 관점에서 검토해 주세요", handoff,
+				List.of(numbered(30, human(UUID.randomUUID(), at, "창 안의 말"))),
+				Map.of(handoff.question().getId(), List.of(quote)), reader, "답");
+
+		List<ChatMessage> messages = turn.request().messages();
+		assertThat(messages.subList(1, 4)).containsExactly(
+				new ChatMessage("user", "[" + stamp(at) + " 황정민]\n" + MsgFileService.withFiles("@FIN 장비 사도 돼?", List.of(quote))),
+				new ChatMessage("user", "[" + stamp(at) + " @FIN의 답변]\n재무로는 괜찮습니다", true),
+				new ChatMessage("user", "[" + stamp(at) + " 황정민] 창 안의 말"));
+		assertThat(messages.get(4).role()).isEqualTo("system");
+		assertThat(messages.get(4).content()).contains("그 앞의 메시지 27개는 아직 읽지 않았다");
+		assertThat(messages.get(5)).isEqualTo(new ChatMessage("system", "이번 요청은 [" + stamp(at) + " @FIN의 답변]을 이어받은 것입니다. "
+				+ "앞 답을 되풀이하지 말고, 자기 분야의 관점에서 검토·보완할 점만 말하세요."));
+		assertThat(messages.get(6).content()).endsWith("@LAW 위 FIN 답변을 법률 관점에서 검토해 주세요");
+		assertThat(messages).hasSize(7);
+		verify(reader).extent(any(), eq(ThreadConversationReader.Range.seqs(0, 29)), any());
+	}
+
+	/** 창 안에 있는 앞 답과 원 질문은 한 번만 싣고 대화 순서를 지킨다(이슈 #547). 뒤에 오간 정정이 앞 답보다 먼저 보이면 안 된다. */
+	@Test
+	void aHandoffDoesNotRepeatWhatTheWindowAlreadyShows() {
+		Handoff handoff = finHandoff(Instant.now().toString());
+		Msg correction = numbered(5, human(UUID.randomUUID(), Instant.now().toString(), "금액은 4억이에요"));
+
+		for (List<Msg> window : List.of(List.of(handoff.question(), handoff.answer(), correction),
+				List.of(handoff.answer(), correction), List.of(correction))) {
+			List<ChatMessage> messages = handoffTurn("@LAW 검토해줘", handoff, window).request().messages();
+
+			assertThat(messages).filteredOn(message -> message.role().equals("user")).extracting(message ->
+					message.content().replaceFirst("^\\[[^\\]]+][ \\n]", ""))
+					.containsExactly("@FIN 장비 사도 돼?", "재무로는 괜찮습니다", "금액은 4억이에요", "@LAW 검토해줘");
+		}
+	}
+
+	/** 창 밖에 남은 것이 실어 보낸 둘뿐이면 읽지 않은 대화가 있다고 알리지 않는다(이슈 #547). 창이 비어 있어도 같다. */
+	@Test
+	void aHandoffOutsideTheWindowIsNotCalledUnread() {
+		Handoff handoff = finHandoff(Instant.now().toString());
+		for (List<Msg> window : List.of(List.<Msg>of(), List.of(numbered(5, human(UUID.randomUUID(), Instant.now().toString(), "창 안의 말"))))) {
+			ThreadConversationReader reader = conversation();
+			when(reader.extent(any(), any(), any())).thenReturn(new ThreadConversationReader.Extent(2, 3, 4, Instant.now(), Instant.now()));
+
+			List<ChatMessage> messages = handoffTurn("@LAW 검토해줘", handoff, window, Map.of(), reader, "답").request().messages();
+
+			assertThat(messages).filteredOn(message -> message.role().equals("system")).hasSize(2)
+					.extracting(ChatMessage::content).noneMatch(content -> content.contains("아직 읽지 않았다"));
+		}
+	}
+
+	/** 도구로 대화를 읽다 남긴 부분이 실어 보낸 두 메시지뿐이면, 답변 끝에 읽지 않았다고 적지 않는다(이슈 #547). */
+	@Test
+	void aHandoffOutsideTheWindowIsNotReportedAsSkipped() {
+		ThreadConversationReader reader = conversation();
+		when(reader.extent(any(), any(), any())).thenReturn(new ThreadConversationReader.Extent(2, 3, 4, Instant.now(), Instant.now()));
+		when(reader.read(any(), any(), any(), anyBoolean(), any())).thenReturn(new ThreadConversationReader.Slice(
+				List.of(entry(5, "다음 말")), 5, 5, new ThreadConversationReader.Extent(2, 3, 4, Instant.now(), Instant.now())));
+
+		ConversationTurn turn = handoffTurn("@LAW 검토해줘", finHandoff(Instant.now().toString()), List.of(), Map.of(), reader, null);
+
+		assertThat(lastAnswer(turn.room()).content()).isEqualTo("읽고 쓴 답");
+	}
+
+	/**
+	 * 버튼이 채운 멘션을 바꿔 보내면 실제로 부른 쪽이 이어받는다(이슈 #547). 되풀이하지 말라는 지시는 다른 전문가에게 넘길 때의 것이라, `@AI`나 앞
+	 * 답을 쓴 전문가를 부르면 두 메시지만 싣는다.
+	 */
+	@ParameterizedTest
+	@CsvSource({ "@SOL,true", "@LAW,true", "@AI,false", "@FIN,false" })
+	void onlyAnotherAgentIsToldNotToRepeatTheAnswer(String mention, boolean told) {
+		List<ChatMessage> messages = handoffTurn(mention + " 표로 정리해줘", finHandoff(Instant.now().toString()), List.of())
+				.request().messages();
+
+		assertThat(messages.get(1).content()).endsWith("@FIN 장비 사도 돼?");
+		assertThat(messages.get(2).content()).endsWith("재무로는 괜찮습니다");
+		assertThat(messages.get(2).role()).isEqualTo(mention.equals("@FIN") ? "assistant" : "user");
+		assertThat(messages.stream().anyMatch(message -> message.content().contains("이어받은 것입니다"))).isEqualTo(told);
+	}
+
+	/** 이름표는 분까지만 적는다. 같은 분에 시작한 @FIN의 답이 둘이면 어느 것을 이어받았는지 덧붙인다(이슈 #547). */
+	@Test
+	void aHandoffNamesWhichOfTwoAnswersWithTheSameLabelItMeans() {
+		String at = Instant.now().toString();
+		Handoff handoff = finHandoff(at);
+		Msg second = numbered(6, agent(Agent.FIN, at, "리스가 낫습니다"));
+
+		assertThat(handoffGuide(handoff, List.of(second))).contains("@FIN의 답변](같은 이름표의 답 2개 가운데 1번째)을 이어받은");
+		assertThat(handoffGuide(new Handoff(new HandoffRef(second.getId(), Agent.FIN), second, null), List.of(handoff.answer())))
+				.contains("@FIN의 답변](같은 이름표의 답 2개 가운데 2번째)을 이어받은");
+		assertThat(handoffGuide(handoff, List.of(numbered(6, agent(Agent.SOL, at, "정리하면"))))).contains("@FIN의 답변]을 이어받은");
+	}
+
+	/** 응한 요청을 적기 전의 옛 답변은 원 질문을 모른다. 앞 답과 지시만 싣는다(이슈 #547). */
+	@Test
+	void aHandoffWithoutAKnownQuestionStillCarriesTheAnswer() {
+		Handoff handoff = finHandoff(Instant.now().toString());
+
+		List<ChatMessage> messages = handoffTurn("@LAW 검토해줘", new Handoff(handoff.ref(), handoff.answer(), null), List.of())
+				.request().messages();
+
+		assertThat(messages).hasSize(4);
+		assertThat(messages.get(1).content()).endsWith("재무로는 괜찮습니다");
+		assertThat(messages.get(2).content()).contains("이어받은 것입니다");
+	}
+
+	/**
+	 * 넘겨주기가 대기하는 사이 다른 사람의 말과 다른 AI 턴이 끼어들고 그 턴이 실패해도, 원 질문과 앞 답을 받는다(이슈 #547). 실패한 요청은 문맥에서
+	 * 빠진다.
+	 */
+	@Test
+	void aHandoffWaitingInTheQueueKeepsItsQuestionAndAnswer() {
+		TestRoom room = new TestRoom();
+		String at = Instant.now().toString();
+		Handoff handoff = finHandoff(at);
+		Msg failing = numbered(40, human(UUID.randomUUID(), at, "@AI 먼저 한 부탁"));
+		Msg meanwhile = numbered(41, human(UUID.randomUUID(), at, "그 사이 한 말"));
+		Sinks.One<String> first = Sinks.one();
+		LlmChatStreamService llm = mock(LlmChatStreamService.class);
+		when(llm.streamChat(any())).thenReturn(first.asMono().flux(), Flux.just("답"));
+		MsgPersistenceService persistence = mock(MsgPersistenceService.class);
+		when(persistence.persistHumanMessageAndFetchContextBlocking(any(), anyLong(), any(), any(), eq("@LAW 검토해줘"), anyList(),
+				any(), any(), anyInt())).thenReturn(List.of(failing, meanwhile));
+		when(persistence.unansweredRequestIdsBlocking(any(), any())).thenReturn(Set.of(failing.getId()));
+		ThreadMessageDispatcher dispatcher = dispatcher(room.registry, llm, persistence);
+		UUID waiting = UUID.randomUUID();
+
+		dispatcher.dispatch(command(room, "@AI 먼저 한 부탁"));
+		verify(llm, timeout(1000)).streamChat(any());
+		dispatcher.dispatch(handoffCommand(room, "@LAW 검토해줘", null, waiting, handoff));
+		eventually(() -> assertThat(queuedStatuses(room, waiting)).containsExactly(ChatQueuedStatus.QUEUED));
+		dispatcher.dispatch(command(room, "그 사이 한 말"));
+		first.tryEmitError(new IllegalStateException("모델 오류"));
+
+		ArgumentCaptor<ChatStreamRequest> request = ArgumentCaptor.forClass(ChatStreamRequest.class);
+		verify(llm, timeout(2000).times(2)).streamChat(request.capture());
+		assertThat(withoutLabels(request.getValue())).filteredOn(message -> message.role().equals("user"))
+				.extracting(ChatMessage::content)
+				.containsExactly("@FIN 장비 사도 돼?", "재무로는 괜찮습니다", "그 사이 한 말", "@LAW 검토해줘");
+	}
+
+	/** 이어받은 답변은 메시지에 남는다(이슈 #547) — 멘션을 지웠거나 둘 이상 불러 AI가 답하지 않아도 남고, 다시 보낸 화면에 돌려주는 에코에도 있다. */
+	@ParameterizedTest
+	@ValueSource(strings = { "위 FIN 답변 참고하세요", "@LAW @SOL 위 FIN 답변 봐주세요", "@LAW 위 FIN 답변 봐주세요" })
+	void theReferenceStaysOnTheMessageWhetherOrNotAnAiAnswers(String content) {
+		TestRoom room = new TestRoom();
+		LlmChatStreamService llm = mock(LlmChatStreamService.class);
+		when(llm.streamChat(any())).thenReturn(Flux.just("답"));
+		MsgPersistenceService persistence = mock(MsgPersistenceService.class);
+		ThreadMessageDispatcher dispatcher = dispatcher(room.registry, llm, persistence);
+		Handoff handoff = finHandoff(Instant.now().toString());
+
+		dispatcher.dispatch(handoffCommand(room, content, "client-1", UUID.randomUUID(), handoff));
+
+		eventually(() -> assertThat(room.frames).filteredOn(ChatMessageFrame.class::isInstance).singleElement()
+				.extracting(frame -> ((ChatMessageFrame) frame).handoff()).isEqualTo(handoff.ref()));
+		assertThat(dispatcher.shownMessage(room.threadId, room.participant.subject(), "client-1")).get()
+				.extracting(ChatMessageFrame::handoff).isEqualTo(handoff.ref());
+		eventually(() -> assertThat(storedPylJson(persistence)).containsExactly(pylJson(handoff)));
+	}
+
+	/** 답변이 시작되지 못한 넘겨주기(대기열이 가득 참·꺼내기 전에 중지)도 이어받은 답변과 함께 저장한다(이슈 #547). */
+	@Test
+	void aHandoffThatNeverStartsIsStoredWithItsReference() throws InterruptedException {
+		TestRoom room = new TestRoom();
+		LlmChatStreamService llm = mock(LlmChatStreamService.class);
+		when(llm.streamChat(any())).thenReturn(Flux.never());
+		MsgPersistenceService persistence = mock(MsgPersistenceService.class);
+		Handoff handoff = finHandoff(Instant.now().toString());
+		ThreadMessageDispatcher full = dispatcher(room.registry, llm, persistence, 0);
+		full.dispatch(command(room, "@AI first"));
+		verify(llm, timeout(1000)).streamChat(any());
+
+		full.dispatch(handoffCommand(room, "@LAW 검토해줘", null, UUID.randomUUID(), handoff));
+
+		verify(persistence, timeout(1000)).markRequestEndedBlocking(any(), any(), eq(MsgStatus.DENIED));
+		verify(persistence).persistHumanMessageBlocking(any(), anyLong(), any(), any(), eq("@LAW 검토해줘"), anyList(), any(),
+				eq(pylJson(handoff)));
+
+		TestRoom other = new TestRoom();
+		CountDownLatch workerBlocked = new CountDownLatch(1);
+		CountDownLatch releaseWorker = new CountDownLatch(1);
+		MsgPersistenceService blocked = mock(MsgPersistenceService.class);
+		when(blocked.allocateSeqBlockBlocking(any(), anyInt())).thenAnswer(invocation -> {
+			workerBlocked.countDown();
+			releaseWorker.await(1, TimeUnit.SECONDS);
+			return 0L;
+		});
+		ThreadMessageDispatcher cancelling = dispatcher(other.registry, llm, blocked);
+		UUID turnId = UUID.randomUUID();
+		try {
+			cancelling.dispatch(handoffCommand(other, "@LAW 검토해줘", null, turnId, handoff));
+			assertThat(workerBlocked.await(1, TimeUnit.SECONDS)).isTrue();
+			cancelling.cancel(other.threadId, turnId, other.participant.subject());
+		} finally {
+			releaseWorker.countDown();
+		}
+
+		verify(blocked, timeout(1000)).markRequestEndedBlocking(any(), any(), eq(MsgStatus.CANCELLED));
+		verify(blocked).persistHumanMessageBlocking(any(), anyLong(), any(), any(), eq("@LAW 검토해줘"), anyList(), any(),
+				eq(pylJson(handoff)));
+	}
+
+	/** `@FIN`에게 물어 받은 끝난 답변(4번)과 그 원 질문(3번). */
+	private static Handoff finHandoff(String at) {
+		Msg question = numbered(3, human(UUID.randomUUID(), at, "@FIN 장비 사도 돼?"));
+		Msg answer = numbered(4, agent(Agent.FIN, at, "재무로는 괜찮습니다"));
+		return new Handoff(new HandoffRef(answer.getId(), Agent.FIN), answer, question);
+	}
+
+	private static Msg numbered(long seq, Msg msg) {
+		ReflectionTestUtils.setField(msg, "seq", seq);
+		return msg;
+	}
+
+	private static String pylJson(Handoff handoff) {
+		return "{\"handoff\":{\"msgId\":\"" + handoff.ref().msgId() + "\",\"agent\":\"fin\"}}";
+	}
+
+	/** 사람 메시지를 저장한 호출들이 넘긴 pyl_json. 저장하는 길이 둘이라 모두 모은다. */
+	private static List<Object> storedPylJson(MsgPersistenceService persistence) {
+		return Mockito.mockingDetails(persistence).getInvocations().stream()
+				.filter(call -> call.getMethod().getName().startsWith("persistHumanMessage"))
+				.map(call -> (Object) call.getArgument(7)).toList();
+	}
+
+	private static ChatMessageCommand handoffCommand(TestRoom room, String content, String clientMsgId, UUID turnId,
+			Handoff handoff) {
+		return new ChatMessageCommand(room.threadId, ThrKind.COLLAB, room.userId, room.participant.subject(),
+				room.participant.displayName(), content, List.of(), null, null, clientMsgId, turnId, room.connectionId,
+				"trace", null, null, null, handoff);
+	}
+
+	/** @LAW가 이어받을 때의 지시문. */
+	private static String handoffGuide(Handoff handoff, List<Msg> window) {
+		List<ChatMessage> messages = handoffTurn("@LAW 검토해줘", handoff, window).request().messages();
+		return messages.get(messages.size() - 2).content();
+	}
+
+	private static ConversationTurn handoffTurn(String content, Handoff handoff, List<Msg> window) {
+		return handoffTurn(content, handoff, window, Map.of(), conversation(), "답");
+	}
+
+	/** 앞 답을 이어받은 턴 하나. 문맥 창은 window이고 사람은 모두 황정민이다. answer가 null이면 대화를 한 번 읽고 답한다. */
+	private static ConversationTurn handoffTurn(String content, Handoff handoff, List<Msg> window,
+			Map<UUID, List<MsgFile>> files, ThreadConversationReader reader, String answer) {
+		TestRoom room = new TestRoom();
+		AtomicReference<ChatStreamRequest> sent = new AtomicReference<>();
+		LlmChatStreamService llm = mock(LlmChatStreamService.class);
+		when(llm.streamChat(any())).thenAnswer(invocation -> {
+			ChatStreamRequest request = invocation.getArgument(0);
+			sent.set(request);
+			if (answer != null) {
+				return Flux.just(answer);
+			}
+			return Flux.defer(() -> {
+				request.conversationTool().readConversation(null, null, null, null);
+				return Flux.just("읽고 쓴 답");
+			});
+		});
+		MsgPersistenceService persistence = mock(MsgPersistenceService.class);
+		when(persistence.allocateSeqBlockBlocking(any(), anyInt())).thenReturn(100L);
+		when(persistence.persistHumanMessageAndFetchContextBlocking(any(), anyLong(), eq(room.threadId), eq(room.userId), any(),
+				anyList(), any(), any(), anyInt())).thenReturn(window);
+		when(persistence.filesByMessageBlocking(any())).thenReturn(files);
+		SpeakerNames names = authors -> Mono.just(authors.stream().collect(Collectors.toMap(id -> id, id -> "황정민")));
+		new ThreadMessageDispatcher(room.registry, llm, persistence, noOpDocumentSearch(), new ObjectMapper(), "test-model",
+				Duration.ofSeconds(120), 20, 20, VirtualTimeScheduler.create(), true, null, null, new AgentDefinitions(),
+				new CurrentTimeTool("Asia/Seoul"), names, reader)
+				.dispatch(handoffCommand(room, content, null, null, handoff));
+		awaitDone(room);
+		return new ConversationTurn(room, sent.get(), persistence);
+	}
+
 	private static UUID requestId(ConversationTurn turn) {
 		ArgumentCaptor<UUID> id = ArgumentCaptor.forClass(UUID.class);
 		verify(turn.persistence()).persistHumanMessageAndFetchContextBlocking(id.capture(), anyLong(), any(), any(), any(), anyList(),
-				any(), anyInt());
+				any(), any(), anyInt());
 		return id.getValue();
 	}
 
@@ -4341,7 +4626,7 @@ class ThreadMessageDispatcherTest {
 		});
 		MsgPersistenceService persistence = mock(MsgPersistenceService.class);
 		when(persistence.persistHumanMessageAndFetchContextBlocking(any(), anyLong(), eq(room.threadId), eq(room.userId), any(),
-				anyList(), any(), anyInt())).thenReturn(context);
+				anyList(), any(), any(), anyInt())).thenReturn(context);
 		when(persistence.createPendingAgentMessageBlocking(any(), anyLong(), eq(room.threadId), any()))
 				.thenReturn(Msg.pendingAgent(UUID.randomUUID(), room.threadId, 1));
 		conversationDispatcher(room, llm, persistence, documents, reader, revision, creation).dispatch(command(room, content));
@@ -4373,7 +4658,7 @@ class ThreadMessageDispatcherTest {
 		when(llm.streamChat(any())).thenReturn(Flux.just("답"));
 		MsgPersistenceService msgPersistenceService = mock(MsgPersistenceService.class);
 		when(msgPersistenceService.persistHumanMessageAndFetchContextBlocking(any(), anyLong(), eq(room.threadId),
-				eq(room.userId), any(), anyList(), any(), anyInt())).thenReturn(context);
+				eq(room.userId), any(), anyList(), any(), any(), anyInt())).thenReturn(context);
 		when(msgPersistenceService.filesByMessageBlocking(any())).thenReturn(files);
 		ThreadMessageDispatcher dispatcher = new ThreadMessageDispatcher(room.registry, llm, msgPersistenceService,
 				noOpDocumentSearch(), new ObjectMapper(), "test-model", Duration.ofSeconds(120), 20, 20,
@@ -4551,7 +4836,7 @@ class ThreadMessageDispatcherTest {
 	/** msgId·seq는 아래 비교에서 무시되므로 자리만 채운다 — 그 계약은 전용 테스트가 본다. */
 	private static ChatMessageFrame message(TestRoom room, String content) {
 		return new ChatMessageFrame(room.threadId, null, null, null, 0L, room.participant.subject(),
-				room.participant.displayName(), content, List.of(), !AiMentionParser.parse(content).mentioned(), null);
+				room.participant.displayName(), content, List.of(), !AiMentionParser.parse(content).mentioned(), null, null);
 	}
 
 	private static ChatAnswerFrame answer(TestRoom room, String delta, ChatAnswerStatus status) {

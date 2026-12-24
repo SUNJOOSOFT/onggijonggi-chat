@@ -4,9 +4,11 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.EnumMap;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
@@ -32,7 +34,7 @@ class AgentDefinitions {
 	/** 형식 설명서. 전문가 문서가 아니라 건너뛴다. */
 	private static final String README = "README.md";
 
-	private static final Set<String> FIELDS = Set.of("key", "label", "color", "description");
+	private static final Set<String> FIELDS = Set.of("key", "label", "color", "description", "handoff");
 
 	private static final Pattern DOCUMENT = Pattern.compile("\\A---\n(.*?)\n---\n(.*)\\z", Pattern.DOTALL);
 
@@ -100,7 +102,7 @@ class AgentDefinitions {
 			throw new IllegalStateException("전문가 문서의 본문이 비어 있다: " + name);
 		}
 		return new AgentDefinition(agent, field(name, header, "label"), field(name, header, "color"),
-				field(name, header, "description"), body, sha256(body));
+				field(name, header, "description"), handoff(name, header, agent), body, sha256(body));
 	}
 
 	private static Map<String, Object> parseHeader(String name, String header) {
@@ -121,13 +123,32 @@ class AgentDefinitions {
 		throw new IllegalStateException("전문가 문서 머리말에 " + field + "가 없거나 글자가 아니다: " + name);
 	}
 
+	/** 답변을 넘겨줄 전문가 목록(이슈 #547). 적지 않으면 빈 목록이다. */
+	private static List<Agent> handoff(String name, Map<String, Object> header, Agent self) {
+		if (!header.containsKey("handoff")) {
+			return List.of();
+		}
+		if (!(header.get("handoff") instanceof List<?> keys)) {
+			throw new IllegalStateException("전문가 문서 머리말의 handoff가 목록이 아니다: " + name);
+		}
+		List<Agent> targets = new ArrayList<>();
+		for (Object key : keys) {
+			Agent target = agent(name, String.valueOf(key));
+			if (target == self || targets.contains(target)) {
+				throw new IllegalStateException("전문가 문서 머리말의 handoff에 자기 자신이나 같은 전문가가 또 있다: " + name + " " + key);
+			}
+			targets.add(target);
+		}
+		return List.copyOf(targets);
+	}
+
 	private static Agent agent(String name, String key) {
 		for (Agent agent : Agent.values()) {
 			if (agent.key().equals(key)) {
 				return agent;
 			}
 		}
-		throw new IllegalStateException("전문가 문서의 key가 sol·fin·law가 아니다: " + name + " key=" + key);
+		throw new IllegalStateException("전문가 문서에 sol·fin·law가 아닌 전문가가 있다: " + name + " " + key);
 	}
 
 	private static String sha256(String text) {

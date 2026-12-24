@@ -93,6 +93,7 @@ public class ThreadWebSocketHandler implements WebSocketHandler {
 
 	private final MsgFileService msgFileService;
 	private final MsgAskService msgAskService;
+	private final MsgHandoffService msgHandoffService;
 
 	/**
 	 * 이 핸들러만 쓰는 버킷이다(이슈 #74). 핸드셰이크 한도(WsSecurityConfig)와 나누는 이유는
@@ -112,7 +113,7 @@ public class ThreadWebSocketHandler implements WebSocketHandler {
 			UserIdentityService userIdentityService,
 			ThreadMembershipService threadMembershipService, DirectChatTurnService directChatTurnService,
 			RankedDisplayNames rankedDisplayNames, MsgFileService msgFileService, MsgAskService msgAskService,
-			Clock rateLimitClock,
+			MsgHandoffService msgHandoffService, Clock rateLimitClock,
 			@Value("${app.ratelimit.window-seconds:60}") long rateLimitWindowSeconds,
 			@Value("${app.ratelimit.ws-message-per-minute:60}") int wsMessagePerMinute) {
 		this.objectMapper = objectMapper;
@@ -125,6 +126,7 @@ public class ThreadWebSocketHandler implements WebSocketHandler {
 		this.rankedDisplayNames = rankedDisplayNames;
 		this.msgFileService = msgFileService;
 		this.msgAskService = msgAskService;
+		this.msgHandoffService = msgHandoffService;
 		this.messageRateLimiter =
 				new FixedWindowRateLimiter(rateLimitClock, rateLimitWindowSeconds, wsMessagePerMinute);
 		this.typingRateLimiter =
@@ -464,13 +466,15 @@ public class ThreadWebSocketHandler implements WebSocketHandler {
 										: Mono.just(new ErrorFrame(threadId, "FORBIDDEN",
 												"이 방에 메시지를 보낼 권한이 없습니다.", traceId, inbound.clientMsgId())));
 					}
-					ChatMessageCommand command = new ChatMessageCommand(threadId, kind.get(), connection.userId(),
-							actor.subject(), actor.displayName(), inbound.content(), files, inbound.model(),
-							inbound.timeZone(), inbound.clientMsgId(), inbound.turnId(), connection.id(), traceId, null);
 					// 구독 뒤에 워크스페이스를 못 보게 된 사람(인사이동 등)도 참가자 재확인과 같은 이유로 여기서 막는다.
 					return threadMembershipService.canEnterWorkspace(threadId, actor.subject())
 							.flatMap(inWorkspace -> inWorkspace
-									? rejectIfLocked(command, traceId, authorizationEpoch)
+									? handoffOf(threadId, inbound.handoffMsgId())
+											.flatMap(handoff -> rejectIfLocked(new ChatMessageCommand(threadId, kind.get(),
+													connection.userId(), actor.subject(), actor.displayName(), inbound.content(),
+													files, inbound.model(), inbound.timeZone(), inbound.clientMsgId(),
+													inbound.turnId(), connection.id(), traceId, null, null, null,
+													handoff.orElse(null)), traceId, authorizationEpoch))
 									: Mono.just(new ErrorFrame(threadId, "FORBIDDEN",
 											"이 방에 메시지를 보낼 권한이 없습니다.", traceId, inbound.clientMsgId())));
 				})
@@ -480,6 +484,15 @@ public class ThreadWebSocketHandler implements WebSocketHandler {
 					return Mono.just(new ErrorFrame(threadId, "INTERNAL_ERROR",
 							"메시지를 처리하지 못했습니다.", traceId, inbound.clientMsgId()));
 				});
+	}
+
+	/** 이어받겠다고 한 앞 전문가 답변(이슈 #547)을 확인한다. 어긋나면 비운다 — 참조 없는 일반 멘션으로 보낸다. */
+	private Mono<Optional<Handoff>> handoffOf(UUID threadId, UUID answerMsgId) {
+		if (answerMsgId == null) {
+			return Mono.just(Optional.empty());
+		}
+		return Mono.fromCallable(() -> Optional.ofNullable(msgHandoffService.resolveBlocking(threadId, answerMsgId)))
+				.subscribeOn(Schedulers.boundedElastic());
 	}
 
 	/**
@@ -536,7 +549,7 @@ public class ThreadWebSocketHandler implements WebSocketHandler {
 					new ChatMessageFrame(threadId, stored.humanMessageId(), inbound.clientMsgId(), inbound.turnId(),
 							stored.humanSeq(), actor.subject(), actor.displayName(), inbound.content(),
 							files.stream().map(MsgFileView::from).toList(), false,
-							stored.humanCreatedAt()));
+							stored.humanCreatedAt(), null));
 		} catch (RuntimeException ignored) {
 			// echo 재방송 실패는 무시한다 — 낙관적 렌더링이 이미 화면에 있어 치명적이지 않다.
 		}

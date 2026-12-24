@@ -77,8 +77,9 @@ import {
   type OriginApproval,
   latestApprovalByOrigin,
 } from '@/lib/collab/approval-status';
-import { agentInfo } from '@/lib/collab/agents';
+import { type AgentKey, agentInfo } from '@/lib/collab/agents';
 import { preparingText, waitingText } from '@/lib/collab/answer-progress';
+import { handoffRefOf } from '@/lib/collab/handoff';
 import { agentStyle } from './agent-style';
 import { useMarkRead } from '@/lib/collab/use-mark-read';
 import { useThreadApprovals } from '@/lib/collab/use-thread-approvals';
@@ -86,6 +87,7 @@ import {
   type RoomConnection,
   useCollabRoom,
 } from '@/lib/collab/use-collab-room';
+import type { HandoffRef } from '@/lib/transport/frames';
 import {
   ApprovalCard,
   OriginStatusButton,
@@ -95,6 +97,7 @@ import {
 import { ApprovalDialog } from './approval-dialog';
 import { ApprovalRequestDialog } from './approval-request-dialog';
 import { CollabInput, type CollabInputHandle } from './collab-input';
+import { HandoffButtons, HandoffChip } from './handoff';
 import {
   DateDivider,
   MessageTime,
@@ -183,6 +186,8 @@ function MessageRow({
   onJumpToOriginal,
   seekingOriginal = false,
   seekingMessageId = null,
+  onHandoff,
+  handoffDisabled = false,
   activity = null,
   mine = false,
   speakerOrder,
@@ -204,8 +209,13 @@ function MessageRow({
   onJumpToOriginal?: (messageId: string) => void;
   /** 이 답변의 원 메시지를 찾는 중인지. */
   seekingOriginal?: boolean;
-  /** 이전 대화를 이어 불러오며 찾고 있는 메시지 — 이 답변의 방 대화 출처를 눌렀으면 그 항목에 표시한다(이슈 #531). */
+  /** 이전 대화를 이어 불러오며 찾고 있는 메시지 — 이 답변의 방 대화 출처(이슈 #531)나 이 메시지의 연결 칩(이슈 #547)을 눌렀으면
+   * 그 항목에 표시한다. */
   seekingMessageId?: string | null;
+  /** 이 답변을 다른 전문가에게 넘긴다(이슈 #547). 생략하면 버튼을 보이지 않는다. */
+  onHandoff?: (answer: HandoffRef, target: AgentKey) => void;
+  /** 연결이 끊겨 넘겨주기 버튼을 잠글지. */
+  handoffDisabled?: boolean;
   /** 이 답변의 턴이 지금 실행 중인 도구의 문구(이슈 #397). */
   activity?: string | null;
   /** 내가 쓴 메시지인지. 이름 옆에 "(나)"를 단다. 배경은 사람마다 다른 색이다(speaker-color.ts). */
@@ -227,6 +237,7 @@ function MessageRow({
     (approval === null || approval.status === 'rejected');
   // 내가 AI 멘션 없이 올렸고 아직 묻지 않은 메시지(서버가 askable로 알린다). 누르면 서버가 한 번 더 확인한다(이슈 #486).
   const canAsk = onAsk !== undefined && message.askable === true && !isAi;
+  const answer = onHandoff === undefined ? null : handoffRefOf(message);
   return (
     <div
       id={entryAnchorId(message.id)}
@@ -298,6 +309,13 @@ function MessageRow({
           </>
         ) : (
           <>
+            {message.handoff && onJumpToOriginal && (
+              <HandoffChip
+                answer={message.handoff}
+                seeking={seekingMessageId === message.handoff.msgId}
+                onJump={onJumpToOriginal}
+              />
+            )}
             <MessageAttachments attachments={message.attachments} />
             {message.content !== '' && (
               <p className="whitespace-pre-wrap text-sm">{message.content}</p>
@@ -309,6 +327,13 @@ function MessageRow({
             status={approval.status}
             approverName={approval.notice.target.displayName}
             noticeId={approval.notice.id}
+          />
+        )}
+        {answer !== null && onHandoff !== undefined && (
+          <HandoffButtons
+            answer={answer}
+            disabled={handoffDisabled}
+            onHandoff={onHandoff}
           />
         )}
         {asked && (
@@ -358,28 +383,52 @@ function RoomBlocked({ title, detail }: { title: string; detail: string }) {
   );
 }
 
-/** 방 제목만 얻으려고 목록을 다시 부른다 — 단건 조회 경로가 아직 없어서다(#14·#16). */
-function useThreadTitle(threadId: string): string {
+/**
+ * 방 제목과, 메시지를 받는 방인지(이슈 #547). 목록을 다시 불러 얻는다 — 단건 조회 경로가 아직 없어서다(#14·#16).
+ *
+ * writable은 받지 않는다고 확인됐을 때만 false다. 목록을 못 읽었거나 상태를 싣지 않는 옛 서버면 true로 둔다 — 서버가 다시 막고,
+ * 보낸 글은 되돌아온다.
+ */
+function useThreadSummary(
+  threadId: string,
+  connection: RoomConnection,
+  errorCode: string | undefined,
+): { title: string; writable: boolean } {
   const [title, setTitle] = useState('협업 채널');
+  const [active, setActive] = useState(true);
+  // 잠겼다는 거절은 따로 기억한다 — 배너를 닫아도 잠긴 방이고, 목록은 잠기기 직전 것을 잠깐 다시 줄 수 있다(lib/api/collab.ts).
+  // 잠금을 푸는 길은 서버에 없어, 방에 다시 들어오기 전에는 되돌리지 않는다.
+  const [refused, setRefused] = useState(false);
+  useEffect(() => {
+    if (errorCode === 'THREAD_LOCKED') setRefused(true);
+  }, [errorCode]);
   // 한도(429)로 못 읽었으면 풀린 뒤 다시 읽는다(이슈 #442).
   const rateLimitRecovery = useRateLimitRecovery();
+  // 방이 잠겨도 알림이 오지 않으므로, 끊겼다 다시 연결되면 한 번 더 읽는다(이슈 #547).
+  const reconnecting = connection === 'reconnecting';
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: 한도가 풀릴 때(눈금)도 다시 읽는다
   useEffect(() => {
+    if (reconnecting) return;
     let alive = true;
     fetchCollabThreads()
       .then((threads) => {
+        if (!alive) return;
         const found = threads.find((thread) => thread.id === threadId);
-        if (alive && found) setTitle(found.title);
+        if (found) setTitle(found.title);
+        // 보관된 방은 목록에 없다.
+        setActive(
+          found !== undefined && (found.status ?? 'ACTIVE') === 'ACTIVE',
+        );
       })
-      // 제목은 부가 정보다 — 못 얻었다고 방을 못 열 이유는 없다.
+      // 제목과 상태는 부가 정보다 — 못 얻었다고 방을 못 열 이유는 없다.
       .catch(() => undefined);
     return () => {
       alive = false;
     };
-  }, [threadId, rateLimitRecovery]);
+  }, [threadId, rateLimitRecovery, reconnecting]);
 
-  return title;
+  return { title, writable: active && !refused };
 }
 
 export function CollabRoom({ threadId }: { threadId: string }) {
@@ -505,7 +554,11 @@ export function CollabRoom({ threadId }: { threadId: string }) {
     !state.messages.some((entry) => entry.id === activity.msgId)
       ? activity
       : null;
-  const title = useThreadTitle(threadId);
+  const { title, writable } = useThreadSummary(
+    threadId,
+    connection,
+    state.error?.code,
+  );
   // 방 문서 패널의 첨부에 보낸 사람 이름을 붙인다. 첨부는 메시지에 실려 오므로 작성자에서 찾는다.
   const senderNames = useMemo(() => {
     const names = new Map<string, string>();
@@ -757,6 +810,13 @@ export function CollabRoom({ threadId }: { threadId: string }) {
                         seekingId !== null && entry.askedMsgId === seekingId
                       }
                       seekingMessageId={seekingId}
+                      onHandoff={
+                        writable
+                          ? (answer, target) =>
+                              inputRef.current?.startHandoff(answer, target)
+                          : undefined
+                      }
+                      handoffDisabled={connection !== 'open'}
                       quote={resolveReplyQuote(entry, messageById)}
                       onAsk={
                         connection === 'open' &&
@@ -818,8 +878,14 @@ export function CollabRoom({ threadId }: { threadId: string }) {
               <CollabInput
                 handleRef={inputRef}
                 canSend={connection === 'open'}
-                onSend={(content, attachmentIds) =>
-                  send(content, undefined, undefined, attachmentIds) !== null
+                onSend={(content, attachmentIds, handoffMsgId) =>
+                  send(
+                    content,
+                    undefined,
+                    undefined,
+                    attachmentIds,
+                    handoffMsgId,
+                  ) !== null
                 }
                 typingLabel={typingLabel(typing)}
                 onTyping={setTyping}

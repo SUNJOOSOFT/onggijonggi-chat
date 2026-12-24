@@ -74,7 +74,7 @@ class WsFrameGoldenTest {
 				ChatAnswerStatus.STREAMING, GroundingNotice.NO_EVIDENCE, Agent.FIN, 12, null, true, null, MSG_ID, CREATED_AT));
 		samples.put("chat.message", new ChatMessageFrame(THREAD_ID, MSG_ID, CLIENT_MSG_ID, TURN_ID, 3L,
 				participant.subject(), participant.displayName(), "@AI 요약해줘",
-				List.of(new MsgFileView(FILE_ID, "보고서.pdf")), true, CREATED_AT));
+				List.of(new MsgFileView(FILE_ID, "보고서.pdf")), true, CREATED_AT, new HandoffRef(ORIGIN_MSG_ID, Agent.FIN)));
 		samples.put("presence.join", new PresenceJoinFrame(THREAD_ID, participant.subject(),
 				participant.displayName()));
 		samples.put("presence.leave", new PresenceLeaveFrame(THREAD_ID, participant.subject(),
@@ -105,7 +105,7 @@ class WsFrameGoldenTest {
 	private static Map<String, InboundFrame> inboundSamples() {
 		Map<String, InboundFrame> samples = new LinkedHashMap<>();
 		samples.put("chat.message", new InboundChatMessage(THREAD_ID, "@AI 요약해줘", "gemini-3.6-flash", CLIENT_MSG_ID,
-				TURN_ID, List.of(FILE_ID), "Asia/Seoul"));
+				TURN_ID, List.of(FILE_ID), "Asia/Seoul", ORIGIN_MSG_ID));
 		samples.put("chat.ask", new InboundChatAsk(THREAD_ID, MSG_ID, "gemini-3.6-flash", TURN_ID, "Asia/Seoul"));
 		samples.put("chat.cancel", new InboundChatCancel(THREAD_ID, TURN_ID));
 		samples.put("room.subscribe", new InboundRoomSubscribe(THREAD_ID));

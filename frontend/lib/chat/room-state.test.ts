@@ -429,6 +429,7 @@ describe('applyFrame - chat.message', () => {
         agent: null,
         attachments: [],
         askable: false,
+        handoff: null,
         createdAt: null,
       },
     ]);
@@ -2052,6 +2053,44 @@ describe('askable — 나중에 그대로 AI에게 물을 수 있는 내 메시�
       true,
       false,
     ]);
+  });
+});
+
+describe('handoff — 이어서 묻는 앞 답변(이슈 #547)', () => {
+  const handoff = { msgId: 'a1', agent: 'fin' as const };
+  const live = { ...say('sujin', '@LAW 검토', 'm1', 1), handoff };
+  const stored: ThreadMessageItem = {
+    id: 'm1',
+    seq: 1,
+    athKind: 'HUMAN',
+    status: 'COMPLETE',
+    content: '@LAW 검토',
+    authorSubject: 'sujin',
+    authorDisplayName: 'sujin 님',
+    createdAt: '2026-09-10T01:00:00Z',
+    completedAt: '2026-09-10T01:00:00Z',
+    attachments: [],
+    handoff,
+  };
+  const handoffs = (state: RoomState) =>
+    chats(state).map((message) => message.handoff);
+
+  it('실시간과 이력 어느 쪽이 먼저 와도 한 번만 보이고 참조가 남는다', () => {
+    expect(
+      handoffs(applyHistory(applyFrame(initialRoomState, live), [stored])),
+    ).toEqual([handoff]);
+    expect(
+      handoffs(applyFrame(applyHistory(initialRoomState, [stored]), live)),
+    ).toEqual([handoff]);
+  });
+
+  it('싣지 않는 옛 서버의 프레임과 이력은 null이다', () => {
+    const { handoff: _omitted, ...oldItem } = stored;
+    const state = applyFrame(
+      applyHistory(initialRoomState, [oldItem]),
+      say('sujin', '그냥 말', 'm2', 2),
+    );
+    expect(handoffs(state)).toEqual([null, null]);
   });
 });
 

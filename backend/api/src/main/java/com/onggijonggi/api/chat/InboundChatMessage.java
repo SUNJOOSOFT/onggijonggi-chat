@@ -36,6 +36,9 @@ import java.util.UUID;
  *               현재 시각 도구가 쓴다. 서버가 미리 거르지 않는다 — 없거나 해석할 수 없으면 도구가 서버
  *               기본값을 쓴다(CurrentTimeTool).
  *
+ *               handoffMsgId는 이어받을 앞 전문가 답변이다(이슈 #547). 협업방만 읽고, 이 방의 끝난 SOL·FIN·LAW 답변이
+ *               아니면 오류 없이 비워 일반 멘션으로 처리한다(MsgHandoffService).
+ *
  * @param threadId 발화할 방
  * @param content 발화 원문
  * @param model 이 턴에 쓸 게이트웨이 모델 별칭. null이면 서버 기본값
@@ -43,9 +46,10 @@ import java.util.UUID;
  * @param turnId 클라이언트가 만든 턴 식별자
  * @param attachmentIds 이 발화에 실을 첨부 id. 없으면 null이나 빈 배열
  * @param timeZone 보낸 사람 브라우저의 시간대. null이면 서버 기본값
+ * @param handoffMsgId 이어받을 앞 전문가 답변의 id. 없으면 null
  */
 @JsonIgnoreProperties(ignoreUnknown = true)
 public record InboundChatMessage(UUID threadId, String content, String model, String clientMsgId, UUID turnId,
-		List<UUID> attachmentIds, String timeZone)
+		List<UUID> attachmentIds, String timeZone, UUID handoffMsgId)
 		implements InboundFrame {
 }
