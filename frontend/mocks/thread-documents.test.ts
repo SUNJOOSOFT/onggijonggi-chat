@@ -240,4 +240,49 @@ describe('문서 목업 계약', () => {
       ).status,
     ).toBe(404);
   });
+
+  it('등급은 판정 전에서 기밀로만 올라가고, 같은 요청을 다시 보내면 성공이다', async () => {
+    const mock = new ThreadDocumentsMock();
+    const id = crypto.randomUUID();
+    const body = new FormData();
+    body.append('file', new File(['text'], 'x.txt'));
+    await mock.handle(
+      new Request(`http://local/x?documentId=${id}`, { method: 'POST', body }),
+      [NORMAL_THREAD_ID, 'documents'],
+    );
+    const send = async (requestId: string, actor: string, owner: boolean) =>
+      (
+        await mock.handle(
+          new Request('http://local', {
+            method: 'PUT',
+            body: JSON.stringify({
+              requestId,
+              grade: 'SECRET',
+              expected: 'PENDING',
+              expectedJudged: 'PENDING',
+              reason: null,
+            }),
+          }),
+          [NORMAL_THREAD_ID, 'documents', id, 'grade'],
+          actor,
+          owner,
+        )
+      ).status;
+    const requestId = crypto.randomUUID();
+    expect(await send(crypto.randomUUID(), 'other', false)).toBe(403);
+    expect(await send(requestId, 'mock-owner', true)).toBe(204);
+    expect(await send(requestId, 'mock-owner', true)).toBe(204);
+    expect(await send(crypto.randomUUID(), 'mock-owner', true)).toBe(409);
+    const listing = await (
+      await mock.handle(new Request('http://local'), [
+        NORMAL_THREAD_ID,
+        'documents',
+      ])
+    ).json();
+    expect(listing.documents[0]).toMatchObject({
+      grade: 'SECRET',
+      judgedGrade: 'PENDING',
+      gradeTargets: [],
+    });
+  });
 });

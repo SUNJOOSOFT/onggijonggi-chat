@@ -34,4 +34,13 @@ public class CurrentActorProvider {
 						.map(userId -> new CurrentActor(userId, token.getSubject(), JwtDisplayNames.of(token))));
 	}
 
+	/**
+	* isPlatformAdmin: 회사 관리자(PLATFORM_ADMIN 역할)인가. 경로가 아니라 문서마다 권한이 갈리는 곳이 쓴다.
+	*/
+	public Mono<Boolean> isPlatformAdmin() {
+		return ReactiveSecurityContextHolder.getContext()
+				.map(context -> context.getAuthentication().getAuthorities().stream()
+						.anyMatch(authority -> "ROLE_PLATFORM_ADMIN".equals(authority.getAuthority())));
+	}
+
 }

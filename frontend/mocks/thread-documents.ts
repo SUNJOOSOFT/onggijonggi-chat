@@ -1,7 +1,11 @@
-/** 문서 목업은 상태·고정·삭제를 재현한다. ETL이 없는 상태에서 READY를 꾸며내지 않는다.
+/** 문서 목업은 상태·고정·삭제·등급 올리기를 재현한다. ETL이 없는 상태에서 READY나 AI 판정을 꾸며내지 않는다 —
+ * 등급은 "판정 전"이고 올린 사람과 방장이 기밀로만 올릴 수 있다.
  * 문서 생성기도 없어 출력(outputs)은 늘 빈 목록이다. */
 import { roomAccess } from './rooms';
-import type { ThreadDocument } from '@/lib/api/thread-documents';
+import type {
+  ThreadDocument,
+  ThreadDocumentGradeChange,
+} from '@/lib/api/thread-documents';
 
 type Stored = {
   value: ThreadDocument;
@@ -52,12 +56,19 @@ export class ThreadDocumentsMock {
         active &&
         (owner || doc.uploader === actor) &&
         doc.value.status === 'FAILED',
+      gradeTargets:
+        active &&
+        (owner || doc.uploader === actor) &&
+        doc.value.grade === 'PENDING'
+          ? ['SECRET']
+          : [],
     });
     if (request.method === 'GET' && !id)
       return Response.json({
         threadStatus: active ? 'ACTIVE' : 'LOCKED',
         canUpload: active,
         documents: [...documents.values()].map(view),
+        gradeNames: { NORMAL: '일반', INTERNAL: '대외비', SECRET: '기밀' },
       });
     if (request.method === 'GET' && operation === 'original') {
       const doc = documents.get(id);
@@ -121,6 +132,10 @@ export class ThreadDocumentsMock {
           canDelete: true,
           canReadOriginal: true,
           canReprocess: false,
+          grade: 'PENDING' as const,
+          judgedGrade: 'PENDING' as const,
+          gradeReason: null,
+          gradeTargets: [],
           createdAt: new Date().toISOString(),
         },
         bytes,
@@ -129,6 +144,30 @@ export class ThreadDocumentsMock {
       };
       documents.set(documentId, doc);
       return Response.json(view(doc), { status: 201 });
+    }
+    if (request.method === 'PUT' && operation === 'grade') {
+      const change = (await request.json()) as ThreadDocumentGradeChange;
+      const doc = documents.get(id);
+      if (!doc) return new Response(null, { status: 404 });
+      const key = `${thread}:${id}:${change.requestId}`;
+      const action = `grade ${JSON.stringify(change)}`;
+      const previous = this.events.get(key);
+      if (previous)
+        return new Response(null, {
+          status:
+            previous.action === action && previous.actor === actor ? 204 : 409,
+        });
+      if (
+        !active ||
+        change.expected !== doc.value.grade ||
+        change.expectedJudged !== doc.value.judgedGrade
+      )
+        return new Response(null, { status: 409 });
+      if (!view(doc).gradeTargets.includes(change.grade))
+        return new Response(null, { status: 403 });
+      doc.value.grade = change.grade;
+      this.events.set(key, { action, actor });
+      return new Response(null, { status: 204 });
     }
     const reprocess = request.method === 'POST' && operation === 'reprocess';
     if (request.method !== 'PUT' && request.method !== 'DELETE' && !reprocess)

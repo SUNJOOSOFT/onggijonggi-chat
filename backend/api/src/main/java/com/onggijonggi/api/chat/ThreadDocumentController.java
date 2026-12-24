@@ -1,6 +1,7 @@
 package com.onggijonggi.api.chat;
 
 import com.onggijonggi.api.auth.CurrentActorProvider;
+import com.onggijonggi.common.document.Grade;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
 import java.nio.charset.StandardCharsets;
@@ -42,8 +43,9 @@ public class ThreadDocumentController {
 
 	@GetMapping("/api/threads/{threadId}/documents")
 	public Mono<ThreadDocumentView.Listing> list(@PathVariable UUID threadId) {
-		return actors.currentActor().flatMap(actor -> Mono.fromCallable(() -> documents.list(threadId, actor))
-				.subscribeOn(Schedulers.boundedElastic()));
+		return Mono.zip(actors.currentActor(), actors.isPlatformAdmin())
+				.flatMap(who -> Mono.fromCallable(() -> documents.list(threadId, who.getT1(), who.getT2()))
+						.subscribeOn(Schedulers.boundedElastic()));
 	}
 
 	@PostMapping(path = "/api/threads/{threadId}/documents", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
@@ -73,6 +75,20 @@ public class ThreadDocumentController {
 			@Valid @RequestBody ChangeRequest request) {
 		return actors.currentActor().flatMap(actor -> Mono.fromRunnable(() -> documents.change(threadId, documentId,
 				actor, request.pinned() ? "PINNED" : "UNPINNED", request.requestId())).subscribeOn(Schedulers.boundedElastic())).then();
+	}
+
+	/** 보안 등급을 바꾼다(#544). expected·expectedJudged는 화면이 보던 최종 등급과 AI 판정이고 판정 전이면 PENDING이다. */
+	public record GradeRequest(@NotNull UUID requestId, @NotNull Grade grade, @NotNull String expected, @NotNull String expectedJudged,
+			String reason) { }
+
+	@PutMapping("/api/threads/{threadId}/documents/{documentId}/grade")
+	@ResponseStatus(HttpStatus.NO_CONTENT)
+	public Mono<Void> grade(@PathVariable UUID threadId, @PathVariable UUID documentId, @Valid @RequestBody GradeRequest request) {
+		var change = new ThreadDocumentService.GradeChange(request.requestId(), request.grade(), request.expected(),
+				request.expectedJudged(), request.reason());
+		return Mono.zip(actors.currentActor(), actors.isPlatformAdmin())
+				.flatMap(who -> Mono.fromRunnable(() -> documents.changeGrade(threadId, documentId, who.getT1(), who.getT2(), change))
+						.subscribeOn(Schedulers.boundedElastic())).then();
 	}
 
 	/** 처리 실패 문서를 보관된 원본으로 다시 처리한다(#340). requestId는 재전송 식별자다. */

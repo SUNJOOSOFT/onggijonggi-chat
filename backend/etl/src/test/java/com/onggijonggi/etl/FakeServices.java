@@ -36,7 +36,7 @@ final class FakeServices implements AutoCloseable {
 	final AtomicInteger chatFailures = new AtomicInteger();
 	final AtomicInteger chatCalls = new AtomicInteger();
 	/** 태깅 응답 본문(모델이 돌려준 content). */
-	volatile String chatAnswer = "{\"category\":\"인사·총무\",\"keywords\":[\"연차\",\"이월\"],\"summary\":\"휴가 규정이다.\"}";
+	volatile String chatAnswer = "{\"category\":\"인사·총무\",\"keywords\":[\"연차\",\"이월\"],\"summary\":\"휴가 규정이다.\",\"grade\":\"INTERNAL\",\"gradeReason\":\"사내 규정이다.\"}";
 
 	private final HttpServer server;
 	private final java.util.concurrent.ExecutorService executor = java.util.concurrent.Executors.newCachedThreadPool();

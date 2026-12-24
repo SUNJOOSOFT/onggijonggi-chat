@@ -1,0 +1,76 @@
+package com.onggijonggi.api.chat;
+
+import com.onggijonggi.common.document.DocumentGrade;
+import com.onggijonggi.common.document.Grade;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.UUID;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+
+/**
+ * Class Name : DocumentGrades.java
+ * Description : 방 문서의 지금 등급을 읽는다(#544). AI 판정은 현재 회차(검색 범위 searchScope와 같은 정의)의 태그에서, 사람이 정한 등급은
+ *               문서에서 가져온다. 방 접근은 확인하지 않는다 — 부르는 쪽이 먼저 확인한다.
+ */
+@Service
+@EnableConfigurationProperties(GradeProperties.class)
+class DocumentGrades {
+
+	/**
+	 * @param reason AI가 판정한 이유. AI 판정이 없거나 이유를 답하지 않았으면 null이다.
+	 * @param setBy  사람이 정한 등급을 정한 사람. 없으면 null이다.
+	 * @param previous setBy가 올리기 전에 다른 사람이 정해 둔 등급. 없으면 null이다.
+	 */
+	record Row(DocumentGrade grade, String reason, UUID setBy, Grade previous) { }
+
+	private final JdbcTemplate jdbc;
+	private final GradeProperties settings;
+
+	DocumentGrades(JdbcTemplate jdbc, GradeProperties settings) {
+		this.jdbc = jdbc;
+		this.settings = settings;
+	}
+
+	/** 방 문서가 아닌 id는 결과에 없다. */
+	Map<UUID, Row> find(Collection<UUID> documents) {
+		Map<UUID, Row> found = new HashMap<>();
+		if (documents.isEmpty()) return found;
+		jdbc.query("""
+				select d.id, d.status, d.hmn_grd, d.chc_grd, d.hmn_grd_user_id, d.prv_grd, d.last_grd, t.grd, t.grd_rsn
+				from thr_doc d
+				left join thr_doc_tag t on t.doc_id = d.id and t.run_seq =
+				    (select max(r.run_seq) from thr_doc_run r where r.doc_id = d.id and r.status = 'DONE')
+				where d.id = any(?)""",
+				statement -> statement.setArray(1, statement.getConnection().createArrayOf("uuid", documents.toArray())),
+				(ResultSet rs) -> {
+					found.put(rs.getObject("id", UUID.class), row(rs));
+				});
+		return found;
+	}
+
+	private Row row(ResultSet rs) throws SQLException {
+		if (rs.getString("status").equals("DELETED")) {
+			// 태그가 정리되므로 지울 때 남긴 등급을 쓴다. 판정 없이 지워졌으면 다시 판정할 수단이 없어 기본 등급으로 본다.
+			Grade last = grade(rs.getString("last_grd"));
+			return new Row(new DocumentGrade(last == null ? settings.fallback() : last, null, null), null, null, null);
+		}
+		Grade judged = grade(rs.getString("grd"));
+		if (judged == null && !settings.taggingEnabled()) judged = settings.fallback();
+		return new Row(new DocumentGrade(judged, grade(rs.getString("hmn_grd")), rs.getString("chc_grd")), rs.getString("grd_rsn"),
+				rs.getObject("hmn_grd_user_id", UUID.class), grade(rs.getString("prv_grd")));
+	}
+
+	/** 화면에 보이는 등급 이름(배포 설정). */
+	Map<Grade, String> displayNames() {
+		return settings.displayNames();
+	}
+
+	private static Grade grade(String value) {
+		return value == null ? null : Grade.valueOf(value);
+	}
+}

@@ -20,6 +20,7 @@ vi.mock('@/lib/api/thread-documents', () => ({
   listThreadDocuments: vi.fn(),
   uploadThreadDocument: vi.fn(),
   changeThreadDocument: vi.fn(),
+  changeThreadDocumentGrade: vi.fn(),
   downloadThreadDocument: vi.fn(),
   downloadThreadAttachment: vi.fn(),
   registerThreadAttachment: vi.fn(),
@@ -38,6 +39,10 @@ const doc: api.ThreadDocument = {
   canDelete: true,
   canReadOriginal: true,
   canReprocess: false,
+  grade: 'PENDING',
+  judgedGrade: 'PENDING',
+  gradeReason: null,
+  gradeTargets: [],
   createdAt: '2026-10-02T00:00:00Z',
 };
 const listing: api.ThreadDocumentsListing = {
@@ -45,6 +50,7 @@ const listing: api.ThreadDocumentsListing = {
   canUpload: true,
   documents: [doc],
   attachments: [],
+  gradeNames: { NORMAL: '일반', INTERNAL: '대외비', SECRET: '기밀' },
 };
 const attachment: api.ThreadAttachment = {
   id: 'file1',
@@ -102,6 +108,159 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   resetRateLimitForTest();
+});
+
+describe('보안 등급', () => {
+  const raised: api.ThreadDocument = {
+    ...doc,
+    grade: 'SECRET',
+    judgedGrade: 'INTERNAL',
+    gradeReason: '업무 자료다',
+    gradeTargets: ['NORMAL', 'INTERNAL'],
+  };
+  function show(...documents: api.ThreadDocument[]) {
+    vi.mocked(api.listThreadDocuments).mockResolvedValue({
+      ...listing,
+      documents,
+    });
+    render(room('room'));
+    open();
+  }
+  const submit = () => screen.getByRole('button', { name: '등급 바꾸기' });
+  const reason = () => screen.getByRole('textbox', { name: /이유/ });
+  const sent = (call: number) =>
+    vi.mocked(api.changeThreadDocumentGrade).mock.calls[call][2];
+
+  it('칩은 배포가 정한 이름이고, 초점을 두면 최종 등급이 아니라 AI 판정과 그 이유를 보인다', async () => {
+    show(raised);
+    const chip = await screen.findByRole('button', { name: '기밀' });
+    fireEvent.focus(chip);
+    expect((await screen.findByRole('tooltip')).textContent).toContain(
+      'AI 판정: 대외비 — 업무 자료다',
+    );
+  });
+
+  it('판정 전이면 그렇게 보이고, 이유 없는 기본 등급을 AI 판정이라고 하지 않는다', async () => {
+    show(doc, {
+      ...doc,
+      id: 'doc2',
+      grade: 'INTERNAL',
+      judgedGrade: 'INTERNAL',
+    });
+    await screen.findByRole('button', { name: '등급 판정 전' });
+    fireEvent.focus(screen.getByRole('button', { name: '대외비' }));
+    expect((await screen.findByRole('tooltip')).textContent).toContain(
+      '기준 등급: 대외비',
+    );
+  });
+
+  it('바꿀 수 있는 등급이 없으면 메뉴를 쓸 수 없다', async () => {
+    show(doc);
+    await screen.findByText('guide.txt');
+    expect((await menu('등급 변경')).getAttribute('aria-disabled')).toBe(
+      'true',
+    );
+  });
+
+  it('고를 수 있는 등급만 보이고, 낮출 때는 이유를 적어야 보낼 수 있다', async () => {
+    show(raised);
+    await screen.findByText('guide.txt');
+    await choose('등급 변경');
+    expect(screen.getAllByRole('radio')).toHaveLength(2);
+    fireEvent.click(screen.getByRole('radio', { name: '일반' }));
+    expect((submit() as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(reason(), { target: { value: ' 공개됐다 ' } });
+    fireEvent.click(submit());
+    await waitFor(() => expect(screen.queryByRole('radio')).toBeNull());
+    expect(vi.mocked(api.changeThreadDocumentGrade).mock.calls[0]).toEqual([
+      'room',
+      'doc1',
+      {
+        requestId: expect.any(String),
+        grade: 'NORMAL',
+        expected: 'SECRET',
+        expectedJudged: 'INTERNAL',
+        reason: '공개됐다',
+      },
+    ]);
+  });
+
+  it('올릴 때는 이유가 없어도 되고, 판정 전에 기밀로 정하는 것도 올리기다', async () => {
+    show({ ...doc, gradeTargets: ['SECRET'] });
+    await screen.findByText('guide.txt');
+    await choose('등급 변경');
+    fireEvent.click(submit());
+    await waitFor(() =>
+      expect(api.changeThreadDocumentGrade).toHaveBeenCalled(),
+    );
+    expect(sent(0)).toMatchObject({
+      grade: 'SECRET',
+      expected: 'PENDING',
+      expectedJudged: 'PENDING',
+      reason: null,
+    });
+  });
+
+  it('실패하면 창을 남기고, 그사이 목록이 바뀌어도 연 순간의 값과 같은 요청 UUID로 다시 보낸다', async () => {
+    vi.mocked(api.changeThreadDocumentGrade)
+      .mockRejectedValueOnce(new Error('연결 끊김'))
+      .mockRejectedValueOnce(new Error('연결 끊김'))
+      .mockResolvedValue();
+    show(raised);
+    await screen.findByText('guide.txt');
+    await choose('등급 변경');
+    fireEvent.click(screen.getByRole('radio', { name: '대외비' }));
+    fireEvent.change(reason(), { target: { value: '잘못 올렸다' } });
+    fireEvent.click(submit());
+    expect((await screen.findByRole('alert')).textContent).toBe('연결 끊김');
+
+    // 서버에는 이미 반영돼 있었다. 폴링이 새 등급을 가져온다.
+    vi.mocked(api.listThreadDocuments).mockResolvedValue({
+      ...listing,
+      documents: [{ ...raised, grade: 'INTERNAL', gradeTargets: ['SECRET'] }],
+    });
+    const reads = vi.mocked(api.listThreadDocuments).mock.calls.length;
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(vi.mocked(api.listThreadDocuments).mock.calls.length).toBe(
+      reads + 1,
+    );
+    fireEvent.click(submit());
+    await waitFor(() =>
+      expect(api.changeThreadDocumentGrade).toHaveBeenCalledTimes(2),
+    );
+    expect(sent(1)).toEqual(sent(0));
+
+    await screen.findByRole('alert');
+    fireEvent.change(reason(), { target: { value: '다른 이유' } });
+    fireEvent.click(submit());
+    await waitFor(() =>
+      expect(api.changeThreadDocumentGrade).toHaveBeenCalledTimes(3),
+    );
+    expect(sent(2).requestId).not.toBe(sent(0).requestId);
+  });
+
+  it('그사이 등급이 바뀌었으면 다시 열라고 알리고, 닫으면 목록을 다시 읽는다', async () => {
+    vi.mocked(api.changeThreadDocumentGrade).mockRejectedValue(
+      Object.assign(new Error('충돌'), { status: 409 }),
+    );
+    show({ ...doc, gradeTargets: ['SECRET'] });
+    await screen.findByText('guide.txt');
+    await choose('등급 변경');
+    fireEvent.click(submit());
+    expect((await screen.findByRole('alert')).textContent).toContain(
+      '창을 닫고 다시 열어',
+    );
+    const reads = vi.mocked(api.listThreadDocuments).mock.calls.length;
+    fireEvent.click(screen.getByRole('button', { name: '취소' }));
+    await waitFor(() =>
+      expect(vi.mocked(api.listThreadDocuments).mock.calls.length).toBe(
+        reads + 1,
+      ),
+    );
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
 });
 
 describe('패널 접기와 진행 중 업로드', () => {

@@ -1,8 +1,10 @@
 package com.onggijonggi.api.chat;
 
 import com.onggijonggi.api.auth.CurrentActor;
+import com.onggijonggi.api.authz.DirectManageAuthorizer;
 import com.onggijonggi.api.authz.ThreadScopeFilter;
 import com.onggijonggi.api.authz.WorkspaceAuthorizer;
+import com.onggijonggi.common.authz.WorkspaceNodeRepository;
 import com.onggijonggi.common.chat.domain.Thr;
 import com.onggijonggi.common.chat.domain.ThrKind;
 import com.onggijonggi.common.chat.domain.ThrMbrRole;
@@ -10,9 +12,17 @@ import com.onggijonggi.common.chat.domain.ThrMbrStatus;
 import com.onggijonggi.common.chat.domain.ThrStatus;
 import com.onggijonggi.common.chat.persistence.ThrMbrRepository;
 import com.onggijonggi.common.chat.persistence.ThrRepository;
+import com.onggijonggi.common.document.DocumentGrade;
+import com.onggijonggi.common.document.Grade;
 import com.onggijonggi.common.document.TagIndexContract;
 import com.onggijonggi.common.document.TagPrompt;
 import com.onggijonggi.common.document.ThreadDocumentStates;
+import com.onggijonggi.common.knowledge.KnowledgeActor;
+import com.onggijonggi.common.knowledge.KnowledgeAuditWriter;
+import com.onggijonggi.common.knowledge.KnowledgeChange;
+import com.onggijonggi.common.knowledge.KnowledgeChangeReplayedException;
+import com.onggijonggi.common.knowledge.KnowledgeRequest;
+import com.onggijonggi.common.knowledge.KnowledgeTargetKind;
 import com.onggijonggi.common.user.AppUserRepository;
 import com.onggijonggi.common.user.AppUserStatus;
 import jakarta.persistence.EntityManager;
@@ -23,6 +33,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
@@ -48,6 +59,7 @@ import org.springframework.web.server.ResponseStatusException;
  * Description : Thread 문서의 원본 예약·등록·고정·삭제·업무 이력을 처리한다. 호출부는 boundedElastic에서 실행한다.
  *               원본 통신은 DB 예약 뒤에 수행하고, 늦은 업로드·방 삭제에도 정리 참조를 잃지 않는다.
  *               이 방에 보낸 채팅 첨부(msg_file)도 같은 방 접근 규칙으로 목록·원본을 내주고, 방 문서로 등록한다.
+ *               문서의 보안 등급(#544)을 사람이 바꾸는 길도 여기다. 등급은 방 안의 검색·프롬프트에는 쓰지 않는다.
  */
 @Service
 public class ThreadDocumentService {
@@ -69,6 +81,10 @@ public class ThreadDocumentService {
 	private static final Set<String> UNSETTLED = Set.of("UPLOADING", "DELETED");
 	/** 사용자 변경 종류. REPROCESSED는 처리 실패(FAILED) 문서를 보관된 원본으로 다시 처리하는 요청이다(#340). */
 	private static final Set<String> CHANGES = Set.of("PINNED", "UNPINNED", "DELETED", "REPROCESSED");
+	/** 등급 변경 이유의 최대 길이(knw_adt.rsn). */
+	private static final int GRADE_REASON_MAX_CHARS = 500;
+	/** 공통 기록에 남기는 등급의 주인. 방이 지워지면 문서 행도 사라져, 기록만으로 무엇의 등급이었는지 알 수 있어야 한다. */
+	private static final String GRADE_OF = "THREAD_DOCUMENT";
 	private static final Set<String> EXTENSIONS = Set.of("txt", "md", "csv", "pdf", "docx");
 	private final JdbcTemplate jdbc;
 	private final TransactionTemplate transactions;
@@ -77,11 +93,16 @@ public class ThreadDocumentService {
 	private final AppUserRepository users;
 	private final WorkspaceAuthorizer authorizer;
 	private final ThreadSourceStorage storage;
+	private final DocumentGrades grades;
+	private final KnowledgeAuditWriter audits;
+	private final DirectManageAuthorizer managers;
+	private final WorkspaceNodeRepository nodes;
 	@PersistenceContext private EntityManager entityManager;
 	@Value("${app.document.cleanup-enabled:true}") private boolean cleanupEnabled;
 
 	public ThreadDocumentService(JdbcTemplate jdbc, PlatformTransactionManager manager, ThrRepository threads,
-			ThrMbrRepository memberships, AppUserRepository users, WorkspaceAuthorizer authorizer, ThreadSourceStorage storage) {
+			ThrMbrRepository memberships, AppUserRepository users, WorkspaceAuthorizer authorizer, ThreadSourceStorage storage,
+			DocumentGrades grades, KnowledgeAuditWriter audits, DirectManageAuthorizer managers, WorkspaceNodeRepository nodes) {
 		this.jdbc = jdbc;
 		this.transactions = new TransactionTemplate(manager);
 		this.threads = threads;
@@ -89,6 +110,10 @@ public class ThreadDocumentService {
 		this.users = users;
 		this.authorizer = authorizer;
 		this.storage = storage;
+		this.grades = grades;
+		this.audits = audits;
+		this.managers = managers;
+		this.nodes = nodes;
 	}
 
 	private record Access(Thr thread, boolean owner, UUID user) {
@@ -99,6 +124,8 @@ public class ThreadDocumentService {
 	public record Original(String fileName, byte[] bytes) { }
 	private record CleanupJob(UUID tenant, UUID thread, String digest, UUID attempt) { }
 	private record Tag(String category, List<String> keywords, String summary) { }
+	/** 등급 변경 요청. expected·expectedJudged는 화면이 보던 최종 등급과 AI 판정이고 판정 전이면 PENDING이다. */
+	record GradeChange(UUID requestId, Grade grade, String expected, String expectedJudged, String reason) { }
 
 	private Access access(UUID threadId, CurrentActor actor, boolean write) {
 		// Tenant 범위 권한 변경과 동일한 잠금 순서다. 읽기·원본 전송도 최신 판정 뒤 진행한다.
@@ -126,13 +153,18 @@ public class ThreadDocumentService {
 		return new Access(thread, owner, actor.userId());
 	}
 
-	public ThreadDocumentView.Listing list(UUID thread, CurrentActor actor) {
+	public ThreadDocumentView.Listing list(UUID thread, CurrentActor actor, boolean platformAdmin) {
 		return transactions.execute(tx -> {
 			Access access = access(thread, actor, false);
 			Set<UUID> registered = Set.copyOf(jdbc.queryForList(
 					"select doc_id from thr_doc_evt where thr_id = ? and evt_kind = 'REGISTERED'", UUID.class, thread));
-			List<ThreadDocumentView> values = jdbc.query("select * from thr_doc where thr_id = ? and status <> 'DELETED' order by created_at, id",
-					this::document, thread).stream().map(doc -> view(doc, access, registered.contains(doc.id()))).toList();
+			List<Document> docs = jdbc.query("select * from thr_doc where thr_id = ? and status <> 'DELETED' order by created_at, id",
+					this::document, thread);
+			Map<UUID, DocumentGrades.Row> graded = grades.find(docs.stream().map(Document::id).toList());
+			boolean manager = !docs.isEmpty() && managesGrades(access, actor, platformAdmin);
+			// 두 조회 사이에 방이 지워지면 등급이 없는 문서가 생길 수 있다. 사라진 문서이므로 뺀다.
+			List<ThreadDocumentView> values = docs.stream().filter(doc -> graded.containsKey(doc.id()))
+					.map(doc -> view(doc, access, registered.contains(doc.id()), graded.get(doc.id()), manager)).toList();
 			List<ThreadDocumentView.Attachment> attachments = jdbc.query("""
 					select f.id, f.file_name, f.user_id, u.keycloak_subj, f.created_at, octet_length(o.content)::bigint as file_size,
 					  exists(select 1 from thr_doc d where d.id = f.id) as registered
@@ -148,7 +180,8 @@ public class ThreadDocumentService {
 								size, rs.getString("keycloak_subj"), access.user().equals(rs.getObject("user_id", UUID.class)), kept,
 								kept && access.writable() && !asDocument, asDocument, rs.getTimestamp("created_at").toInstant());
 					}, thread);
-			return new ThreadDocumentView.Listing(access.thread().getStatus().name(), access.writable(), values, attachments);
+			return new ThreadDocumentView.Listing(access.thread().getStatus().name(), access.writable(), values, attachments,
+					grades.displayNames());
 		});
 	}
 
@@ -326,10 +359,115 @@ public class ThreadDocumentService {
 			if (!ThreadDocumentStates.transition(jdbc, id, "FAILED", "PENDING")) throw conflict();
 			ThreadDocumentStates.createRun(jdbc, id, doc.tenant(), doc.thread());
 		} else if (action.equals("DELETED")) {
-			jdbc.update("update thr_doc set status = 'DELETED', pnn = false, deleted_at = now(), updated_at = now() where id = ?", id);
+			// 태그는 곧 정리된다. 이 문서를 쓴 답변의 등급을 나중에도 알 수 있게 지금 등급을 남긴다. 판정 전이면 비워 둔다.
+			Grade last = grades.find(List.of(id)).get(id).grade().settled();
+			jdbc.update("update thr_doc set status = 'DELETED', pnn = false, deleted_at = now(), updated_at = now(), last_grd = ? where id = ?",
+					last == null ? null : last.name(), id);
 			queue(doc, 0);
 		} else jdbc.update("update thr_doc set pnn = ?, updated_at = now() where id = ?", action.equals("PINNED"), id);
 		record(doc, actor.userId(), action, requestId);
+	}
+
+	/**
+	 * 문서의 보안 등급을 사람이 바꾼다(#544). 화면이 보던 최종 등급이나 AI 판정이 그사이 바뀌었으면 409다 — 보지 않은 판정을 확인한
+	 * 것으로 남기지 않는다. 낮추려면 이유가 필요하다.
+	 */
+	void changeGrade(UUID thread, UUID id, CurrentActor actor, boolean platformAdmin, GradeChange change) {
+		String reason = change.reason() == null || change.reason().isBlank() ? null : change.reason().strip();
+		Grade seen = expectedGrade(change.expected());
+		expectedGrade(change.expectedJudged());
+		// 화면이 보던 값으로 정한다. 지금 값으로 정하면 재전송 때 요청 지문이 달라져 409가 된다.
+		boolean lowering = change.grade().compareTo(seen == null ? Grade.SECRET : seen) < 0;
+		if ((lowering && reason == null) || (reason != null && (reason.length() > GRADE_REASON_MAX_CHARS || reason.indexOf('\0') >= 0)))
+			throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+		String action = lowering ? "LOWERED" : "RAISED";
+		try {
+			transactions.executeWithoutResult(tx -> applyGrade(thread, id, actor, platformAdmin, change, action, reason));
+		} catch (KnowledgeChangeReplayedException | DuplicateKeyException lost) {
+			// 같은 요청 키가 이미 쓰였다. 같은 요청의 앞 결과면 성공이고, 고정 같은 다른 변경에 쓴 키면 409다.
+			transactions.executeWithoutResult(tx -> {
+				Access access = access(thread, actor, false);
+				if (audits.replayed(gradeRequest(access, id, change, action, reason)).isEmpty()) throw conflict();
+			});
+		}
+	}
+
+	private void applyGrade(UUID thread, UUID id, CurrentActor actor, boolean platformAdmin, GradeChange change, String action, String reason) {
+		Access access = access(thread, actor, false);
+		Document doc = findIn(thread, id);
+		// 이미 반영된 요청의 재전송은 방이 잠겼거나 등급이 달라졌어도 성공이다(applyChange와 같은 순서).
+		KnowledgeRequest request = gradeRequest(access, id, change, action, reason);
+		if (audits.replayed(request).isPresent()) return;
+		if (doc.status().equals("DELETED")) throw notFound();
+		if (!access.writable() || doc.status().equals("UPLOADING") || !registered(id)) throw conflict();
+		// 문서 행을 잠근 뒤에 읽는다. AI 판정 저장(TagStore.saveDone)도 이 행을 잠그므로 판정과 변경이 서로 앞서지 않는다.
+		DocumentGrades.Row row = grades.find(List.of(id)).get(id);
+		DocumentGrade now = row.grade();
+		String before = DocumentGrade.name(now.settled());
+		if (!before.equals(change.expected()) || !DocumentGrade.name(now.judged()).equals(change.expectedJudged())
+				|| change.grade() == now.settled()) throw conflict();
+		boolean uploaderOrOwner = access.owner() || doc.uploader().equals(access.user());
+		boolean setByMe = access.user().equals(row.setBy());
+		if (!gradeTargets(now, uploaderOrOwner, setByMe, row.previous(), managesGrades(access, actor, platformAdmin))
+				.contains(change.grade())) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+		DocumentGrade next = now.changedTo(change.grade());
+		// 남이 정한 등급 위로 올리면 그 등급을 되돌리기의 바닥으로 남긴다. 되돌려도 지우지 않고, 권한자가 더 낮게 정했을 때만 비운다.
+		Grade previous = action.equals("RAISED") && !setByMe ? now.human() : row.previous();
+		if (previous != null && previous.compareTo(change.grade()) > 0) previous = null;
+		jdbc.update("update thr_doc set hmn_grd = ?, hmn_grd_user_id = ?, chc_grd = ?, prv_grd = ?, updated_at = now() where id = ?",
+				next.human().name(), access.user(), next.checked(), previous == null ? null : previous.name(), id);
+		record(doc, access.user(), "GRADED", change.requestId());
+		// 1:1 방은 모두 공용 노드에 놓인다. 그 노드를 적으면 혼자 쓰는 문서의 변경이 넓은 범위의 변경으로 보인다.
+		UUID node = access.thread().getKind() == ThrKind.DIRECT ? null : access.thread().getWorkspaceNodeId();
+		audits.record(request, new KnowledgeChange(id, node, Map.of("of", GRADE_OF, "grade", before),
+				Map.of("of", GRADE_OF, "grade", next.human().name()), null, null));
+	}
+
+	private static KnowledgeRequest gradeRequest(Access access, UUID id, GradeChange change, String action, String reason) {
+		return new KnowledgeRequest(access.thread().getTenantId(), change.requestId(), KnowledgeActor.user(access.user()),
+				KnowledgeTargetKind.GRADE, id, action, reason, Map.of("of", GRADE_OF, "grade", change.grade().name(),
+						"expected", change.expected(), "expectedJudged", change.expectedJudged()));
+	}
+
+	/** PENDING이면 null이다. 그 밖의 모르는 값은 400이다. */
+	private static Grade expectedGrade(String value) {
+		if (DocumentGrade.PENDING.equals(value)) return null;
+		try {
+			return Grade.valueOf(value);
+		} catch (IllegalArgumentException unknown) {
+			throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+		}
+	}
+
+	/**
+	 * 지금 고를 수 있는 등급. 목록(버튼)과 변경(403)이 같은 규칙을 쓴다. 올리기는 올린 사람·방장이, 되돌리기는 그 등급을 정한 본인이
+	 * AI 판정과 그 전에 다른 사람이 정해 둔 등급(previous) 중 높은 쪽까지, 그보다 낮추기는 manager만 한다. 판정 전이면 기밀로만
+	 * 올릴 수 있고 나머지는 낮추는 것으로 본다.
+	 */
+	static List<Grade> gradeTargets(DocumentGrade now, boolean uploaderOrOwner, boolean setByMe, Grade previous, boolean manager) {
+		Grade settled = now.settled();
+		Grade floor = previous == null ? now.floor() : Grade.max(now.floor(), previous);
+		return Arrays.stream(Grade.values()).filter(target -> target != settled).filter(target -> {
+			boolean raising = settled == null ? target == Grade.SECRET : target.compareTo(settled) > 0;
+			if (raising) return uploaderOrOwner;
+			return manager || (uploaderOrOwner && setByMe && target.compareTo(floor) >= 0);
+		}).toList();
+	}
+
+	/**
+	 * AI 판정보다 낮출 수 있는 사람인가: 1:1 방의 소유자, 회사 관리자, 방 노드에 직접 manage가 있는 사람.
+	 * WorkspaceAuthorizer.canManage는 쓰지 않는다 — 권한 판정이 꺼진 배포에서 늘 허용이라 누구나 낮출 수 있게 된다.
+	 */
+	private boolean managesGrades(Access access, CurrentActor actor, boolean platformAdmin) {
+		if (platformAdmin || access.thread().getKind() == ThrKind.DIRECT) return true;
+		var node = nodes.findById(access.thread().getWorkspaceNodeId());
+		if (node.isEmpty()) return false;
+		try {
+			managers.require(actor.subject(), node.get());
+			return true;
+		} catch (ResponseStatusException forbidden) {
+			return false;
+		}
 	}
 
 	public Original original(UUID thread, UUID id, CurrentActor actor) {
@@ -445,16 +583,20 @@ public class ThreadDocumentService {
 				rs.getObject("src_att_id", UUID.class), rs.getString("status"), rs.getBoolean("pnn"), rs.getTimestamp("created_at").toInstant(), rs.getTimestamp("updated_at").toInstant());
 	}
 	private ThreadDocumentView view(Document doc, Access access) {
-		return view(doc, access, registered(doc.id()));
+		// 등록 응답이다. 화면은 이어서 목록을 다시 읽으므로 manager 권한까지 확인하지 않는다.
+		return view(doc, access, registered(doc.id()), grades.find(List.of(doc.id())).get(doc.id()), false);
 	}
-	private ThreadDocumentView view(Document doc, Access access, boolean registered) {
+	private ThreadDocumentView view(Document doc, Access access, boolean registered, DocumentGrades.Row graded, boolean manager) {
 		boolean own = doc.uploader().equals(access.user());
 		boolean writable = access.writable() && !UNSETTLED.contains(doc.status());
 		boolean manageable = writable && (own || access.owner());
 		return new ThreadDocumentView(doc.id(), doc.name(), doc.size(), doc.status(), doc.pinned(), own,
 				writable && registered, manageable && registered, manageable,
 				registered && !UNSETTLED.contains(doc.status()),
-				manageable && registered && doc.status().equals("FAILED"), doc.created());
+				manageable && registered && doc.status().equals("FAILED"),
+				DocumentGrade.name(graded.grade().settled()), DocumentGrade.name(graded.grade().judged()), graded.reason(),
+				writable && registered ? gradeTargets(graded.grade(), own || access.owner(), access.user().equals(graded.setBy()), graded.previous(), manager)
+						: List.of(), doc.created());
 	}
 	private void validate(String name, byte[] content) {
 		// 방향 제어 문자는 목록·내려받은 이름의 확장자를 다르게 보이게 한다(예: 오른쪽→왼쪽 재정렬 문자로 .pdf가 .txt처럼 보임).

@@ -3,6 +3,7 @@ vi.mock('./http', () => ({ authFetch: vi.fn() }));
 import { authFetch } from './http';
 import {
   changeThreadDocument,
+  changeThreadDocumentGrade,
   downloadThreadDocument,
   downloadThreadOutput,
   listThreadOutputs,
@@ -65,4 +66,21 @@ it('출력 내려받기의 저장소 장애는 문서 저장소 문구로 알린
   await expect(downloadThreadOutput('room', 'out')).rejects.toThrow(
     '문서 저장소에 연결하지 못했어요',
   );
+});
+it('등급 변경은 사용자가 본 등급과 판정을 함께 보낸다', async () => {
+  fetcher.mockResolvedValue(new Response(null, { status: 204 }));
+  const change = {
+    requestId: 'request',
+    grade: 'NORMAL',
+    expected: 'SECRET',
+    expectedJudged: 'INTERNAL',
+    reason: '공개됐다',
+  } as const;
+  await changeThreadDocumentGrade('room 1', 'doc/1', change);
+  const [url, init] = fetcher.mock.calls[0];
+  expect(String(url)).toMatch(
+    /\/api\/threads\/room%201\/documents\/doc%2F1\/grade$/,
+  );
+  expect(init?.method).toBe('PUT');
+  expect(JSON.parse(String(init?.body))).toEqual(change);
 });

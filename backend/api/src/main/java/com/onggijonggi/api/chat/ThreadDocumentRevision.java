@@ -70,7 +70,7 @@ public class ThreadDocumentRevision {
 			if (targets.size() > 1) return FAILED + "이 방에 '" + fileName + "'이 여러 개 고정되어 있어 어느 문서를 고칠지 정할 수 없습니다. 사용자에게 하나만 고정해 달라고 하세요.";
 			byte[] original = documents.original(thread, targets.get(0).document(), actor).bytes();
 			byte[] revised = request(scope.tenant(), original, edits);
-			String name = revisionName(fileName, documents.list(thread, actor).documents().stream()
+			String name = revisionName(fileName, documents.list(thread, actor, false).documents().stream()
 					.map(ThreadDocumentView::fileName).collect(Collectors.toSet()));
 			documents.upload(thread, UUID.randomUUID(), actor, name, revised);
 			return "'" + fileName + "'에서 " + edits.size() + "곳을 고친 '" + name + "'을 방 문서에 등록했습니다. 끝에 신구조문 대비표를 붙였습니다. "
