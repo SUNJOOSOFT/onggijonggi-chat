@@ -3,11 +3,13 @@ package com.onggijonggi.api.common;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.onggijonggi.api.auth.keycloak.KeycloakAdminUnavailableException;
+import com.onggijonggi.common.knowledge.KnowledgeRequestConflictException;
 import org.junit.jupiter.api.Test;
 import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.http.HttpStatus;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
 import org.springframework.mock.web.server.MockServerWebExchange;
+import org.springframework.web.method.annotation.ExceptionHandlerMethodResolver;
 import org.springframework.web.server.ResponseStatusException;
 
 /**
@@ -61,5 +63,18 @@ class GlobalExceptionHandlerTest {
 		assertThat(badRequest.getBody().error().code()).isEqualTo("VALIDATION_ERROR");
 		assertThat(unavailable.getStatusCode()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
 		assertThat(unavailable.getBody().error().code()).isEqualTo("SERVICE_UNAVAILABLE");
+	}
+
+	/** 지식 변경(#543)의 요청 키 충돌은 참여자 상태 충돌이 아니라 요청 키 충돌로 나간다. 처리기를 직접 부르면 연결이 빠져도 통과하므로 연결도 본다. */
+	@Test
+	void mapsAKnowledgeRequestConflictToTheIdempotencyKeyConflict() {
+		MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/api/x"));
+		var conflict = new KnowledgeRequestConflictException();
+
+		assertThat(new ExceptionHandlerMethodResolver(GlobalExceptionHandler.class).resolveMethod(conflict).getName())
+				.isEqualTo("handleIdempotencyKeyConflict");
+		var response = handler.handleIdempotencyKeyConflict(conflict, exchange);
+		assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+		assertThat(response.getBody().error().code()).isEqualTo("IDEMPOTENCY_KEY_CONFLICT");
 	}
 }
