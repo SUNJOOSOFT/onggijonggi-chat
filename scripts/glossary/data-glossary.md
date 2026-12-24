@@ -52,6 +52,7 @@ DB 테이블·컬럼과 ES 필드 이름은 **snake_case**로 쓰고, `_`로 분
 | `fgpt` | `fingerprint` | - | 예외 | 관용어 — 알고리즘 결과 `fng`가 의미 불명확, 4자로 늘려 가독성 확보 |
 | `frs` | `first` | 첫 | 알고리즘 | - |
 | `grn` | `grant` | 권한 부여 | 알고리즘 | - |
+| `hash` | `hash` | 해시 | 알고리즘 | - |
 | `hmn` | `human` | 사람 | 알고리즘 | - |
 | `idm` | `idempotency` | 멱등성 | 알고리즘 | - |
 | `id` | `identifier` | - | 예외 | 관용어(팀 합의) |
@@ -64,6 +65,7 @@ DB 테이블·컬럼과 ES 필드 이름은 **snake_case**로 쓰고, `_`로 분
 | `keycloak` | `keycloak` | - | 예외 | 고유명사 — 축약하지 않음 |
 | `kyw` | `keyword` | 핵심어 | 알고리즘 | - |
 | `kind` | `kind` | 종류 | 알고리즘 | - |
+| `knw` | `knowledge` | 지식 | 알고리즘 | - |
 | `last` | `last` | 마지막 | 알고리즘 | - |
 | `loc` | `location` | 위치 | 예외 | 관용어 — 알고리즘은 `lct` |
 | `locked` | `locked` | 잠김 | 예외 | 관용 유지 — `locked_at` 대칭, 기존 `created`/`updated`/`deleted`와 동일 패턴 |
@@ -84,6 +86,7 @@ DB 테이블·컬럼과 ES 필드 이름은 **snake_case**로 쓰고, `_`로 분
 | `pyl` | `payload` | 적재 데이터 | 알고리즘 | - |
 | `pnd` | `pending` | 대기 중 | 알고리즘 | - |
 | `pnn` | `pinned` | 고정됨 | 알고리즘 | - |
+| `prv` | `previous` | 직전 | 알고리즘 | - |
 | `qst` | `question` | 질문 | 알고리즘 | - |
 | `rank` | `rank` | 직급 | 알고리즘 | - |
 | `read` | `read` | 읽음 | 알고리즘 | - |
@@ -104,6 +107,7 @@ DB 테이블·컬럼과 ES 필드 이름은 **snake_case**로 쓰고, `_`로 분
 | `subj` | `subject` | 주체 식별자 | 예외 | 관용어 — 알고리즘은 `sbj` |
 | `smm` | `summary` | 요약 | 알고리즘 | - |
 | `tag` | `tag` | 태그 | 알고리즘 | - |
+| `tail` | `tail` | 끝 | 알고리즘 | - |
 | `trg` | `target` | 대상 | 알고리즘 | - |
 | `tnn` | `tenant` | 테넌트 | 알고리즘 | - |
 | `text` | `text` | 텍스트 | 알고리즘 | - |

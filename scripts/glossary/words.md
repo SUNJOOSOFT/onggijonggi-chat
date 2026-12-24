@@ -70,6 +70,7 @@
 | `error` | 오류 |
 | `file` | 파일 |
 | `first` | 첫 |
+| `hash` | 해시 |
 | `human` | 사람 |
 | `idempotency` | 멱등성 |
 | `inactive` | 비활성 |
@@ -80,6 +81,7 @@
 | `key` | 키 |
 | `keyword` | 핵심어 |
 | `kind` | 종류 |
+| `knowledge` | 지식 |
 | `last` | 마지막 |
 | `location` | 위치 |
 | `locked` | 잠김 |
@@ -97,6 +99,7 @@
 | `payload` | 적재 데이터 |
 | `pending` | 대기 중 |
 | `pinned` | 고정됨 |
+| `previous` | 직전 |
 | `size` | 크기 |
 | `question` | 질문 |
 | `rank` | 직급 |
@@ -113,6 +116,7 @@
 | `source` | 근거 |
 | `subject` | 주체 식별자 |
 | `tag` | 태그 |
+| `tail` | 끝 |
 | `text` | 텍스트 |
 | `thread` | 대화 스레드 |
 | `title` | 제목 |

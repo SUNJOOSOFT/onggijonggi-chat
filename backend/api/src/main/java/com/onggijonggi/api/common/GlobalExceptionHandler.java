@@ -8,6 +8,7 @@ import com.onggijonggi.api.chat.MsgFileRejectedException;
 import com.onggijonggi.api.chat.ThreadApprovalException;
 import com.onggijonggi.api.chat.ThreadDocumentException;
 import com.onggijonggi.api.rag.ChunkRebuildInProgressException;
+import com.onggijonggi.common.knowledge.KnowledgeRequestConflictException;
 import com.openai.errors.OpenAIServiceException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -86,9 +87,9 @@ public class GlobalExceptionHandler {
 	}
 
 	/** 같은 idempotency key에 이전과 다른 요청 내용이 온 경우(이슈 #149) — 참여자 상태 충돌(409)과는
-	 * 원인이 달라 별도 타입·코드로 구분한다. */
-	@ExceptionHandler(IdempotencyKeyConflictException.class)
-	public ResponseEntity<ErrorResponse> handleIdempotencyKeyConflict(IdempotencyKeyConflictException ex,
+	 * 원인이 달라 별도 타입·코드로 구분한다. 지식 변경(#543)의 요청 키도 같은 뜻이라 같은 코드로 답한다. */
+	@ExceptionHandler({IdempotencyKeyConflictException.class, KnowledgeRequestConflictException.class})
+	public ResponseEntity<ErrorResponse> handleIdempotencyKeyConflict(RuntimeException ex,
 			ServerWebExchange exchange) {
 		return ResponseEntity.status(HttpStatus.CONFLICT)
 				.body(ErrorResponse.of("IDEMPOTENCY_KEY_CONFLICT", ex.getMessage(), traceId(exchange)));
