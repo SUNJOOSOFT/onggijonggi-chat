@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { Citation } from '@/lib/api/chat';
 import { CitationsPanel } from './citations-panel';
@@ -508,6 +508,75 @@ describe('CitationsPanel', () => {
       expect(toggle.querySelector('.rotate-180')).toBeNull();
       fireEvent.click(toggle);
       expect(toggle.querySelector('.rotate-180')).toBeTruthy();
+    });
+  });
+
+  describe('방 대화 출처(이슈 #531)', () => {
+    const said: Citation = {
+      kind: 'CONVERSATION',
+      docId: null,
+      title: '12/24 14:03 황정민\u202e 대리',
+      snippet: 'A사로 합시다\n단, 유지보수 조건부터',
+      score: 0,
+      msgId: 'm-8',
+    };
+
+    it('버튼을 따로 두고, 항목을 누르면 그 메시지로 간다', () => {
+      const onJumpToMessage = vi.fn();
+      render(
+        <CitationsPanel
+          state={{
+            status: 'success',
+            citations: [said],
+            groundingNotice: 'no_evidence',
+          }}
+          onJumpToMessage={onJumpToMessage}
+        />,
+      );
+
+      // 대화 출처가 있어도 문서 근거가 없다는 안내는 그대로 보인다.
+      expect(
+        screen.getByText('이 방에 고정된 문서에서 근거를 찾지 못했습니다.'),
+      ).toBeTruthy();
+      const toggle = screen.getByRole('button', { name: '방 대화 (1건)' });
+      fireEvent.click(toggle);
+      const item = screen.getByRole('button', {
+        name: /12\/24 14:03 황정민 대리/,
+      });
+      expect(item.textContent).toContain('A사로 합시다\n단, 유지보수');
+      expect(item.textContent).not.toContain('\u202e');
+      fireEvent.click(item);
+      expect(onJumpToMessage).toHaveBeenCalledExactlyOnceWith('m-8');
+      expect(screen.queryByText('메시지를 찾는 중…')).toBeNull();
+    });
+
+    it('찾는 중인 항목에만 표시한다', () => {
+      render(
+        <CitationsPanel
+          state={{
+            status: 'success',
+            citations: [said, { ...said, msgId: 'm-9' }],
+          }}
+          onJumpToMessage={() => undefined}
+          seekingMessageId="m-9"
+        />,
+      );
+      fireEvent.click(screen.getByRole('button', { name: '방 대화 (2건)' }));
+
+      expect(screen.getAllByText('메시지를 찾는 중…')).toHaveLength(1);
+    });
+
+    it('이동할 수 없으면 누를 수 없는 글로만 보인다', () => {
+      render(
+        <CitationsPanel
+          state={{ status: 'success', citations: [{ ...said, msgId: null }] }}
+          onJumpToMessage={() => undefined}
+        />,
+      );
+      fireEvent.click(screen.getByRole('button', { name: '방 대화 (1건)' }));
+
+      expect(screen.getAllByRole('button')).toHaveLength(1);
+      expect(screen.getByText(/A사로 합시다/)).toBeTruthy();
     });
   });
 

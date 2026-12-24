@@ -3,11 +3,14 @@ package com.onggijonggi.common.chat.persistence;
 import com.onggijonggi.common.chat.domain.AthKind;
 import com.onggijonggi.common.chat.domain.Msg;
 import com.onggijonggi.common.chat.domain.MsgStatus;
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 
 /**
  * Class Name : MsgRepository.java
@@ -71,5 +74,49 @@ public interface MsgRepository extends JpaRepository<Msg, UUID> {
 	* 이 행이 없을 수 있다 — 그 경우 빈 Optional을 그대로 돌려준다.
 	*/
 	Optional<Msg> findByThrIdAndAthKindAndSeq(UUID thrId, AthKind athKind, long seq);
+
+	/**
+	* 대화 구간 읽기(이슈 #531)의 대상 — 이 방의 끝난 사람·AI 메시지만. 입퇴장·승인 같은 SYSTEM 줄과 답하는 중이거나 실패·중지된
+	* 답변은 들어오지 않는다. from은 포함하고 to는 포함하지 않으며, 번호(seq)는 양끝을 포함한다. exceptId는 지금 답하는 요청이다.
+	* 순서와 개수는 pageable이 정한다 — 앞에서부터도, 최근부터도 읽는다.
+	*/
+	@Query("""
+			select m from Msg m where m.thrId = :thrId
+			and m.status = com.onggijonggi.common.chat.domain.MsgStatus.COMPLETE
+			and m.athKind in (com.onggijonggi.common.chat.domain.AthKind.HUMAN, com.onggijonggi.common.chat.domain.AthKind.AGENT)
+			and m.id <> :exceptId and m.seq between :fromSeq and :toSeq and m.createdAt >= :from and m.createdAt < :to""")
+	List<Msg> findConversation(@Param("thrId") UUID thrId,
+			@Param("fromSeq") long fromSeq,
+			@Param("toSeq") long toSeq,
+			@Param("from") Instant from,
+			@Param("to") Instant to,
+			@Param("exceptId") UUID exceptId, Pageable pageable);
+
+	/** 대화 구간의 크기와 양끝(이슈 #531). 메시지가 없으면 total이 0이고 나머지는 null이다. */
+	interface ConversationExtent {
+		long getTotal();
+
+		Long getFirstSeq();
+
+		Long getLastSeq();
+
+		Instant getFirstAt();
+
+		Instant getLastAt();
+	}
+
+	/** {@link #findConversation}과 같은 조건의 메시지가 몇 개이고 어디부터 어디까지인지(이슈 #531). 본문은 읽지 않는다. */
+	@Query("""
+			select count(m) as total, min(m.seq) as firstSeq, max(m.seq) as lastSeq,
+			min(m.createdAt) as firstAt, max(m.createdAt) as lastAt from Msg m where m.thrId = :thrId
+			and m.status = com.onggijonggi.common.chat.domain.MsgStatus.COMPLETE
+			and m.athKind in (com.onggijonggi.common.chat.domain.AthKind.HUMAN, com.onggijonggi.common.chat.domain.AthKind.AGENT)
+			and m.id <> :exceptId and m.seq between :fromSeq and :toSeq and m.createdAt >= :from and m.createdAt < :to""")
+	ConversationExtent findConversationExtent(@Param("thrId") UUID thrId,
+			@Param("fromSeq") long fromSeq,
+			@Param("toSeq") long toSeq,
+			@Param("from") Instant from,
+			@Param("to") Instant to,
+			@Param("exceptId") UUID exceptId);
 
 }

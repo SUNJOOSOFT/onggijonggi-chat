@@ -14,7 +14,11 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { DOCUMENT_CITATION, WEB_CITATION } from '@/lib/chat/citations';
+import {
+  CONVERSATION_CITATION,
+  DOCUMENT_CITATION,
+  WEB_CITATION,
+} from '@/lib/chat/citations';
 import { aiTurnFrames, errorFrame, parseInboundMessage } from '@/mocks/rooms';
 import type { ClientFrame, WsFrameType } from './frames';
 import { parseFrame } from './parse-frame';
@@ -105,7 +109,11 @@ describe('서버 → 클라이언트 골든 파일', () => {
     const kinds = (answer?.citations as { kind: string }[]).map(
       (citation) => citation.kind,
     );
-    expect(kinds).toEqual([DOCUMENT_CITATION, WEB_CITATION]);
+    expect(kinds).toEqual([
+      DOCUMENT_CITATION,
+      WEB_CITATION,
+      CONVERSATION_CITATION,
+    ]);
   });
 });
 

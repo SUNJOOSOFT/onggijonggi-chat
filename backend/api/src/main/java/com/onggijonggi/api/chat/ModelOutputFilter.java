@@ -18,6 +18,7 @@ import tools.jackson.databind.json.JsonMapper;
  *               - 흉내 낸 이름표(이슈 #530) — 협업방 문맥의 이름표(SpeakerLabels)를 따라 답변 첫머리에 `[12/21 14:05 @FIN]`을 붙인 것. 지운다.
  *                 다른 전문가를 가리키는 `[@LAW의 답변]`은 답을 나눠 정리한 제목일 수 있고, 사람 이름의 이름표는 회의록 제목
  *                 (`[12/22 14:00 주간 회의]`)과 구별할 수 없어 둘 다 건드리지 않는다.
+ *               - 대화 구간 읽기 도구를 쓴 답변의 메시지 번호 표시 `[[12]]`(이슈 #531). 지우고 번호는 출처로 바꾼다(ConversationMarks).
  *               스트리밍 조각 경계에 걸리지 않게 누적된 본문 전체를 보고 판정한다. 표지나 호출문일 수 있는 끝부분은 스트리밍 중에는 내보내지 않고
  *               기다린다 — 확정되면(또는 끝나면) 그때 판단한다. 판정이 앞으로만 늘어나므로(앞서 내보낸 글자를 되돌리지 않는다) 화면은 이어 붙이기만 한다.
  *               구분 표지 없이 "thought"로 시작하는 줄은 어디까지가 생각인지 알 수 없어 건드리지 않는다.
@@ -26,6 +27,8 @@ final class ModelOutputFilter {
 
 	static final String THOUGHT_START = "<|channel>";
 	static final String THOUGHT_END = "<channel|>";
+	/** 메시지 번호 표시를 지우지 않는다. */
+	static final int NO_MARKS = -1;
 	/** 도구 호출문일 수 있어 기다리는 최대 길이. 이보다 길어지면 일반 본문으로 본다. */
 	private static final int MAX_HOLD = 4000;
 	private static final String TOOL_CALL_OPEN = "<tool_call>";
@@ -56,8 +59,17 @@ final class ModelOutputFilter {
 
 	/** ownName: 지금 답하는 AI의 이름표 이름(SpeakerLabels.nameOf). 이름표를 붙이지 않은 턴(1:1)이면 null이고 아무것도 지우지 않는다. */
 	static String streaming(CharSequence raw, String ownName) {
+		return streaming(raw, ownName, NO_MARKS);
+	}
+
+	/**
+	 * marksFrom: 메시지 번호 표시를 지우기 시작할 자리 — 대화를 읽기 전에 이미 내보낸 글의 길이다. 앞부분은 도구를 쓰기 전에 나간 글이라
+	 * 건드리지 않는다. 대화를 읽지 않은 턴이면 NO_MARKS이고 아무것도 지우지 않는다.
+	 */
+	static String streaming(CharSequence raw, String ownName, int marksFrom) {
 		String visible = withoutThought(raw.toString(), false);
 		if (ownName != null) visible = withoutLeadingLabel(visible, false, ownName);
+		if (marksFrom != NO_MARKS) visible = ConversationMarks.strip(visible, marksFrom, false);
 		if (mayBecomeToolCall(visible)) return "";
 		int hold = holdFrom(visible);
 		return hold < 0 ? visible : visible.substring(0, hold);
@@ -85,6 +97,12 @@ final class ModelOutputFilter {
 	static String finished(CharSequence raw, String ownName) {
 		String text = withoutThought(raw.toString(), true);
 		return ownName == null ? text : withoutLeadingLabel(text, true, ownName);
+	}
+
+	/** marksFrom: {@link #streaming(CharSequence, String, int)}과 같다. */
+	static String finished(CharSequence raw, String ownName, int marksFrom) {
+		String text = finished(raw, ownName);
+		return marksFrom == NO_MARKS ? text : ConversationMarks.strip(text, marksFrom, true);
 	}
 
 	/**

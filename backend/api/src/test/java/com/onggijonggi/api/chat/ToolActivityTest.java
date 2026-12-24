@@ -29,6 +29,9 @@ class ToolActivityTest {
 				.contains(new ToolActivity("DOCUMENT_SEARCH", "연차 신청"));
 		assertThat(ToolActivity.of(ThreadDocumentCreateTool.NAME, "{\"title\":\"주간 보고\"}", json))
 				.contains(new ToolActivity("DOCUMENT_CREATE", "주간 보고"));
+		// 기간·번호는 방에 알리지 않는다 — 사람에게는 "지난 대화 읽는 중"이면 충분하다(이슈 #531).
+		assertThat(ToolActivity.of(ThreadConversationTool.NAME, "{\"from\":\"2026-12-24\"}", json))
+				.contains(new ToolActivity("CONVERSATION_READ", null));
 		assertThat(ToolActivity.of("unknownTool", "{\"x\":1}", json)).contains(new ToolActivity("TOOL", null));
 	}
 
@@ -38,7 +41,8 @@ class ToolActivityTest {
 	*/
 	@Test
 	void everyToolGivenToTheModelHasAnActivityKind() {
-		for (Class<?> toolClass : List.of(CurrentTimeTool.class, WebTools.class, ThreadDocumentTool.class, ThreadDocumentCreateTool.class)) {
+		for (Class<?> toolClass : List.of(CurrentTimeTool.class, WebTools.class, ThreadDocumentTool.class, ThreadDocumentCreateTool.class,
+				ThreadConversationTool.class)) {
 			for (Method method : toolClass.getDeclaredMethods()) {
 				Tool tool = method.getAnnotation(Tool.class);
 				if (tool == null) {

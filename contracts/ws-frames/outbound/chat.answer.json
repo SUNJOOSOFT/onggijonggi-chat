@@ -16,7 +16,8 @@
     "loc" : "page=1",
     "url" : null,
     "query" : null,
-    "read" : false
+    "read" : false,
+    "msgId" : null
   }, {
     "kind" : "WEB",
     "docId" : null,
@@ -27,7 +28,20 @@
     "loc" : null,
     "url" : "https://example.com/a",
     "query" : "검색어",
-    "read" : true
+    "read" : true,
+    "msgId" : null
+  }, {
+    "kind" : "CONVERSATION",
+    "docId" : null,
+    "title" : "10/16 14:03 황정민 대리",
+    "snippet" : "대화 발췌",
+    "score" : 0.0,
+    "chunkId" : null,
+    "loc" : null,
+    "url" : null,
+    "query" : null,
+    "read" : false,
+    "msgId" : "77777777-7777-4777-8777-777777777777"
   } ],
   "restrictedResultsOmitted" : false,
   "status" : "streaming",

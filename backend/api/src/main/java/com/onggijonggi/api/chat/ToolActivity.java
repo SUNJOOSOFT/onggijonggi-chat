@@ -42,6 +42,7 @@ record ToolActivity(String kind, String target) {
 				Optional.of(new ToolActivity("DOCUMENT_REVISE", shorten(argument(input, "fileName", json))));
 			case ThreadDocumentCreateTool.NAME ->
 				Optional.of(new ToolActivity("DOCUMENT_CREATE", shorten(argument(input, "title", json))));
+			case ThreadConversationTool.NAME -> Optional.of(new ToolActivity("CONVERSATION_READ", null));
 			default -> Optional.of(new ToolActivity("TOOL", null));
 		};
 	}

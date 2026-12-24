@@ -68,6 +68,7 @@ describe('activityLabel', () => {
   it('대상이 없으면 문구만, 모르는 코드면 일반 문구', () => {
     expect(activityLabel('WEB_SEARCH', null)).toBe('웹 검색 중…');
     expect(activityLabel('DOCUMENT_CREATE', null)).toBe('문서 만드는 중…');
+    expect(activityLabel('CONVERSATION_READ', null)).toBe('지난 대화 읽는 중…');
     expect(activityLabel('DOCUMENT_GENERATE', '보고서')).toBe(
       '작업 중… 보고서',
     );
