@@ -346,7 +346,7 @@ public class ThreadWebSocketHandler implements WebSocketHandler {
 															connection.userId(), actor.subject(), actor.displayName(),
 															target.content(), target.files(), inbound.model(),
 															inbound.timeZone(), null, inbound.turnId(), connection.id(),
-															traceId, null, inbound.msgId(), target.createdAt()), traceId,
+															traceId, null, inbound.msgId(), target.createdAt(), target.handoff()), traceId,
 															authorizationEpoch)));
 				})
 				.onErrorResume(error -> {

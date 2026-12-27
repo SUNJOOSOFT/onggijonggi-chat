@@ -23,6 +23,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.reactivestreams.Subscription;
 import org.springframework.boot.test.system.CapturedOutput;
@@ -1517,7 +1518,7 @@ class ThreadWebSocketHandlerUnitTest {
 		ThreadMembershipService locked = admittingMembership();
 		when(locked.isOpenForWriting(any())).thenReturn(Mono.just(false));
 		assertAskRefused("THREAD_LOCKED", locked,
-				answering(new MsgAskService.Target("질문", List.of(), Instant.now(), null)), true);
+				answering(new MsgAskService.Target("질문", List.of(), Instant.now(), null, null)), true);
 
 		MsgAskService failing = mock(MsgAskService.class);
 		when(failing.resolveBlocking(any(), any(), any())).thenThrow(new IllegalStateException("db"));
@@ -1541,6 +1542,28 @@ class ThreadWebSocketHandlerUnitTest {
 
 		assertThat(sent).filteredOn(frame -> frame.contains("\"code\":\"RATE_LIMITED\"")).singleElement()
 				.asString().contains("\"traceId\":\"" + turnId + "\"");
+	}
+
+	/** 넘겨주기로 남긴 메시지에 "AI에게 묻기"를 누르면 앞 답도 함께 AI에게 간다(이슈 #547). */
+	@Test
+	void anAskCarriesTheAnswerTheMessageTookOver() {
+		UUID threadId = UUID.randomUUID();
+		Msg answer = Msg.pendingAgent(UUID.randomUUID(), threadId, 1);
+		answer.complete("재무로는 괜찮습니다", null, "{\"agent\":\"fin\"}");
+		Handoff handoff = new Handoff(new HandoffRef(answer.getId(), Agent.FIN), answer, null);
+		LlmChatStreamService llm = mock(LlmChatStreamService.class);
+		when(llm.streamChat(any())).thenReturn(Flux.never());
+
+		runFrames(admittingMembership(), ignored -> {}, mock(MsgFileService.class),
+				answering(new MsgAskService.Target("법률 관점에서 봐주세요", List.of(), Instant.now(), handoff, null)),
+				mock(MsgHandoffService.class), mock(DirectChatTurnService.class), llm, ignored -> {},
+				Flux.concat(Flux.just(WsTestExchange.subscribeFrame(threadId), askFrame(threadId, UUID.randomUUID())), Flux.never()),
+				sent -> !org.mockito.Mockito.mockingDetails(llm).getInvocations().isEmpty());
+
+		ArgumentCaptor<ChatStreamRequest> request = ArgumentCaptor.forClass(ChatStreamRequest.class);
+		verify(llm).streamChat(request.capture());
+		assertThat(request.getValue().messages()).extracting(ChatMessage::content)
+				.anyMatch(content -> content.endsWith("재무로는 괜찮습니다"));
 	}
 
 	private static void assertAskRefused(String code, ThreadMembershipService membership, MsgAskService asks,
@@ -1631,6 +1654,17 @@ class ThreadWebSocketHandlerUnitTest {
 			MsgAskService msgAskService, MsgHandoffService msgHandoffService, DirectChatTurnService directChatTurnService,
 			Consumer<ThreadMessageDispatcher> onDispatcher, Flux<String> frames,
 			java.util.function.Predicate<List<String>> done) {
+		LlmChatStreamService llm = mock(LlmChatStreamService.class);
+		when(llm.streamChat(any())).thenReturn(Flux.never());
+		return runFrames(membership, configure, msgFileService, msgAskService, msgHandoffService, directChatTurnService, llm,
+				onDispatcher, frames, done);
+	}
+
+	private static List<String> runFrames(ThreadMembershipService membership,
+			Consumer<CollabAuthorizationRevoker> configure, MsgFileService msgFileService,
+			MsgAskService msgAskService, MsgHandoffService msgHandoffService, DirectChatTurnService directChatTurnService,
+			LlmChatStreamService llm, Consumer<ThreadMessageDispatcher> onDispatcher, Flux<String> frames,
+			java.util.function.Predicate<List<String>> done) {
 		RoomSessionRegistry registry = new RoomSessionRegistry(Duration.ofMillis(50));
 		var provisioning = mock(com.onggijonggi.api.auth.UserIdentityService.class);
 		WebSocketSession session = mock(WebSocketSession.class);
@@ -1645,8 +1679,6 @@ class ThreadWebSocketHandlerUnitTest {
 				invocation.<org.reactivestreams.Publisher<WebSocketMessage>>getArgument(0))
 				.doOnNext(message -> sent.add(message.getPayloadAsText())).then());
 		when(session.close(any(CloseStatus.class))).thenReturn(Mono.empty());
-		LlmChatStreamService llm = mock(LlmChatStreamService.class);
-		when(llm.streamChat(any())).thenReturn(Flux.never());
 		ThreadMessageDispatcher dispatcher = new ThreadMessageDispatcher(registry, llm,
 				mock(MsgPersistenceService.class), noDocuments(), new ObjectMapper(), "test-model",
 				Duration.ofSeconds(120), 20, 20, Schedulers.parallel());

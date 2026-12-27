@@ -975,7 +975,7 @@ public class ThreadMessageDispatcher {
 					return promptMessages(activeTurn.turn, seen, activeTurn.webGuard)
 							.flatMap(messages -> withDocumentTool(activeTurn, messages))
 							.flatMap(prompt -> withConversationTool(activeTurn, context, seen, prompt))
-							.map(prompt -> withHandoffGuide(activeTurn.turn, seen, prompt));
+							.map(prompt -> withHandoffGuide(activeTurn.turn, context, seen, prompt));
 				})
 				.flatMapMany(prompt -> {
 					if (abandoned(activeTurn)) {
@@ -1075,10 +1075,13 @@ public class ThreadMessageDispatcher {
 	/**
 	* 앞 전문가의 답을 이어받은 턴(이슈 #547)에 할 일을 이번 발화 바로 앞에 알린다. 다른 전문가에게 넘길 때의 지시라, 멘션을 `@AI`나 앞 답을
 	* 쓴 전문가로 바꿔 보냈으면 넣지 않는다. 이름표는 분까지만 적어 같은 분의 두 답이 똑같이 보이므로, 그때는 몇 번째인지 덧붙인다.
+	*
+	* 앞 답이 창 밖의 것이면 그 뒤에 빠진 대화가 있다고도 알린다. 빈틈 표시 없이 창과 이어 붙어, 그 사이에 오간 정정을 모른 채 옛 값으로
+	* 답할 수 있다. 이 안내는 누구를 불렀는지와 관계없이 넣는다.
 	*/
-	private TurnPrompt withHandoffGuide(PendingTurn turn, List<Msg> seen, TurnPrompt prompt) {
+	private TurnPrompt withHandoffGuide(PendingTurn turn, List<Msg> context, List<Msg> seen, TurnPrompt prompt) {
 		Handoff handoff = turn.handoff();
-		if (handoff == null || turn.agent() == null || turn.agent() == handoff.ref().agent()) {
+		if (handoff == null) {
 			return prompt;
 		}
 		String label = answerLabelOf(turn, handoff.answer());
@@ -1091,9 +1094,18 @@ public class ThreadMessageDispatcher {
 			// 실행되지 않은 도구 호출문만 남은 옛 답변이라 모델에 싣지 않았다(buildPromptMessages).
 			return prompt;
 		}
-		String which = sameLabel.size() == 1 ? "" : "(같은 이름표의 답 " + sameLabel.size() + "개 가운데 " + order + "번째)";
-		return new TurnPrompt(withSystem(prompt.messages(), "이번 요청은 [" + label + "]" + which + "을 이어받은 것입니다. "
-				+ "앞 답을 되풀이하지 말고, 자기 분야의 관점에서 검토·보완할 점만 말하세요."), prompt.documentTool());
+		String answer = "[" + label + "]"
+				+ (sameLabel.size() == 1 ? "" : "(같은 이름표의 답 " + sameLabel.size() + "개 가운데 " + order + "번째)");
+		List<String> guides = new ArrayList<>();
+		if (turn.agent() != null && turn.agent() != handoff.ref().agent()) {
+			guides.add("이번 요청은 " + answer + "을 이어받은 것입니다. 앞 답을 되풀이하지 말고, 자기 분야의 관점에서 검토·보완할 점만 말하세요.");
+		}
+		if (conversationReader != null && !context.isEmpty() && handoff.answer().getSeq() + 1 < context.get(0).getSeq()) {
+			guides.add(answer + "과 그 아래에 보이는 대화 사이의 메시지는 보이지 않습니다. 그 사이에 답이 정정됐을 수 있으니, "
+					+ "답의 내용을 근거로 쓰기 전에 readConversation으로 읽고 확인하세요.");
+		}
+		return guides.isEmpty() ? prompt
+				: new TurnPrompt(withSystem(prompt.messages(), String.join(" ", guides)), prompt.documentTool());
 	}
 
 	private String answerLabelOf(PendingTurn turn, Msg answer) {

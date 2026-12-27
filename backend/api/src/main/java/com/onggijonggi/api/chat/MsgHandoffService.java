@@ -26,6 +26,12 @@ public class MsgHandoffService {
 		this.objectMapper = objectMapper;
 	}
 
+	/** 이미 올린 메시지가 이어받은 답변. 나중에 "AI에게 묻기"(이슈 #486)로 물어도 처음 보낼 때처럼 앞 답을 싣는다. 없으면 null이다. */
+	Handoff ofBlocking(Msg message) {
+		HandoffRef ref = HandoffRef.fromPylJson(objectMapper, message.getPylJson());
+		return ref == null ? null : resolveBlocking(message.getThrId(), ref.msgId());
+	}
+
 	Handoff resolveBlocking(UUID threadId, UUID answerMsgId) {
 		Msg answer = msgRepository.findById(answerMsgId).orElse(null);
 		if (answer == null || !answer.getThrId().equals(threadId) || answer.getAthKind() != AthKind.AGENT

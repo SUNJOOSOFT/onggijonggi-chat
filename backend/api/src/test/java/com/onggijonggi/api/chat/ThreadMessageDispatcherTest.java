@@ -4132,10 +4132,28 @@ class ThreadMessageDispatcherTest {
 		assertThat(messages.get(4).role()).isEqualTo("system");
 		assertThat(messages.get(4).content()).contains("그 앞의 메시지 27개는 아직 읽지 않았다");
 		assertThat(messages.get(5)).isEqualTo(new ChatMessage("system", "이번 요청은 [" + stamp(at) + " @FIN의 답변]을 이어받은 것입니다. "
-				+ "앞 답을 되풀이하지 말고, 자기 분야의 관점에서 검토·보완할 점만 말하세요."));
+				+ "앞 답을 되풀이하지 말고, 자기 분야의 관점에서 검토·보완할 점만 말하세요. "
+				+ "[" + stamp(at) + " @FIN의 답변]과 그 아래에 보이는 대화 사이의 메시지는 보이지 않습니다. 그 사이에 답이 정정됐을 수 있으니, "
+				+ "답의 내용을 근거로 쓰기 전에 readConversation으로 읽고 확인하세요."));
 		assertThat(messages.get(6).content()).endsWith("@LAW 위 FIN 답변을 법률 관점에서 검토해 주세요");
 		assertThat(messages).hasSize(7);
 		verify(reader).extent(any(), eq(ThreadConversationReader.Range.seqs(0, 29)), any());
+	}
+
+	/**
+	 * 앞 답과 창 사이에 빠진 대화가 있으면 누구를 불렀든 알린다(이슈 #547). 알리지 않으면 그 사이에 정정된 옛 값을 그대로 쓴다. 바로 이어지면
+	 * 빠진 것이 없으니 알리지 않는다.
+	 */
+	@ParameterizedTest
+	@CsvSource({ "@LAW,30,true", "@AI,30,true", "@FIN,30,true", "@AI,6,true", "@LAW,5,false", "@AI,5,false" })
+	void theMissingPartBetweenTheAnswerAndTheWindowIsAnnounced(String mention, long windowStart, boolean told) {
+		String at = Instant.now().toString();
+		List<Msg> window = List.of(numbered(windowStart, human(UUID.randomUUID(), at, "창 안의 말")));
+
+		List<ChatMessage> messages = handoffTurn(mention + " 표로 정리해줘", finHandoff(at), window).request().messages();
+
+		assertThat(messages.stream().filter(message -> message.role().equals("system"))
+				.anyMatch(message -> message.content().contains("사이의 메시지는 보이지 않습니다"))).isEqualTo(told);
 	}
 
 	/** 창 안에 있는 앞 답과 원 질문은 한 번만 싣고 대화 순서를 지킨다(이슈 #547). 뒤에 오간 정정이 앞 답보다 먼저 보이면 안 된다. */
