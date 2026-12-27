@@ -3,8 +3,9 @@
 /********************************************************
  파일명 : collab-input.tsx (components/collab)
  설 명 : 협업방 입력창과 `@AI`·`@SOL`·`@FIN`·`@LAW` 안내(이슈 #19 완료 기준 ③, #357). 부를 에이전트를 버튼으로
- 고르면 입력 앞머리의 멘션을 그것 하나로 바꾼다(서버는 종류가 섞이면 거절한다). 대화 상대 목록처럼 바깥에서도 같은 일을
- 할 수 있게 ref로 insertMention을 연다. 답변 아래 넘겨주기 버튼은 startHandoff로 글과 연결 칩을 채운다(이슈 #547).
+ 고르면 전문가는 이미 쓴 멘션 뒤에 더하고(이슈 #548 — 쓴 순서대로 답한다), `@AI`는 멘션을 그것 하나로 바꾼다(서버는 `@AI`가
+ 전문가와 섞이면 거절한다). 대화 상대 목록처럼 바깥에서도 같은 일을 할 수 있게 ref로 insertMention을 연다. 답변 아래 넘겨주기
+ 버튼은 startHandoff로 글과 연결 칩을 채운다(이슈 #547).
 
  협업방은 1:1 채팅과 달리 "보냈는데 AI가 답하지 않는" 것이 정상 동작이라, 지금 쓰는 문장이
  AI를 부르는지 아닌지를 보내기 전에 보여주는 것이 이 화면의 핵심 안내다. 판정은 어디까지나
@@ -41,14 +42,19 @@ import {
   handoffLabel,
   withHandoffDraft,
 } from '@/lib/collab/handoff';
-import { mentionedKinds, withMention } from '@/lib/collab/mention';
+import {
+  AI_MENTION,
+  addMention,
+  mentionedKinds,
+  withMention,
+} from '@/lib/collab/mention';
 import type { HandoffRef } from '@/lib/transport/frames';
 import { cn } from '@/lib/utils';
 import { agentStyle } from './agent-style';
 
 /** 바깥(대화 상대 목록·답변 말풍선)이 입력창에 시키는 일. */
 export interface CollabInputHandle {
-  /** 입력 앞머리의 멘션을 이것 하나로 바꾸고 입력창에 포커스를 준다. */
+  /** 전문가면 멘션을 마지막 차례로 더하고 `@AI`면 이것 하나로 바꾼 뒤, 입력창에 포커스를 준다. */
   insertMention: (mention: string) => void;
   /** 앞 답변을 target에게 넘기는 글과 연결 칩을 채우고 입력창에 포커스를 준다. 보내지는 않는다. */
   startHandoff: (answer: HandoffRef, target: AgentKey) => void;
@@ -91,7 +97,7 @@ export function CollabInput({
   const attachments = useAttachments();
   const kinds = mentionedKinds(input);
   const callsAi = kinds.length > 0;
-  const ambiguous = kinds.length > 1;
+  const mixedWithAi = kinds.length > 1 && kinds.includes('ai');
   // 첨부만 있어도 보낼 수 있다(AI는 부르지 않는다 — 나중에 @AI로 물으면 문맥으로 읽는다).
   // 올라가는 중인 첨부가 있으면 기다린다 — 지금 보내면 그 파일이 빠진다.
   const hasContent = input.trim() !== '' || attachments.uploaded.length > 0;
@@ -132,9 +138,13 @@ export function CollabInput({
     attachments.clear();
   };
 
-  /** 입력창 맨 앞에 멘션을 넣어준다 — 표기를 외우지 않아도 에이전트를 부를 수 있게 하는 안내의 일부다. */
+  /** 입력창에 멘션을 넣어준다 — 표기를 외우지 않아도 에이전트를 부를 수 있게 하는 안내의 일부다. */
   const insertMention = (mention: string) => {
-    setInput((current) => withMention(current, mention));
+    setInput((current) =>
+      mention === AI_MENTION
+        ? withMention(current, mention)
+        : addMention(current, mention),
+    );
     textareaRef.current?.focus();
   };
   const startHandoff = (answer: HandoffRef, target: AgentKey) => {
@@ -164,14 +174,16 @@ export function CollabInput({
             <span
               className={cn(
                 'shrink-0',
-                ambiguous ? 'text-destructive' : 'text-foreground',
+                mixedWithAi ? 'text-destructive' : 'text-foreground',
               )}
             >
-              {ambiguous
-                ? '한 메시지에는 에이전트를 하나만 멘션해 주세요.'
-                : kinds[0] === 'ai'
-                  ? 'AI가 이 메시지에 답합니다.'
-                  : `${callableInfo(kinds[0]).label} 에이전트가 이 메시지에 답합니다.`}
+              {mixedWithAi
+                ? '@AI는 다른 전문가와 함께 부를 수 없어요.'
+                : kinds.length > 1
+                  ? `${kinds.map((kind) => callableInfo(kind).label).join(' → ')} 차례로 답합니다.`
+                  : kinds[0] === 'ai'
+                    ? 'AI가 이 메시지에 답합니다.'
+                    : `${callableInfo(kinds[0]).label} 에이전트가 이 메시지에 답합니다.`}
             </span>
           )}
           {typingLabel ? (

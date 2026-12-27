@@ -37,7 +37,7 @@ export interface ChatAnswerFrame {
   msgId: string;
   /** 이 턴을 부른 발화에 클라이언트가 실어 보낸 턴 식별자(이슈 #160). 협업방에는 남이 부른 턴도
    * 흐르므로, 요청한 화면은 이 값으로 "내 질문의 답"을 고르고 취소할 때도 이 값을 쓴다. 발화에
-   * 없었으면 null이다. */
+   * 없었으면 null이다. 전문가를 여럿 부른 발화(이슈 #548)의 둘째 답부터는 서버가 만든 값이고, 발화와는 askedMsgId로 잇는다. */
   turnId: string | null;
   /** 이 턴에 실제로 쓴 게이트웨이 모델 별칭. 발화가 지정했으면 그 값, 비웠으면 서버 기본값이다. */
   model: string;
@@ -99,7 +99,7 @@ export interface ChatMessageFrame {
    * 그려둔 말풍선을 이 값으로 찾아 서버 msgId로 바꾼다. 메시지와 함께 저장해 REST 이력에도 싣는다(이슈 #564). */
   clientMsgId: string | null;
   /** 보낸 사람이 발화에 실은 턴 식별자(이슈 #160). 방의 모든 화면이 이 값으로 이 발화와 그 턴의
-   * chat.answer·chat.queued를 잇는다. 없었으면 null이다. */
+   * chat.answer·chat.queued를 잇는다. 없었으면 null이다. 전문가를 여럿 불렀으면 첫 턴만 이 값을 쓴다(이슈 #548). */
   turnId: string | null;
   /** 방 안에서의 순서이자 따라잡기 커서(이슈 #190). 방송 순서와 일치한다. 다만 블록 예약이
    * 쓰지 않은 번호를 남기므로 연속성은 가정하지 않는다 — 빠진 번호를 기다리면 안 된다. */
@@ -284,7 +284,7 @@ export interface ApprovalChangedFrame {
  * chat.answer cancelled가 알린다).
  *
  * 방 전체에 온다. 턴을 부른 발화의 chat.message 에코에도 같은 turnId가 실려 있어 다른 참여자의
- * 화면도 이 값으로 말풍선을 찾는다.
+ * 화면도 이 값으로 말풍선을 찾는다. 전문가를 여럿 불렀으면 첫 턴만 그렇고, 나머지는 askedMsgId로 잇는다(이슈 #548).
  */
 export interface ChatQueuedFrame {
   type: 'chat.queued';

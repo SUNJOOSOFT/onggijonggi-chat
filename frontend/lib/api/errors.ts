@@ -30,6 +30,8 @@ export type BffErrorCode =
   | 'EMPTY_FILE_TEXT' // 422 CORE — 첨부에서 글자를 못 찾음(스캔 PDF 등)
   | 'UNREADABLE_FILE' // 422 CORE — 첨부가 손상됐거나 암호가 걸림
   | 'ALREADY_ASKED' // WS CORE — "AI에게 묻기"를 누른 메시지에 이미 AI 답변이 있거나 만드는 중(이슈 #486)
+  | 'AI_MENTION_MIXED' // WS CORE — 한 메시지에서 `@AI`와 전문가를 함께 부름. 메시지는 방에 보이고 AI만 답하지 않음(이슈 #548)
+  | 'TOO_MANY_AGENTS' // WS CORE — 한 메시지에서 부른 전문가가 서버 상한보다 많음. 메시지는 방에 보이고 AI만 답하지 않음(이슈 #548)
   | 'INVALID_ATTACHMENT' // 400·WS CORE — 발화에 실은 첨부가 없거나 이미 쓰였거나 개수 초과
   | 'DOCUMENT_STATE_CONFLICT' // 409 CORE — 방 문서가 잠긴 방·업로드 중·이미 그 상태라 지금은 바꿀 수 없음
   | 'APPROVAL_ALREADY_PENDING' // 409 CORE — 같은 글에 처리 전인 승인 요청이 이미 있음(#423)
@@ -96,6 +98,9 @@ const FRIENDLY_BY_CODE: Record<string, string> = {
     '보내지 못한 메시지가 있어요. 대화에 보이지 않으면 다시 보내 주세요.',
   // 다시 시도해도 같다 — 메시지 하나에는 한 번만 물을 수 있다(이슈 #486).
   ALREADY_ASKED: '이미 AI에게 물은 메시지예요.',
+  // 다시 시도해도 같다 — 멘션을 고쳐 새로 보내야 풀린다(이슈 #548).
+  AI_MENTION_MIXED: '@AI는 다른 전문가와 함께 부를 수 없어요.',
+  TOO_MANY_AGENTS: '한 메시지에 부를 수 있는 전문가 수를 넘었어요.',
   // 재시도로 풀리지 않는다 — 새 대화를 놓을 조직 설정이 서버에 아직 없거나 둘 이상이라 관리자가 고쳐야 한다.
   SERVICE_UNAVAILABLE:
     '지금은 새 대화를 만들 수 없어요. 서버의 조직 설정이 준비되지 않았으니 관리자에게 문의해 주세요.',

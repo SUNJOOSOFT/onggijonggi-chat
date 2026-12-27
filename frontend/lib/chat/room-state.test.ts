@@ -717,6 +717,21 @@ describe('applyFrame - error', () => {
     expect(state.error?.code).toBe('RATE_LIMITED');
   });
 
+  it.each([
+    ['AI_MENTION_MIXED', '@AI는 다른 전문가와 함께 부를 수 없어요.'],
+    ['TOO_MANY_AGENTS', '한 메시지에 부를 수 있는 전문가 수를 넘었어요.'],
+  ])(
+    '거절된 멘션(%s)은 이유를 알리고, 흐르고 있는 답변은 그대로 둔다(이슈 #548)',
+    (code, message) => {
+      const state = fold([
+        answer('부분 답변', 'streaming'),
+        { type: 'error', threadId: THREAD, code, message: 'm', traceId: 't' },
+      ]);
+      expect(state.error?.message).toBe(message);
+      expect(state.messages.at(-1)).toMatchObject({ streaming: true });
+    },
+  );
+
   it('AI 종결 오류만 오면(실패 프레임을 모르는 옛 서버) 흐름만 끝낸다 — msgId가 없어 실패로 단정하지 않는다', () => {
     const state = fold([
       answer('부분 답변', 'streaming'),

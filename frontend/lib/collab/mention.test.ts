@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { mentionedKinds, mentionsAi, withMention } from './mention';
+import { addMention, mentionedKinds, mentionsAi, withMention } from './mention';
 
 describe('mentionsAi', () => {
   it('대소문자를 가리지 않고 잡는다', () => {
@@ -37,8 +37,9 @@ describe('mentionedKinds (#357)', () => {
     expect(mentionedKinds('@AI 하나 @AI야 둘')).toEqual(['ai']);
   });
 
-  it('서로 다른 종류가 섞이면 종류가 둘 이상이다(서버가 거절하는 경우)', () => {
+  it('여럿을 부르면 처음 쓴 순서대로 모은다(답하는 차례, 이슈 #548)', () => {
     expect(mentionedKinds('@FIN @LAW 같이 봐줘')).toEqual(['fin', 'law']);
+    expect(mentionedKinds('@LAW @SOL 보고 @law 다시')).toEqual(['law', 'sol']);
   });
 
   it('서버와 같은 경계로 거른다', () => {
@@ -63,5 +64,32 @@ describe('withMention (#357)', () => {
 
   it('문장 중간의 멘션도 지워 한 종류만 남긴다', () => {
     expect(withMention('이거 @LAW 로 봐줘', '@FIN')).toBe('@FIN 이거  로 봐줘');
+  });
+});
+
+describe('addMention (#548)', () => {
+  it.each([
+    ['', '@SOL '],
+    ['비용 검토', '@SOL 비용 검토'],
+    ['@FIN 비용 검토', '@FIN @SOL 비용 검토'],
+    ['@FIN', '@FIN @SOL '],
+    // 붙은 조사는 가르지 않는다.
+    ['@FIN야 봐줘', '@FIN야 @SOL 봐줘'],
+    ['회의 내용 정리 @FIN', '회의 내용 정리 @FIN @SOL '],
+    ['@FIN 먼저 보고 @LAW 도\n봐줘', '@FIN 먼저 보고 @LAW @SOL 도\n봐줘'],
+  ])('더한 전문가는 늘 마지막 차례다: %j', (content, expected) => {
+    const added = addMention(content, '@SOL');
+
+    expect(added).toBe(expected);
+    expect(mentionedKinds(added)).toEqual([...mentionedKinds(content), 'sol']);
+  });
+
+  it('이미 부른 전문가면 글을 바꾸지 않는다', () => {
+    expect(addMention('@FIN @sol 봐줘', '@SOL')).toBe('@FIN @sol 봐줘');
+  });
+
+  it('@AI가 들어 있으면 그 전문가 하나로 바꾼다', () => {
+    expect(addMention('@AI 봐줘', '@SOL')).toBe('@SOL 봐줘');
+    expect(addMention('@AI @SOL 봐줘', '@SOL')).toBe('@SOL 봐줘');
   });
 });

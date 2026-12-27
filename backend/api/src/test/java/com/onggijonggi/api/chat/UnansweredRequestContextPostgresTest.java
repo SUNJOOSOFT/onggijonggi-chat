@@ -88,6 +88,10 @@ class UnansweredRequestContextPostgresTest {
 		ended(failed, MsgStatus.FAILED);
 		Msg cancelled = human("중단한 요청");
 		service.cancelBlocking(agent(cancelled), "중단 전까지의 답", null);
+		// 전문가 여럿을 부른 요청(이슈 #548)은 하나라도 답했으면 답을 받은 것이다.
+		Msg partlyAnswered = human("@SOL @FIN 한쪽만 답한 요청");
+		ended(partlyAnswered, MsgStatus.FAILED);
+		service.completeBlocking(agent(partlyAnswered), "답", null, null);
 		Msg answered = human("답을 받은 요청");
 		service.completeBlocking(agent(answered), "답", null, null);
 		Msg chat = human("AI에게 묻지 않은 대화");
@@ -100,7 +104,7 @@ class UnansweredRequestContextPostgresTest {
 		// 실패·중단으로 끝난 요청만 고른다. 답을 받은 요청, 묻지 않은 대화, 지금 답하는 요청은 고르지 않는다.
 		assertThat(service.unansweredRequestIdsBlocking(room, humans))
 				.containsExactlyInAnyOrder(failed.getId(), cancelled.getId());
-		assertThat(humans).contains(chat.getId(), current.getId());
+		assertThat(humans).contains(chat.getId(), current.getId(), partlyAnswered.getId());
 		// 다른 방의 행은 보지 않는다.
 		assertThat(service.unansweredRequestIdsBlocking(UUID.randomUUID(), humans)).isEmpty();
 	}

@@ -14,6 +14,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.ObjectMapper;
 
 /**
@@ -96,9 +98,11 @@ class MsgAskServiceTest {
 				.isEqualTo(MsgAskService.Rejection.NOT_AUTHOR);
 	}
 
-	@Test
-	void rejectsAMessageSentWithAMention() {
-		stored("@AI 이거 요약해줘", mbrId, threadId);
+	/** 멘션이 있으면 보낼 때 이미 AI를 불렀거나 거절됐다. 전문가를 여럿 불렀어도(이슈 #548) 같다. */
+	@ParameterizedTest
+	@ValueSource(strings = { "@AI 이거 요약해줘", "@SOL @FIN 이거 요약해줘", "@AI @FIN 이거 요약해줘" })
+	void rejectsAMessageSentWithAMention(String content) {
+		stored(content, mbrId, threadId);
 		author(userId);
 
 		assertThat(service.resolveBlocking(threadId, msgId, userId).rejection())

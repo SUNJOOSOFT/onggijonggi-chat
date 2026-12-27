@@ -33,6 +33,7 @@ import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
@@ -91,6 +92,9 @@ public class ThreadMessageDispatcher {
 	private final int maxPendingPerRoom;
 
 	private final int maxContextMessages;
+
+	/** 한 메시지에서 차례로 부를 수 있는 전문가 수(이슈 #548). */
+	private final int maxAgentsPerMessage;
 
 	private final Scheduler deadlineScheduler;
 
@@ -171,10 +175,11 @@ public class ThreadMessageDispatcher {
 			@Value("${app.thread.ai.model:${spring.ai.openai.chat.options.model}}") String modelId,
 			@Value("${app.thread.ai.turn-timeout:120s}") Duration turnTimeout,
 			@Value("${app.thread.ai.max-pending-per-room:20}") int maxPendingPerRoom,
-			@Value("${app.thread.ai.max-context-messages:20}") int maxContextMessages) {
+			@Value("${app.thread.ai.max-context-messages:20}") int maxContextMessages,
+			@Value("${app.thread.ai.max-agents-per-message:3}") int maxAgentsPerMessage) {
 		this(roomSessionRegistry, llmChatStreamService, msgPersistenceService, threadDocumentSearch, json, modelId,
 				turnTimeout, maxPendingPerRoom, maxContextMessages, Schedulers.parallel(), webTools.enabled(), documentRevision,
-				documentCreation, agentDefinitions, currentTimeTool, speakerNames, conversationReader);
+				documentCreation, agentDefinitions, currentTimeTool, speakerNames, conversationReader, maxAgentsPerMessage);
 	}
 
 	/** 웹 도구가 켜진 배포(기본값)로 만든다. */
@@ -221,6 +226,17 @@ public class ThreadMessageDispatcher {
 			Scheduler deadlineScheduler, boolean webEnabled, ThreadDocumentRevision documentRevision,
 			ThreadDocumentCreation documentCreation, AgentDefinitions agentDefinitions, CurrentTimeTool currentTimeTool,
 			SpeakerNames speakerNames, ThreadConversationReader conversationReader) {
+		this(roomSessionRegistry, llmChatStreamService, msgPersistenceService, threadDocumentSearch, json, modelId,
+				turnTimeout, maxPendingPerRoom, maxContextMessages, deadlineScheduler, webEnabled, documentRevision,
+				documentCreation, agentDefinitions, currentTimeTool, speakerNames, conversationReader, 3);
+	}
+
+	ThreadMessageDispatcher(RoomSessionRegistry roomSessionRegistry, LlmChatStreamService llmChatStreamService,
+			MsgPersistenceService msgPersistenceService, ThreadDocumentSearch threadDocumentSearch, ObjectMapper json,
+			String modelId, Duration turnTimeout, int maxPendingPerRoom, int maxContextMessages,
+			Scheduler deadlineScheduler, boolean webEnabled, ThreadDocumentRevision documentRevision,
+			ThreadDocumentCreation documentCreation, AgentDefinitions agentDefinitions, CurrentTimeTool currentTimeTool,
+			SpeakerNames speakerNames, ThreadConversationReader conversationReader, int maxAgentsPerMessage) {
 		if (modelId == null || modelId.isBlank()) {
 			throw new IllegalArgumentException("app.thread.ai.model must not be blank");
 		}
@@ -233,6 +249,9 @@ public class ThreadMessageDispatcher {
 		if (maxContextMessages < 0) {
 			throw new IllegalArgumentException("app.thread.ai.max-context-messages must not be negative");
 		}
+		if (maxAgentsPerMessage < 1) {
+			throw new IllegalArgumentException("app.thread.ai.max-agents-per-message must be positive");
+		}
 		this.roomSessionRegistry = roomSessionRegistry;
 		this.llmChatStreamService = llmChatStreamService;
 		this.msgPersistenceService = msgPersistenceService;
@@ -242,6 +261,7 @@ public class ThreadMessageDispatcher {
 		this.turnTimeout = turnTimeout;
 		this.maxPendingPerRoom = maxPendingPerRoom;
 		this.maxContextMessages = maxContextMessages;
+		this.maxAgentsPerMessage = maxAgentsPerMessage;
 		this.webEnabled = webEnabled;
 		this.deadlineScheduler = deadlineScheduler;
 		this.shownMessages = new ShownMessages(deadlineScheduler);
@@ -260,7 +280,7 @@ public class ThreadMessageDispatcher {
 	* 메시지를 방 워커 큐에 넣는다. 방송·AI 턴 등록은 워커가 방 단위로 순서대로 처리한다(이슈 #190).
 	*
 	* 여기서 동기로 돌려주는 오류는 **큐에 넣기 전에 판정이 끝나는 것**뿐이다.
-	* - MALFORMED_REQUEST: 파싱만으로 안다. 원문 방송은 그대로 하되 AI 턴은 만들지 않는다.
+	* - MALFORMED_REQUEST·AI_MENTION_MIXED·TOO_MANY_AGENTS: 파싱만으로 안다. 원문 방송은 그대로 하되 AI 턴은 만들지 않는다.
 	* - RATE_LIMITED: 큐가 가득 찼다는 사실은 offer 시점에 정확하다.
 	*
 	* 반대로 방송 성공 여부와 AI 대기열 한도는 워커가 실행해봐야 알 수 있어, 동기로 흉내 내면
@@ -269,32 +289,24 @@ public class ThreadMessageDispatcher {
 	public Optional<ErrorFrame> dispatch(ChatMessageCommand command) {
 		ErrorFrame malformed;
 		String prompt;
-		Agent agent;
+		List<Agent> agents = List.of();
 		if (command.askMsgId() != null) {
 			// 이미 올라온 메시지를 그대로 묻는다(이슈 #486) — 내용이 곧 프롬프트이고 멘션 파싱은 하지 않는다(멘션 없는 메시지만 온다).
 			malformed = command.kind() == ThrKind.COLLAB ? null
 					: new ErrorFrame(command.threadId(), "MALFORMED_REQUEST", "협업방에서만 쓸 수 있습니다.", command.traceId());
 			prompt = malformed == null ? command.content() : null;
-			agent = null;
 		} else if (command.kind() == ThrKind.DIRECT) {
 			// DIRECT는 멘션 여부와 무관하게 모든 정상 발화를 AI에 전달한다 — 파서를 아예 타지 않는다.
-			// 역할별 에이전트(이슈 #357)는 협업방 전용이라 DIRECT는 agent가 항상 null이다.
+			// 역할별 에이전트(이슈 #357)는 협업방 전용이라 DIRECT는 agents가 늘 비어 있다.
 			malformed = null;
 			prompt = command.content();
-			agent = null;
 		} else {
 			AiMentionParser.MentionResult mention = AiMentionParser.parse(command.content());
-			malformed = mention.ambiguous()
-					? new ErrorFrame(command.threadId(), "MALFORMED_REQUEST",
-							"한 메시지에는 에이전트를 하나만 멘션해 주세요.", command.traceId())
-					: mention.mentioned() && mention.prompt().isBlank()
-							? new ErrorFrame(command.threadId(), "MALFORMED_REQUEST",
-									"멘션 뒤에 요청 내용을 입력해 주세요.", command.traceId())
-							: null;
+			malformed = mentionError(command, mention);
 			// prompt가 null이면 워커는 방송·저장만 하고 AI 턴을 만들지 않는다 — 일반 발화이거나 빈 프롬프트다.
 			// 멘션은 지우지 않고 넘긴다(이슈 #530) — 누구를 부른 메시지인지 모델이 봐야 앞선 다른 멘션에 끌려가지 않는다.
 			prompt = malformed == null && mention.mentioned() ? command.content().strip() : null;
-			agent = malformed == null && mention.mentioned() ? mention.agent() : null;
+			agents = mention.agents();
 		}
 
 		UUID threadId = command.threadId();
@@ -314,7 +326,7 @@ public class ThreadMessageDispatcher {
 					return Optional.of(new ErrorFrame(command.threadId(), "ALREADY_ASKED", "이미 AI에게 물은 메시지입니다.",
 							command.traceId()));
 				}
-				QueuedMessage queued = new QueuedMessage(command, prompt, agent, new AtomicBoolean());
+				QueuedMessage queued = new QueuedMessage(command, prompt, agents, new AtomicBoolean());
 				TurnRef ref = prompt == null ? null : TurnRef.of(command.turnId(), command.fromSubject());
 				if (ref != null) {
 					state.inFlight.put(ref, new InFlightTurn(queued, false));
@@ -344,6 +356,23 @@ public class ThreadMessageDispatcher {
 			}
 			return Optional.ofNullable(malformed);
 		}
+	}
+
+	/** 부를 수 없게 쓴 멘션의 거절 이유. 없으면 null이다. 화면은 code로 문구를 골라 이유마다 code를 가른다(이슈 #548). */
+	private ErrorFrame mentionError(ChatMessageCommand command, AiMentionParser.MentionResult mention) {
+		if (mention.mixedWithAi()) {
+			return new ErrorFrame(command.threadId(), "AI_MENTION_MIXED", "`@AI`는 다른 전문가와 함께 부를 수 없어요.",
+					command.traceId());
+		}
+		if (mention.agents().size() > maxAgentsPerMessage) {
+			return new ErrorFrame(command.threadId(), "TOO_MANY_AGENTS", "한 메시지에 부를 수 있는 전문가 수를 넘었어요.",
+					command.traceId());
+		}
+		if (mention.mentioned() && mention.prompt().isBlank()) {
+			return new ErrorFrame(command.threadId(), "MALFORMED_REQUEST", "멘션 뒤에 요청 내용을 입력해 주세요.",
+					command.traceId());
+		}
+		return null;
 	}
 
 	/**
@@ -440,12 +469,9 @@ public class ThreadMessageDispatcher {
 				// DIRECT는 HUMAN을 이미 DirectChatTurnService가 저장했고, 묻는 발화(#486)의 메시지도 이미 저장돼 있다 — 문맥만 읽는다(중복 저장 방지).
 				? fetchContextOnlyBlocking(command.threadId())
 				: persistHumanMessageAndFetchContext(msgId, seq, command);
-		PendingTurn pendingTurn = new PendingTurn(command.threadId(), queued.prompt(),
-				msgId, command.files(), command.traceId(), command.from(), command.fromSubject(),
-				command.fromDisplayName(), TurnRef.of(command.turnId(), command.fromSubject()), command.model(),
-				command.timeZone(), context, direct ? reserved : null, queued.terminalPersisted(), queued.agent(), direct ? null : msgId,
-				direct ? null : new SpeakerLabels(currentTimeTool.zoneOf(command.timeZone()), receivedAt),
-				ask ? command.askMsgCreatedAt() : receivedAt, command.handoff());
+		List<PendingTurn> turns = turnsOf(queued, msgId, receivedAt, context);
+		// 여럿을 불러도 화면이 아는 턴은 첫 턴뿐이라, 대기열에 들기 전의 취소·거절은 첫 턴으로 한 번만 알린다.
+		PendingTurn firstTurn = turns.get(0);
 		ActiveTurn turnToStart = null;
 		boolean admitted = false;
 		// 받아들이지 못했을 때 그 요청이 어떻게 끝났는지 — 협업방은 답변 행이 없어 따로 적는다(이슈 #505).
@@ -457,41 +483,43 @@ public class ThreadMessageDispatcher {
 			// 여기까지 오면 더 이상 "워커가 꼺지 않은" 발화가 아니다 — 아래 어느 가지로 가든
 			// 이 발화의 처리는 여기서 끝난다.
 			state.unprocessedAiTurns -= 1;
-			InFlightTurn inFlight = pendingTurn.ref() == null ? null : state.inFlight.remove(pendingTurn.ref());
+			InFlightTurn inFlight = firstTurn.ref() == null ? null : state.inFlight.remove(firstTurn.ref());
 			boolean cancelledBeforeQueue = inFlight != null && inFlight.cancelled();
 			if (state.closed) {
 				// 저장만 하고 끝낸다 — DIRECT는 예약해둔 PENDING AGENT가 영영 PENDING으로 남지
 				// 않도록 FAILED로 정리한다(이슈 #413 결정 10 — 사람이 멈춘 것이 아니다).
 				endedStatus = MsgStatus.FAILED;
 				if (direct) {
-					finishDirectReservedAgent(pendingTurn, MsgStatus.FAILED, null);
+					finishDirectReservedAgent(firstTurn, MsgStatus.FAILED, null);
 				}
 			} else if (cancelledBeforeQueue) {
 				endedStatus = MsgStatus.CANCELLED;
 				if (direct) {
-					finishDirectReservedAgent(pendingTurn, MsgStatus.CANCELLED, ChatAnswerStatus.CANCELLED);
+					finishDirectReservedAgent(firstTurn, MsgStatus.CANCELLED, ChatAnswerStatus.CANCELLED);
 				} else {
-					broadcastQuietly(state.threadId, queuedFrame(pendingTurn, ChatQueuedStatus.CANCELLED));
+					broadcastQuietly(state.threadId, queuedFrame(firstTurn, ChatQueuedStatus.CANCELLED));
 				}
-			} else if (state.active == null) {
-				// 답변의 번호를 받다 DB 오류가 나면 예외가 워커로 나가 방을 닫는다. 그때 closeRoom이 취소를 알리고 메시지를
-				// 저장할 수 있게, 만드는 동안 대기열에 둔다(이슈 #556). 도는 턴이 없으면 대기열은 비어 있어 순서가 바뀌지 않는다.
-				state.pending.addLast(pendingTurn);
-				turnToStart = new ActiveTurn(pendingTurn, state.seqBlock);
-				state.pending.removeLast();
-				state.active = turnToStart;
-				turnToStart.announceStart();
-				admitted = true;
-			} else if (state.pending.size() >= maxPendingPerRoom) {
+			} else if (state.pending.size() + turns.size() - (state.active == null ? 1 : 0) > maxPendingPerRoom) {
+				// 한 메시지의 턴은 모두 받거나 모두 거절한다 — 일부만 받으면 누가 빠졌는지 알릴 길이 없다(이슈 #548).
 				endedStatus = MsgStatus.DENIED;
 				broadcastQuietly(state.threadId, new ErrorFrame(state.threadId, "RATE_LIMITED",
 						"이 방의 AI 요청 대기열이 가득 찼습니다.", command.traceId()));
 				if (direct) {
-					finishDirectReservedAgent(pendingTurn, MsgStatus.DENIED, ChatAnswerStatus.DENIED);
+					finishDirectReservedAgent(firstTurn, MsgStatus.DENIED, ChatAnswerStatus.DENIED);
 				}
 			} else {
-				state.pending.addLast(pendingTurn);
-				broadcastQuietly(state.threadId, queuedFrame(pendingTurn, ChatQueuedStatus.QUEUED));
+				state.pending.addAll(turns);
+				List<PendingTurn> waiting = turns;
+				if (state.active == null) {
+					// 답변의 번호를 받다 DB 오류가 나면 예외가 워커로 나가 방을 닫는다. 그때 closeRoom이 취소를 알리고 메시지를
+					// 저장할 수 있게, 만드는 동안 대기열에 둔다(이슈 #556). 도는 턴이 없으면 대기열은 비어 있어 첫 턴이 맨 앞이다.
+					turnToStart = new ActiveTurn(firstTurn, state.seqBlock);
+					state.pending.removeFirst();
+					state.active = turnToStart;
+					turnToStart.announceStart();
+					waiting = turns.subList(1, turns.size());
+				}
+				waiting.forEach(turn -> broadcastQuietly(state.threadId, queuedFrame(turn, ChatQueuedStatus.QUEUED)));
 				admitted = true;
 			}
 		}
@@ -514,10 +542,35 @@ public class ThreadMessageDispatcher {
 			return;
 		}
 		// 문맥 조회는 사람 메시지 저장을 겸하므로 턴이 대기 중이어도 지금 시작한다(이슈 #100).
-		pendingTurn.context().subscribe();
+		firstTurn.context().subscribe();
 		if (turnToStart != null) {
 			startTurn(state, turnToStart);
 		}
+	}
+
+	/**
+	* 이 발화가 부른 턴들. 전문가를 여럿 불렀으면 쓴 순서대로 하나씩이고(이슈 #548), 그 밖에는 하나다. 문맥(사람 메시지 저장을 겸한다)과 끝난
+	* 답을 모으는 answers는 함께 쓴다. 둘째 턴부터 turnId는 여기서 새로 만든다 — 화면은 turnId로 대기 표시를 지우고 취소할 턴을 고르므로,
+	* 같은 값을 쓰면 첫 전문가가 시작할 때 나머지의 표시까지 사라지고 따로 멈출 수 없다.
+	*/
+	private List<PendingTurn> turnsOf(QueuedMessage queued, UUID msgId, Instant receivedAt, Mono<List<Msg>> context) {
+		ChatMessageCommand command = queued.command();
+		boolean direct = command.kind() == ThrKind.DIRECT;
+		SpeakerLabels labels = direct ? null
+				: new SpeakerLabels(currentTimeTool.zoneOf(command.timeZone()), receivedAt);
+		List<Msg> answers = new CopyOnWriteArrayList<>();
+		List<PendingTurn> turns = new ArrayList<>();
+		for (int order = 0; order < Math.max(1, queued.agents().size()); order++) {
+			UUID turnId = order == 0 ? command.turnId() : UUID.randomUUID();
+			turns.add(new PendingTurn(command.threadId(), queued.prompt(), msgId, command.files(), command.traceId(),
+					command.from(), command.fromSubject(), command.fromDisplayName(),
+					TurnRef.of(turnId, command.fromSubject()), command.model(), command.timeZone(), context,
+					// 답을 저장했는지는 턴마다 따로 센다. 1:1만 대기열에 들기 전의 종료와 값을 나눈다.
+					direct ? command.reservedTurn() : null, direct ? queued.terminalPersisted() : new AtomicBoolean(),
+					queued.agents(), order, direct ? null : msgId, labels,
+					command.askMsgId() != null ? command.askMsgCreatedAt() : receivedAt, command.handoff(), answers));
+		}
+		return turns;
 	}
 
 	/**
@@ -971,11 +1024,13 @@ public class ThreadMessageDispatcher {
 		Disposable subscription = withTotalDeadline(activeTurn.turn.context()
 				.flatMap(context -> withoutUnansweredRequests(activeTurn.turn.threadId(), context))
 				.flatMap(context -> {
-					List<Msg> seen = withHandoff(context, activeTurn.turn.handoff());
+					// 차례로 도는 턴이라, 같은 메시지를 받은 앞 전문가의 답은 이미 모두 들어 있다.
+					List<Msg> seen = withMessages(withHandoff(context, activeTurn.turn.handoff()), activeTurn.turn.answers());
 					return promptMessages(activeTurn.turn, seen, activeTurn.webGuard)
 							.flatMap(messages -> withDocumentTool(activeTurn, messages))
 							.flatMap(prompt -> withConversationTool(activeTurn, context, seen, prompt))
-							.map(prompt -> withHandoffGuide(activeTurn.turn, context, seen, prompt));
+							.map(prompt -> withHandoffGuide(activeTurn.turn, context, seen, prompt))
+							.map(prompt -> withTurnOrderGuide(activeTurn.turn, seen, prompt));
 				})
 				.flatMapMany(prompt -> {
 					if (abandoned(activeTurn)) {
@@ -1063,18 +1118,22 @@ public class ThreadMessageDispatcher {
 	* 앞 답 뒤에 오간 정정이 앞 답보다 먼저 보이면 안 된다.
 	*/
 	private static List<Msg> withHandoff(List<Msg> context, Handoff handoff) {
-		if (handoff == null) {
+		return handoff == null ? context : withMessages(context, handoff.messages());
+	}
+
+	private static List<Msg> withMessages(List<Msg> context, List<Msg> added) {
+		if (added.isEmpty()) {
 			return context;
 		}
 		Map<UUID, Msg> seen = new LinkedHashMap<>();
 		context.forEach(msg -> seen.put(msg.getId(), msg));
-		handoff.messages().forEach(msg -> seen.putIfAbsent(msg.getId(), msg));
+		added.forEach(msg -> seen.putIfAbsent(msg.getId(), msg));
 		return seen.values().stream().sorted(Comparator.comparingLong(Msg::getSeq)).toList();
 	}
 
 	/**
 	* 앞 전문가의 답을 이어받은 턴(이슈 #547)에 할 일을 이번 발화 바로 앞에 알린다. 다른 전문가에게 넘길 때의 지시라, 멘션을 `@AI`나 앞 답을
-	* 쓴 전문가로 바꿔 보냈으면 넣지 않는다. 이름표는 분까지만 적어 같은 분의 두 답이 똑같이 보이므로, 그때는 몇 번째인지 덧붙인다.
+	* 쓴 전문가로 바꿔 보냈으면 넣지 않는다.
 	*
 	* 앞 답이 창 밖의 것이면 그 뒤에 빠진 대화가 있다고도 알린다. 빈틈 표시 없이 창과 이어 붙어, 그 사이에 오간 정정을 모른 채 옛 값으로
 	* 답할 수 있다. 이 안내는 누구를 불렀는지와 관계없이 넣는다.
@@ -1084,18 +1143,10 @@ public class ThreadMessageDispatcher {
 		if (handoff == null) {
 			return prompt;
 		}
-		String label = answerLabelOf(turn, handoff.answer());
-		List<UUID> sameLabel = seen.stream()
-				.filter(msg -> msg.getAthKind() == AthKind.AGENT && ModelOutputFilter.forPrompt(msg.getContent()) != null
-						&& label.equals(answerLabelOf(turn, msg)))
-				.map(Msg::getId).toList();
-		int order = sameLabel.indexOf(handoff.answer().getId()) + 1;
-		if (order == 0) {
-			// 실행되지 않은 도구 호출문만 남은 옛 답변이라 모델에 싣지 않았다(buildPromptMessages).
+		String answer = answerRef(turn, seen, handoff.answer());
+		if (answer == null) {
 			return prompt;
 		}
-		String answer = "[" + label + "]"
-				+ (sameLabel.size() == 1 ? "" : "(같은 이름표의 답 " + sameLabel.size() + "개 가운데 " + order + "번째)");
 		List<String> guides = new ArrayList<>();
 		if (turn.agent() != null && turn.agent() != handoff.ref().agent()) {
 			guides.add("이번 요청은 " + answer + "을 이어받은 것입니다. 앞 답을 되풀이하지 말고, 자기 분야의 관점에서 검토·보완할 점만 말하세요.");
@@ -1106,6 +1157,69 @@ public class ThreadMessageDispatcher {
 		}
 		return guides.isEmpty() ? prompt
 				: new TurnPrompt(withSystem(prompt.messages(), String.join(" ", guides)), prompt.documentTool());
+	}
+
+	/**
+	* 한 메시지에서 전문가를 여럿 불렀으면(이슈 #548) 지금이 누구의 차례인지와 할 일을 이번 발화 바로 앞에 알린다. 회의록·문서 파일처럼 전체를
+	* 만드는 일은 첫 전문가만 한다 — 앞 답이 실패하거나 취소돼 없어도 뒤 전문가가 이어받지 않는다.
+	*/
+	private TurnPrompt withTurnOrderGuide(PendingTurn turn, List<Msg> seen, TurnPrompt prompt) {
+		if (turn.agents().size() < 2) {
+			return prompt;
+		}
+		String now = "지금은 " + mentions(List.of(turn.agent())) + "의 차례이고, ";
+		List<Agent> earlier = turn.earlierAgents();
+		if (earlier.isEmpty()) {
+			List<Agent> later = turn.agents().subList(1, turn.agents().size());
+			return new TurnPrompt(withSystem(prompt.messages(), now + "이어서 " + mentions(later)
+					+ (later.get(later.size() - 1) == Agent.LAW ? "가" : "이") + " 답합니다. 다른 전문가의 몫은 대신 쓰지 마세요."),
+					prompt.documentTool());
+		}
+		List<Agent> missing = new ArrayList<>(earlier);
+		List<String> answers = new ArrayList<>();
+		for (Msg answer : turn.answers()) {
+			String ref = answerRef(turn, seen, answer);
+			if (ref != null) {
+				answers.add(ref);
+				missing.remove(Agent.fromPylJson(json, answer.getPylJson()));
+			}
+		}
+		StringBuilder guide = new StringBuilder("이번 요청은 여러 전문가가 차례로 답합니다. ").append(now).append("앞 차례는 ")
+				.append(mentions(earlier)).append("입니다. ");
+		if (!answers.isEmpty()) {
+			guide.append(String.join(", ", answers)).append("은 같은 요청에 먼저 나온 답입니다. ");
+		}
+		if (!missing.isEmpty()) {
+			guide.append(mentions(missing)).append("의 답은 없습니다. ");
+		}
+		guide.append(answers.isEmpty() ? "그 답을 기다리거나 짐작하지 말고 자기 분야만 답하세요. "
+				: "앞 답을 되풀이하지 말고, 자기 분야의 관점에서 덧붙일 점만 말하세요. ")
+				.append("회의록이나 대화 정리를 부탁받았어도 전체를 쓰지 말고, 자기 분야 메모만 짧게 붙이세요. ")
+				.append("문서 파일과 개정본은 앞 전문가가 맡았으니 새로 만들지 말고, 고칠 점은 답변에 적으세요.");
+		return new TurnPrompt(withSystem(prompt.messages(), guide.toString()), prompt.documentTool());
+	}
+
+	private static String mentions(List<Agent> agents) {
+		return agents.stream().map(agent -> "@" + SpeakerLabels.nameOf(agent)).collect(Collectors.joining(", "));
+	}
+
+	/**
+	* 지시에서 앞 답 하나를 가리키는 글(`[12/21 14:05 @FIN의 답변]`). 이름표는 분까지만 적어 같은 분의 두 답이 똑같이 보이므로, 그때는 몇
+	* 번째인지 덧붙인다. 모델에 싣지 않은 답이면 null이다.
+	*/
+	private String answerRef(PendingTurn turn, List<Msg> seen, Msg answer) {
+		String label = answerLabelOf(turn, answer);
+		List<UUID> sameLabel = seen.stream()
+				.filter(msg -> msg.getAthKind() == AthKind.AGENT && ModelOutputFilter.forPrompt(msg.getContent()) != null
+						&& label.equals(answerLabelOf(turn, msg)))
+				.map(Msg::getId).toList();
+		int order = sameLabel.indexOf(answer.getId()) + 1;
+		if (order == 0) {
+			// 실행되지 않은 도구 호출문만 남은 옛 답변이라 모델에 싣지 않았다(buildPromptMessages).
+			return null;
+		}
+		return "[" + label + "]"
+				+ (sameLabel.size() == 1 ? "" : "(같은 이름표의 답 " + sameLabel.size() + "개 가운데 " + order + "번째)");
 	}
 
 	private String answerLabelOf(PendingTurn turn, Msg answer) {
@@ -1214,8 +1328,9 @@ public class ThreadMessageDispatcher {
 	* 협업방 턴에 대화 구간 읽기 도구(이슈 #531)를 붙이고, 문맥보다 앞선 대화가 있으면 그 사실을 이번 발화 바로 앞에 알린다. 1:1은
 	* 지금처럼 최근 메시지만 읽는다(#522). 앞선 대화가 있는지 알아보지 못하면 알리지 않고 도구만 붙인다.
 	*
-	* context는 문맥 창이고 seen은 거기에 이어받은 앞 답과 원 질문을 더한 것이다(withHandoff). 앞선 대화가 어디까지인지는 창으로 정한다 —
-	* seen으로 정하면 옛 질문과 창 사이의 읽지 않은 대화가 빠진다. 대신 창 밖에서 실어 보낸 것은 읽지 않은 수에서 뺀다.
+	* context는 문맥 창이고 seen은 거기에 이어받은 앞 답과 원 질문(withHandoff), 같은 메시지를 받은 앞 전문가의 답(이슈 #548)을 더한
+	* 것이다. 앞선 대화가 어디까지인지는 창으로 정한다 — seen으로 정하면 옛 질문과 창 사이의 읽지 않은 대화가 빠진다. 대신
+	* 창 밖에서 실어 보낸 것은 읽지 않은 수에서 뺀다.
 	*/
 	private Mono<TurnPrompt> withConversationTool(ActiveTurn activeTurn, List<Msg> context, List<Msg> seen,
 			TurnPrompt prompt) {
@@ -1422,8 +1537,8 @@ public class ThreadMessageDispatcher {
 		List<ChatMessage> messages = new ArrayList<>(context.size() + 2);
 		if (labels != null) {
 			// 역할별 페르소나(이슈 #357)는 대화 이력보다 앞에 둬 전체 발화를 그 역할의 관점으로 보게 한다.
-			// 회의록 지시문(이슈 #531)은 누가 불려도 같아야 해서 @AI에도 넣는다.
-			String guide = conversationReader == null ? SpeakerLabels.GUIDE
+			// 회의록 지시문(이슈 #531)은 누가 불려도 같아야 해서 @AI에도 넣는다. 여럿을 불렀으면 첫 전문가만 회의록을 쓴다(이슈 #548).
+			String guide = conversationReader == null || !turn.earlierAgents().isEmpty() ? SpeakerLabels.GUIDE
 					: SpeakerLabels.GUIDE + "\n\n" + ThreadConversationTool.MINUTES_GUIDE;
 			messages.add(new ChatMessage("system", turn.agent() == null ? guide
 					: guide + "\n\n" + agentDefinitions.get(turn.agent()).systemPrompt()));
@@ -1527,6 +1642,7 @@ public class ThreadMessageDispatcher {
 	* 답변이 끝났다. 끝 프레임에 최종 전체 내용을 실어(이슈 #413 결정 12) 방에 아무도 없어도 저장하고 다음 턴으로 간다.
 	* 끝 프레임 방송이 실패해도(대기열이 꽉 차 예외를 받음) 응답 생성 자체는 이미 끝난 뒤라, 방을 실패로 닫기 전에
 	* COMPLETE로 저장한다 — persistAgentCompletion()의 CAS 가드가 이후 실패 저장 시도를 무시하게 만든다.
+	* 같은 메시지를 받은 다음 전문가에게는 답을 메모리로 넘긴다(이슈 #548) — 저장은 비동기라 다음 턴이 먼저 시작될 수 있다.
 	*/
 	private void handleTurnComplete(RoomAiState state, ActiveTurn activeTurn, String content) {
 		if (!activeTurn.claimTerminal()) return;
@@ -1540,6 +1656,7 @@ public class ThreadMessageDispatcher {
 			return;
 		}
 		persistAgentCompletion(activeTurn, content, citations);
+		activeTurn.turn.answers().add(activeTurn.answered(content));
 		advance(state, activeTurn);
 	}
 
@@ -1762,7 +1879,7 @@ public class ThreadMessageDispatcher {
 			inFlightTurns.forEach(turn -> {
 				ChatMessageCommand command = turn.queued().command();
 				roomSessionRegistry.notifyIfListening(state.threadId, new ChatQueuedFrame(state.threadId, command.turnId(),
-						ChatQueuedStatus.CANCELLED, turn.queued().agent(), command.askMsgId()));
+						ChatQueuedStatus.CANCELLED, turn.queued().firstAgent(), command.askMsgId()));
 			});
 		}
 	}
@@ -1990,9 +2107,14 @@ public class ThreadMessageDispatcher {
 		}
 	}
 
-	/** 워커가 꺼내 처리할 한 건. prompt가 null이면 AI 턴을 만들지 않는다(일반 발화·빈 프롬프트). */
-	private record QueuedMessage(ChatMessageCommand command, String prompt, Agent agent,
+	/** 워커가 꺼내 처리할 한 건. prompt가 null이면 AI 턴을 만들지 않는다(일반 발화·빈 프롬프트). agents는 부른 전문가를 쓴 순서대로
+	 * 담고(이슈 #548), `@AI`·1:1·묻기면 비어 있다. */
+	private record QueuedMessage(ChatMessageCommand command, String prompt, List<Agent> agents,
 			AtomicBoolean terminalPersisted) {
+
+		Agent firstAgent() {
+			return agents.isEmpty() ? null : agents.get(0);
+		}
 	}
 
 	/** inbox에 들어간 예약 DIRECT 턴은 worker가 꺼내기 전에도 terminal 상태를 공유해야 한다. */
@@ -2007,20 +2129,31 @@ public class ThreadMessageDispatcher {
 	* ref는 취소 지목 키다(이슈 #160). model이 null이면 서버 기본값을 쓴다. reservedTurn은 DIRECT만
 	* 채운다 — `DirectChatTurnService`가 이미 만든 PENDING AGENT를 가리킨다(이슈 #162). humanMsgId·files는
 	* 이 턴을 부른 발화의 msg id와 첨부다 — 프롬프트에 첨부를 붙일 때 쓴다. timeZone은 그 발화자의 브라우저
-	* 시간대다 — 협업방에서도 턴을 부른 사람 기준으로 현재 시각 도구가 답한다. agent는 `@SOL`·`@FIN`·
-	* `@LAW`로 멘션됐을 때만 채워진다(이슈 #357) — `@AI`거나 DIRECT면 null이다.
+	* 시간대다 — 협업방에서도 턴을 부른 사람 기준으로 현재 시각 도구가 답한다. agents는 이 발화가 `@SOL`·`@FIN`·
+	* `@LAW`로 부른 전문가 모두이고(이슈 #548) order는 그 가운데 이 턴의 차례다 — `@AI`거나 DIRECT면 비어 있다.
 	* labels는 이 턴을 부른 사람·시각 기준의 이름표다(이슈 #530). 이름표를 붙이지 않는 DIRECT면 null이다.
 	* sentAt은 이번 메시지의 이름표에 적을 시각이다 — 이미 올라온 메시지를 묻는 턴(이슈 #486)은 묻는 때가 아니라 그 메시지를 올린 때다.
 	* handoff는 이 발화가 이어받은 앞 전문가 답변이다(이슈 #547). 없으면 null이다.
+	* answers는 같은 발화의 턴들이 함께 쓰는, 끝까지 답한 앞 전문가의 답이다(이슈 #548). 실패·취소된 답은 들어가지 않는다.
 	*/
 	private record PendingTurn(UUID threadId, String prompt, UUID humanMsgId,
 			List<MsgFile> files, String traceId, UUID fromUserId, String fromSubject, String fromDisplayName,
 			TurnRef ref, String model, String timeZone, Mono<List<Msg>> context,
-			ChatMessageCommand.ReservedTurn reservedTurn, AtomicBoolean terminalPersisted, Agent agent, UUID askedMsgId,
-			SpeakerLabels labels, Instant sentAt, Handoff handoff) {
+			ChatMessageCommand.ReservedTurn reservedTurn, AtomicBoolean terminalPersisted, List<Agent> agents, int order, UUID askedMsgId,
+			SpeakerLabels labels, Instant sentAt, Handoff handoff, List<Msg> answers) {
 
 		UUID turnId() {
 			return ref == null ? null : ref.turnId();
+		}
+
+		/** 이 턴에 답하는 전문가(이슈 #357). `@AI`거나 DIRECT면 null이다. */
+		Agent agent() {
+			return agents.isEmpty() ? null : agents.get(order);
+		}
+
+		/** 같은 발화에서 앞 차례인 전문가, 차례대로. */
+		List<Agent> earlierAgents() {
+			return agents.subList(0, order);
 		}
 	}
 
@@ -2093,6 +2226,9 @@ public class ThreadMessageDispatcher {
 
 		private final long seq;
 
+		/** 이 턴의 답(answered). 이름표에 적는 시각이 저장된 행과 맞도록 끝날 때가 아니라 턴을 시작할 때 만든다. */
+		private final Msg answer;
+
 		/** 완료/실패 저장이 이 턴에 대해 이미 한 번 시도됐는지 — 두 번째 시도는 조용히 건너뛴다. */
 		private final AtomicBoolean terminalPersisted;
 
@@ -2139,6 +2275,12 @@ public class ThreadMessageDispatcher {
 
 		boolean claimTerminal() {
 			return terminalClaimed.compareAndSet(false, true);
+		}
+
+		/** 끝난 답을 같은 메시지를 받은 다음 전문가의 문맥에 실을 모양으로 만든다(이슈 #548). */
+		Msg answered(String finished) {
+			answer.complete(finished, null, Agent.toPylJson(json, turn.agent()));
+			return answer;
 		}
 
 		/** 끝 프레임을 기억하고 그대로 돌려준다. */
@@ -2247,6 +2389,7 @@ public class ThreadMessageDispatcher {
 						})
 						.cache();
 			}
+			this.answer = Msg.pendingAgent(this.msgId, turn.threadId(), this.seq, turn.humanMsgId());
 		}
 	}
 
