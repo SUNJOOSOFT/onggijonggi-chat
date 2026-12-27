@@ -107,6 +107,15 @@ class KnowledgeAuditEntryTest {
 				.withMessageNotContaining(content);
 	}
 
+	/** 남으면 고칠 수 없는데 PostgreSQL이 그 값을 꺼내지 못한다. 역슬래시로 풀어 적은 글자는 그냥 글자다. */
+	@Test
+	void valuesWithANulCharacterAreRefused() {
+		for (Map<String, Object> values : List.of(Map.<String, Object>of("title", "규정\0집"), Map.<String, Object>of("ti\0tle", "규정집"),
+				Map.<String, Object>of("nested", List.of(Map.of("title", "\0")))))
+			assertThatIllegalArgumentException().isThrownBy(() -> KnowledgeHash.json(values));
+		assertThat(KnowledgeHash.json(Map.of("title", "\\u0000"))).isEqualTo("{\"title\":\"\\\\u0000\"}");
+	}
+
 	@Test
 	void theReasonIsLimitedTo500Characters() {
 		assertThat(request(PERSON, KnowledgeTargetKind.SKILL, id(2), "CHANGED", "가".repeat(500), Map.of()).reason()).hasSize(500);

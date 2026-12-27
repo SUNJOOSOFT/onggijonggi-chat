@@ -124,6 +124,7 @@
 | `updated` | 수정됨 |
 | `uploaded` | 업로드됨 |
 | `user` | 사용자 |
+| `verification` | 검사 |
 | `version` | 버전 |
 
 ## 예외

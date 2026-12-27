@@ -19,6 +19,10 @@ public record KnowledgeAuditEntry(UUID tenantId, long seq, String targetKind, UU
 	/** 해시 형식 번호. 칸을 더하거나 계산을 바꾸면 이 번호를 표에 칸으로 두고 기록마다 가려야 한다. */
 	private static final String FORMAT = "1";
 
+	/** MAPPER가 읽는 칸. `*`로 읽으면 칸을 더하는 배포 때, 떠 있던 연결의 첫 기록이 "cached plan must not change result type"으로 실패한다. */
+	public static final String COLUMNS = "tnn_id, seq, trg_kind, trg_id, wrk_node_id, evt_kind, act_kind, act_user_id, src_kind, rsn, "
+			+ "bfr_json, aft_json, bfr_content_hash, aft_content_hash, req_key, req_fgpt, created_at, prv_hash, hash";
+
 	public static final RowMapper<KnowledgeAuditEntry> MAPPER = (rs, rowNum) -> new KnowledgeAuditEntry(
 			rs.getObject("tnn_id", UUID.class), rs.getLong("seq"), rs.getString("trg_kind"), rs.getObject("trg_id", UUID.class),
 			rs.getObject("wrk_node_id", UUID.class), rs.getString("evt_kind"), rs.getString("act_kind"),

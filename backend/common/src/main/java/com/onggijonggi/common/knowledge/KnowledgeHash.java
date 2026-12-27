@@ -43,7 +43,10 @@ final class KnowledgeHash {
 		}
 	}
 
-	/** 내용이 같으면 늘 같은 글자가 되게 바꾼다. null은 null이다. */
+	/**
+	 * 내용이 같으면 늘 같은 글자가 되게 바꾼다. null은 null이다. NUL 글자(코드 0)가 있으면 거부한다. json 칸에 저장은 되지만 PostgreSQL이
+	 * 그 값을 꺼내지 못해 회사의 기록 조회가 계속 실패하고, 남은 행은 고칠 수 없다.
+	 */
 	static String json(Map<String, Object> values) {
 		return values == null ? null : JSON.writeValueAsString(ordered(values));
 	}
@@ -52,12 +55,17 @@ final class KnowledgeHash {
 	private static Object ordered(Object value) {
 		if (value instanceof Map<?, ?> map) {
 			Map<String, Object> sorted = new TreeMap<>();
-			map.forEach((key, item) -> sorted.put(key.toString(), ordered(item)));
+			map.forEach((key, item) -> sorted.put(requireNoNul(key.toString()), ordered(item)));
 			return sorted;
 		}
 		if (value instanceof Set<?> set)
 			return set.stream().map(KnowledgeHash::ordered).sorted(Comparator.comparing(JSON::writeValueAsString)).toList();
 		if (value instanceof Collection<?> list) return list.stream().map(KnowledgeHash::ordered).toList();
-		return value;
+		return value instanceof String text ? requireNoNul(text) : value;
+	}
+
+	private static String requireNoNul(String text) {
+		if (text.indexOf('\0') >= 0) throw new IllegalArgumentException("기록할 값에 NUL 글자가 있다");
+		return text;
 	}
 }
