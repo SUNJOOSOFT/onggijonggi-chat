@@ -4,7 +4,7 @@
         prefetch가 아닌 이 경로와 afterSeq catch-up을 정본으로 사용한다.
  *********************************************************/
 
-import type { MessageAttachment } from '@/lib/transport/frames';
+import type { HandoffRef, MessageAttachment } from '@/lib/transport/frames';
 import type { Citation } from './chat';
 import { type HistoryPaging, bffUrl, threadMessagesPath } from './config';
 import { authFetch } from './http';
@@ -37,6 +37,8 @@ export interface ThreadMessageItem {
   askable?: boolean;
   /** AI 답변이 "나중에 그대로 물어서" 생긴 것이면 그때 물은 사람 메시지의 id(이슈 #486). 아니면 null이고, 옛 응답은 생략된다. */
   askedMsgId?: string | null;
+  /** HUMAN 메시지가 이어서 묻는 앞 답변(이슈 #547). WS chat.message의 같은 필드와 짝이다. 없으면 null이고, 옛 서버의 응답에는 칸이 없다. */
+  handoff?: HandoffRef | null;
   /** 협업방에서 `@SOL`·`@FIN`·`@LAW`로 멘션해 역할별 페르소나로 답했을 때만 채워진다(이슈
    * #357). `@AI`로 답했거나 HUMAN·SYSTEM이면 null이다 — WS chat.answer의 같은 필드와 짝이다.
    * 이 필드가 없던 과거 응답의 역직렬화 호환을 위해 optional이다. */

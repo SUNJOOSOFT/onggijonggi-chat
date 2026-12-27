@@ -26,6 +26,7 @@ import type { ThreadMessageItem } from '@/lib/api/thread-history';
 import { citationKey } from '@/lib/chat/citations';
 import type {
   ChatAnswerFrame,
+  HandoffRef,
   MessageAttachment,
   PresenceParticipant,
   SystemNoticeFrame,
@@ -123,6 +124,8 @@ export interface RoomMessage {
   askable?: boolean;
   /** 이 AI 답변이 응한 사람 메시지의 id(이슈 #486). 화면이 그 메시지에 "AI 질의됨" 칩을 단다. 멘션을 붙여 보낸 메시지와 나중에 물은 메시지가 같다. */
   askedMsgId?: string | null;
+  /** 이 사람 메시지가 이어서 묻는 앞 답변(이슈 #547). 화면이 메시지 위에 "FIN 답변 이어서" 칩을 단다. */
+  handoff?: HandoffRef | null;
   /**
    * 서버가 저장한 생성 시각(ISO-8601, 이슈 #417). 이력은 늘 가지고 있고, 실시간 프레임은 1:1·옛 서버에서는 싣지 않아 null일 수
    * 있다. 한 번 얻은 시각은 null로 되돌리지 않고, 이력으로 다시 받으면 저장값으로 맞춘다.
@@ -790,6 +793,7 @@ function toRoomMessage(item: ThreadMessageItem): RoomMessage {
     attachments: item.attachments,
     askable: item.askable ?? false,
     askedMsgId: item.askedMsgId ?? null,
+    handoff: item.handoff ?? null,
     createdAt: item.createdAt ?? null,
   };
 }
@@ -1202,6 +1206,7 @@ export function applyFrame(state: RoomState, frame: WsFrame): RoomState {
               agent: null,
               attachments: frame.attachments,
               askable: frame.askable ?? false,
+              handoff: frame.handoff ?? null,
               createdAt: frame.createdAt ?? null,
             },
           ],

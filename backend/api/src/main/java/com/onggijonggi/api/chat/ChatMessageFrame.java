@@ -36,15 +36,17 @@ import java.util.UUID;
  * @param askable AI 멘션 없이 올라온 협업방 메시지라 작성자가 나중에 그대로 AI에게 물을 수 있으면 true(이슈 #486). 이력(MsgItem)의 같은 필드와 짝이다
  * @param createdAt 메시지 생성 시각. 이력(MsgItem)의 createdAt과 짝이다. 화면이 보낸 시각을 보이는 데 쓴다(이슈 #417).
  *               협업방은 방송하는 시각이라 저장 행을 만드는 시각과 수 밀리초~수 초 어긋날 수 있다. 알 수 없으면(재전송 메아리) null
+ * @param handoff 이 메시지가 이어받은 앞 전문가 답변(이슈 #547). 없으면 null이다. 이력(MsgItem)의 같은 필드와 짝이다
  */
 public record ChatMessageFrame(UUID threadId, UUID msgId, String clientMsgId, UUID turnId, long seq, String from,
-		String fromDisplayName, String content, List<MsgFileView> attachments, boolean askable, Instant createdAt)
+		String fromDisplayName, String content, List<MsgFileView> attachments, boolean askable, Instant createdAt,
+		HandoffRef handoff)
 		implements WsFrame {
 
-	/** askable(false)·생성 시각을 싣지 않는 프레임. */
+	/** askable(false)·생성 시각·이어받은 답변을 싣지 않는 프레임. */
 	public ChatMessageFrame(UUID threadId, UUID msgId, String clientMsgId, UUID turnId, long seq, String from,
 			String fromDisplayName, String content, List<MsgFileView> attachments) {
-		this(threadId, msgId, clientMsgId, turnId, seq, from, fromDisplayName, content, attachments, false, null);
+		this(threadId, msgId, clientMsgId, turnId, seq, from, fromDisplayName, content, attachments, false, null, null);
 	}
 
 	/** 작성자에게만 askable을 남긴 복사본(이슈 #486). 물을 수 있는 것은 쓴 사람뿐이라, 받는 사람마다 "내가 물을 수 있나"로 바꿔 보낸다. */
@@ -53,6 +55,6 @@ public record ChatMessageFrame(UUID threadId, UUID msgId, String clientMsgId, UU
 			return this;
 		}
 		return new ChatMessageFrame(threadId, msgId, clientMsgId, turnId, seq, from, fromDisplayName, content, attachments,
-				false, createdAt);
+				false, createdAt, handoff);
 	}
 }

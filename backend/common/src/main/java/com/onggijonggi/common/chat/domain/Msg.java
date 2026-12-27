@@ -69,8 +69,8 @@ public class Msg {
 	private String srcJson;
 
 	/** 협업방에서 `@SOL`·`@FIN`·`@LAW` 역할별 에이전트가 답했을 때 그 표시를 담아 둔다(이슈 #357)
-	 * — `@AI`로 답했거나 HUMAN·SYSTEM 메시지면 null이다. src_json과 같은 이유로 JSON 타입으로
-	 * 바인딩한다. */
+	 * — `@AI`로 답했으면 null이다. SYSTEM은 입퇴장·승인 줄의 내용을, HUMAN은 이어받은 앞 전문가 답변(이슈 #547)을
+	 * 담고 없으면 null이다. src_json과 같은 이유로 JSON 타입으로 바인딩한다. */
 	@JdbcTypeCode(SqlTypes.JSON)
 	@Column(name = "pyl_json")
 	private String pylJson;
@@ -111,6 +111,14 @@ public class Msg {
 	public static Msg human(UUID id, UUID thrId, long seq, UUID thrMbrId, String content, String clientMsgId) {
 		Msg msg = human(id, thrId, seq, thrMbrId, content);
 		msg.clientMsgId = clientMsgId;
+		return msg;
+	}
+
+	/** 이어받은 앞 전문가 답변(이슈 #547)을 pylJson에 함께 남긴다. */
+	public static Msg human(UUID id, UUID thrId, long seq, UUID thrMbrId, String content, String clientMsgId,
+			String pylJson) {
+		Msg msg = human(id, thrId, seq, thrMbrId, content, clientMsgId);
+		msg.pylJson = pylJson;
 		return msg;
 	}
 

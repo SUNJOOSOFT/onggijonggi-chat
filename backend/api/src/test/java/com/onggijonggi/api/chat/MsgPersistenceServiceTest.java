@@ -73,12 +73,13 @@ class MsgPersistenceServiceTest {
 
 		// seq는 호출부가 블록에서 미리 꺼내 넘긴다 — 이 서비스는 더 이상 채번하지 않는다(이슈 #190).
 		service.persistHumanMessageAndFetchContextBlocking(UUID.randomUUID(), 5L, thrId, userId, "hi", List.of(),
-				"client-1", 20);
+				"client-1", "{\"handoff\":{}}", 20);
 
 		InOrder order = inOrder(msgRepository);
 		order.verify(msgRepository).findByThrIdAndStatusOrderBySeqDesc(eq(thrId), eq(MsgStatus.COMPLETE),
 				any(Pageable.class));
-		order.verify(msgRepository).save(argThat(msg -> "client-1".equals(msg.getClientMsgId())));
+		order.verify(msgRepository).save(argThat(msg -> "client-1".equals(msg.getClientMsgId())
+				&& "{\"handoff\":{}}".equals(msg.getPylJson())));
 	}
 
 	@Test
@@ -180,7 +181,7 @@ class MsgPersistenceServiceTest {
 				.thenReturn(Optional.empty());
 
 		Optional<Msg> saved = service.persistHumanMessageBlocking(UUID.randomUUID(), 5L, thrId, userId, "hi", List.of(),
-				null);
+				null, null);
 
 		assertThat(saved).isEmpty();
 	}

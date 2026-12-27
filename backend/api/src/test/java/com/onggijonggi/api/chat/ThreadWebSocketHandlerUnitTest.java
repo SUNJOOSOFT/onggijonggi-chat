@@ -23,6 +23,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.reactivestreams.Subscription;
 import org.springframework.boot.test.system.CapturedOutput;
@@ -449,7 +450,7 @@ class ThreadWebSocketHandlerUnitTest {
 				Duration.ofSeconds(120), 20, 20, Schedulers.parallel());
 		ThreadWebSocketHandler handler = new ThreadWebSocketHandler(new JsonMapper(), registry, dispatcher,
 				new CollabAuthorizationRevoker(registry, dispatcher),
-				provisioning, membership, directChatTurnService, noRanks(), mock(MsgFileService.class), mock(MsgAskService.class), Clock.systemUTC(), WINDOW_SECONDS,
+				provisioning, membership, directChatTurnService, noRanks(), mock(MsgFileService.class), mock(MsgAskService.class), mock(MsgHandoffService.class), Clock.systemUTC(), WINDOW_SECONDS,
 				MESSAGES_PER_WINDOW);
 
 		try {
@@ -515,7 +516,7 @@ class ThreadWebSocketHandlerUnitTest {
 				Duration.ofSeconds(120), 20, 20, Schedulers.parallel());
 		ThreadWebSocketHandler handler = new ThreadWebSocketHandler(new JsonMapper(), registry, dispatcher,
 				new CollabAuthorizationRevoker(registry, dispatcher),
-				provisioning, membership, directChatTurnService, noRanks(), mock(MsgFileService.class), mock(MsgAskService.class), Clock.systemUTC(), WINDOW_SECONDS,
+				provisioning, membership, directChatTurnService, noRanks(), mock(MsgFileService.class), mock(MsgAskService.class), mock(MsgHandoffService.class), Clock.systemUTC(), WINDOW_SECONDS,
 				MESSAGES_PER_WINDOW);
 
 		handler.handle(session).block();
@@ -572,7 +573,7 @@ class ThreadWebSocketHandlerUnitTest {
 				Duration.ofSeconds(120), 20, 20, Schedulers.parallel());
 		ThreadWebSocketHandler handler = new ThreadWebSocketHandler(new JsonMapper(), registry, dispatcher,
 				new CollabAuthorizationRevoker(registry, dispatcher),
-				provisioning, membership, directChatTurnService, noRanks(), mock(MsgFileService.class), mock(MsgAskService.class), Clock.systemUTC(), WINDOW_SECONDS,
+				provisioning, membership, directChatTurnService, noRanks(), mock(MsgFileService.class), mock(MsgAskService.class), mock(MsgHandoffService.class), Clock.systemUTC(), WINDOW_SECONDS,
 				MESSAGES_PER_WINDOW);
 
 		handler.handle(session).block();
@@ -728,7 +729,7 @@ class ThreadWebSocketHandlerUnitTest {
 				Duration.ofSeconds(120), 20, 20, Schedulers.parallel());
 		ThreadWebSocketHandler handler = new ThreadWebSocketHandler(new JsonMapper(), registry, dispatcher,
 				new CollabAuthorizationRevoker(registry, dispatcher),
-				provisioning, membership, mock(DirectChatTurnService.class), noRanks(), mock(MsgFileService.class), mock(MsgAskService.class), Clock.systemUTC(), WINDOW_SECONDS,
+				provisioning, membership, mock(DirectChatTurnService.class), noRanks(), mock(MsgFileService.class), mock(MsgAskService.class), mock(MsgHandoffService.class), Clock.systemUTC(), WINDOW_SECONDS,
 				MESSAGES_PER_WINDOW);
 
 		handler.handle(session).block();
@@ -826,6 +827,109 @@ class ThreadWebSocketHandlerUnitTest {
 		assertThat(sent).anyMatch(frame -> frame.contains("\"code\":\"FORBIDDEN\"")
 				&& frame.contains("\"clientMsgId\":\"" + clientMsgId + "\""));
 		assertThat(sent).noneMatch(frame -> frame.contains("\"type\":\"chat.message\""));
+	}
+
+	/** 확인을 마친 앞 답변이 방의 에코에 실린다. 어긋나면 오류 없이 참조만 비고 메시지는 올라간다(이슈 #547). */
+	@Test
+	void carriesACheckedHandoffAndDropsAnUnusableOne() {
+		UUID threadId = UUID.randomUUID();
+		Msg answer = Msg.completedAgent(UUID.randomUUID(), threadId, 1, "재무 답");
+		UUID unusable = UUID.randomUUID();
+		MsgHandoffService handoffs = mock(MsgHandoffService.class);
+		when(handoffs.resolveBlocking(threadId, answer.getId()))
+				.thenReturn(new Handoff(new HandoffRef(answer.getId(), Agent.FIN), answer, null));
+
+		List<String> sent = runHandoffFrames(admittingMembership(), ignored -> {}, handoffs,
+				frames -> echoes(frames).size() == 2, WsTestExchange.subscribeFrame(threadId),
+				handoffFrame(threadId, "이어서", "client-1", answer.getId()), handoffFrame(threadId, "그냥", "client-2", unusable));
+
+		assertThat(errors(sent)).isEmpty();
+		assertThat(echoes(sent)).hasSize(2);
+		assertThat(echoes(sent).get(0)).contains("이어서", "\"handoff\":{\"msgId\":\"" + answer.getId() + "\",\"agent\":\"fin\"}");
+		assertThat(echoes(sent).get(1)).contains("그냥", "\"handoff\":null");
+		verify(handoffs).resolveBlocking(threadId, unusable);
+	}
+
+	/** 앞 답변을 확인하는 사이 방이 잠기거나 권한이 회수되면 메시지는 올라가지 않고, 되돌려 줄 수 있게 거절된다(이슈 #547). */
+	@Test
+	void refusesAHandoffWhenTheRoomClosesWhileTheAnswerIsBeingChecked() {
+		java.util.concurrent.atomic.AtomicBoolean open = new java.util.concurrent.atomic.AtomicBoolean(true);
+		ThreadMembershipService locking = admittingMembership();
+		when(locking.isOpenForWriting(any())).thenAnswer(invocation -> Mono.just(open.get()));
+		assertHandoffRefused("THREAD_LOCKED", locking, revoker -> open.set(false));
+
+		assertHandoffRefused("FORBIDDEN", admittingMembership(), revoker -> revoker.revoke("collab-member"));
+	}
+
+	private static void assertHandoffRefused(String code, ThreadMembershipService membership,
+			Consumer<CollabAuthorizationRevoker> meanwhile) {
+		UUID threadId = UUID.randomUUID();
+		MsgHandoffService handoffs = mock(MsgHandoffService.class);
+
+		List<String> sent = runHandoffFrames(membership, revoker ->
+				when(handoffs.resolveBlocking(any(), any())).thenAnswer(invocation -> {
+					meanwhile.accept(revoker);
+					return null;
+				}), handoffs, seen("\"clientMsgId\":\"client-1\""), WsTestExchange.subscribeFrame(threadId),
+				handoffFrame(threadId, "이어서", "client-1", UUID.randomUUID()));
+
+		assertThat(errors(sent)).as(code).anyMatch(frame -> frame.contains("\"code\":\"" + code + "\"")
+				&& frame.contains("\"clientMsgId\":\"client-1\""));
+		assertThat(echoes(sent)).as(code).isEmpty();
+	}
+
+	/** 앞 답변을 읽다 DB 오류가 나면 메시지를 되돌려 주고 연결은 유지한다(이슈 #547). */
+	@Test
+	void returnsTheMessageWhenTheHandoffCannotBeChecked() {
+		UUID threadId = UUID.randomUUID();
+		MsgHandoffService handoffs = mock(MsgHandoffService.class);
+		when(handoffs.resolveBlocking(any(), any())).thenThrow(new CannotCreateTransactionException("db down"));
+
+		List<String> sent = runHandoffFrames(admittingMembership(), ignored -> {}, handoffs, seen("\"type\":\"pong\""),
+				WsTestExchange.subscribeFrame(threadId), handoffFrame(threadId, "이어서", "client-1", UUID.randomUUID()),
+				"{\"type\":\"ping\"}");
+
+		assertThat(errors(sent)).singleElement().asString()
+				.contains("\"code\":\"INTERNAL_ERROR\"", "\"clientMsgId\":\"client-1\"");
+		assertThat(echoes(sent)).isEmpty();
+		assertThat(sent).anyMatch(frame -> frame.contains("\"type\":\"pong\""));
+	}
+
+	/** 이어받은 답변이 없는 메시지와 1:1은 확인하러 DB에 가지 않는다(이슈 #547). */
+	@Test
+	void looksUpAHandoffOnlyForCollabMessagesThatCarryOne() {
+		UUID threadId = UUID.randomUUID();
+		MsgHandoffService handoffs = mock(MsgHandoffService.class);
+
+		List<String> plain = runHandoffFrames(admittingMembership(), ignored -> {}, handoffs, frames -> !echoes(frames).isEmpty(),
+				WsTestExchange.subscribeFrame(threadId), WsTestExchange.chatMessageFrame(threadId, "그냥"));
+		assertThat(echoes(plain)).hasSize(1);
+
+		DirectChatTurnService turns = mock(DirectChatTurnService.class);
+		when(turns.prepareExistingWithPendingAgentBlocking(eq(threadId), any(), eq("질문"), anyList(), any()))
+				.thenReturn(new DirectChatTurnService.StoredTurn(UUID.randomUUID(), 1L, UUID.randomUUID(), threadId, 2L, false,
+						MsgStatus.PENDING));
+		List<String> direct = runFrames(admittingDirectOwner(), ignored -> {}, mock(MsgFileService.class),
+				mock(MsgAskService.class), handoffs, turns, ignored -> {},
+				Flux.concat(Flux.just(WsTestExchange.subscribeFrame(threadId),
+						handoffFrame(threadId, "질문", "client-1", UUID.randomUUID())), Flux.never()),
+				frames -> !echoes(frames).isEmpty());
+		assertThat(echoes(direct)).singleElement().asString().contains("\"handoff\":null");
+		verify(handoffs, never()).resolveBlocking(any(), any());
+	}
+
+	/** 앞 답변을 이어받겠다고 올린 발화 한 장(이슈 #547). */
+	private static String handoffFrame(UUID threadId, String content, String clientMsgId, UUID handoffMsgId) {
+		return "{\"type\":\"chat.message\",\"threadId\":\"" + threadId + "\",\"content\":\"" + content
+				+ "\",\"clientMsgId\":\"" + clientMsgId + "\",\"turnId\":\"" + UUID.randomUUID() + "\",\"handoffMsgId\":\""
+				+ handoffMsgId + "\"}";
+	}
+
+	private static List<String> runHandoffFrames(ThreadMembershipService membership,
+			Consumer<CollabAuthorizationRevoker> configure, MsgHandoffService handoffs,
+			java.util.function.Predicate<List<String>> done, String... frames) {
+		return runFrames(membership, configure, mock(MsgFileService.class), mock(MsgAskService.class), handoffs,
+				mock(DirectChatTurnService.class), ignored -> {}, Flux.concat(Flux.fromArray(frames), Flux.never()), done);
 	}
 
 	/** 남이 올렸거나 이미 보낸 첨부를 실으면 그 발화만 거절하고 방송하지 않는다. */
@@ -1372,7 +1476,7 @@ class ThreadWebSocketHandlerUnitTest {
 		when(session.close(any(CloseStatus.class))).thenReturn(Mono.empty());
 		reactor.core.Disposable running = new ThreadWebSocketHandler(new JsonMapper(), registry, dispatcher,
 				new CollabAuthorizationRevoker(registry, dispatcher), provisioning, admittingMembership(),
-				mock(DirectChatTurnService.class), noRanks(), mock(MsgFileService.class), mock(MsgAskService.class), Clock.systemUTC(), WINDOW_SECONDS,
+				mock(DirectChatTurnService.class), noRanks(), mock(MsgFileService.class), mock(MsgAskService.class), mock(MsgHandoffService.class), Clock.systemUTC(), WINDOW_SECONDS,
 				MESSAGES_PER_WINDOW)
 				.handle(session).subscribe();
 		long deadline = System.currentTimeMillis() + 3000;
@@ -1414,7 +1518,7 @@ class ThreadWebSocketHandlerUnitTest {
 		ThreadMembershipService locked = admittingMembership();
 		when(locked.isOpenForWriting(any())).thenReturn(Mono.just(false));
 		assertAskRefused("THREAD_LOCKED", locked,
-				answering(new MsgAskService.Target("질문", List.of(), Instant.now(), null)), true);
+				answering(new MsgAskService.Target("질문", List.of(), Instant.now(), null, null)), true);
 
 		MsgAskService failing = mock(MsgAskService.class);
 		when(failing.resolveBlocking(any(), any(), any())).thenThrow(new IllegalStateException("db"));
@@ -1438,6 +1542,28 @@ class ThreadWebSocketHandlerUnitTest {
 
 		assertThat(sent).filteredOn(frame -> frame.contains("\"code\":\"RATE_LIMITED\"")).singleElement()
 				.asString().contains("\"traceId\":\"" + turnId + "\"");
+	}
+
+	/** 넘겨주기로 남긴 메시지에 "AI에게 묻기"를 누르면 앞 답도 함께 AI에게 간다(이슈 #547). */
+	@Test
+	void anAskCarriesTheAnswerTheMessageTookOver() {
+		UUID threadId = UUID.randomUUID();
+		Msg answer = Msg.pendingAgent(UUID.randomUUID(), threadId, 1);
+		answer.complete("재무로는 괜찮습니다", null, "{\"agent\":\"fin\"}");
+		Handoff handoff = new Handoff(new HandoffRef(answer.getId(), Agent.FIN), answer, null);
+		LlmChatStreamService llm = mock(LlmChatStreamService.class);
+		when(llm.streamChat(any())).thenReturn(Flux.never());
+
+		runFrames(admittingMembership(), ignored -> {}, mock(MsgFileService.class),
+				answering(new MsgAskService.Target("법률 관점에서 봐주세요", List.of(), Instant.now(), handoff, null)),
+				mock(MsgHandoffService.class), mock(DirectChatTurnService.class), llm, ignored -> {},
+				Flux.concat(Flux.just(WsTestExchange.subscribeFrame(threadId), askFrame(threadId, UUID.randomUUID())), Flux.never()),
+				sent -> !org.mockito.Mockito.mockingDetails(llm).getInvocations().isEmpty());
+
+		ArgumentCaptor<ChatStreamRequest> request = ArgumentCaptor.forClass(ChatStreamRequest.class);
+		verify(llm).streamChat(request.capture());
+		assertThat(request.getValue().messages()).extracting(ChatMessage::content)
+				.anyMatch(content -> content.endsWith("재무로는 괜찮습니다"));
 	}
 
 	private static void assertAskRefused(String code, ThreadMembershipService membership, MsgAskService asks,
@@ -1519,6 +1645,26 @@ class ThreadWebSocketHandlerUnitTest {
 			MsgAskService msgAskService, DirectChatTurnService directChatTurnService,
 			Consumer<ThreadMessageDispatcher> onDispatcher, Flux<String> frames,
 			java.util.function.Predicate<List<String>> done) {
+		return runFrames(membership, configure, msgFileService, msgAskService, mock(MsgHandoffService.class),
+				directChatTurnService, onDispatcher, frames, done);
+	}
+
+	private static List<String> runFrames(ThreadMembershipService membership,
+			Consumer<CollabAuthorizationRevoker> configure, MsgFileService msgFileService,
+			MsgAskService msgAskService, MsgHandoffService msgHandoffService, DirectChatTurnService directChatTurnService,
+			Consumer<ThreadMessageDispatcher> onDispatcher, Flux<String> frames,
+			java.util.function.Predicate<List<String>> done) {
+		LlmChatStreamService llm = mock(LlmChatStreamService.class);
+		when(llm.streamChat(any())).thenReturn(Flux.never());
+		return runFrames(membership, configure, msgFileService, msgAskService, msgHandoffService, directChatTurnService, llm,
+				onDispatcher, frames, done);
+	}
+
+	private static List<String> runFrames(ThreadMembershipService membership,
+			Consumer<CollabAuthorizationRevoker> configure, MsgFileService msgFileService,
+			MsgAskService msgAskService, MsgHandoffService msgHandoffService, DirectChatTurnService directChatTurnService,
+			LlmChatStreamService llm, Consumer<ThreadMessageDispatcher> onDispatcher, Flux<String> frames,
+			java.util.function.Predicate<List<String>> done) {
 		RoomSessionRegistry registry = new RoomSessionRegistry(Duration.ofMillis(50));
 		var provisioning = mock(com.onggijonggi.api.auth.UserIdentityService.class);
 		WebSocketSession session = mock(WebSocketSession.class);
@@ -1533,8 +1679,6 @@ class ThreadWebSocketHandlerUnitTest {
 				invocation.<org.reactivestreams.Publisher<WebSocketMessage>>getArgument(0))
 				.doOnNext(message -> sent.add(message.getPayloadAsText())).then());
 		when(session.close(any(CloseStatus.class))).thenReturn(Mono.empty());
-		LlmChatStreamService llm = mock(LlmChatStreamService.class);
-		when(llm.streamChat(any())).thenReturn(Flux.never());
 		ThreadMessageDispatcher dispatcher = new ThreadMessageDispatcher(registry, llm,
 				mock(MsgPersistenceService.class), noDocuments(), new ObjectMapper(), "test-model",
 				Duration.ofSeconds(120), 20, 20, Schedulers.parallel());
@@ -1543,7 +1687,7 @@ class ThreadWebSocketHandlerUnitTest {
 		onDispatcher.accept(dispatcher);
 		Mono<Void> handling = new ThreadWebSocketHandler(new JsonMapper(), registry, dispatcher,
 				revoker, provisioning, membership,
-				directChatTurnService, noRanks(), msgFileService, msgAskService,
+				directChatTurnService, noRanks(), msgFileService, msgAskService, msgHandoffService,
 				// 한도는 분마다 새로 센다 — 시계를 세워, 도는 사이 분이 바뀌어도 결과가 같게 한다.
 				Clock.fixed(Instant.now(), java.time.ZoneOffset.UTC), WINDOW_SECONDS,
 				MESSAGES_PER_WINDOW)
@@ -1623,7 +1767,7 @@ class ThreadWebSocketHandlerUnitTest {
 				Duration.ofSeconds(120), 20, 20, Schedulers.parallel());
 		return new ThreadWebSocketHandler(new JsonMapper(), registry, dispatcher,
 				new CollabAuthorizationRevoker(registry, dispatcher), provisioning,
-				admittingMembership(), directChatTurnService, noRanks(), mock(MsgFileService.class), mock(MsgAskService.class), Clock.systemUTC(), WINDOW_SECONDS, messagesPerWindow);
+				admittingMembership(), directChatTurnService, noRanks(), mock(MsgFileService.class), mock(MsgAskService.class), mock(MsgHandoffService.class), Clock.systemUTC(), WINDOW_SECONDS, messagesPerWindow);
 	}
 
 	/** 이 파일의 테스트는 RAG 검색을 다루지 않는다 — 항상 근거 없음으로 답해서 messages를 안

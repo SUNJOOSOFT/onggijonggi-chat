@@ -1,5 +1,6 @@
 package com.onggijonggi.api.chat;
 
+import com.onggijonggi.common.chat.domain.AthKind;
 import com.onggijonggi.common.chat.domain.Msg;
 import com.onggijonggi.common.chat.domain.ThrMbrStatus;
 import com.onggijonggi.common.chat.persistence.MsgRepository;
@@ -316,7 +317,7 @@ class ThreadWebSocketHandlerTest {
 			assertThat(firstFrame).isEqualTo(new ChatMessageFrame(secondFrame.threadId(), secondFrame.msgId(),
 					secondFrame.clientMsgId(), secondFrame.turnId(), secondFrame.seq(), secondFrame.from(),
 					secondFrame.fromDisplayName(), secondFrame.content(), secondFrame.attachments(), true,
-					secondFrame.createdAt()));
+					secondFrame.createdAt(), null));
 			assertThat(firstFrame.threadId()).isEqualTo(threadId);
 		} finally {
 			firstOutbound.tryEmitComplete();
@@ -368,6 +369,42 @@ class ThreadWebSocketHandlerTest {
 			peerOutbound.tryEmitComplete();
 			peer.dispose();
 		}
+	}
+
+	/**
+	* 이 방의 끝난 전문가 답변을 이어받으면 참조가 에코와 이력에 남고, 다른 방의 답변이나 `@AI`의 답변이면 오류 없이 참조만 빠진다(이슈 #547).
+	*/
+	@Test
+	void keepsAHandoffOnlyToAFinishedAgentAnswerInTheSameRoom() throws Exception {
+		UUID threadId = rooms.openRoom("handoff-user");
+		UUID otherRoom = rooms.openRoom("handoff-user");
+		UUID fin = savedAnswer(threadId, "{\"agent\":\"fin\"}");
+		UUID plainAi = savedAnswer(threadId, null);
+		UUID elsewhere = savedAnswer(otherRoom, "{\"agent\":\"fin\"}");
+
+		List<String> received = exchange("handoff-user", threadId, List.of(handoffFrame(threadId, "이어서", fin),
+				handoffFrame(threadId, "AI 답변", plainAi), handoffFrame(threadId, "다른 방", elsewhere)), 3,
+				frameTypes("chat.message", "error"));
+
+		HandoffRef kept = new HandoffRef(fin, Agent.FIN);
+		assertThat(received).extracting(frame -> ((ChatMessageFrame) readFrame(frame)).handoff())
+				.containsExactly(kept, null, null);
+		awaitSaved(threadId, 5);
+		assertThat(msgRepository.findByThrIdOrderBySeqAsc(threadId)).filteredOn(msg -> msg.getAthKind() == AthKind.HUMAN)
+				.extracting(msg -> HandoffRef.fromPylJson(objectMapper, msg.getPylJson())).containsExactly(kept, null, null);
+	}
+
+	private UUID savedAnswer(UUID threadId, String pylJson) {
+		// 방이 나눠 줄 번호와 겹치지 않게 뒤쪽 번호를 쓴다.
+		Msg answer = Msg.pendingAgent(UUID.randomUUID(), threadId, 100_000 + msgRepository.count());
+		answer.complete("앞 답", null, pylJson);
+		return msgRepository.save(answer).getId();
+	}
+
+	private static String handoffFrame(UUID threadId, String content, UUID handoffMsgId) {
+		return "{\"type\":\"chat.message\",\"threadId\":\"" + threadId + "\",\"content\":\"" + content
+				+ "\",\"clientMsgId\":\"" + UUID.randomUUID() + "\",\"turnId\":\"" + UUID.randomUUID() + "\",\"handoffMsgId\":\""
+				+ handoffMsgId + "\"}";
 	}
 
 	private void awaitSaved(UUID threadId, int count) throws InterruptedException {

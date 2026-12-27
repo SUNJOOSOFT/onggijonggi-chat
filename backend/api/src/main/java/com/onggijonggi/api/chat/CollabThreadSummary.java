@@ -1,6 +1,7 @@
 package com.onggijonggi.api.chat;
 
 import com.onggijonggi.common.chat.domain.Thr;
+import com.onggijonggi.common.chat.domain.ThrStatus;
 import java.util.List;
 import java.util.UUID;
 
@@ -14,18 +15,21 @@ import java.util.UUID;
  *
  *               workspaceId·workspaceName은 방이 놓인 워크스페이스다. 화면이 목록을 워크스페이스별로 묶는 데 쓴다.
  *               모든 방은 워크스페이스에 놓이지만, 놓인 노드를 찾지 못하면 둘 다 null일 수 있다.
+ *
+ *               status는 화면이 메시지를 쓸 수 없는 방(잠김·보관)에서 넘겨주기 버튼을 숨기는 데 쓴다(이슈 #547).
  */
 public record CollabThreadSummary(
 		UUID id,
 		String title,
 		List<String> participants,
 		UUID workspaceId,
-		String workspaceName
+		String workspaceName,
+		ThrStatus status
 ) {
 
 	static CollabThreadSummary from(Thr thr, List<String> participants, String workspaceName) {
 		return new CollabThreadSummary(thr.getId(), thr.getTitle(), participants, thr.getWorkspaceNodeId(),
-				workspaceName);
+				workspaceName, thr.getStatus());
 	}
 
 }

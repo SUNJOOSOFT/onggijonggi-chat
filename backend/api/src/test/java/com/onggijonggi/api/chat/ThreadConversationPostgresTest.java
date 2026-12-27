@@ -165,7 +165,7 @@ class ThreadConversationPostgresTest {
 	@Test void attachmentsAreNamedAndTheirTextStaysOut() {
 		var file = files.uploadBlocking(user, "견적서.txt", "견적 본문 삼억".getBytes(java.nio.charset.StandardCharsets.UTF_8));
 		UUID id = UUID.randomUUID();
-		service.persistHumanMessageBlocking(id, 3, room, user, "봐주세요", List.of(file.getId()), null);
+		service.persistHumanMessageBlocking(id, 3, room, user, "봐주세요", List.of(file.getId()), null, null);
 
 		assertThat(reader.read(room, Range.seqs(0, 10), null, false, labels()).entries()).singleElement()
 				.satisfies(entry -> assertThat(entry.body()).isEqualTo("봐주세요\n(첨부 파일: 견적서.txt)"));

@@ -110,6 +110,18 @@ class WsFrameTest {
 		assertThat(objectMapper.readValue(json, WsFrame.class)).isEqualTo(frame);
 	}
 
+	/** 받는 사람마다 askable을 바꾼 복사본에도 이어받은 답변(이슈 #547)이 남는다. */
+	@Test
+	void keepsTheHandoffForEveryRecipient() {
+		HandoffRef handoff = new HandoffRef(UUID.randomUUID(), Agent.FIN);
+		ChatMessageFrame frame = new ChatMessageFrame(UUID.randomUUID(), UUID.randomUUID(), null, null, 12L, "kc-1", "주성민",
+				"위 FIN 답변 참고하세요", List.of(), true, null, handoff);
+
+		assertThat(frame.forRecipient("kc-1").handoff()).isEqualTo(handoff);
+		assertThat(frame.forRecipient("kc-2").askable()).isFalse();
+		assertThat(frame.forRecipient("kc-2").handoff()).isEqualTo(handoff);
+	}
+
 	@Test
 	void allFrameTypesRoundTripThroughJson() throws Exception {
 		UUID threadId = UUID.randomUUID();
@@ -171,9 +183,9 @@ class WsFrameTest {
 		assertThat(objectMapper.readValue("""
 				{"type":"chat.message","threadId":"%s","content":"@AI 질문","model":"gpt","clientMsgId":"%s","turnId":"%s","timeZone":"Asia/Seoul"}"""
 				.formatted(threadId, clientMsgId, turnId), InboundFrame.class))
-				.isEqualTo(new InboundChatMessage(threadId, "@AI 질문", "gpt", clientMsgId, turnId, null, "Asia/Seoul"));
+				.isEqualTo(new InboundChatMessage(threadId, "@AI 질문", "gpt", clientMsgId, turnId, null, "Asia/Seoul", null));
 		assertThat(objectMapper.readValue("{\"type\":\"chat.message\",\"content\":\"hi\"}", InboundFrame.class))
-				.isEqualTo(new InboundChatMessage(null, "hi", null, null, null, null, null));
+				.isEqualTo(new InboundChatMessage(null, "hi", null, null, null, null, null, null));
 		assertThat(objectMapper.readValue("{\"type\":\"chat.cancel\",\"threadId\":\"%s\",\"turnId\":\"%s\"}"
 				.formatted(threadId, turnId), InboundFrame.class)).isEqualTo(new InboundChatCancel(threadId, turnId));
 		assertThat(objectMapper.readValue("{\"type\":\"room.subscribe\",\"threadId\":\"%s\"}".formatted(threadId),

@@ -84,6 +84,8 @@ export interface UnsentMessage {
   content: string;
   model?: string;
   attachmentIds: string[];
+  /** 이어서 물은 앞 답변의 id(이슈 #547). 다시 보낼 때 그대로 싣는다. */
+  handoffMsgId?: string;
   /** 다시 보내고 방에 보이기를 기다리는 중. */
   sending: boolean;
   /** 이미 대화에 보이는 것. 못 보낸 메시지로 또 그리지 않지만, 거절된 이유와 함께 뜬 "다시 시도"가 쓰도록 남긴다(이슈 #564). */
@@ -175,12 +177,14 @@ export interface Room {
    * turnId로 이 화면에만 유니캐스트된다.
    *
    * attachmentIds는 미리 올려 둔 첨부다(lib/api/attachments.ts). 비었으면 싣지 않는다.
+   * handoffMsgId는 이어서 물을 앞 답변이다(이슈 #547).
    */
   send: (
     content: string,
     model?: string,
     reuseClientMsgId?: string,
     attachmentIds?: string[],
+    handoffMsgId?: string,
   ) => { clientMsgId: string; turnId: string } | null;
   /** 권한을 잃어 이 방의 구독을 닫았는지(이슈 #561). 다시 연결돼도 풀리지 않아, 방에 다시 들어오기 전에는 보낼 수 없다. */
   closed: boolean;
@@ -809,6 +813,7 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
       model?: string,
       reuseClientMsgId?: string,
       attachmentIds?: string[],
+      handoffMsgId?: string,
     ) => {
       const ids = {
         clientMsgId: reuseClientMsgId ?? generateUUID(),
@@ -822,6 +827,7 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
         ...ids,
         ...(attachmentIds && attachmentIds.length > 0 ? { attachmentIds } : {}),
         timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+        handoffMsgId,
       });
       if (!sent) return null;
       // 받는 쪽은 이 메시지로 "입력 중"을 지운다. 다음 입력은 처음처럼 바로 알린다.
@@ -837,6 +843,7 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
           content,
           model,
           attachmentIds: attachmentIds ?? [],
+          handoffMsgId,
           sending: false,
         });
       }
@@ -876,6 +883,7 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
         model ?? message.model,
         clientMsgId,
         message.attachmentIds,
+        message.handoffMsgId,
       );
       return ids ?? 'offline';
     },

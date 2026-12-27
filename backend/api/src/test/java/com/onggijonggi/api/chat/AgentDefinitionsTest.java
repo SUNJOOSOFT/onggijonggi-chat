@@ -52,6 +52,16 @@ class AgentDefinitionsTest {
 				.isEqualTo(BEFORE_MOVE.get(agent));
 	}
 
+	/** 답변 아래 넘겨주기 버튼의 대상과 순서(이슈 #547). */
+	@Test
+	void productDocumentsNameWhoTakesOverTheAnswer() {
+		AgentDefinitions definitions = new AgentDefinitions();
+
+		assertThat(definitions.get(Agent.SOL).handoff()).containsExactly(Agent.FIN, Agent.LAW);
+		assertThat(definitions.get(Agent.FIN).handoff()).containsExactly(Agent.LAW, Agent.SOL);
+		assertThat(definitions.get(Agent.LAW).handoff()).containsExactly(Agent.FIN, Agent.SOL);
+	}
+
 	/** 페르소나가 웹 규칙을 말하면 방 문서 검색 결과별 지시(이슈 #368)와 부딪힌다. */
 	@ParameterizedTest
 	@EnumSource(Agent.class)
@@ -67,6 +77,7 @@ class AgentDefinitionsTest {
 		assertThat(fin.label()).isEqualTo("이름");
 		assertThat(fin.color()).isEqualTo("blue");
 		assertThat(fin.description()).isEqualTo("설명");
+		assertThat(fin.handoff()).as("적지 않으면 넘겨줄 곳이 없다").isEmpty();
 		assertThat(fin.systemPrompt()).isEqualTo("본문 fin");
 	}
 
@@ -123,9 +134,18 @@ class AgentDefinitionsTest {
 		assertThatThrownBy(this::load).isInstanceOf(IllegalStateException.class).hasMessageContaining("fin.md");
 	}
 
+	/** 목록이 아니거나, 모르는 전문가·자기 자신·같은 전문가가 두 번 있으면 막는다(이슈 #547). */
+	@ParameterizedTest
+	@ValueSource(strings = { "law", "", "[hr]", "[fin]", "[law, law]", "[~]" })
+	void rejectsABrokenHandoffList(String handoff) throws IOException {
+		write("fin.md", document("fin", "본문").replace("label:", "handoff: " + handoff + "\nlabel:"));
+
+		assertThatThrownBy(this::load).isInstanceOf(IllegalStateException.class).hasMessageContaining("fin.md");
+	}
+
 	/** 예약한 이름도 그 기능이 들어오기 전에는 막는다 — 적어 두고 동작한다고 믿는 일을 막는다. */
 	@ParameterizedTest
-	@ValueSource(strings = { "handoff", "skills", "knowledge", "labell" })
+	@ValueSource(strings = { "skills", "knowledge", "labell" })
 	void rejectsUnknownHeaderNames(String name) throws IOException {
 		write("fin.md", document("fin", "본문").replace("label:", name + ": x\nlabel:"));
 

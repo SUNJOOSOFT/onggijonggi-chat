@@ -84,6 +84,13 @@ const chatMessageFrameSchema = z.object({
   // 이슈 #486 — 옛 서버는 보내지 않는다. 모르는 키는 zod가 버리므로 여기 적어야 화면까지 간다.
   askable: z.boolean().optional(),
   createdAt: z.string().nullable().optional(),
+  // 이슈 #547 — 옛 서버는 보내지 않는다.
+  handoff: z
+    .object({
+      msgId: z.string(),
+      agent: z.union([z.literal('sol'), z.literal('fin'), z.literal('law')]),
+    })
+    .nullish(),
 });
 
 /** 사람 하나를 가리키는 값(이슈 #130). presence 계열이 공유한다. */

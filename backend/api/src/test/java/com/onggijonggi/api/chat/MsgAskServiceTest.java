@@ -14,6 +14,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * Class Name : MsgAskServiceTest.java
@@ -29,7 +30,7 @@ class MsgAskServiceTest {
 	private final MsgRepository msgs = mock(MsgRepository.class);
 	private final ThrMbrRepository mbrs = mock(ThrMbrRepository.class);
 	private final MsgFileService files = mock(MsgFileService.class);
-	private final MsgAskService service = new MsgAskService(msgs, mbrs, files);
+	private final MsgAskService service = new MsgAskService(msgs, mbrs, files, new MsgHandoffService(msgs, new ObjectMapper()));
 
 	private void stored(String content, UUID authorMbrId, UUID inThread) {
 		Msg msg = Msg.human(msgId, inThread, 1L, authorMbrId, content);
@@ -54,6 +55,27 @@ class MsgAskServiceTest {
 		assertThat(target.rejection()).isNull();
 		assertThat(target.content()).isEqualTo("이거 요약해줘");
 		assertThat(target.files()).containsExactly(file);
+		assertThat(target.handoff()).isNull();
+	}
+
+	/** 멘션을 지우고 보낸 넘겨주기를 나중에 물어도 앞 답과 원 질문을 싣는다(이슈 #547). */
+	@Test
+	void carriesTheAnswerThatTheMessageTookOver() {
+		ObjectMapper json = new ObjectMapper();
+		Msg question = Msg.human(UUID.randomUUID(), threadId, 1L, mbrId, "@FIN 장비 사도 돼?");
+		Msg answer = Msg.pendingAgent(UUID.randomUUID(), threadId, 2L, question.getId());
+		answer.complete("재무로는 괜찮습니다", null, Agent.toPylJson(json, Agent.FIN));
+		HandoffRef ref = new HandoffRef(answer.getId(), Agent.FIN);
+		Msg msg = Msg.human(msgId, threadId, 3L, mbrId, "법률 관점에서 봐주세요", null, HandoffRef.toPylJson(json, ref));
+		for (Msg stored : List.of(question, answer, msg)) {
+			when(msgs.findById(stored.getId())).thenReturn(Optional.of(stored));
+		}
+		author(userId);
+
+		Handoff handoff = service.resolveBlocking(threadId, msgId, userId).handoff();
+
+		assertThat(handoff.ref()).isEqualTo(ref);
+		assertThat(handoff.messages()).containsExactly(question, answer);
 	}
 
 	@Test

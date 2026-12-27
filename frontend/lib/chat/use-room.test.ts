@@ -1855,6 +1855,60 @@ describe('useRoom — 보낸 직후 연결이 끊긴 메시지(이슈 #564)', ()
     expect(unsentTexts()).toEqual([]);
   });
 
+  it('되돌려 준 넘겨주기를 다시 보내면 같은 앞 답변을 잇고, 앞의 에코가 늦게 와도 한 번만 보인다(이슈 #547)', async () => {
+    const { result, send } = await enter();
+    const handoff = { msgId: 'a1', agent: 'fin' as const };
+    let lost = '';
+    act(() => {
+      lost =
+        result.current.send('@LAW 검토', undefined, undefined, [], 'a1')
+          ?.clientMsgId ?? '';
+    });
+    expect(send.mock.lastCall?.[0]).toMatchObject({ handoffMsgId: 'a1' });
+
+    await reconnect();
+    expect(result.current.unsent).toHaveLength(1);
+    act(() => {
+      result.current.resendUnsent(lost);
+    });
+    expect(send.mock.lastCall?.[0]).toMatchObject({
+      clientMsgId: lost,
+      content: '@LAW 검토',
+      handoffMsgId: 'a1',
+    });
+
+    const late = { ...echo(lost, 'server-1'), handoff } as WsFrame;
+    await receive(late);
+    await receive(late);
+    expect(result.current.unsent).toEqual([]);
+    expect(
+      result.current.state.messages.filter((entry) => entry.id === 'server-1'),
+    ).toMatchObject([{ handoff }]);
+  });
+
+  it('잠긴 방이라 거절된 넘겨주기도 다시 보낼 때 앞 답변을 잇는다(이슈 #547)', async () => {
+    const { result, send } = await enter();
+    let refused = '';
+    act(() => {
+      refused =
+        result.current.send('@LAW 검토', undefined, undefined, [], 'a1')
+          ?.clientMsgId ?? '';
+    });
+    await receive({
+      type: 'error',
+      threadId: THREAD,
+      code: 'THREAD_LOCKED',
+      message: '',
+      traceId: 't',
+      clientMsgId: refused,
+    });
+    act(() => {
+      result.current.resendUnsent(refused);
+    });
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send.mock.lastCall?.[0]).toMatchObject({ handoffMsgId: 'a1' });
+  });
+
   it('토큰을 갱신하며 연결을 갈아 끼워도, 조용히 죽어 있던 옛 연결로 보내 잃은 것은 되돌려 준다', async () => {
     vi.useFakeTimers();
     const { say, unsentTexts } = await enter();

@@ -82,6 +82,12 @@ export interface MessageAttachment {
   fileName: string;
 }
 
+/** 넘겨받아 이어서 묻는 앞 답변(이슈 #547). agent는 그 답변을 쓴 전문가라, 답변을 불러오지 않았어도 이름을 보일 수 있다. */
+export interface HandoffRef {
+  msgId: string;
+  agent: NonNullable<ChatAnswerFrame['agent']>;
+}
+
 /** 참여자 간 일반 대화 메시지. AI 호출 라우팅 정책은 이슈 #13에서 결정 중. */
 export interface ChatMessageFrame {
   type: 'chat.message';
@@ -111,6 +117,9 @@ export interface ChatMessageFrame {
   /** 이 발화의 생성 시각(ISO-8601, 이슈 #417). 이력(MsgItem.createdAt)과 짝이다. 저장 행을 만드는 시각과 수 밀리초~수 초 어긋날
    * 수 있고, 1:1이나 옛 서버는 보내지 않는다. */
   createdAt?: string | null;
+  /** 이 발화가 이어서 묻는 앞 답변(이슈 #547). 서버가 같은 방의 끝난 SOL·FIN·LAW 답변인지 확인한 것만 싣고, 없으면 null이다.
+   * 옛 서버는 보내지 않는다. */
+  handoff?: HandoffRef | null;
 }
 
 /**
@@ -384,6 +393,8 @@ export type WsFrameType = WsFrame['type'];
  * threadId는 말할 방이다(이슈 #161) — 이 커넥션이 구독한 방이어야 하고, 아니면 NOT_SUBSCRIBED가 온다.
  * timeZone은 브라우저의 시간대(IANA 이름, 예: Asia/Seoul)다. 이 발화가 부른 AI 턴이 현재 시각을 답할 때
  * 쓰고, 생략하거나 서버가 해석하지 못하면 서버 기본 시간대를 쓴다.
+ * handoffMsgId는 이어서 물을 앞 답변의 id다(이슈 #547, 협업방 전용) — 같은 방의 끝난 SOL·FIN·LAW 답변이 아니면 서버가 참조만 버리고
+ * 메시지는 그대로 올린다.
  */
 export interface ClientChatMessageFrame {
   type: 'chat.message';
@@ -394,6 +405,7 @@ export interface ClientChatMessageFrame {
   turnId?: string;
   attachmentIds?: string[];
   timeZone?: string;
+  handoffMsgId?: string;
 }
 
 /**

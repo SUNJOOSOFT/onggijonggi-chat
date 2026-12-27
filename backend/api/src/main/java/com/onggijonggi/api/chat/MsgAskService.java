@@ -43,22 +43,24 @@ public class MsgAskService {
 		}
 	}
 
-	/** 물을 메시지의 내용·첨부·올린 시각. 거절이면 rejection만 채워진다. */
-	public record Target(String content, List<MsgFile> files, Instant createdAt, Rejection rejection) {
+	/** 물을 메시지의 내용·첨부·올린 시각과 이어받은 앞 답변(이슈 #547, 없으면 null). 거절이면 rejection만 채워진다. */
+	public record Target(String content, List<MsgFile> files, Instant createdAt, Handoff handoff, Rejection rejection) {
 		static Target rejected(Rejection rejection) {
-			return new Target(null, List.of(), null, rejection);
+			return new Target(null, List.of(), null, null, rejection);
 		}
 	}
 
 	private final MsgRepository msgRepository;
 	private final ThrMbrRepository thrMbrRepository;
 	private final MsgFileService msgFileService;
+	private final MsgHandoffService msgHandoffService;
 
 	public MsgAskService(MsgRepository msgRepository, ThrMbrRepository thrMbrRepository,
-			MsgFileService msgFileService) {
+			MsgFileService msgFileService, MsgHandoffService msgHandoffService) {
 		this.msgRepository = msgRepository;
 		this.thrMbrRepository = thrMbrRepository;
 		this.msgFileService = msgFileService;
+		this.msgHandoffService = msgHandoffService;
 	}
 
 	public Target resolveBlocking(UUID threadId, UUID msgId, UUID userId) {
@@ -80,6 +82,6 @@ public class MsgAskService {
 			return Target.rejected(Rejection.ALREADY_ASKED);
 		}
 		List<MsgFile> files = msgFileService.byMessageBlocking(List.of(msgId)).getOrDefault(msgId, List.of());
-		return new Target(msg.getContent(), files, msg.getCreatedAt(), null);
+		return new Target(msg.getContent(), files, msg.getCreatedAt(), msgHandoffService.ofBlocking(msg), null);
 	}
 }

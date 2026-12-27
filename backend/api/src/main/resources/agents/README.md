@@ -15,6 +15,7 @@ key: fin
 label: FIN
 color: emerald
 description: 재무 분석
+handoff: [law, sol]
 ---
 
 당신은 조직의 의사결정을 지원하는 재무 분석 AI, @FIN입니다.
@@ -26,11 +27,13 @@ description: 재무 분석
 | `label` | 화면에 보이는 이름 |
 | `color` | 배지 색(Tailwind 색 이름) |
 | `description` | 한 줄 역할 |
+| `handoff` | 이 전문가의 답변을 넘겨줄 전문가의 `key` 목록. 답변 아래 [LAW에게도 물어보기] 버튼이 이 순서로 보인다 |
 
-네 항목 모두 필수다. `label`·`color`·`description`은 화면이 쓰는 값(`frontend/lib/collab/agents.ts`,
-`frontend/components/collab/agent-style.ts`)과 같아야 하며, 다르면 프론트 테스트가 실패한다.
+`handoff`만 생략할 수 있고, 생략하면 버튼이 없다. 자기 자신이나 같은 전문가를 두 번 적으면 서버가 뜨지 않는다. `label`·`color`·
+`description`·`handoff`는 화면이 쓰는 값(`frontend/lib/collab/agents.ts`, `frontend/components/collab/agent-style.ts`)과 같아야
+하며, 다르면 프론트 테스트가 실패한다.
 
-`skills`·`knowledge`·`handoff`는 나중에 쓰려고 예약한 이름이다. 그 기능이 들어오기 전에 쓰면 다른 모르는 이름과
+`skills`·`knowledge`는 나중에 쓰려고 예약한 이름이다. 그 기능이 들어오기 전에 쓰면 다른 모르는 이름과
 마찬가지로 서버가 뜨지 않는다.
 
 ## 본문

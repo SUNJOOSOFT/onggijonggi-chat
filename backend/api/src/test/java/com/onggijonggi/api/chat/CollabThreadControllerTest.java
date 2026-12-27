@@ -175,6 +175,17 @@ class CollabThreadControllerTest {
 		assertThat(body).contains("\"participants\":[\"threads-participants-owner\",\"threads-participants-member\"]");
 	}
 
+	/** 화면이 잠긴 방에서 넘겨주기 버튼을 숨길 수 있게 방의 상태를 싣는다(이슈 #547). */
+	@Test
+	void tellsWhetherEachThreadIsLocked() {
+		rooms.openRoom("threads-status-owner");
+		assertThat(listThreadsAs("threads-status-owner")).contains("\"status\":\"ACTIVE\"");
+
+		UUID lockedId = rooms.openRoom("threads-locked-owner");
+		rooms.lockRoom(lockedId);
+		assertThat(listThreadsAs("threads-locked-owner")).contains(lockedId.toString(), "\"status\":\"LOCKED\"");
+	}
+
 	/** ARCHIVED는 삭제가 아니라 목록에서 빠지는 것뿐이라, 별도 보관함 엔드포인트로 계속 찾을 수 있다(#131). */
 	@Test
 	void excludesArchivedThreadsFromTheDefaultListButKeepsThemInTheArchive() {
