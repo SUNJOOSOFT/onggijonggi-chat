@@ -151,7 +151,7 @@ class AgentDefinitions {
 		throw new IllegalStateException("전문가 문서에 sol·fin·law가 아닌 전문가가 있다: " + name + " " + key);
 	}
 
-	private static String sha256(String text) {
+	static String sha256(String text) {
 		try {
 			return HexFormat.of().formatHex(
 					MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8)));

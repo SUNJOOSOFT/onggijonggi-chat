@@ -19,6 +19,6 @@ configMapGenerator:
   - name: keycloak-realm
     files: [../../config/realm-app.json]
   - name: bff-workspace
-    files: [../../config/workspace-setup.yml, ../../config/workspace-setup.default.yml]
+    files: [../../config/workspace-setup.yml, ../../config/workspace-setup.default.yml, ../../config/agent-instructions.yml]
   - name: bff-members
     files: [../../config/members/members.csv]

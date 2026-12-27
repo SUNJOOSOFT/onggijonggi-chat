@@ -152,6 +152,8 @@ kubectl -n ogjg rollout restart deploy/casbin deploy/bff
 
 `workspace-setup.yml`·`members.csv`를 고친 뒤에도 같은 재시작으로 반영한다(k8s에서는 설정 파일이 ConfigMap으로 들어가므로 `apply.sh`를 다시 해야 한다).
 
+회사 지침 파일(`agent-instructions.yml`)도 같은 ConfigMap으로 들어간다. 채웠으면 `apply.sh`를 다시 하고 bff를 재시작한다. 지침 이력이 DB에 하나도 없을 때 한 번만 들여온다([INSTALL.md](INSTALL.md#회사-지침-넣기)).
+
 화면에서 이렇게 보이면 정상이다(비밀번호는 계정 이름과 같다).
 
 | 계정 | 팀·직급 | 협업 채널 / 권한 메뉴 |

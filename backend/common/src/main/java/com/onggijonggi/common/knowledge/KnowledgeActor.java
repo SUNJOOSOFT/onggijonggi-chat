@@ -12,7 +12,9 @@ public record KnowledgeActor(UUID userId, Source source) {
 	/** 시스템 변경의 출처(knw_adt.src_kind). DB는 값이 있는지만 보므로 새 출처는 여기에만 더한다. */
 	public enum Source {
 		ETL,
-		SCHEDULE
+		SCHEDULE,
+		/** 설치 파일에서 처음 한 번 들여옴. */
+		IMPORT
 	}
 
 	public KnowledgeActor {
