@@ -195,9 +195,7 @@ public class ThreadConversationTool {
 		StringBuilder text = new StringBuilder(HEAD);
 		for (Entry entry : slice.entries()) {
 			shown.put(entry.seq(), entry);
-			// 들여쓰지 않으면 메시지 안에 적힌 "#99 [12/24 14:03 …]" 줄이 다른 사람의 메시지로 읽힌다.
-			text.append('#').append(entry.seq()).append(" [").append(entry.label()).append("] ")
-					.append(String.join("\n  ", entry.body().split("\\R", -1))).append('\n');
+			text.append('#').append(entry.seq()).append(' ').append(line(entry)).append('\n');
 		}
 		Extent rest = slice.rest();
 		if (!slice.entries().isEmpty()) used = true;
@@ -227,6 +225,11 @@ public class ThreadConversationTool {
 		text.append(CITE);
 		if (shown.size() > slice.entries().size()) text.append(readSoFar());
 		return text.toString();
+	}
+
+	/** `[이름표] 본문`. 이어지는 줄은 들여쓴다 — 그러지 않으면 메시지 안에 적힌 "#99 [12/24 14:03 …]" 줄이 다른 사람의 메시지로 읽힌다. */
+	static String line(Entry entry) {
+		return "[" + entry.label() + "] " + String.join("\n  ", entry.body().split("\\R", -1));
 	}
 
 	/** 나눠 읽으면 마지막에 받은 부분만으로 회의록을 쓴다(사내 모델로 다섯 번 나눠 읽고 앞 네 번을 모두 빠뜨림). 이 줄이 있으면 다 담는다. */

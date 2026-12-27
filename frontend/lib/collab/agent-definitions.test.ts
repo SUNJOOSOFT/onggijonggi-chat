@@ -15,7 +15,7 @@ const DOCUMENT_ROOT = path.resolve(
   '../../../backend/api/src/main/resources/agents',
 );
 
-/** 머리말은 `이름: 값` 다섯 줄뿐이라 YAML 해석기를 들이지 않는다. 형식 검사는 서버가 한다. */
+/** 머리말은 `이름: 값` 줄뿐이라 YAML 해석기를 들이지 않는다. 형식 검사는 서버가 한다. */
 function header(file: string): Record<string, string> {
   const text = readFileSync(path.join(DOCUMENT_ROOT, file), 'utf-8');
   const lines = text.split('---')[1].trim().split(/\r?\n/);

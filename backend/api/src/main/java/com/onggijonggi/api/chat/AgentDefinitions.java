@@ -34,7 +34,7 @@ class AgentDefinitions {
 	/** 형식 설명서. 전문가 문서가 아니라 건너뛴다. */
 	private static final String README = "README.md";
 
-	private static final Set<String> FIELDS = Set.of("key", "label", "color", "description", "handoff");
+	private static final Set<String> FIELDS = Set.of("key", "label", "color", "description", "handoff", "categories");
 
 	private static final Pattern DOCUMENT = Pattern.compile("\\A---\n(.*?)\n---\n(.*)\\z", Pattern.DOTALL);
 
@@ -102,7 +102,7 @@ class AgentDefinitions {
 			throw new IllegalStateException("전문가 문서의 본문이 비어 있다: " + name);
 		}
 		return new AgentDefinition(agent, field(name, header, "label"), field(name, header, "color"),
-				field(name, header, "description"), handoff(name, header, agent), body, sha256(body));
+				field(name, header, "description"), handoff(name, header, agent), categories(name, header), body, sha256(body));
 	}
 
 	private static Map<String, Object> parseHeader(String name, String header) {
@@ -140,6 +140,18 @@ class AgentDefinitions {
 			targets.add(target);
 		}
 		return List.copyOf(targets);
+	}
+
+	/** 대화 요약에서 먼저 볼 분야(이슈 #532). 적지 않으면 빈 목록이다. */
+	private static List<String> categories(String name, Map<String, Object> header) {
+		if (!header.containsKey("categories")) {
+			return List.of();
+		}
+		if (!(header.get("categories") instanceof List<?> values)
+				|| !values.stream().allMatch(value -> value instanceof String category && !category.isBlank())) {
+			throw new IllegalStateException("전문가 문서 머리말의 categories가 글자 목록이 아니다: " + name);
+		}
+		return values.stream().map(String.class::cast).toList();
 	}
 
 	private static Agent agent(String name, String key) {

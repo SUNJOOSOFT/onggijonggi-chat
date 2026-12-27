@@ -63,6 +63,7 @@ DB 테이블·컬럼과 ES 필드 이름은 **snake_case**로 쓰고, `_`로 분
 | `idx` | `indexing` | 색인 실행 | 예외 | 관용어 — 알고리즘은 `ind`로 `indexed`와 충돌 |
 | `ins` | `instruction` | 지침 | 알고리즘 | - |
 | `inv` | `invitation` | 초대 | 알고리즘 | - |
+| `item` | `item` | 항목 | 알고리즘 | - |
 | `json` | `json` | JSON | 알고리즘 | - |
 | `key` | `key` | 키 | 알고리즘 | - |
 | `keycloak` | `keycloak` | - | 예외 | 고유명사 — 축약하지 않음 |
@@ -116,6 +117,7 @@ DB 테이블·컬럼과 ES 필드 이름은 **snake_case**로 쓰고, `_`로 분
 | `text` | `text` | 텍스트 | 알고리즘 | - |
 | `thr` | `thread` | 대화 스레드 | 알고리즘 | - |
 | `title` | `title` | 제목 | 예외 | 알고리즘 `ttl`은 Time-To-Live로 통용돼 혼동 |
+| `tpc` | `topic` | 안건 | 알고리즘 | - |
 | `trc` | `trace` | 추적 | 알고리즘 | - |
 | `unit` | `unit` | 단위 | 알고리즘 | - |
 | `updated` | `updated` | 수정됨 | 예외 | 관용 — `updated_at`은 범용 관례라 원형 유지 |

@@ -256,6 +256,9 @@ services:
       SPRING_AI_OPENAI_API_KEY:             ${LITELLM_MASTER_KEY}
       SPRING_AI_OPENAI_CHAT_OPTIONS_MODEL:  ${LLM_MODEL:-gemini-3.6-flash}
       APP_LLM_GATEWAY_URL:                  http://litellm:4000
+      # 협업방 대화 배경 요약(#532). 게이트웨이의 모델 이름이다. 비우면 요약하지 않는다. 분야 목록은 문서 태깅과 함께 쓴다.
+      APP_THREAD_SUMMARY_MODEL: ${SUMMARY_MODEL:-}
+      APP_THREAD_SUMMARY_CATEGORIES: ${TAGGING_CATEGORIES:-}
       APP_DOCUMENT_WORKER_URL: http://document-worker:8100
       APP_DOCUMENT_INTERNAL_API_KEY: ${DOCUMENT_WORKER_INTERNAL_API_KEY}
       # 방 문서 검색(#344). elasticsearch 프로필을 켜지 않으면 ES가 없어 검색 결과가 UNAVAILABLE일 뿐 BFF는 정상 기동한다(depends_on 없음).

@@ -50,6 +50,8 @@ spec:
             - {name: SPRING_AI_OPENAI_API_KEY, valueFrom: {secretKeyRef: {name: ogjg-env, key: LITELLM_MASTER_KEY}}}
             - {name: SPRING_AI_OPENAI_CHAT_OPTIONS_MODEL, valueFrom: {secretKeyRef: {name: ogjg-env, key: LLM_MODEL}}}
             - {name: APP_LLM_GATEWAY_URL, value: "http://litellm:4000"}
+            - {name: APP_THREAD_SUMMARY_MODEL, valueFrom: {secretKeyRef: {name: ogjg-env, key: SUMMARY_MODEL, optional: true}}}
+            - {name: APP_THREAD_SUMMARY_CATEGORIES, valueFrom: {secretKeyRef: {name: ogjg-env, key: TAGGING_CATEGORIES, optional: true}}}
             - {name: APP_DOCUMENT_WORKER_URL, value: "http://document-worker:8100"}
             - {name: APP_DOCUMENT_INTERNAL_API_KEY, valueFrom: {secretKeyRef: {name: ogjg-env, key: DOCUMENT_WORKER_INTERNAL_API_KEY}}}
             - {name: APP_RAG_ELASTICSEARCH_URL, value: "http://elasticsearch:9200"}

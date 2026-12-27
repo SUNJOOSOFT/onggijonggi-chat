@@ -4221,7 +4221,7 @@ class ThreadMessageDispatcherTest {
 			MsgPersistenceService persistence, AgentInstructionStore store) {
 		return new ThreadMessageDispatcher(room.registry, llm, persistence, noOpDocumentSearch(), new ObjectMapper(), "test-model",
 				Duration.ofSeconds(120), 20, 20, VirtualTimeScheduler.create(), true, null, null, new AgentDefinitions(),
-				new CurrentTimeTool("Asia/Seoul"), ids -> Mono.just(Map.of()), conversation(), store, 3);
+				new CurrentTimeTool("Asia/Seoul"), ids -> Mono.just(Map.of()), conversation(), store, null, 3);
 	}
 
 	/** 이 지침을 가진 회사의 방에서 답을 하나 받는다. 모델은 webQueries를 차례로 웹에서 찾는다. */
@@ -4885,7 +4885,7 @@ class ThreadMessageDispatcherTest {
 					.pendingAgent(invocation.getArgument(0), room.threadId, invocation.getArgument(1)));
 			dispatcher = new ThreadMessageDispatcher(room.registry, llm, persistence, noOpDocumentSearch(), new ObjectMapper(),
 					"test-model", Duration.ofSeconds(120), maxPending, 20, VirtualTimeScheduler.create(), true, null, null,
-					new AgentDefinitions(), new CurrentTimeTool("Asia/Seoul"), ids -> Mono.just(Map.of()), reader, instructions,
+					new AgentDefinitions(), new CurrentTimeTool("Asia/Seoul"), ids -> Mono.just(Map.of()), reader, instructions, null,
 					maxAgents);
 		}
 
@@ -5005,6 +5005,95 @@ class ThreadMessageDispatcherTest {
 		verify(turn.persistence()).persistHumanMessageAndFetchContextBlocking(id.capture(), anyLong(), any(), any(), any(), anyList(),
 				any(), any(), anyInt());
 		return id.getValue();
+	}
+
+	/**
+	 * 배경 요약(이슈 #532)은 맨 앞 지시 바로 뒤에, 요약과 창 사이의 원문은 창 앞에 온다. 읽지 않은 대화의 수는 요약에만 든 것이고, 답을 받지 못한
+	 * 요청은 사이 원문에서도 뺀다. 요약에 든 주소를 사람이 쓴 것으로 보지 않게 표시한다.
+	 */
+	@Test
+	void collabTurnsReadTheSummaryAndTheMessagesAfterIt() {
+		String at = Instant.now().toString();
+		Msg between = numbered(31, human(UUID.randomUUID(), at, "사이의 말"));
+		Msg failed = numbered(32, human(UUID.randomUUID(), at, "@AI 답 못 받은 요청"));
+		Msg shown = numbered(41, human(UUID.randomUUID(), at, "창 안의 말"));
+		ThreadConversationReader reader = conversation();
+		when(reader.extent(any(), any(), any())).thenReturn(new ThreadConversationReader.Extent(28, 0, 30, Instant.now(), Instant.now()));
+		ThreadSummaryContext summary = summary(new ThreadSummaryContext.Background(List.of(between, failed, shown), "요약 글", null));
+
+		ConversationTurn turn = summaryTurn("@FIN 월세가 얼마였지?", List.of(shown), reader, summary, Set.of(failed.getId()));
+
+		List<ChatMessage> messages = turn.request().messages();
+		assertThat(messages).extracting(ChatMessage::role).containsExactly("system", "user", "user", "user", "system", "user");
+		assertThat(messages.get(1)).isEqualTo(new ChatMessage("user", "요약 글", true));
+		assertThat(messages.get(2).content()).endsWith("사이의 말");
+		assertThat(messages.get(3).content()).endsWith("창 안의 말");
+		assertThat(messages.get(4).content()).contains("그 앞의 메시지 28개는 아직 읽지 않았다");
+		verify(reader).extent(any(), eq(ThreadConversationReader.Range.seqs(0, 30)), any());
+		long answerSeq = lastAnswer(turn.room()).seq();
+		UUID request = requestId(turn);
+		verify(summary).load(eq(turn.room().threadId), eq(List.of(shown)), eq(answerSeq), eq(request), eq(Agent.FIN), any());
+	}
+
+	/** 요약이 밀렸다는 안내는 앞선 대화 안내보다 앞에 온다(이슈 #532) — 기간을 정해 읽으라는 말이 요청에 더 가까워야 지켜진다. */
+	@Test
+	void theLagGuideComesBeforeTheEarlierGuide() {
+		Msg shown = numbered(113, human(UUID.randomUUID(), Instant.now().toString(), "창 안의 말"));
+		ThreadConversationReader reader = conversation();
+		when(reader.extent(any(), any(), any())).thenReturn(new ThreadConversationReader.Extent(110, 0, 112, Instant.now(), Instant.now()));
+
+		List<ChatMessage> messages = summaryTurn("@AI 오늘 회의록", List.of(shown), reader,
+				summary(new ThreadSummaryContext.Background(List.of(shown), "요약 글", "밀렸다")), Set.of()).request().messages();
+
+		assertThat(messages).extracting(ChatMessage::role).containsExactly("system", "user", "user", "system", "system", "user");
+		assertThat(messages.get(3).content()).isEqualTo("밀렸다");
+		assertThat(messages.get(4).content()).contains("아직 읽지 않았다");
+	}
+
+	/** 요약이 꺼졌거나, 없거나, 읽지 못하면 요약이 생기기 전과 똑같이 묻는다(이슈 #532). */
+	@Test
+	void withoutASummaryTheTurnIsUnchanged() {
+		Msg shown = numbered(5, human(UUID.randomUUID(), Instant.now().toString(), "창 안의 말"));
+		List<ChatMessage> before = summaryTurn("@AI 질문", List.of(shown), conversation(), null, Set.of()).request().messages();
+		ThreadSummaryContext off = mock(ThreadSummaryContext.class);
+		ThreadSummaryContext broken = summary(null);
+		when(broken.load(any(), any(), anyLong(), any(), any(), any())).thenThrow(new IllegalStateException("db down"));
+
+		for (ThreadSummaryContext context : List.of(off, broken, summary(ThreadSummaryContext.Background.none(List.of(shown))))) {
+			List<ChatMessage> messages = summaryTurn("@AI 질문", List.of(shown), conversation(), context, Set.of()).request().messages();
+			assertThat(messages.subList(0, 2)).isEqualTo(before.subList(0, 2));
+			assertThat(messages).hasSize(3).last().satisfies(last -> assertThat(last.content()).endsWith("@AI 질문"));
+		}
+		verify(off, never()).load(any(), any(), anyLong(), any(), any(), any());
+	}
+
+	private static ThreadSummaryContext summary(ThreadSummaryContext.Background background) {
+		ThreadSummaryContext summary = mock(ThreadSummaryContext.class);
+		when(summary.enabled()).thenReturn(true);
+		when(summary.load(any(), any(), anyLong(), any(), any(), any())).thenReturn(background);
+		return summary;
+	}
+
+	/** 문맥 창이 window인 턴 하나. unanswered는 답을 받지 못한 요청이다. */
+	private static ConversationTurn summaryTurn(String content, List<Msg> window, ThreadConversationReader reader,
+			ThreadSummaryContext summary, Set<UUID> unanswered) {
+		TestRoom room = new TestRoom();
+		AtomicReference<ChatStreamRequest> sent = new AtomicReference<>();
+		LlmChatStreamService llm = mock(LlmChatStreamService.class);
+		when(llm.streamChat(any())).thenAnswer(invocation -> {
+			sent.set(invocation.getArgument(0));
+			return Flux.just("답");
+		});
+		MsgPersistenceService persistence = mock(MsgPersistenceService.class);
+		when(persistence.allocateSeqBlockBlocking(any(), anyInt())).thenReturn(200L);
+		when(persistence.persistHumanMessageAndFetchContextBlocking(any(), anyLong(), eq(room.threadId), eq(room.userId), any(),
+				anyList(), any(), any(), anyInt())).thenReturn(window);
+		when(persistence.unansweredRequestIdsBlocking(any(), any())).thenReturn(unanswered);
+		new ThreadMessageDispatcher(room.registry, llm, persistence, noOpDocumentSearch(), new ObjectMapper(), "test-model",
+				Duration.ofSeconds(120), 20, 20, VirtualTimeScheduler.create(), true, null, null, new AgentDefinitions(),
+				new CurrentTimeTool("Asia/Seoul"), ids -> Mono.just(Map.of()), reader, null, summary, 3).dispatch(command(room, content));
+		awaitDone(room);
+		return new ConversationTurn(room, sent.get(), persistence);
 	}
 
 	/** 1:1에는 붙이지 않는다(#522) — 도구도 지시도 없다. */

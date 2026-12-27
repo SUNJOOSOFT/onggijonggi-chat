@@ -3,6 +3,7 @@ package com.onggijonggi.api.chat;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.onggijonggi.common.document.TagPrompt;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -60,6 +61,17 @@ class AgentDefinitionsTest {
 		assertThat(definitions.get(Agent.SOL).handoff()).containsExactly(Agent.FIN, Agent.LAW);
 		assertThat(definitions.get(Agent.FIN).handoff()).containsExactly(Agent.LAW, Agent.SOL);
 		assertThat(definitions.get(Agent.LAW).handoff()).containsExactly(Agent.FIN, Agent.SOL);
+	}
+
+	/** 대화 요약에서 먼저 볼 분야(이슈 #532). 기본 분야 목록에 있는 이름이어야 한다. */
+	@Test
+	void productDocumentsNameTheFieldsToReadFirst() {
+		AgentDefinitions definitions = new AgentDefinitions();
+
+		assertThat(definitions.get(Agent.SOL).categories()).isEmpty();
+		assertThat(definitions.get(Agent.FIN).categories()).containsExactly("재무·회계");
+		assertThat(definitions.get(Agent.LAW).categories()).containsExactly("법무·규정", "인사·총무");
+		assertThat(TagPrompt.DEFAULT_CATEGORIES).contains("재무·회계", "법무·규정", "인사·총무");
 	}
 
 	/** 페르소나가 웹 규칙을 말하면 방 문서 검색 결과별 지시(이슈 #368)와 부딪힌다. */
@@ -139,6 +151,15 @@ class AgentDefinitionsTest {
 	@ValueSource(strings = { "law", "", "[hr]", "[fin]", "[law, law]", "[~]" })
 	void rejectsABrokenHandoffList(String handoff) throws IOException {
 		write("fin.md", document("fin", "본문").replace("label:", "handoff: " + handoff + "\nlabel:"));
+
+		assertThatThrownBy(this::load).isInstanceOf(IllegalStateException.class).hasMessageContaining("fin.md");
+	}
+
+	/** 글자 목록이 아니면 막는다(이슈 #532). */
+	@ParameterizedTest
+	@ValueSource(strings = { "재무", "", "[1]", "['']", "[~]" })
+	void rejectsABrokenCategoryList(String categories) throws IOException {
+		write("fin.md", document("fin", "본문").replace("label:", "categories: " + categories + "\nlabel:"));
 
 		assertThatThrownBy(this::load).isInstanceOf(IllegalStateException.class).hasMessageContaining("fin.md");
 	}

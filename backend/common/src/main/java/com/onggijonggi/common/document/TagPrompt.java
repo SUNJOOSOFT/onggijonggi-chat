@@ -138,7 +138,7 @@ public final class TagPrompt {
 	public static Tags parse(String content, Settings settings) {
 		JsonNode node = object(content);
 		if (node == null) return Tags.unclassified();
-		String category = category(text(node.path("category")), settings.categories());
+		String category = categoryOf(text(node.path("category")), settings.categories());
 		Set<String> seen = new HashSet<>();
 		List<String> keywords = new ArrayList<>();
 		// 키워드는 문자열 배열만 받는다(숫자·객체·중첩 배열은 버린다). 대소문자만 다른 것은 한 번만 남긴다.
@@ -188,7 +188,7 @@ public final class TagPrompt {
 	}
 
 	/** 설정 목록에서 같은 카테고리를 찾는다(대소문자·전각 차이는 같게 본다). 돌려주는 값은 설정에 적힌 이름이다. 없으면 미분류. */
-	private static String category(String answer, List<String> categories) {
+	public static String categoryOf(String answer, List<String> categories) {
 		String wanted = normalize(answer);
 		return categories.stream().filter(name -> normalize(name).equals(wanted)).findFirst().orElse(UNCLASSIFIED);
 	}
