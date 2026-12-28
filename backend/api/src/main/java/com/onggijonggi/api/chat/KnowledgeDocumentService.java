@@ -69,8 +69,8 @@ public class KnowledgeDocumentService {
 	}
 
 	private record Document(UUID id, UUID node, String title, List<String> agents, UUID currentVersion, boolean deleted) { }
-	private record Listed(UUID id, UUID node, String title, List<String> agents, UUID currentVersion, UUID user, Instant createdAt,
-			Instant updatedAt) { }
+	private record Listed(UUID id, UUID node, String title, List<String> agents, String category, UUID currentVersion, UUID user,
+			Instant createdAt, Instant updatedAt) { }
 	private record Node(UUID id, boolean attachable) { }
 	private record Version(UUID id, int seq, String hash, String status) {
 		boolean processing() { return status.equals("PROCESSING"); }
@@ -353,15 +353,16 @@ public class KnowledgeDocumentService {
 	}
 
 	private List<KnowledgeDocumentView> views(String where, UUID id) {
-		List<Listed> documents = jdbc.query("select * from knw_doc where " + where + " order by created_at, id", (rs, row) -> new Listed(
-				rs.getObject("id", UUID.class), rs.getObject("wrk_node_id", UUID.class), rs.getString("title"), agents(rs),
+		List<Listed> documents = jdbc.query("select d.*, (select t.ctg from knw_doc_tag t where t.ver_id = d.cur_ver_id) as ctg"
+				+ " from knw_doc d where " + where + " order by created_at, id", (rs, row) -> new Listed(
+				rs.getObject("id", UUID.class), rs.getObject("wrk_node_id", UUID.class), rs.getString("title"), agents(rs), rs.getString("ctg"),
 				rs.getObject("cur_ver_id", UUID.class), rs.getObject("user_id", UUID.class), rs.getTimestamp("created_at").toInstant(),
 				rs.getTimestamp("updated_at").toInstant()), id);
 		// 문서를 먼저 읽고 그 id로 버전을 찾는다. 같은 조건으로 따로 찾으면 그사이 옮긴 문서의 버전을 놓친다.
 		Map<UUID, List<KnowledgeDocumentView.Version>> versions = versionViews(documents.stream().map(Listed::id).toList());
 		return documents.stream().map(document -> {
 			List<KnowledgeDocumentView.Version> own = versions.get(document.id());
-			return new KnowledgeDocumentView(document.id(), document.node(), document.title(), document.agents(),
+			return new KnowledgeDocumentView(document.id(), document.node(), document.title(), document.agents(), document.category(),
 					own.stream().filter(version -> version.id().equals(document.currentVersion())).findFirst().orElse(null), own.get(0),
 					document.user(), document.createdAt(), document.updatedAt());
 		}).toList();

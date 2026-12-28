@@ -35,7 +35,7 @@ import tools.jackson.databind.ObjectMapper;
  * Class Name : IngestionIntegrationTest.java
  * Description : 실제 최신 Flyway 스키마(PostgreSQL)와 nori를 넣은 실제 Elasticsearch, 가짜 문서 워커·임베딩 서버로 ETL 워커를
  *               끝까지 돌린다 — 등록 → READY, 글자 없음·계약 불일치 FAILED, 일시 장애 재시도, 재시도 소진, 처리 중 삭제,
- *               재처리로 이전 회차 정리, 죽은 워커의 회차 재개, 서류철(#536)의 버전 교체·다시 처리·삭제. 방·사용자 FK는 ETL과 무관해 픽스처 연결에서만 건너뛴다.
+ *               재처리로 이전 회차 정리, 죽은 워커의 회차 재개, 서류철(#536)의 버전 교체·다시 처리·삭제·카테고리. 방·사용자 FK는 ETL과 무관해 픽스처 연결에서만 건너뛴다.
  */
 @SpringBootTest
 @Testcontainers(disabledWithoutDocker = true)
@@ -488,6 +488,31 @@ class IngestionIntegrationTest {
 		assertThat(knowledge().status(version)).isEqualTo("CANCELLED");
 		assertThat(knowledge().current(doc)).isNull();
 		assertThat(countBy("knw_doc_chunk", "ver_id", version)).isZero();
+	}
+
+	/** #536: 처리가 끝난 서류철에 카테고리만 붙고, 새 버전으로 바뀌면 새 버전에 따로 붙는다. 방 문서의 태그 표에는 들어가지 않는다. */
+	@Test
+	void theCurrentKnowledgeVersionGetsItsOwnCategory() {
+		String answer = FAKE.chatAnswer;
+		try {
+			var doc = knowledge().document();
+			UUID first = readyKnowledge(doc, "휴가.txt", "휴가 규정이다.");
+			await("카테고리", () -> "인사·총무".equals(category(first)));
+
+			FAKE.chatAnswer = answer.replace("인사·총무", "재무·회계");
+			UUID second = readyKnowledge(doc, "예산.txt", "예산 규정이다.");
+			await("새 버전의 카테고리", () -> "재무·회계".equals(category(second)));
+
+			assertThat(category(first)).isEqualTo("인사·총무");
+			assertThat(jdbc.queryForObject("select count(*) from thr_doc_tag where doc_id in (?, ?)", Integer.class, first, second)).isZero();
+		} finally {
+			FAKE.chatAnswer = answer;
+		}
+	}
+
+	private String category(UUID version) {
+		var rows = jdbc.queryForList("select ctg from knw_doc_tag where ver_id = ?", String.class, version);
+		return rows.isEmpty() ? null : rows.get(0);
 	}
 
 	private KnowledgeFixtures knowledge() {

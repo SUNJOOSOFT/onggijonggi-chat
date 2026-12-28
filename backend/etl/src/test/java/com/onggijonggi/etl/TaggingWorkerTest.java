@@ -12,11 +12,13 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.onggijonggi.common.document.TagPrompt;
 import java.time.Duration;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -26,15 +28,17 @@ import org.junit.jupiter.api.Test;
  * Description : 태깅 작업(#362)의 실패 처리 — 일시 장애면 묶음의 나머지를 미루고 쉬는지(대기 문서가 한꺼번에 실패로 밀리지 않게), 영구 실패는
  *               긴 간격으로 남기고 다음 문서로 넘어가는지, 종료 중 끊긴 태깅은 실패로 남기지 않는지 본다. 스레드는 띄우되 문서 처리 워커를
  *               꺼 둬 스스로 묶음을 돌지 않게 하고, 묶음은 테스트가 직접 돌린다.
+ *               서류철(#536)은 방 문서 대상이 없을 때만 한 건씩 하고 실패 처리는 같은지, 태깅이 꺼진 배포에서 아무 일도 하지 않는지도 본다.
  */
 class TaggingWorkerTest {
 
 	private final TagStore store = mock(TagStore.class);
+	private final KnowledgeTagStore knowledge = mock(KnowledgeTagStore.class);
 	private final Tagger tagger = mock(Tagger.class);
 	private final IngestionWorkers workers = mock(IngestionWorkers.class);
 	private final TaggingProperties settings = TaggingClientTest.properties("http://unused");
 	private final TagIndex index = mock(TagIndex.class);
-	private final TaggingWorker worker = new TaggingWorker(store, tagger, index, mock(ChunkIndex.class), workers, settings);
+	private final TaggingWorker worker = new TaggingWorker(store, knowledge, tagger, index, mock(ChunkIndex.class), workers, settings);
 	private final List<TagStore.Target> targets = List.of(target(), target(), target());
 
 	@AfterEach
@@ -172,6 +176,72 @@ class TaggingWorkerTest {
 		assertThat(TaggingWorker.reason("UNEXPECTED", null)).isEqualTo("UNEXPECTED");
 		assertThat(List.of(Duration.ofDays(7), Duration.ofHours(1), Duration.ofMinutes(1), Duration.ofSeconds(90)).stream().map(TaggingWorker::readable))
 				.containsExactly("7일", "1시간", "1분", "90초");
+	}
+
+	@Test
+	void aKnowledgeDocumentIsTaggedOnlyWhenNoThreadDocumentWaits() {
+		RunStore.Job folder = knowledgeTarget();
+		when(store.targets(anyString(), anyInt())).thenReturn(targets, List.of());
+		when(store.saveDone(any(), any(), anyString(), any(Duration.class))).thenReturn(true);
+		when(knowledge.next(settings.fingerprint())).thenReturn(Optional.of(folder));
+		when(tagger.tag(any(RunStore.Job.class))).thenReturn(new TagPrompt.Tags("기타", List.of("연차"), "요약"));
+		worker.start();
+
+		assertThat(worker.cycle()).isEqualTo(3);
+		verify(knowledge, never()).next(anyString());
+
+		assertThat(worker.cycle()).as("한 건씩 하고 방 문서를 다시 본다").isEqualTo(1);
+		verify(knowledge).saveDone(folder.document(), "기타", settings.fingerprint());
+		verify(tagger).tag(folder);
+		verify(index, times(3)).write(any(), any(), anyString());
+	}
+
+	@Test
+	void aKnowledgeFailureIsRecordedLikeAThreadDocumentFailure() {
+		RunStore.Job folder = knowledgeTarget();
+		when(store.targets(anyString(), anyInt())).thenReturn(List.of());
+		when(knowledge.next(anyString())).thenReturn(Optional.of(folder));
+		when(tagger.tag(folder)).thenThrow(EtlFailure.transientFailure("TAGGING_UNAVAILABLE", "끊김", null))
+				.thenThrow(EtlFailure.permanent("SOURCE_MISSING", "원본 없음")).thenThrow(new IllegalStateException("결함"));
+		worker.start();
+
+		assertThat(worker.cycle()).as("일시 장애면 쉰다").isZero();
+		assertThat(worker.cycle()).as("영구 실패는 다음으로 넘어간다").isEqualTo(1);
+		assertThat(worker.cycle()).isZero();
+
+		verify(knowledge).saveFailed(folder.document(), "TAGGING_UNAVAILABLE", settings.fingerprint(), settings.retryFirstDelay(), settings.retryDelay());
+		verify(knowledge).saveFailed(folder.document(), "SOURCE_MISSING", settings.fingerprint(), settings.permanentRetryDelay(), settings.permanentRetryDelay());
+		verify(knowledge).saveFailed(folder.document(), "UNEXPECTED", settings.fingerprint(), settings.retryFirstDelay(), settings.retryDelay());
+	}
+
+	@Test
+	void aKnowledgeTaggingCutOffByShutdownIsNotRecordedAsAFailure() {
+		when(store.targets(anyString(), anyInt())).thenReturn(List.of());
+		when(knowledge.next(anyString())).thenReturn(Optional.of(knowledgeTarget()));
+		when(tagger.tag(any(RunStore.Job.class))).thenThrow(EtlFailure.transientFailure("TAGGING_UNAVAILABLE", "인터럽트", null));
+
+		assertThat(worker.cycle()).as("시작하지 않은 작업 — 종료 중과 같다").isZero();
+
+		verify(knowledge, never()).saveFailed(any(), anyString(), anyString(), any(Duration.class), any(Duration.class));
+	}
+
+	/** 태깅 서버가 없는 배포에서는 문서 처리가 켜져 있어도 대상을 찾지도, 원본을 읽지도 않는다. */
+	@Test
+	void nothingHappensWithoutATaggingServer() throws InterruptedException {
+		ChunkIndex chunks = mock(ChunkIndex.class);
+		when(workers.isRunning()).thenReturn(true);
+		when(chunks.prepared()).thenReturn(true);
+		var disabled = new TaggingWorker(store, knowledge, tagger, index, chunks, workers, TaggingClientTest.properties(""));
+
+		disabled.start();
+		Thread.sleep(300);
+
+		assertThat(disabled.isRunning()).isFalse();
+		verifyNoInteractions(store, knowledge, tagger, index);
+	}
+
+	private static RunStore.Job knowledgeTarget() {
+		return new RunStore.Job(null, UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), 0, 0, "a.txt", "d", null, KnowledgeRunStore.KIND);
 	}
 
 	private static TagStore.Target target() {

@@ -105,7 +105,8 @@ class KnowledgeDocumentHttpTest {
 		when(documents.history("acme", document)).thenReturn(List.of(new KnowledgeDocumentView.Event(17, "NODE_MOVED", UUID.randomUUID(),
 				json.readTree("{\"nodeId\":\"옛 노드\"}"), null, Instant.now())));
 
-		get("?nodeId=" + node).expectStatus().isOk().expectBody().jsonPath("$[0].id").isEqualTo(document.toString());
+		get("?nodeId=" + node).expectStatus().isOk().expectBody().jsonPath("$[0].id").isEqualTo(document.toString())
+				.jsonPath("$[0].category").isEqualTo("재무·회계");
 		get("/" + document + "/versions").expectStatus().isOk().expectBody().jsonPath("$[0].seq").isEqualTo(1);
 		get("/" + document + "/history").expectStatus().isOk().expectBody()
 				.jsonPath("$[0].before.nodeId").isEqualTo("옛 노드").jsonPath("$[0].after").isEmpty();
@@ -161,7 +162,7 @@ class KnowledgeDocumentHttpTest {
 	}
 
 	private KnowledgeDocumentView view() {
-		return new KnowledgeDocumentView(document, node, "예산 규정", List.of("common", "fin"), null,
+		return new KnowledgeDocumentView(document, node, "예산 규정", List.of("common", "fin"), "재무·회계", null,
 				new KnowledgeDocumentView.Version(version, 1, "규정.txt", 6, "PROCESSING", null, UUID.randomUUID(), Instant.now()),
 				UUID.randomUUID(), Instant.now(), Instant.now());
 	}
