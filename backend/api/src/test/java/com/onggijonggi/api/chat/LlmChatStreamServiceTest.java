@@ -327,6 +327,75 @@ class LlmChatStreamServiceTest {
 		assertThat(toolResponse(prompts.get(1))).contains("2026-10-07T02:00");
 	}
 
+	/**
+	* 답을 쓴 뒤 기억을 저장한 모델에게 결과를 돌려줄 때는 답과 도구 호출이 다른 메시지다(이슈 #541). 한 메시지면 모델이 답을 다시 쓰거나 글을 끝내지
+	* 못한다. 두 번 저장해도 같고, 도구 목록과 호출 id는 그대로다.
+	*/
+	@Test
+	void theAnswerAndTheSavingCallGoBackAsTwoMessages() {
+		List<Prompt> prompts = new CopyOnWriteArrayList<>();
+		AssistantMessage.ToolCall first = new AssistantMessage.ToolCall("c1", "function", SaveMemoryTool.NAME, "{\"fact\":\"하나\",\"kind\":\"STYLE\"}");
+		AssistantMessage.ToolCall second = new AssistantMessage.ToolCall("c2", "function", SaveMemoryTool.NAME, "{\"fact\":\"둘\",\"kind\":\"STYLE\"}");
+		List<String> answer = answers(prompts, AssistantMessage.builder().content("기준은 500만 원입니다.").toolCalls(List.of(first)).build(),
+				AssistantMessage.builder().content("").toolCalls(List.of(second)).build(), new AssistantMessage("저장했습니다."));
+
+		assertThat(String.join("", answer)).isEqualTo("기준은 500만 원입니다.저장했습니다.");
+		assertThat(prompts).hasSize(3);
+		assertThat(prompts.get(1).getInstructions()).extracting(LlmChatStreamServiceTest::shape)
+				.containsExactly("SYSTEM", "USER", "ASSISTANT 기준은 500만 원입니다.", "ASSISTANT [c1]", "TOOL");
+		assertThat(prompts.get(2).getInstructions()).extracting(LlmChatStreamServiceTest::shape)
+				.containsExactly("SYSTEM", "USER", "ASSISTANT 기준은 500만 원입니다.", "ASSISTANT [c1]", "TOOL", "ASSISTANT [c2]", "TOOL");
+		assertThat(prompts).allSatisfy(prompt -> assertThat(((ToolCallingChatOptions) prompt.getOptions()).getToolCallbacks())
+				.extracting(callback -> callback.getToolDefinition().name()).contains(SaveMemoryTool.NAME));
+	}
+
+	/** 찾거나 읽는 도구는 답을 쓰기 전에 부르므로 앞에 쓴 글과 함께 그대로 보낸다. */
+	@Test
+	void otherToolCallsAreSentAsTheyWere() {
+		List<Prompt> prompts = new CopyOnWriteArrayList<>();
+		answers(prompts, AssistantMessage.builder().content("찾아보겠습니다.")
+				.toolCalls(List.of(new AssistantMessage.ToolCall("c1", "function", CurrentTimeTool.NAME, "{}"))).build(), new AssistantMessage("답"));
+
+		assertThat(prompts.get(1).getInstructions()).extracting(LlmChatStreamServiceTest::shape)
+				.containsExactly("SYSTEM", "USER", "ASSISTANT 찾아보겠습니다.[c1]", "TOOL");
+	}
+
+	/** 메시지의 종류와, assistant면 글과 도구 호출 id. */
+	private static String shape(Message message) {
+		if (!(message instanceof AssistantMessage assistant)) return message.getMessageType().name();
+		return "ASSISTANT " + assistant.getText() + (assistant.hasToolCalls() ? assistant.getToolCalls().stream().map(AssistantMessage.ToolCall::id).toList() : "");
+	}
+
+	/** 기억 저장 도구가 붙은 턴에서 모델이 차례로 replies를 돌려준다. */
+	private static List<String> answers(List<Prompt> prompts, AssistantMessage... replies) {
+		ChatModel model = new ChatModel() {
+
+			@Override
+			public ChatOptions getOptions() {
+				return ToolCallingChatOptions.builder().build();
+			}
+
+			@Override
+			public ChatResponse call(Prompt prompt) {
+				throw new UnsupportedOperationException();
+			}
+
+			/** 실제 모델처럼 글을 먼저 흘리고 도구 호출은 다음 조각에 싣는다. */
+			@Override
+			public Flux<ChatResponse> stream(Prompt prompt) {
+				prompts.add(prompt);
+				AssistantMessage reply = replies[prompts.size() - 1];
+				return Flux.just(new AssistantMessage(reply.getText()), AssistantMessage.builder().content("").toolCalls(reply.getToolCalls()).build())
+						.map(message -> new ChatResponse(List.of(new Generation(message))));
+			}
+		};
+		SaveMemoryTool memory = new SaveMemoryTool(mock(ThreadMemoryService.class), UUID.randomUUID(), new CurrentActor(UUID.randomUUID(), "kc-1", "황정민"),
+				UUID.randomUUID(), UUID.randomUUID(), Agent.FIN, () -> false, text -> text, similar -> { }, () -> SeenGrade.NONE);
+		return new LlmChatStreamService(ChatClient.builder(model), new CurrentTimeTool("Asia/Seoul"), mock(WebTools.class))
+				.streamChat(new ChatStreamRequest(UUID.randomUUID(), "test-model", List.of(new ChatMessage("user", "알려주고 기억해줘")), null, null, null, null, null,
+						null, null, null, memory)).collectList().block();
+	}
+
 	/** 도구가 실패해도 지금처럼 오류 문장이 모델에 돌아가 답이 이어지고, 공통 지점에는 실패로 기록된다(이슈 #390). */
 	@Test
 	void failingToolIsRecordedAndTheLoopContinuesAsBefore() {

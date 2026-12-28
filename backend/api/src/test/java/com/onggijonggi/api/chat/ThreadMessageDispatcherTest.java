@@ -5153,6 +5153,33 @@ class ThreadMessageDispatcherTest {
 		assertThat(unconfigured.ask("@FIN 기억해줘").memoryTool()).isNull();
 	}
 
+	/** 저장한 뒤에 쓴 글은 앞의 답과 문단이 나뉜다(이슈 #541). 모델이 줄을 바꿨거나 저장부터 했거나 다른 도구를 썼으면 그대로 둔다. */
+	@Test
+	void whatIsWrittenAfterSavingStartsANewParagraph() {
+		assertThat(answerAround("saveMemory", "기준은 500만 원입니다.", "저장했습니다.")).isEqualTo("기준은 500만 원입니다.\n\n저장했습니다.");
+		assertThat(answerAround("saveMemory", "기준은 500만 원입니다.\n\n", "저장했습니다.")).isEqualTo("기준은 500만 원입니다.\n\n저장했습니다.");
+		assertThat(answerAround("saveMemory", "", "저장했습니다.")).isEqualTo("저장했습니다.");
+		assertThat(answerAround("readConversation", "대화를 읽고 ", "답합니다.")).isEqualTo("대화를 읽고 답합니다.");
+	}
+
+	/** before를 쓰고 도구를 부른 뒤 after를 한 글자씩 쓴 답. 화면이 이어 붙인 글과 저장된 글이 같아야 한다. */
+	private static String answerAround(String toolName, String before, String after) {
+		ThreadMemoryService memories = memories(MemoryRecall.NONE);
+		when(memories.enabled()).thenReturn(true);
+		SkillsRoom room = new SkillsRoom((SkillDefinitions) null, memories, request -> Flux.concat(Flux.fromArray(before.split("")), Flux.defer(() -> {
+			ToolCallback[] tools = request.toolExecutions().wrap(org.springframework.ai.support.ToolCallbacks.from(request.memoryTool(), request.conversationTool()));
+			java.util.Arrays.stream(tools).filter(tool -> tool.getToolDefinition().name().equals(toolName)).findFirst().orElseThrow()
+					.call(toolName.equals("saveMemory") ? "{\"fact\":\"하나\",\"kind\":\"STYLE\"}" : "{}");
+			return Flux.empty();
+		}), Flux.fromArray(after.split(""))));
+		room.ask("@FIN 알려주고 기억해줘");
+		String shown = room.room.frames.stream().filter(ChatAnswerFrame.class::isInstance).map(ChatAnswerFrame.class::cast)
+				.filter(frame -> frame.status() == ChatAnswerStatus.STREAMING).map(ChatAnswerFrame::delta).collect(java.util.stream.Collectors.joining());
+		assertThat(ended(room)).extracting(ChatAnswerFrame::content).containsExactly(shown);
+		verify(room.persistence, timeout(1000)).completeBlocking(any(), eq(shown), any(), any(), any());
+		return shown;
+	}
+
 	/** 확인 문구는 서버가 저장한 사실로 그린다(이슈 #541). 답이 끝났든 중지됐든 실패했든 저장한 기억이 끝 프레임에 실린다. */
 	@Test
 	void theEndFrameCarriesTheMemoriesSavedInTheTurn(@TempDir Path folder) throws Exception {

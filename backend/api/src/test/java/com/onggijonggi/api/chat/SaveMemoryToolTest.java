@@ -58,7 +58,7 @@ class SaveMemoryToolTest {
 
 	@Test
 	void theRequestCarriesTheMessageTheAnswerAndTheArguments() {
-		assertThat(tool.saveMemory(" 기준은  500만 원이다 ", true, "2026-07-01", null, null, null)).isEqualTo("저장했습니다: 기준은 500만 원이다");
+		assertThat(tool.saveMemory(" 기준은  500만 원이다 ", true, "2026-07-01", null, null, null)).isEqualTo("저장했습니다: 기준은 500만 원이다" + SaveMemoryTool.AFTER_ANSWER);
 
 		ThreadMemoryService.Save command = commands().get(0);
 		assertThat(command.originMsg()).isEqualTo(origin);
@@ -85,7 +85,7 @@ class SaveMemoryToolTest {
 		try {
 			List<Callable<String>> calls = new ArrayList<>();
 			for (int i = 0; i < 4; i++) calls.add(() -> save(" 하나 "));
-			for (var result : threads.invokeAll(calls)) assertThat(result.get()).isEqualTo("저장했습니다: 하나");
+			for (var result : threads.invokeAll(calls)) assertThat(result.get()).isEqualTo("저장했습니다: 하나" + SaveMemoryTool.AFTER_ANSWER);
 		} finally {
 			threads.shutdownNow();
 		}
@@ -107,7 +107,8 @@ class SaveMemoryToolTest {
 						new ThreadMemoryService.Similar(UUID.randomUUID(), "기준은 400만 원이다", LocalDate.of(2026, 7, 3), true, Grade.NORMAL)), true)).when(memories).save(any());
 
 		assertThat(save("기준은 500만 원이다")).startsWith("비슷한 기억이 있습니다. 저장하지 않았습니다.")
-				.contains("- 기준은 300만 원이다 (id " + old + ", 2026-07-02 저장)", "2026-07-03 저장, 관리자 승인을 기다리는 중", "대체할지 따로 남길지 사용자에게 묻습니다");
+				.contains("- 기준은 300만 원이다 (2026-07-02 저장)", "2026-07-03 저장, 관리자 승인을 기다리는 중", "대체할지 따로 남길지 사용자에게 묻습니다")
+				.as("모델이 답에 옮겨 적으므로 id를 주지 않는다").doesNotContain(old.toString());
 		assertThat(tool.saved()).isEmpty();
 		assertThat(tool.saveMemory("기준은 500만 원이다", null, null, old.toString(), null, null)).contains("사용자가 아직 답하지 않았습니다");
 		assertThat(tool.saveMemory("기준은 오백만 원이다", null, null, null, true, null)).contains("사용자가 아직 답하지 않았습니다");
@@ -153,13 +154,13 @@ class SaveMemoryToolTest {
 	void aRequestAlreadyWaitingForApprovalIsNotOfferedForReplacement() {
 		doReturn(new ThreadMemoryService.Outcome(null,
 				List.of(new ThreadMemoryService.Similar(UUID.randomUUID(), "하나", LocalDate.of(2026, 7, 2), true, Grade.NORMAL)), true)).when(memories).save(any());
-		assertThat(save("하나")).contains("이미 승인을 기다리고 있으니").doesNotContain("대체할지 따로 남길지");
+		assertThat(save("하나")).isEqualTo("저장하지 못했습니다. 비슷한 기억이 이미 관리자의 승인을 기다리고 있습니다: 하나" + SaveMemoryTool.AFTER_ANSWER);
 	}
 
 	/** 대화를 읽은 턴에서는 모델이 문장 끝에 메시지 번호를 붙인다. 다른 방에서는 뜻이 없는 표시다. */
 	@Test
 	void messageNumberMarksAreNotStored() {
-		assertThat(tool.saveMemory("기준은 500만 원이다 [[12]]", null, null, "기준은 300만 원이다 [[12]]", null, null)).isEqualTo("저장했습니다: 기준은 500만 원이다");
+		assertThat(tool.saveMemory("기준은 500만 원이다 [[12]]", null, null, "기준은 300만 원이다 [[12]]", null, null)).startsWith("저장했습니다: 기준은 500만 원이다\n");
 		assertThat(commands().get(0).replaces().strip()).isEqualTo("기준은 300만 원이다");
 	}
 
