@@ -28,6 +28,11 @@ record ToolActivity(String kind, String target) {
 		return new ToolActivity(THINKING, null);
 	}
 
+	/** 스킬 불러오기(이슈 #539). 인자의 이름은 모델이 쓴 글이라 싣지 않고, 그 턴의 스킬 목록에서 찾은 화면용 이름을 받는다. 없으면 null이다. */
+	static ToolActivity skillLoad(String label) {
+		return new ToolActivity("SKILL_LOAD", shorten(label));
+	}
+
 	static Optional<ToolActivity> of(String toolName, String input, ObjectMapper json) {
 		return switch (toolName) {
 			// 도구 이름은 각 도구의 @Tool(name) 상수다 — 이름을 바꾸면 여기도 함께 바뀌고, 매핑이 빠진 도구는
@@ -43,12 +48,13 @@ record ToolActivity(String kind, String target) {
 			case ThreadDocumentCreateTool.NAME ->
 				Optional.of(new ToolActivity("DOCUMENT_CREATE", shorten(argument(input, "title", json))));
 			case ThreadConversationTool.NAME -> Optional.of(new ToolActivity("CONVERSATION_READ", null));
+			case LoadSkillTool.NAME -> Optional.of(skillLoad(null));
 			default -> Optional.of(new ToolActivity("TOOL", null));
 		};
 	}
 
 	/** 인자 JSON에서 그 키의 문자열 하나. 모델이 만든 값이라 줄바꿈·제어 문자가 섞일 수 있어 한 줄로 바꾼다. */
-	private static String argument(String input, String key, ObjectMapper json) {
+	static String argument(String input, String key, ObjectMapper json) {
 		try {
 			JsonNode value = json.readTree(input).get(key);
 			if (value == null || !value.isString()) {

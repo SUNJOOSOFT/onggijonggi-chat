@@ -495,14 +495,16 @@ class ThreadWebSocketHandlerTest {
 		try {
 			assertThat(subscribed.await(5, TimeUnit.SECONDS)).isTrue();
 			writerOutbound.tryEmitNext("{\"type\":\"chat.typing\",\"threadId\":\"" + threadId + "\",\"active\":true}");
-			writerOutbound.tryEmitNext(WsTestExchange.chatMessageFrame(threadId, "after typing"));
+			// 거절되면 오류의 traceId가 여기 실은 turnId인지로, 서버가 어디까지 읽었는지 가린다.
+			String sent = WsTestExchange.chatMessageFrame(threadId, "after typing");
+			writerOutbound.tryEmitNext(sent);
 
 			assertThat(writerReceivedOne.await(5, TimeUnit.SECONDS))
-					.as("입력한 쪽이 메시지를 받는다. 입력한 쪽이 받은 것 %s, 다른 쪽이 받은 것 %s, 연결 오류 %s",
-							writerAll, readerAll, failure.get()).isTrue();
+					.as("입력한 쪽이 메시지를 받는다. 보낸 것 %s, 입력한 쪽이 받은 것 %s, 다른 쪽이 받은 것 %s, 연결 오류 %s",
+							sent, writerAll, readerAll, failure.get()).isTrue();
 			assertThat(readerReceivedBoth.await(5, TimeUnit.SECONDS))
-					.as("다른 쪽이 입력 중 알림과 메시지를 받는다. 입력한 쪽이 받은 것 %s, 다른 쪽이 받은 것 %s, 연결 오류 %s",
-							writerAll, readerAll, failure.get()).isTrue();
+					.as("다른 쪽이 입력 중 알림과 메시지를 받는다. 보낸 것 %s, 입력한 쪽이 받은 것 %s, 다른 쪽이 받은 것 %s, 연결 오류 %s",
+							sent, writerAll, readerAll, failure.get()).isTrue();
 			assertThat(failure.get()).isNull();
 
 			ChatTypingFrame typing = (ChatTypingFrame) objectMapper.readValue(readerReceived.get(0), WsFrame.class);

@@ -74,7 +74,12 @@ public class LlmChatStreamService {
 		// 도구 루프(ToolCallingAdvisor)·스트림은 손대지 않는다.
 		TurnToolExecutions toolExecutions = request.toolExecutions() != null ? request.toolExecutions()
 				: new TurnToolExecutions(request.sessionId(), null, List.of());
-		ToolCallback[] callbacks = toolExecutions.wrap(ToolCallbacks.from(tools.toArray()));
+		List<ToolCallback> turnTools = new ArrayList<>(List.of(ToolCallbacks.from(tools.toArray())));
+		// 설명이 턴마다 달라 @Tool이 아니라 ToolCallback으로 온다(이슈 #539).
+		if (request.skillTool() != null) {
+			turnTools.add(request.skillTool());
+		}
+		ToolCallback[] callbacks = toolExecutions.wrap(turnTools.toArray(ToolCallback[]::new));
 		// 모델이 이 턴에 없는 도구 이름을 부르면 UnknownToolResolver가 이 목록을 보여 주며 다시 고르게 한다(이슈 #440).
 		toolContext.put(UnknownToolResolver.AVAILABLE_TOOLS,
 				Arrays.stream(callbacks).map(callback -> callback.getToolDefinition().name()).toList());

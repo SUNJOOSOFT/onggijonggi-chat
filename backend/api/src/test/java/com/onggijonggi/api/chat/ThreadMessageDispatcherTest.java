@@ -11,6 +11,9 @@ import com.onggijonggi.common.chat.domain.MsgStatus;
 import com.onggijonggi.common.chat.domain.ThrKind;
 import com.onggijonggi.common.document.DocumentGrade;
 import com.onggijonggi.common.document.Grade;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
@@ -36,6 +39,7 @@ import java.util.stream.Stream;
 import java.util.function.Consumer;
 import org.assertj.core.groups.Tuple;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -4857,6 +4861,154 @@ class ThreadMessageDispatcherTest {
 
 		eventually(() -> assertThat(agents.ended()).hasSize(2));
 		verify(agents.llm, after(200).times(2)).streamChat(any());
+	}
+
+	/** 내장 스킬(이슈 #539)은 전문가마다 다르게 보이고, 1:1에는 도구가 없다. */
+	@Test
+	void eachExpertIsOfferedItsOwnSkills(@TempDir Path folder) throws Exception {
+		SkillsRoom skills = new SkillsRoom(testSkills(folder), request -> Flux.just("답"));
+
+		assertThat(skills.ask("@AI 질문").skillTool().getToolDefinition().description()).contains("- meeting-minutes: 설명")
+				.doesNotContain("fin-check", "law-check");
+		assertThat(skills.ask("@FIN 질문").skillTool().getToolDefinition().description()).contains("- meeting-minutes: 설명", "- fin-check: 설명")
+				.doesNotContain("law-check");
+		assertThat(skills.ask("@LAW 질문").skillTool().getToolDefinition().description()).contains("- meeting-minutes: 설명", "- law-check: 설명")
+				.doesNotContain("fin-check");
+
+		skills.dispatcher.dispatch(directCommand(skills.room, "회의록 써줘", UUID.randomUUID(), reservedTurn()));
+		eventually(() -> assertThat(skills.requests).hasSize(4));
+		assertThat(skills.requests.get(3).skillTool()).isNull();
+	}
+
+	/** 쓸 수 있는 스킬이 없는 전문가에게는 도구를 붙이지 않는다. */
+	@Test
+	void noSkillToolWithoutAUsableSkill(@TempDir Path folder) throws Exception {
+		writeSkill(folder, "fin-check", "재무 검토", "fin");
+		SkillsRoom skills = new SkillsRoom(new SkillDefinitions(folder.toUri().toString(), 6000), request -> Flux.just("답"));
+
+		assertThat(skills.ask("@AI 질문").skillTool()).isNull();
+		assertThat(skills.ask("@FIN 질문").skillTool()).isNotNull();
+	}
+
+	/** 회의록은 첫 전문가만 쓴다(이슈 #548). 뒤 전문가에게는 회의록 스킬만 보이지 않는다. */
+	@Test
+	void laterExpertsAreNotOfferedTheMinutesSkill(@TempDir Path folder) throws Exception {
+		SkillsRoom skills = new SkillsRoom(testSkills(folder), request -> Flux.just("답"));
+
+		skills.dispatcher.dispatch(command(skills.room, "@FIN @LAW @SOL 회의록 만들어줘"));
+
+		eventually(() -> assertThat(skills.requests).hasSize(3));
+		assertThat(skills.requests.get(0).skillTool().getToolDefinition().description()).contains("meeting-minutes", "fin-check");
+		assertThat(skills.requests.get(1).skillTool().getToolDefinition().description()).contains("law-check").doesNotContain("meeting-minutes");
+		assertThat(skills.requests.get(1).skillTool().call("{\"name\":\"meeting-minutes\"}")).contains("쓸 수 있는 스킬: law-check");
+		assertThat(skills.requests.get(2).skillTool()).as("남는 스킬이 없다").isNull();
+	}
+
+	/**
+	* 불러오는 동안 방에는 스킬의 화면용 이름이 보이고(시작과 끝이 같다), 못 쓰는 이름이면 모델이 쓴 글을 내보내지 않는다. 본문을 돌려준
+	* 스킬만 답변의 추적에 남고 인용에는 넣지 않는다.
+	*/
+	@Test
+	void aLoadedSkillIsShownByItsLabelAndKeptInTheTrace(@TempDir Path folder) throws Exception {
+		SkillDefinitions definitions = testSkills(folder);
+		SkillsRoom skills = new SkillsRoom(definitions, request -> {
+			loadSkill(request, "meeting-minutes");
+			loadSkill(request, "meeting-minutes");
+			loadSkill(request, "law-check");
+			return Flux.just("답");
+		});
+
+		skills.ask("@FIN 회의록 써줘");
+
+		String version = definitions.usableBy(null).get(0).version();
+		verify(skills.persistence, timeout(1000)).completeBlocking(any(), eq("답"), eq(null),
+				contains("\"skills\":{\"meeting-minutes\":\"" + version + "\"}"), any());
+		assertThat(skills.room.frames.stream().filter(ChatActivityFrame.class::isInstance).map(ChatActivityFrame.class::cast)
+				.filter(frame -> frame.kind().equals("SKILL_LOAD")))
+				.extracting(ChatActivityFrame::target, ChatActivityFrame::active)
+				.containsExactly(tuple("회의록 작성", true), tuple("회의록 작성", false), tuple("회의록 작성", true),
+						tuple("회의록 작성", false), tuple(null, true), tuple(null, false));
+	}
+
+	/** 실패하거나 중지한 답변에도 불러온 스킬이 남는다. 하나도 안 불렀으면 칸이 없다. */
+	@Test
+	void failedAndStoppedAnswersKeepTheirLoadedSkills(@TempDir Path folder) throws Exception {
+		SkillDefinitions definitions = testSkills(folder);
+		SkillsRoom failing = new SkillsRoom(definitions, request -> {
+			loadSkill(request, "meeting-minutes");
+			return Flux.error(new IllegalStateException("gateway failure"));
+		});
+		failing.dispatcher.dispatch(command(failing.room, "@AI 회의록"));
+		verify(failing.persistence, timeout(1000)).failBlocking(any(), eq(MsgStatus.FAILED), contains("\"skills\":{\"meeting-minutes\":"));
+
+		SkillsRoom stopping = new SkillsRoom(definitions, request -> {
+			loadSkill(request, "meeting-minutes");
+			return Flux.never();
+		});
+		UUID turnId = UUID.randomUUID();
+		stopping.dispatcher.dispatch(command(stopping.room, "@AI 회의록", turnId));
+		eventually(() -> assertThat(stopping.requests).singleElement()
+				.satisfies(request -> assertThat(request.skillTool().loaded()).isNotEmpty()));
+		stopping.dispatcher.cancel(stopping.room.threadId, turnId, stopping.room.participant.subject());
+		verify(stopping.persistence, timeout(1000)).cancelBlocking(any(), eq(""), contains("\"skills\":{\"meeting-minutes\":"), any());
+
+		SkillsRoom unused = new SkillsRoom(definitions, request -> Flux.just("답"));
+		unused.ask("@AI 질문");
+		verify(unused.persistence, timeout(1000)).completeBlocking(any(), eq("답"), any(),
+				eq("{\"model\":\"test-model\",\"instructions\":{}}"), any());
+	}
+
+	/** 공통 회의록 스킬 하나와 재무·법률 스킬 하나씩. */
+	private static SkillDefinitions testSkills(Path folder) throws IOException {
+		writeSkill(folder, "meeting-minutes", "회의록 작성", "common");
+		writeSkill(folder, "fin-check", "재무 검토", "fin");
+		writeSkill(folder, "law-check", "법률 검토", "law");
+		return new SkillDefinitions(folder.toUri().toString(), 6000);
+	}
+
+	private static void writeSkill(Path folder, String name, String label, String experts) throws IOException {
+		Files.createDirectories(folder.resolve(name));
+		Files.writeString(folder.resolve(name).resolve("SKILL.md"), SkillDefinitionsTest.skill(name, experts, name + " 본문")
+				.replace("이름", label));
+	}
+
+	/** 모델이 부르듯 턴의 도구 실행 지점을 거쳐 부른다. */
+	private static void loadSkill(ChatStreamRequest request, String name) {
+		request.toolExecutions().wrap(new ToolCallback[] { request.skillTool() })[0].call("{\"name\":\"" + name + "\"}");
+	}
+
+	/** 내장 스킬이 있는 방. 모델은 받은 요청으로 model이 돌려주는 답을 흘린다. */
+	private static final class SkillsRoom {
+
+		private final TestRoom room = new TestRoom();
+
+		private final MsgPersistenceService persistence = instructedPersistence(room);
+
+		private final List<ChatStreamRequest> requests = new CopyOnWriteArrayList<>();
+
+		private final ThreadMessageDispatcher dispatcher;
+
+		SkillsRoom(SkillDefinitions skills, java.util.function.Function<ChatStreamRequest, Flux<String>> model) {
+			LlmChatStreamService llm = mock(LlmChatStreamService.class);
+			when(llm.streamChat(any())).thenAnswer(invocation -> {
+				ChatStreamRequest request = invocation.getArgument(0);
+				requests.add(request);
+				return model.apply(request);
+			});
+			dispatcher = new ThreadMessageDispatcher(room.registry, llm, persistence, noOpDocumentSearch(), new ObjectMapper(),
+					"test-model", Duration.ofSeconds(120), 20, 20, VirtualTimeScheduler.create(), true, null, null,
+					new AgentDefinitions(), skills, new CurrentTimeTool("Asia/Seoul"), ids -> Mono.just(Map.of()), conversation(),
+					null, null, null, 3);
+		}
+
+		/** 답이 끝날 때까지 기다린다. */
+		ChatStreamRequest ask(String content) {
+			int turn = requests.size();
+			dispatcher.dispatch(command(room, content));
+			eventually(() -> assertThat(room.frames.stream().filter(ChatAnswerFrame.class::isInstance).map(ChatAnswerFrame.class::cast)
+					.filter(answer -> answer.status() == ChatAnswerStatus.DONE)).hasSize(turn + 1));
+			return requests.get(turn);
+		}
 	}
 
 	/** 전문가를 여럿 부르는 방(이슈 #548). 모델의 답은 테스트가 턴마다 직접 흘린다. 첫 메시지의 번호는 100이다. */

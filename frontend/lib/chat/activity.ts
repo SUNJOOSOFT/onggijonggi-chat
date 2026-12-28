@@ -18,6 +18,7 @@ const LABEL_BY_KIND: Record<string, string> = {
   DOCUMENT_REVISE: '개정본 만드는 중…',
   DOCUMENT_CREATE: '문서 만드는 중…',
   CONVERSATION_READ: '지난 대화 읽는 중…',
+  SKILL_LOAD: '업무 절차 불러오는 중…',
   // 도구가 아니라 첫 글자를 기다리는 중(이슈 #413 결정 9). 1:1의 문구다 — 협업방은 collabActivityLabel이 고른다.
   THINKING: '생각 중…',
 };
@@ -29,7 +30,7 @@ export const WAITING_LABEL = '앞 답변이 끝나면 시작합니다';
 
 const GENERIC_LABEL = '작업 중…';
 
-/** 진행 중 표시 문구. 대상(검색어·주소·파일 이름)이 있으면 뒤에 붙인다. */
+/** 진행 중 표시 문구. 대상(검색어·주소·파일 이름·스킬 이름)이 있으면 뒤에 붙인다. */
 export function activityLabel(kind: string, target: string | null): string {
   const label = LABEL_BY_KIND[kind] ?? GENERIC_LABEL;
   if (!target) return label;
