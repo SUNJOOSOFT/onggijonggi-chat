@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 import com.fasterxml.jackson.annotation.JsonSubTypes;
+import com.onggijonggi.common.document.Grade;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -70,7 +71,7 @@ class WsFrameGoldenTest {
 						Citation.web("https://example.com/a", "웹 제목", "웹 요약", "검색어", true),
 						Citation.conversation("10/16 14:03 황정민 대리", "대화 발췌", ORIGIN_MSG_ID),
 						Citation.knowledge(UUID.fromString("99999999-9999-4999-8999-999999999999"), "예산 편성 규정", "서류철 발췌", 0.82,
-								"99999999-9999-4999-8999-999999999999:4:0", "page=4", "재무팀", 3)),
+								"99999999-9999-4999-8999-999999999999:4:0", "page=4", "재무팀", 3, Grade.INTERNAL)),
 				false,
 				// offset·mine은 이슈 #413 — 이 조각이 답변의 12번째 글자부터이고, 받는 사람이 요청자다. content(전체 내용)는
 				// 끝 프레임·들어올 때 프레임에만 실려 조각에서는 null이다. 요청자 subject는 직렬화하지 않아 샘플에서 비운다.

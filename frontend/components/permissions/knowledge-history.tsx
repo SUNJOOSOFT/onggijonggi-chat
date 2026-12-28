@@ -3,10 +3,12 @@
  설 명 : 서류철과 스킬의 버전 목록과 변경 이력(이슈 #538·#540). 버전 한 줄의 모양은 탭마다 다르다.
  *********************************************************/
 
-import { type ReactNode, useEffect, useState } from 'react';
+import { type ReactNode, useContext, useEffect, useState } from 'react';
 
+import { GradesContext } from '@/components/grade-chip';
 import type { KnowledgeEvent, KnowledgeNode } from '@/lib/api/knowledge';
-import { markLabels } from '@/lib/knowledge/documents';
+import type { Grade } from '@/lib/api/thread-documents';
+import { markLabels, recordedGrade, timeOf } from '@/lib/knowledge/documents';
 import { nodePath } from './knowledge-node-tree';
 import { messageOf } from './management-controls';
 
@@ -25,6 +27,7 @@ export function KnowledgeHistory<V>({
 }) {
   const [details, setDetails] = useState<[V[], KnowledgeEvent[]] | null>(null);
   const [error, setError] = useState('');
+  const { gradeNames } = useContext(GradesContext);
   // biome-ignore lint/correctness/useExhaustiveDependencies: 새로 읽은 목록이 같은 내용이면 다시 읽지 않는다.
   useEffect(() => {
     let alive = true;
@@ -60,8 +63,9 @@ export function KnowledgeHistory<V>({
       <ol aria-label="변경 이력" className="flex flex-col gap-1">
         {events.map((event) => (
           <li key={event.seq} className="break-words">
-            {timeOf(event.createdAt)} · {personOf(event.actorName)} ·{' '}
-            {describeEvent(event, nodes)}
+            {timeOf(event.createdAt)} · {whoOf(event)} ·{' '}
+            {describeEvent(event, nodes, gradeNames)}
+            {event.reason && ` · 이유: ${event.reason}`}
           </li>
         ))}
       </ol>
@@ -69,17 +73,31 @@ export function KnowledgeHistory<V>({
   );
 }
 
-export const timeOf = (value: string) =>
-  new Date(value).toLocaleString('ko-KR');
 export const personOf = (name: string | null) =>
   name ?? '이름을 알 수 없는 관리자';
+
+const whoOf = ({ source, actorName }: KnowledgeEvent) =>
+  source === null
+    ? personOf(actorName)
+    : source === 'ETL'
+      ? 'AI 판정'
+      : '시스템';
 
 function describeEvent(
   { action, before, after }: KnowledgeEvent,
   nodes: readonly KnowledgeNode[],
+  gradeNames: Record<Grade, string>,
 ): string {
   const place = (id?: string) => (id ? nodePath(nodes, id) : '');
-  const attached = `${place(after?.nodeId)} · ${markLabels(after?.agents ?? [])}`;
+  const attached = [
+    place(after?.nodeId),
+    markLabels(after?.agents ?? []),
+    after?.grade && recordedGrade(after, gradeNames),
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  const grades = () =>
+    `(${recordedGrade(before, gradeNames)} → ${recordedGrade(after, gradeNames)})`;
   const versions = `v${before?.version} → v${after?.version}`;
   switch (action) {
     case 'REGISTERED':
@@ -102,6 +120,14 @@ function describeEvent(
       return `옮김(${place(before?.nodeId)} → ${place(after?.nodeId)})`;
     case 'DELETED':
       return '삭제';
+    case 'PICKED':
+      return `등급 고름${grades()}`;
+    case 'RAISED':
+      return `등급 올림${grades()}`;
+    case 'LOWERED':
+      return `등급 낮춤${grades()}`;
+    case 'ACCEPTED':
+      return `AI 판정을 받아들임(${recordedGrade(after, gradeNames)})`;
     default:
       return action;
   }

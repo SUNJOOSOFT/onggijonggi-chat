@@ -1,15 +1,17 @@
 /********************************************************
  파일명 : documents.ts (lib/knowledge)
- 설 명 : 서류철 관리 화면(이슈 #538)이 서버 값을 사람 말로 바꾸는 규칙 — 처리 상태와 실패 이유, 카테고리로 추천하는 전문가,
+ 설 명 : 서류철 관리 화면(이슈 #538)이 서버 값을 사람 말로 바꾸는 규칙 — 처리 상태와 실패 이유, 등급(이슈 #545), 카테고리로 추천하는 전문가,
  보내기 전에 하는 파일 확인. 순수 함수만 둔다.
  *********************************************************/
 
 import { friendlyMessageForCode } from '@/lib/api/errors';
 import type {
   KnowledgeDocument,
+  KnowledgeGrading,
   KnowledgeMark,
   KnowledgeVersion,
 } from '@/lib/api/knowledge';
+import type { DocumentGrade, Grade } from '@/lib/api/thread-documents';
 import { agentInfo } from '@/lib/collab/agents';
 
 /** 화면에 나열하는 순서. 서버가 돌려주는 순서와 같다. */
@@ -70,7 +72,8 @@ export function describeStatus(document: KnowledgeDocument): {
   tone: 'using' | 'working' | 'failed';
   failures: KnowledgeFailure[];
 } {
-  const { current, latest } = document;
+  const { current, latest, grading } = document;
+  const used = grading.blocked === null;
   const newer = current !== null && current.id !== latest.id;
   const failures = (newer ? [latest, current] : [latest])
     .filter(
@@ -81,7 +84,7 @@ export function describeStatus(document: KnowledgeDocument): {
       version,
       reason: failureReason(version.error),
       keeps:
-        current === null
+        current === null || !used
           ? null
           : version.id === current.id
             ? `다시 처리하지 못했지만 이 버전(v${current.seq})을 계속 씁니다.`
@@ -92,17 +95,88 @@ export function describeStatus(document: KnowledgeDocument): {
       ? { label: '처리 실패', tone: 'failed', failures }
       : { label: '처리 중', tone: 'working', failures };
   const label = [
-    `사용 중(v${current.seq})`,
+    `${used ? '사용 중' : '검색 안 됨'}(v${current.seq})`,
     current.status === 'PROCESSING' && '다시 처리 중',
     newer &&
       `새 버전 ${latest.status === 'PROCESSING' ? '처리 중' : '처리 실패'}(v${latest.seq})`,
   ].filter(Boolean);
   return {
     label: label.join(' · '),
-    tone: isProcessing(document) ? 'working' : 'using',
+    tone: isProcessing(document) || !used ? 'working' : 'using',
     failures,
   };
 }
+
+/** 낮은 등급부터. */
+export const GRADES: readonly Grade[] = ['NORMAL', 'INTERNAL', 'SECRET'];
+
+/** 검색에서 빠진 이유와 풀 방법. 첫 처리가 끝나기 전의 판정 대기는 처리 상태가 이미 알린다. */
+export function blockedReason(
+  { current, grading: { blocked } }: KnowledgeDocument,
+  names: Record<Grade, string>,
+): string | null {
+  switch (blocked) {
+    case 'NOT_PICKED':
+      return '등급을 골라 주세요. 고를 때까지 검색되지 않습니다.';
+    case 'SECRET_IN_COMMON':
+      return `모든 협업방에서 쓰이는 조직의 ${names.SECRET} 문서라 검색되지 않습니다. 다른 조직으로 옮기면 다시 쓰입니다.`;
+    case 'JUDGING':
+      return current && '등급 판정 중이라 아직 검색되지 않습니다.';
+    default:
+      return null;
+  }
+}
+
+/** 지금 아는 등급. 최종 등급이 없으면 고른 등급이나 AI 판정이다(서버의 KnowledgeGrade.known). */
+export function knownGrade({
+  grade,
+  picked,
+  judged,
+}: KnowledgeGrading): Grade | null {
+  if (grade !== 'PENDING') return grade;
+  return picked ?? (judged === 'PENDING' ? null : judged);
+}
+
+/** 이 등급을 고르면 낮추는 것인가. 이유가 있어야 한다. */
+export function isLowering(grading: KnowledgeGrading, target: Grade): boolean {
+  const known = knownGrade(grading);
+  return known !== null && GRADES.indexOf(target) < GRADES.indexOf(known);
+}
+
+/** 이미 고른 등급이라 다시 골라도 바뀌는 것이 없는가. AI가 더 높게 판정했으면 낮추는 것이라 바뀐다. */
+export const isUnchanged = (
+  { grade, picked }: KnowledgeGrading,
+  target: Grade,
+) => picked === target && (grade === 'PENDING' || grade === picked);
+
+/** 지금 버전의 AI 판정 한 줄. 판정하지 않는 배포이거나 아직 처리 중이면 null이다. */
+export function describeJudgment(
+  { current, grading }: KnowledgeDocument,
+  names: Record<Grade, string>,
+): string | null {
+  const { judged, reason, error, nextAt } = grading;
+  if (judged === null || current === null) return null;
+  if (judged !== 'PENDING')
+    return `AI 판정: ${names[judged]}${reason ? ` — ${reason}` : ''}`;
+  if (error === null) return 'AI 판정: 기다리는 중';
+  const why =
+    error === 'GRADE_MISSING'
+      ? 'AI가 등급을 답하지 않았어요.'
+      : `AI가 등급을 판정하지 못했어요. (${error})`;
+  return `AI 판정: 실패 — ${why}${nextAt ? ` 다음 시도: ${timeOf(nextAt)}` : ''}`;
+}
+
+/** 변경 기록의 등급. 판정 전이었으면 고른 등급이다. */
+export function recordedGrade(
+  values: { grade?: DocumentGrade; picked?: Grade } | null,
+  names: Record<Grade, string>,
+): string {
+  const grade = values?.grade === 'PENDING' ? values.picked : values?.grade;
+  return grade ? names[grade] : '정하지 않음';
+}
+
+export const timeOf = (value: string) =>
+  new Date(value).toLocaleString('ko-KR');
 
 /** 처리 실패 코드(ETL의 RunStore.DOCUMENT_FAULTS)의 사람 말. 파일 문제는 파일을 바꿔야 풀리고, 나머지는 다시 시도하면 풀릴 수 있다. */
 const FAILURE_REASONS: Record<string, string> = {

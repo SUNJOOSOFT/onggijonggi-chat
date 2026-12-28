@@ -63,7 +63,7 @@
     "query" : null,
     "read" : false,
     "msgId" : null,
-    "grade" : null,
+    "grade" : "INTERNAL",
     "node" : "재무팀",
     "version" : 3
   } ],

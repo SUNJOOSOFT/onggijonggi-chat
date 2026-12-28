@@ -373,13 +373,11 @@ public class ThreadDocumentService {
 	 * 것으로 남기지 않는다. 낮추려면 이유가 필요하다.
 	 */
 	void changeGrade(UUID thread, UUID id, CurrentActor actor, boolean platformAdmin, GradeChange change) {
-		String reason = change.reason() == null || change.reason().isBlank() ? null : change.reason().strip();
 		Grade seen = expectedGrade(change.expected());
 		expectedGrade(change.expectedJudged());
 		// 화면이 보던 값으로 정한다. 지금 값으로 정하면 재전송 때 요청 지문이 달라져 409가 된다.
 		boolean lowering = change.grade().compareTo(seen == null ? Grade.SECRET : seen) < 0;
-		if ((lowering && reason == null) || (reason != null && (reason.length() > GRADE_REASON_MAX_CHARS || reason.indexOf('\0') >= 0)))
-			throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+		String reason = gradeReason(change.reason(), lowering);
 		String action = lowering ? "LOWERED" : "RAISED";
 		try {
 			transactions.executeWithoutResult(tx -> applyGrade(thread, id, actor, platformAdmin, change, action, reason));
@@ -390,6 +388,14 @@ public class ThreadDocumentService {
 				if (audits.replayed(gradeRequest(access, id, change, action, reason)).isEmpty()) throw conflict();
 			});
 		}
+	}
+
+	/** 등급을 바꾸는 이유. 비어 있으면 null이고, 낮추는데 비었거나 기록에 넣을 수 없으면 400이다. 서류철(#545)도 함께 쓴다. */
+	static String gradeReason(String value, boolean required) {
+		String reason = value == null || value.chars().allMatch(c -> Character.isWhitespace(c) || Character.isSpaceChar(c)) ? null : value.strip();
+		if ((required && reason == null) || (reason != null && (reason.length() > GRADE_REASON_MAX_CHARS || reason.indexOf('\0') >= 0)))
+			throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+		return reason;
 	}
 
 	private void applyGrade(UUID thread, UUID id, CurrentActor actor, boolean platformAdmin, GradeChange change, String action, String reason) {
@@ -430,7 +436,7 @@ public class ThreadDocumentService {
 	}
 
 	/** PENDING이면 null이다. 그 밖의 모르는 값은 400이다. */
-	private static Grade expectedGrade(String value) {
+	static Grade expectedGrade(String value) {
 		if (DocumentGrade.PENDING.equals(value)) return null;
 		try {
 			return Grade.valueOf(value);

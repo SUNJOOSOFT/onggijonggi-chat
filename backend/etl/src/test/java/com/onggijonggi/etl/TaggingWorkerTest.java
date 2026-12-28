@@ -15,6 +15,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import com.onggijonggi.common.document.Grade;
 import com.onggijonggi.common.document.TagPrompt;
 import java.time.Duration;
 import java.util.List;
@@ -184,14 +185,15 @@ class TaggingWorkerTest {
 		when(store.targets(anyString(), anyInt())).thenReturn(targets, List.of());
 		when(store.saveDone(any(), any(), anyString(), any(Duration.class))).thenReturn(true);
 		when(knowledge.next(settings.fingerprint())).thenReturn(Optional.of(folder));
-		when(tagger.tag(any(RunStore.Job.class))).thenReturn(new TagPrompt.Tags("기타", List.of("연차"), "요약"));
+		var tags = new TagPrompt.Tags("기타", List.of("연차"), "요약", Grade.SECRET, "급여가 있다");
+		when(tagger.tag(any(RunStore.Job.class))).thenReturn(tags);
 		worker.start();
 
 		assertThat(worker.cycle()).isEqualTo(3);
 		verify(knowledge, never()).next(anyString());
 
 		assertThat(worker.cycle()).as("한 건씩 하고 방 문서를 다시 본다").isEqualTo(1);
-		verify(knowledge).saveDone(folder.document(), "기타", settings.fingerprint());
+		verify(knowledge).saveDone(folder, tags, settings.fingerprint(), settings.retryFirstDelay(), settings.retryDelay());
 		verify(tagger).tag(folder);
 		verify(index, times(3)).write(any(), any(), anyString());
 	}

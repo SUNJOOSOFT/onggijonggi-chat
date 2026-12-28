@@ -2,6 +2,7 @@ package com.onggijonggi.api.chat;
 
 import com.onggijonggi.api.auth.CurrentActor;
 import com.onggijonggi.api.auth.CurrentActorProvider;
+import com.onggijonggi.common.document.Grade;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
 import java.util.List;
@@ -54,9 +55,13 @@ public class KnowledgeDocumentController {
 		this.maxFileBytes = Math.toIntExact(maxFileSize.toBytes());
 	}
 
-	public record RegisterRequest(@NotNull UUID requestId, @NotNull UUID nodeId, @NotNull String title, @NotNull Set<String> agents) { }
+	public record RegisterRequest(@NotNull UUID requestId, @NotNull UUID nodeId, @NotNull String title, @NotNull Set<String> agents,
+			@NotNull Grade grade) { }
 	public record ReplaceRequest(@NotNull UUID requestId) { }
 	public record AgentsRequest(@NotNull UUID requestId, @NotNull Set<String> agents) { }
+	/** versionId와 expected로 시작하는 셋은 화면이 보고 있던 값이다(KnowledgeDocumentView.Grading). */
+	public record GradeRequest(@NotNull UUID requestId, @NotNull Grade grade, UUID versionId, @NotNull String expected, Grade expectedPicked,
+			String expectedJudged, String reason) { }
 	public record MoveRequest(@NotNull UUID requestId, @NotNull UUID nodeId) { }
 
 	@GetMapping
@@ -69,7 +74,7 @@ public class KnowledgeDocumentController {
 	public Mono<KnowledgeDocumentView> register(@PathVariable String tenantKey, @Valid @RequestPart("meta") RegisterRequest meta,
 			@RequestPart("file") FilePart file) {
 		return bytes(file).flatMap(content -> as(actor -> documents.register(tenantKey, actor, meta.requestId(), meta.nodeId(), meta.title(),
-				meta.agents(), file.filename(), content)));
+				meta.agents(), meta.grade(), file.filename(), content)));
 	}
 
 	@PostMapping(path = "/{documentId}/versions", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
@@ -90,6 +95,14 @@ public class KnowledgeDocumentController {
 	public Mono<KnowledgeDocumentView> changeAgents(@PathVariable String tenantKey, @PathVariable UUID documentId,
 			@Valid @RequestBody AgentsRequest request) {
 		return as(actor -> documents.changeAgents(tenantKey, documentId, actor, request.requestId(), request.agents()));
+	}
+
+	@PutMapping("/{documentId}/grade")
+	public Mono<KnowledgeDocumentView> changeGrade(@PathVariable String tenantKey, @PathVariable UUID documentId,
+			@Valid @RequestBody GradeRequest request) {
+		var change = new KnowledgeDocumentService.GradeChange(request.requestId(), request.grade(), request.versionId(), request.expected(),
+				request.expectedPicked(), request.expectedJudged(), request.reason());
+		return as(actor -> documents.changeGrade(tenantKey, documentId, actor, change));
 	}
 
 	@PutMapping("/{documentId}/node")
@@ -115,7 +128,7 @@ public class KnowledgeDocumentController {
 	public Mono<List<KnowledgeDocumentView.Event>> history(@PathVariable String tenantKey, @PathVariable UUID documentId) {
 		return as(actor -> documents.history(tenantKey, documentId))
 				.flatMap(events -> names.ofUsers(events.stream().map(KnowledgeDocumentView.Event::actorUserId).filter(Objects::nonNull).toList())
-						.map(found -> events.stream().map(event -> event.withActorName(found.get(event.actorUserId()))).toList()));
+						.map(found -> events.stream().map(event -> event.actorUserId() == null ? event : event.withActorName(found.get(event.actorUserId()))).toList()));
 	}
 
 	/** 읽기도 이 길로 한다. 요청자를 해석할 때 비활성 계정이 거절된다 — 토큰의 역할만으로는 비활성이 된 관리자를 막지 못한다. */

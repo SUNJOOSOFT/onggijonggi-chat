@@ -1,5 +1,6 @@
 package com.onggijonggi.api.chat;
 
+import com.onggijonggi.common.document.Grade;
 import java.util.List;
 import java.util.UUID;
 import org.slf4j.Logger;
@@ -25,8 +26,8 @@ import tools.jackson.databind.ObjectMapper;
  *        읽을 수 있게 boolean이 아니라 Boolean으로 받는다 — Jackson 3는 없는 primitive 필드를 거부한다
  *        (FAIL_ON_NULL_FOR_PRIMITIVES 기본 켬).
  * @param msgId 방 대화 출처가 가리키는 메시지 id. 누르면 그 메시지로 이동한다. 다른 종류는 null이다
- * @param grade 답할 때 이 방 문서의 보안 등급(이슈 #544) — NORMAL·INTERNAL·SECRET, 판정 전이면 PENDING. 웹·방 대화 출처, 등급을 읽지 못한
- *        근거, 이 필드가 없던 과거 근거는 null이다. null이거나 PENDING이면 화면이 방 문서 목록에서 지금 등급을 찾는다
+ * @param grade 답할 때 이 방 문서나 서류철(이슈 #545)의 보안 등급(이슈 #544) — NORMAL·INTERNAL·SECRET, 판정 전이면 PENDING. 웹·방 대화 출처, 등급을 읽지 못한
+ *        근거, 이 필드가 없던 과거 근거는 null이다. 방 문서가 null이거나 PENDING이면 화면이 방 문서 목록에서 지금 등급을 찾는다
  * @param node 답할 때 서류철이 붙어 있던 노드의 이름. 다른 종류는 null이다
  * @param version 답할 때 서류철의 버전 번호. 다른 종류는 null이다
  */
@@ -60,9 +61,10 @@ public record Citation(String kind, String docId, String title, String snippet, 
 		return new Citation(CONVERSATION, null, title, snippet, 0.0, null, null, null, null, false, msgId.toString(), null, null, null);
 	}
 
-	/** 서류철 근거(이슈 #537). 이름·노드·버전은 그때의 값이라, 뒤에 바뀌거나 지워져도 그대로 보인다. */
-	static Citation knowledge(UUID docId, String title, String snippet, double score, String chunkId, String loc, String node, int version) {
-		return new Citation(KNOWLEDGE, docId.toString(), title, snippet, score, chunkId, loc, null, null, false, null, null, node, version);
+	/** 서류철 근거(이슈 #537). 이름·노드·버전·등급은 그때의 값이라, 뒤에 바뀌거나 지워져도 그대로 보인다. */
+	static Citation knowledge(UUID docId, String title, String snippet, double score, String chunkId, String loc, String node, int version,
+			Grade grade) {
+		return new Citation(KNOWLEDGE, docId.toString(), title, snippet, score, chunkId, loc, null, null, false, null, grade.name(), node, version);
 	}
 
 	/**

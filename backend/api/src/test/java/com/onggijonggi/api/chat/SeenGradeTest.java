@@ -8,6 +8,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.onggijonggi.common.document.DocumentGrade;
 import com.onggijonggi.common.document.Grade;
 import java.util.HashMap;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -70,14 +71,14 @@ class SeenGradeTest {
 		SeenGrade rebuilt = SeenGrade.fromJson(json, seen(NORMAL, A, INTERNAL).plus(SeenGrade.unjudged(List.of(A))).toJson(json));
 		assertThat(rebuilt.resolved(Map.of(A, row(NORMAL))).effective()).as("앞 답변에서 대외비로 알던 문서가 다시 판정 중일 때").isEqualTo(INTERNAL);
 
-		SeenGrade withKnowledge = seen(INTERNAL, A, NORMAL).plus(SeenGrade.knowledge(List.of(B)));
+		SeenGrade withKnowledge = seen(INTERNAL, A, NORMAL).plus(SeenGrade.knowledge(Collections.singletonMap(B, null)));
 		assertThat(SeenGrade.fromJson(json, withKnowledge.toJson(json))).as("서류철만 판정 전이어도 남는다").isEqualTo(withKnowledge);
 	}
 
-	/** 서류철(이슈 #537)은 방 문서와 칸이 다르다. 방 문서 목록으로 푸는 때에 빠지지 않고, 등급이 생기기 전까지 판정 전이다. */
+	/** 서류철(이슈 #537)은 방 문서와 칸이 다르다. 방 문서 목록으로 푸는 때에 빠지지 않는다. 등급이 생기기 전(#545)에 남긴 null은 판정 전이다. */
 	@Test
 	void knowledgeIsKeptApartFromRoomDocumentsAndStaysUnjudged() {
-		SeenGrade seen = seen(NORMAL, A, INTERNAL).plus(SeenGrade.knowledge(List.of(B)));
+		SeenGrade seen = seen(NORMAL, A, INTERNAL).plus(SeenGrade.knowledge(Collections.singletonMap(B, null)));
 
 		assertThat(seen.toJson(json)).isEqualTo("{\"grade\":\"SECRET\",\"docs\":{\"" + A + "\":\"INTERNAL\"},\"knowledge\":{\"" + B + "\":null}}");
 		SeenGrade read = SeenGrade.fromJson(json, seen.toJson(json));
@@ -87,7 +88,24 @@ class SeenGradeTest {
 		assertThat(seen.resolved(Map.of())).isEqualTo(seen);
 		assertThat(seen.known()).isEqualTo(INTERNAL);
 		assertThat(seen.effective()).isEqualTo(SECRET);
-		assertThat(SeenGrade.NONE.plus(seen).plus(SeenGrade.knowledge(List.of(A))).knowledge()).containsOnlyKeys(A, B);
+		assertThat(SeenGrade.NONE.plus(seen).plus(SeenGrade.knowledge(Map.of(A, NORMAL))).knowledge()).containsOnlyKeys(A, B);
+	}
+
+	/** 서류철의 등급(#545)은 이어받는다. 모르던 것만 지금 등급으로 풀고, 아직 정해지지 않았으면 기밀인 채로 둔다. */
+	@Test
+	void theGradeOfKnowledgeIsInheritedAndOnlyUnknownOnesAreResolved() {
+		SeenGrade seen = SeenGrade.fromJson(json, SeenGrade.knowledge(Map.of(A, INTERNAL)).toJson(json));
+		assertThat(seen.effective()).isEqualTo(INTERNAL);
+		assertThat(SeenGrade.NONE.plus(seen).effective()).isEqualTo(INTERNAL);
+		assertThat(seen.waiting()).isFalse();
+
+		SeenGrade old = seen.plus(SeenGrade.knowledge(Collections.singletonMap(B, null)));
+		assertThat(old.unjudgedKnowledge()).containsExactly(B);
+		assertThat(old.effective()).isEqualTo(SECRET);
+		SeenGrade resolved = old.knowledgeResolved(Map.of(A, SECRET, B, NORMAL));
+		assertThat(resolved.knowledge()).containsExactlyInAnyOrderEntriesOf(Map.of(A, INTERNAL, B, NORMAL));
+		assertThat(resolved.effective()).isEqualTo(INTERNAL);
+		assertThat(old.knowledgeResolved(Map.of())).isEqualTo(old);
 	}
 
 	@Test

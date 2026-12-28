@@ -6,6 +6,8 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import com.onggijonggi.common.document.Grade;
+import com.onggijonggi.common.document.KnowledgeGrade;
 import com.onggijonggi.common.user.AppUser;
 import com.onggijonggi.common.user.AppUserRepository;
 import java.nio.charset.StandardCharsets;
@@ -74,6 +76,7 @@ class KnowledgeDocumentHttpTest {
 		paths.put("/" + document + "/versions", HttpMethod.POST);
 		paths.put("/" + document + "/versions/" + version + "/reprocess", HttpMethod.POST);
 		paths.put("/" + document + "/agents", HttpMethod.PUT);
+		paths.put("/" + document + "/grade", HttpMethod.PUT);
 		paths.put("/" + document + "/node", HttpMethod.PUT);
 		paths.put("/" + document + "?requestId=" + request, HttpMethod.DELETE);
 		paths.put("/" + document + "/versions?read", HttpMethod.GET);
@@ -88,7 +91,7 @@ class KnowledgeDocumentHttpTest {
 
 	/** 토큰은 만료될 때까지 관리자 역할을 들고 있다. 계정이 비활성이 되면 읽기도 다시 처리하기도 바로 막혀야 한다. */
 	@Test
-	void aDeactivatedAdministratorCanNeitherReadNorReprocess() {
+	void aDeactivatedAdministratorCanNeitherReadNorChange() {
 		AppUser retired = new AppUser("knowledge-retired");
 		retired.deactivate();
 		users.save(retired);
@@ -100,22 +103,25 @@ class KnowledgeDocumentHttpTest {
 		}
 		client.post().uri(BASE + "/" + document + "/versions/" + version + "/reprocess").header(HttpHeaders.AUTHORIZATION, token)
 				.exchange().expectStatus().isEqualTo(HttpStatus.FORBIDDEN);
+		client.put().uri(BASE + "/" + document + "/grade").header(HttpHeaders.AUTHORIZATION, token).contentType(MediaType.APPLICATION_JSON)
+				.body(gradeChange("SECRET")).exchange().expectStatus().isEqualTo(HttpStatus.FORBIDDEN);
 		verifyNoInteractions(documents);
 	}
 
 	@Test
 	void uploadsReadTheJsonPartNextToTheFile() {
 		byte[] content = "본문".getBytes(StandardCharsets.UTF_8);
-		when(documents.register(any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(view());
+		when(documents.register(any(), any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(view());
 		when(documents.replace(any(), any(), any(), any(), any(), any())).thenReturn(view());
 
-		upload("", "{\"requestId\":\"" + request + "\",\"nodeId\":\"" + node + "\",\"title\":\"예산 규정\",\"agents\":[\"fin\",\"common\"]}", content)
+		upload("", "{\"requestId\":\"" + request + "\",\"nodeId\":\"" + node + "\",\"title\":\"예산 규정\",\"agents\":[\"fin\",\"common\"],\"grade\":\"INTERNAL\"}", content)
 				.expectStatus().isCreated()
 				.expectBody().jsonPath("$.id").isEqualTo(document.toString())
 				.jsonPath("$.current").isEmpty()
 				.jsonPath("$.latest.status").isEqualTo("PROCESSING")
 				.jsonPath("$.agents[0]").isEqualTo("common");
-		verify(documents).register(eq("acme"), any(), eq(request), eq(node), eq("예산 규정"), eq(Set.of("fin", "common")), eq("규정.txt"), eq(content));
+		verify(documents).register(eq("acme"), any(), eq(request), eq(node), eq("예산 규정"), eq(Set.of("fin", "common")), eq(Grade.INTERNAL),
+				eq("규정.txt"), eq(content));
 
 		upload("/" + document + "/versions", "{\"requestId\":\"" + request + "\"}", content).expectStatus().isCreated();
 		verify(documents).replace(eq("acme"), eq(document), any(), eq(request), eq("규정.txt"), eq(content));
@@ -139,16 +145,21 @@ class KnowledgeDocumentHttpTest {
 		when(documents.changeAgents(any(), any(), any(), any(), any())).thenReturn(view());
 		when(documents.move(any(), any(), any(), any(), any())).thenReturn(view());
 		var json = JsonMapper.builder().build();
-		when(documents.history("acme", document)).thenReturn(List.of(new KnowledgeDocumentView.Event(17, "NODE_MOVED", mover, null,
+		when(documents.history("acme", document)).thenReturn(List.of(new KnowledgeDocumentView.Event(18, "RAISED", null, null, "ETL", null,
+				null, null, Instant.now()), new KnowledgeDocumentView.Event(17, "NODE_MOVED", mover, null, null, null,
 				json.readTree("{\"nodeId\":\"옛 노드\"}"), null, Instant.now())));
+		when(documents.changeGrade(any(), any(), any(), any())).thenReturn(view());
 
 		get("?nodeId=" + node).expectStatus().isOk().expectBody().jsonPath("$[0].id").isEqualTo(document.toString())
-				.jsonPath("$[0].category").isEqualTo("재무·회계");
+				.jsonPath("$[0].category").isEqualTo("재무·회계").jsonPath("$[0].grading.grade").isEqualTo("PENDING")
+				.jsonPath("$[0].grading.picked").isEqualTo("INTERNAL").jsonPath("$[0].grading.blocked").isEqualTo("JUDGING");
 		get("/" + document + "/versions").expectStatus().isOk().expectBody().jsonPath("$[0].seq").isEqualTo(1)
 				.jsonPath("$[0].userName").isEqualTo("황정민 대리");
 		get("/" + document + "/history").expectStatus().isOk().expectBody()
-				.jsonPath("$[0].actorName").isEmpty().jsonPath("$[0].before.nodeId").isEqualTo("옛 노드").jsonPath("$[0].after").isEmpty();
+				.jsonPath("$[0].source").isEqualTo("ETL").jsonPath("$[0].actorName").isEmpty()
+				.jsonPath("$[1].actorName").isEmpty().jsonPath("$[1].before.nodeId").isEqualTo("옛 노드").jsonPath("$[1].after").isEmpty();
 		put("/agents", "{\"requestId\":\"" + request + "\",\"agents\":[\"sol\"]}").expectStatus().isOk();
+		put("/grade", gradeChange("NORMAL")).expectStatus().isOk();
 		put("/node", "{\"requestId\":\"" + request + "\",\"nodeId\":\"" + node + "\"}").expectStatus().isOk();
 		client.post().uri(BASE + "/" + document + "/versions/" + version + "/reprocess").header(HttpHeaders.AUTHORIZATION, bearer("PLATFORM_ADMIN"))
 				.exchange().expectStatus().isNoContent();
@@ -157,6 +168,8 @@ class KnowledgeDocumentHttpTest {
 
 		verify(documents).changeAgents(eq("acme"), eq(document), any(), eq(request), eq(Set.of("sol")));
 		verify(documents).move(eq("acme"), eq(document), any(), eq(request), eq(node));
+		verify(documents).changeGrade(eq("acme"), eq(document), any(), eq(new KnowledgeDocumentService.GradeChange(request, Grade.NORMAL, version,
+				"SECRET", Grade.INTERNAL, "SECRET", "공개된 자료")));
 		verify(documents).reprocess("acme", document, version);
 		verify(documents).delete(eq("acme"), eq(document), any(), eq(request));
 	}
@@ -165,24 +178,31 @@ class KnowledgeDocumentHttpTest {
 	void theNodeTreeIsForPlatformAdministratorsOnlyAndNeedsNoCasbinProfile() {
 		String path = "/api/platform/knowledge/tenants/acme/nodes";
 		UUID common = UUID.randomUUID();
-		when(documents.nodes("acme")).thenReturn(new KnowledgeNodesView(10485760,
-				List.of(new KnowledgeNodesView.Node(common, null, "공통", true, 0, 0), new KnowledgeNodesView.Node(node, common, "영업", false, 3, 1))));
+		when(documents.nodes("acme")).thenReturn(new KnowledgeNodesView(10485760, Map.of(Grade.SECRET, "극비"),
+				List.of(new KnowledgeNodesView.Node(common, null, "공통", true, 0, 0), new KnowledgeNodesView.Node(node, common, "영업", false, 3, 1)),
+				List.of(new KnowledgeNodesView.Attention(document, node, "예산 규정", KnowledgeNodesView.Kind.RAISED))));
 
 		client.get().uri(path).exchange().expectStatus().isEqualTo(HttpStatus.UNAUTHORIZED);
 		client.get().uri(path).header(HttpHeaders.AUTHORIZATION, bearer("USER")).exchange().expectStatus().isEqualTo(HttpStatus.FORBIDDEN);
 		verifyNoInteractions(documents);
 
 		client.get().uri(path).header(HttpHeaders.AUTHORIZATION, bearer("PLATFORM_ADMIN")).exchange().expectStatus().isOk()
-				.expectBody().json("{\"maxFileBytes\":10485760,\"nodes\":[{\"id\":\"" + common
+				.expectBody().json("{\"maxFileBytes\":10485760,\"gradeNames\":{\"SECRET\":\"극비\"},\"nodes\":[{\"id\":\"" + common
 						+ "\",\"parentId\":null,\"name\":\"공통\",\"common\":true,\"documentCount\":0,\"skillCount\":0},{\"id\":\"" + node + "\",\"parentId\":\"" + common
-						+ "\",\"name\":\"영업\",\"common\":false,\"documentCount\":3,\"skillCount\":1}]}", JsonCompareMode.STRICT);
+						+ "\",\"name\":\"영업\",\"common\":false,\"documentCount\":3,\"skillCount\":1}],\"attention\":[{\"documentId\":\"" + document
+						+ "\",\"nodeId\":\"" + node + "\",\"title\":\"예산 규정\",\"kind\":\"RAISED\"}]}", JsonCompareMode.STRICT);
 	}
 
 	@Test
 	void incompleteOrOversizedRequestsNeverReachTheService() {
 		put("/agents", "{\"agents\":[\"sol\"]}").expectStatus().isBadRequest();
 		put("/node", "{\"requestId\":\"" + request + "\"}").expectStatus().isBadRequest();
-		upload("", "{\"requestId\":\"" + request + "\",\"title\":\"제목\",\"agents\":[\"sol\"]}", new byte[]{1}).expectStatus().isBadRequest();
+		upload("", "{\"requestId\":\"" + request + "\",\"title\":\"제목\",\"agents\":[\"sol\"],\"grade\":\"NORMAL\"}", new byte[]{1}).expectStatus().isBadRequest();
+		for (String grade : List.of("", ",\"grade\":null", ",\"grade\":\"TOP\""))
+			upload("", "{\"requestId\":\"" + request + "\",\"nodeId\":\"" + node + "\",\"title\":\"제목\",\"agents\":[\"sol\"]" + grade + "}", new byte[]{1})
+					.expectStatus().isBadRequest();
+		put("/grade", "{\"requestId\":\"" + request + "\",\"expected\":\"PENDING\"}").expectStatus().isBadRequest();
+		put("/grade", "{\"requestId\":\"" + request + "\",\"grade\":\"NORMAL\"}").expectStatus().isBadRequest();
 		upload("/" + document + "/versions", "{\"requestId\":\"" + request + "\"}", new byte[10 * 1024 * 1024 + 1])
 				.expectStatus().isEqualTo(HttpStatus.CONTENT_TOO_LARGE)
 				.expectBody().jsonPath("$.error.code").isEqualTo("FILE_TOO_LARGE");
@@ -216,8 +236,14 @@ class KnowledgeDocumentHttpTest {
 				.contentType(MediaType.MULTIPART_FORM_DATA).body(body.build()).exchange();
 	}
 
+	private String gradeChange(String grade) {
+		return "{\"requestId\":\"" + request + "\",\"grade\":\"" + grade + "\",\"versionId\":\"" + version
+				+ "\",\"expected\":\"SECRET\",\"expectedPicked\":\"INTERNAL\",\"expectedJudged\":\"SECRET\",\"reason\":\"공개된 자료\"}";
+	}
+
 	private KnowledgeDocumentView view() {
-		return new KnowledgeDocumentView(document, node, "예산 규정", List.of("common", "fin"), "재무·회계", null,
+		return new KnowledgeDocumentView(document, node, "예산 규정", List.of("common", "fin"), "재무·회계",
+				new KnowledgeDocumentView.Grading("PENDING", Grade.INTERNAL, "PENDING", null, null, null, KnowledgeGrade.Block.JUDGING), null,
 				new KnowledgeDocumentView.Version(version, 1, "규정.txt", 6, "PROCESSING", null, UUID.randomUUID(), null, Instant.now()),
 				UUID.randomUUID(), Instant.now(), Instant.now());
 	}

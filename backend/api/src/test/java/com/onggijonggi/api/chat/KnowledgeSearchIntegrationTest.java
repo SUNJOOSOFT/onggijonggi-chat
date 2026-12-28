@@ -29,6 +29,7 @@ import com.onggijonggi.common.chat.domain.ThrMbrRole;
 import com.onggijonggi.common.chat.persistence.ThrMbrRepository;
 import com.onggijonggi.common.chat.persistence.ThrRepository;
 import com.onggijonggi.common.document.ChunkIndexContract;
+import com.onggijonggi.common.document.Grade;
 import com.onggijonggi.common.document.KnowledgeChunkIndexContract;
 import com.onggijonggi.common.document.TagPrompt;
 import java.io.IOException;
@@ -319,7 +320,7 @@ class KnowledgeSearchIntegrationTest {
 	}
 
 	private UUID register(WorkspaceNode node, String title, String... agents) {
-		return documents.register(tenantKey, owner, UUID.randomUUID(), node.getId(), title, Set.of(agents), "a.txt", bytes(title)).id();
+		return documents.register(tenantKey, owner, UUID.randomUUID(), node.getId(), title, Set.of(agents), Grade.NORMAL, "a.txt", bytes(title)).id();
 	}
 
 	/** 등록하고 첫 처리까지 끝난 서류철. */

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /********************************************************
  파일명 : knowledge-documents.test.tsx (components/permissions)
- 설 명 : [서류철] 탭(이슈 #538) — 조직 트리와 목록, 늦게 온 응답, 처리 중 다시 읽기, 등록·교체·표시·이동·삭제와 확인 창, 응답을
+ 설 명 : [서류철] 탭(이슈 #538) — 조직 트리와 목록, 늦게 온 응답, 처리 중 다시 읽기, 등록·교체·표시·등급(이슈 #545)·이동·삭제와 확인 창, 응답을
  못 받은 요청의 재전송, 버전과 이력을 본다.
  *********************************************************/
 
@@ -18,7 +18,9 @@ import { toast } from 'sonner';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type {
+  KnowledgeAttention,
   KnowledgeDocument,
+  KnowledgeGrading,
   KnowledgeMark,
   KnowledgeVersion,
 } from '@/lib/api/knowledge';
@@ -32,6 +34,7 @@ const api = vi.hoisted(() => ({
   replaceKnowledgeDocument: vi.fn(),
   reprocessKnowledgeVersion: vi.fn(),
   changeKnowledgeAgents: vi.fn(),
+  changeKnowledgeGrade: vi.fn(),
   moveKnowledgeDocument: vi.fn(),
   deleteKnowledgeDocument: vi.fn(),
   listKnowledgeVersions: vi.fn(),
@@ -62,6 +65,24 @@ const version = (
   userName: '황정민 대리',
   createdAt: '2026-12-28T00:00:00Z',
 });
+const grading = (
+  overrides: Partial<KnowledgeGrading> = {},
+): KnowledgeGrading => ({
+  grade: 'NORMAL',
+  picked: 'NORMAL',
+  judged: 'NORMAL',
+  reason: null,
+  error: null,
+  nextAt: null,
+  blocked: null,
+  ...overrides,
+});
+const GRADE_NAMES = { NORMAL: '공개', INTERNAL: '사내용', SECRET: '극비' };
+/** 조직 목록 응답에서 조직 말고 늘 있는 것. */
+const rest: {
+  gradeNames: typeof GRADE_NAMES;
+  attention: KnowledgeAttention[];
+} = { gradeNames: GRADE_NAMES, attention: [] };
 const item = (
   overrides: Partial<KnowledgeDocument> = {},
 ): KnowledgeDocument => ({
@@ -70,6 +91,7 @@ const item = (
   title: '예산 규정',
   agents: ['common'],
   category: '기타',
+  grading: grading(),
   current: version(2),
   latest: version(2),
   createdAt: '2026-12-28T00:00:00Z',
@@ -90,10 +112,14 @@ const dialog = () => {
 };
 const submit = (name: string) =>
   fireEvent.click(dialog().getByRole('button', { name }));
-const pick = (file = new File(['본문'], '예산 편성.pdf')) =>
+const pick = (file = new File(['본문'], '예산 편성.pdf')) => {
   fireEvent.change(screen.getByLabelText('파일'), {
     target: { files: [file] },
   });
+  // 등록 창이면 등급까지 골라야 보낼 수 있다.
+  const grade = screen.queryByLabelText('공개');
+  if (grade) fireEvent.click(grade);
+};
 const offline = () => new TypeError('Failed to fetch');
 
 async function open(place = /영업/) {
@@ -108,6 +134,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   api.fetchKnowledgeNodes.mockResolvedValue({
     maxFileBytes: 2 * 1024 * 1024,
+    ...rest,
     nodes: [
       node('common', '공통 조직'),
       node('dev', '개발'),
@@ -172,6 +199,7 @@ describe('트리와 목록', () => {
   it('겹쳐 읽은 조직 가운데 먼저 보낸 답이 늦게 와도 숫자가 되돌아가지 않는다', async () => {
     const counted = (documentCount: number) => ({
       maxFileBytes: 1,
+      ...rest,
       nodes: [{ ...node('sales', '영업'), documentCount }],
     });
     await open();
@@ -196,7 +224,11 @@ describe('트리와 목록', () => {
         ? new Promise((resolve) => {
             late = resolve;
           })
-        : Promise.resolve({ maxFileBytes: 1, nodes: [node('b', '베타 조직')] }),
+        : Promise.resolve({
+            maxFileBytes: 1,
+            ...rest,
+            nodes: [node('b', '베타 조직')],
+          }),
     );
     const { rerender } = render(
       <KnowledgeDocuments tenant={{ key: 'acme', name: '에이스' }} />,
@@ -204,7 +236,7 @@ describe('트리와 목록', () => {
     rerender(<KnowledgeDocuments tenant={{ key: 'beta', name: '베타' }} />);
     await screen.findByText('베타 조직');
     await act(async () =>
-      late({ maxFileBytes: 1, nodes: [node('a', '에이스 조직')] }),
+      late({ maxFileBytes: 1, ...rest, nodes: [node('a', '에이스 조직')] }),
     );
     expect(screen.queryByText('에이스 조직')).toBeNull();
   });
@@ -342,11 +374,13 @@ describe('등록', () => {
         nodeId: 'sales',
         title: '예산 편성',
         agents: ['fin'],
+        grade: 'NORMAL',
       },
       expect.any(File),
     );
     expect(screen.queryByRole('alertdialog')).toBeNull();
-    expect(api.fetchKnowledgeNodes).toHaveBeenCalledTimes(2);
+    // 탭을 열 때, 목록을 처음 읽을 때, 등록한 뒤.
+    expect(api.fetchKnowledgeNodes).toHaveBeenCalledTimes(3);
   });
 
   it('형식이나 크기가 맞지 않거나 표시가 하나도 없으면 보낼 수 없다', async () => {
@@ -364,6 +398,32 @@ describe('등록', () => {
     expect(send().disabled).toBe(false);
     fireEvent.click(screen.getByLabelText('공통'));
     expect(send().disabled).toBe(true);
+  });
+
+  it('등급을 미리 골라 두지 않고, 고르기 전에는 보낼 수 없다', async () => {
+    await open();
+    click('서류철 등록');
+    fireEvent.change(screen.getByLabelText('파일'), {
+      target: { files: [new File(['본문'], '예산 편성.pdf')] },
+    });
+    const send = () =>
+      dialog().getByRole<HTMLButtonElement>('button', { name: '등록' });
+    for (const radio of dialog().getAllByRole<HTMLInputElement>('radio'))
+      expect(radio.checked).toBe(false);
+    expect(send().disabled).toBe(true);
+    dialog().getByText('등급을 골라야 등록할 수 있습니다.');
+    fireEvent.click(screen.getByLabelText('극비'));
+    expect(send().disabled).toBe(false);
+  });
+
+  it('모든 협업방에서 쓰이는 조직에는 기밀을 고를 수 없다', async () => {
+    await open(/공통 조직/);
+    click('서류철 등록');
+    expect(screen.getByLabelText<HTMLInputElement>('극비').disabled).toBe(true);
+    expect(screen.getByLabelText<HTMLInputElement>('사내용').disabled).toBe(
+      false,
+    );
+    dialog().getByText(/극비 문서를 둘 수 없습니다/);
   });
 
   it('답을 못 받으면 입력을 두고 같은 요청으로 다시 보내고, 내용을 바꾸면 새 요청이다', async () => {
@@ -451,6 +511,7 @@ describe('등록', () => {
     pick();
     api.fetchKnowledgeNodes.mockResolvedValue({
       maxFileBytes: 2 * 1024 * 1024,
+      ...rest,
       nodes: [node('dev', '개발')],
     });
     submit('등록');
@@ -660,7 +721,8 @@ describe('바꾸기', () => {
       expect.any(String),
       'sub',
     );
-    expect(api.fetchKnowledgeNodes).toHaveBeenCalledTimes(2);
+    // 탭을 열 때, 목록을 처음 읽을 때, 바꾼 뒤.
+    expect(api.fetchKnowledgeNodes).toHaveBeenCalledTimes(3);
   });
 
   it('모든 협업방에서 쓰이는 조직으로 옮길 때 묻고, 닫으면 보내지 않는다', async () => {
@@ -713,14 +775,304 @@ describe('바꾸기', () => {
   });
 });
 
+describe('등급', () => {
+  const raised = grading({
+    grade: 'SECRET',
+    judged: 'SECRET',
+    reason: '급여가 있다.',
+  });
+  const send = () =>
+    dialog().getByRole<HTMLButtonElement>('button', { name: '바꾸기' });
+  const reason = () => screen.getByLabelText(/^이유/);
+
+  it('등급과 고른 등급, AI 판정과 이유, 검색에서 빠진 이유를 보인다', async () => {
+    has(
+      item({ grading: raised }),
+      item({
+        id: 'd2',
+        title: '옛 규정',
+        grading: grading({
+          grade: 'PENDING',
+          picked: null,
+          judged: 'PENDING',
+          blocked: 'NOT_PICKED',
+        }),
+      }),
+    );
+    await open();
+    screen.getByText('극비');
+    screen.getByText('고른 등급: 공개');
+    screen.getByText('AI 판정: 극비 — 급여가 있다.');
+    screen.getByText('검색 안 됨(v2)');
+    screen.getByText(/등급을 골라 주세요/);
+    expect(screen.queryByText('등급 판정 전')).toBeNull();
+  });
+
+  it('등급을 고르지 않은 문서도 판정을 기다리는 동안 다시 읽고, 고르기 전에는 지금 등급을 보이지 않는다', async () => {
+    vi.useFakeTimers();
+    const flow = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+    const unpicked = { grade: 'PENDING', picked: null, blocked: 'NOT_PICKED' };
+    has(
+      item({
+        grading: grading({
+          ...unpicked,
+          judged: 'PENDING',
+        } as Partial<KnowledgeGrading>),
+      }),
+    );
+    render(<KnowledgeDocuments tenant={{ key: 'acme', name: '에이스' }} />);
+    await flow(0);
+    click(/영업/);
+    await flow(0);
+    screen.getByText('AI 판정: 기다리는 중');
+    has(
+      item({
+        grading: grading({
+          ...unpicked,
+          judged: 'SECRET',
+        } as Partial<KnowledgeGrading>),
+      }),
+    );
+    await flow(10_000);
+    click('보안 등급');
+    dialog().getByText('AI 판정: 극비');
+    dialog().getByText('아직 고르지 않음');
+    expect(dialog().queryByText('지금 등급')).toBeNull();
+    await flow(60_000);
+    expect(api.listKnowledgeDocuments).toHaveBeenCalledTimes(2);
+  });
+
+  it('아직 판정하지 않은 버전의 등급을 낮추면, 그 판정으로 다시 올라갈 수 있다고 알린다', async () => {
+    has(
+      item({
+        grading: grading({
+          grade: 'PENDING',
+          picked: 'SECRET',
+          judged: 'PENDING',
+          blocked: 'JUDGING',
+        }),
+      }),
+    );
+    await open();
+    click('보안 등급');
+    fireEvent.click(screen.getByLabelText('공개'));
+    dialog().getByText(/아직 판정하지 않았습니다/);
+    expect(dialog().queryByText(/새 버전을 더 높게/)).toBeNull();
+  });
+
+  it('낮추려면 이유가 있어야 하고, 보고 있던 값을 함께 보낸다', async () => {
+    has(item({ grading: raised }));
+    api.changeKnowledgeGrade.mockResolvedValue(item());
+    await open();
+    click('보안 등급');
+    expect(send().disabled).toBe(true);
+    fireEvent.click(screen.getByLabelText('공개'));
+    expect(send().disabled).toBe(true);
+    fireEvent.change(reason(), { target: { value: '  ' } });
+    expect(send().disabled).toBe(true);
+    fireEvent.change(reason(), { target: { value: ' 공개된 자료 ' } });
+    fireEvent.click(send());
+    await screen.findByText('"예산 규정"의 등급을 바꿨어요.');
+    expect(api.changeKnowledgeGrade).toHaveBeenCalledWith(
+      'acme',
+      'd1',
+      expect.any(String),
+      {
+        grade: 'NORMAL',
+        versionId: 'v2',
+        expected: 'SECRET',
+        expectedPicked: 'NORMAL',
+        expectedJudged: 'SECRET',
+        reason: '공개된 자료',
+      },
+    );
+  });
+
+  it('AI 판정을 이유 없이 받아들인다. 이미 고른 등급은 다시 고를 수 없다', async () => {
+    has(item({ grading: raised }));
+    api.changeKnowledgeGrade.mockResolvedValue(
+      item({ grading: grading({ ...raised, picked: 'SECRET' }) }),
+    );
+    await open();
+    has(item({ grading: grading({ ...raised, picked: 'SECRET' }) }));
+    click('보안 등급');
+    fireEvent.click(screen.getByLabelText('극비'));
+    dialog().getByText(/AI 판정을 받아들입니다/);
+    fireEvent.click(send());
+    await screen.findByText(/등급을 바꿨어요/);
+    expect(api.changeKnowledgeGrade.mock.calls[0][3].reason).toBeNull();
+    click('보안 등급');
+    expect(screen.getByLabelText<HTMLInputElement>('극비').disabled).toBe(true);
+  });
+
+  it('모든 협업방에서 쓰이는 조직의 문서를 기밀로 올리면 검색에서 빠진다고 미리 알린다', async () => {
+    has(item({ nodeId: 'common' }));
+    await open(/공통 조직/);
+    click('보안 등급');
+    expect(dialog().queryByText(/검색에서 빠집니다/)).toBeNull();
+    fireEvent.click(screen.getByLabelText('극비'));
+    dialog().getByText(/검색에서 빠집니다/);
+    expect(send().disabled).toBe(false);
+  });
+
+  it('답을 못 받으면 같은 요청으로 다시 보내고, 이유를 바꾸면 새 요청이다', async () => {
+    api.changeKnowledgeGrade.mockRejectedValue(offline());
+    await open();
+    click('보안 등급');
+    fireEvent.click(screen.getByLabelText('사내용'));
+    for (const count of [1, 2, 3]) {
+      if (count === 3) fireEvent.change(reason(), { target: { value: '왜' } });
+      await waitFor(() => expect(send().disabled).toBe(false));
+      fireEvent.click(send());
+      await waitFor(() =>
+        expect(api.changeKnowledgeGrade).toHaveBeenCalledTimes(count),
+      );
+      await screen.findByText(/저장됐는지 확인하지 못했어요/);
+    }
+    const [first, second, third] = api.changeKnowledgeGrade.mock.calls;
+    expect(second).toEqual(first);
+    expect(third[2]).not.toBe(first[2]);
+  });
+
+  it('기밀 문서는 모든 협업방에서 쓰이는 조직으로 옮길 수 없다', async () => {
+    has(item({ grading: raised }));
+    await open();
+    click('옮기기');
+    fireEvent.click(dialog().getByRole('button', { name: /공통 조직/ }));
+    dialog().getByText(/기밀 서류철을 둘 수 없어요/);
+    expect(
+      dialog().getByRole<HTMLButtonElement>('button', { name: '옮기기' })
+        .disabled,
+    ).toBe(true);
+  });
+
+  it('판정을 기다리는 동안 다시 읽고, 끝나면 멈추고 확인할 것도 새로 읽는다', async () => {
+    vi.useFakeTimers();
+    const flow = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+    has(
+      item({
+        grading: grading({
+          grade: 'PENDING',
+          judged: 'PENDING',
+          blocked: 'JUDGING',
+        }),
+      }),
+    );
+    render(<KnowledgeDocuments tenant={{ key: 'acme', name: '에이스' }} />);
+    await flow(0);
+    click(/영업/);
+    await flow(0);
+    screen.getByText('등급 판정 중이라 아직 검색되지 않습니다.');
+    // 카테고리를 기다리는 횟수보다 오래 기다린다.
+    for (let count = 0; count < 9; count++) await flow(10_000);
+    expect(api.listKnowledgeDocuments).toHaveBeenCalledTimes(10);
+    // 탭을 열 때와 목록을 처음 읽을 때만이다. 등급이 그대로면 더 읽지 않는다.
+    expect(api.fetchKnowledgeNodes).toHaveBeenCalledTimes(2);
+
+    has(item({ grading: raised }));
+    api.fetchKnowledgeNodes.mockResolvedValue({
+      maxFileBytes: 1,
+      gradeNames: GRADE_NAMES,
+      nodes: [node('sales', '영업')],
+      attention: [
+        {
+          documentId: 'd1',
+          nodeId: 'sales',
+          title: '예산 규정',
+          kind: 'RAISED',
+        },
+      ],
+    });
+    await flow(10_000);
+    button('확인할 것 1건');
+    await flow(60_000);
+    expect(api.listKnowledgeDocuments).toHaveBeenCalledTimes(11);
+  });
+
+  it('다른 조직을 보는 사이 판정된 문서도 그 조직을 다시 열면 확인할 것에 보인다', async () => {
+    await open();
+    api.fetchKnowledgeNodes.mockResolvedValue({
+      maxFileBytes: 1,
+      gradeNames: GRADE_NAMES,
+      nodes: [node('sales', '영업'), node('dev', '개발')],
+      attention: [
+        {
+          documentId: 'd1',
+          nodeId: 'sales',
+          title: '예산 규정',
+          kind: 'RAISED',
+        },
+      ],
+    });
+    has(item({ grading: raised }));
+    click(/개발/);
+    await screen.findByRole('button', { name: '확인할 것 1건' });
+  });
+
+  it('확인할 것을 누르면 그 조직을 열고 그 문서로 초점을 옮긴다', async () => {
+    api.fetchKnowledgeNodes.mockResolvedValue({
+      maxFileBytes: 1,
+      gradeNames: GRADE_NAMES,
+      nodes: [node('sales', '영업'), node('dev', '개발')],
+      attention: [
+        { documentId: 'd2', nodeId: 'dev', title: '개발 규정', kind: 'RAISED' },
+        {
+          documentId: 'gone',
+          nodeId: 'dev',
+          title: '사라진 규정',
+          kind: 'NOT_PICKED',
+        },
+      ],
+    });
+    await open();
+    click('확인할 것 2건');
+    has(
+      item({ id: 'd3', title: '다른 규정' }),
+      item({ id: 'd2', title: '개발 규정' }),
+    );
+    click(/^개발 규정/);
+    await waitFor(() =>
+      expect(document.activeElement?.id).toBe('knowledge-document-d2'),
+    );
+    expect(api.listKnowledgeDocuments).toHaveBeenLastCalledWith('acme', 'dev');
+    // 같은 조직에서 다시 눌러도 새로 읽는다.
+    click(/사라진 규정/);
+    await screen.findByText('그 문서는 그사이 옮겨졌거나 삭제됐어요.');
+  });
+
+  it('확인할 것이 없으면 아무것도 보이지 않는다', async () => {
+    await open();
+    expect(screen.queryByText(/확인할 것/)).toBeNull();
+  });
+});
+
 describe('버전과 이력', () => {
   it('버전마다 올린 사람과 상태를, 이력에는 무엇이 어떻게 바뀌었는지 보인다', async () => {
     api.listKnowledgeVersions.mockResolvedValue([version(2), version(1)]);
     const event = {
       actorName: '전도연 과장',
+      source: null,
+      reason: null,
       createdAt: '2026-12-28T00:00:00Z',
     };
     api.listKnowledgeHistory.mockResolvedValue([
+      {
+        ...event,
+        seq: 5,
+        action: 'LOWERED',
+        reason: '공개된 자료',
+        before: { grade: 'SECRET', picked: 'NORMAL' },
+        after: { grade: 'NORMAL', picked: 'NORMAL' },
+      },
+      {
+        ...event,
+        seq: 4,
+        action: 'RAISED',
+        actorName: null,
+        source: 'ETL',
+        before: { grade: 'PENDING', picked: 'NORMAL' },
+        after: { grade: 'SECRET', picked: 'NORMAL' },
+      },
       {
         ...event,
         seq: 3,
@@ -756,6 +1108,10 @@ describe('버전과 이력', () => {
       expect.stringMatching(/^v1 · 규정1\.pdf · 황정민 대리 · .* · 이전 버전$/),
     ]);
     expect(lines('변경 이력')).toEqual([
+      expect.stringContaining(
+        '전도연 과장 · 등급 낮춤(극비 → 공개) · 이유: 공개된 자료',
+      ),
+      expect.stringContaining('AI 판정 · 등급 올림(공개 → 극비)'),
       expect.stringContaining('옮김(지금은 비활성인 조직 → 영업 › 국내)'),
       expect.stringContaining(
         '전도연 과장 · 전문가 표시 변경(공통 → FIN · LAW)',

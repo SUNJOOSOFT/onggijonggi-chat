@@ -1,6 +1,9 @@
 package com.onggijonggi.api.chat;
 
 import com.onggijonggi.api.auth.CurrentActor;
+import com.onggijonggi.common.document.DocumentGrade;
+import com.onggijonggi.common.document.Grade;
+import com.onggijonggi.common.document.KnowledgeGrade;
 import com.onggijonggi.common.knowledge.KnowledgeActor;
 import com.onggijonggi.common.knowledge.KnowledgeAuditEntry;
 import com.onggijonggi.common.knowledge.KnowledgeAuditWriter;
@@ -10,12 +13,14 @@ import com.onggijonggi.common.knowledge.KnowledgeRequest;
 import com.onggijonggi.common.knowledge.KnowledgeTargetKind;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
@@ -33,7 +38,7 @@ import tools.jackson.databind.ObjectMapper;
 
 /**
  * Class Name : KnowledgeDocumentService.java
- * Description : 노드에 붙는 서류철 문서의 등록·버전 교체·다시 처리·전문가 표시 변경·이동·삭제와 조회(#536). 플랫폼 관리자 인가는
+ * Description : 노드에 붙는 서류철 문서의 등록·버전 교체·다시 처리·전문가 표시와 보안 등급(#545) 변경·이동·삭제와 조회(#536). 플랫폼 관리자 인가는
  *               SecurityConfig가 경로로 한다. 호출부는 boundedElastic에서 실행한다.
  *               모든 변경은 고객사 → 문서 → 노드 → (이미 끝난 요청인지) → 버전·회차 → 기록 순서로 잠근다. 노드를 끝난 요청인지 보기 전에
  *               잠가야, 동시에 온 같은 등록 요청의 진 쪽이 '같은 파일' 거절이 아니라 앞 결과를 받는다. 노드·문서의 상태는 그 뒤에 봐서,
@@ -56,22 +61,24 @@ public class KnowledgeDocumentService {
 	private final KnowledgeAuditWriter audits;
 	private final KnowledgeSources sources;
 	private final ObjectMapper json;
+	private final GradeProperties grades;
 	private final long maxFileBytes;
 
 	KnowledgeDocumentService(JdbcTemplate jdbc, PlatformTransactionManager manager, KnowledgeAuditWriter audits, KnowledgeSources sources,
-			ObjectMapper json, @Value("${app.knowledge.max-file-size}") DataSize maxFileSize) {
+			ObjectMapper json, GradeProperties grades, @Value("${app.knowledge.max-file-size}") DataSize maxFileSize) {
 		this.jdbc = jdbc;
 		this.transactions = new TransactionTemplate(manager);
 		this.audits = audits;
 		this.sources = sources;
 		this.json = json;
+		this.grades = grades;
 		this.maxFileBytes = maxFileSize.toBytes();
 	}
 
-	private record Document(UUID id, UUID node, String title, List<String> agents, UUID currentVersion, boolean deleted) { }
-	private record Listed(UUID id, UUID node, String title, List<String> agents, String category, UUID currentVersion, UUID user,
-			Instant createdAt, Instant updatedAt) { }
-	private record Node(UUID id, boolean attachable) { }
+	private record Document(UUID id, UUID node, String title, List<String> agents, UUID currentVersion, boolean deleted, KnowledgeGrade grade) { }
+	private record Listed(UUID id, UUID node, String title, List<String> agents, String category, KnowledgeDocumentView.Grading grading,
+			UUID currentVersion, UUID user, Instant createdAt, Instant updatedAt) { }
+	private record Node(UUID id, boolean attachable, boolean common) { }
 	private record Version(UUID id, int seq, String hash, String status) {
 		boolean processing() { return status.equals("PROCESSING"); }
 	}
@@ -80,17 +87,24 @@ public class KnowledgeDocumentService {
 	/** 이미 끝난 요청이면 done, 아니면 reserved만 있다. */
 	private record Reservation(KnowledgeDocumentView done, KnowledgeSources.Reserved reserved) { }
 
+	/**
+	 * 등급 변경 요청. grade와 이유 말고는 모두 화면이 보고 있던 값이다. 하나라도 그사이 달라졌으면 받지 않는다 — 보지 않은 판정을 확인한 것으로
+	 * 남기지 않는다.
+	 */
+	record GradeChange(UUID requestId, Grade grade, UUID version, String expected, Grade expectedPicked, String expectedJudged, String reason) { }
+
 	// ------------------------------------------------------------------ 조회
 
 	public List<KnowledgeDocumentView> list(String tenantKey, UUID node) {
 		UUID tenant = tenant(tenantKey);
 		if (jdbc.queryForList("select 1 from wrk_node where id = ? and tnn_id = ?", node, tenant).isEmpty()) throw notFound();
-		return views("wrk_node_id = ? and status = 'ACTIVE'", node);
+		return views("d.wrk_node_id = ? and d.status = 'ACTIVE'", node);
 	}
 
 	/** 서류철과 스킬을 붙일 수 있는 노드. COMMON이 먼저고 나머지는 이름순이다. ROOT 바로 아래가 맨 위라 parentId가 없다. */
 	public KnowledgeNodesView nodes(String tenantKey) {
-		return new KnowledgeNodesView(maxFileBytes, jdbc.query("""
+		UUID tenant = tenant(tenantKey);
+		return new KnowledgeNodesView(maxFileBytes, grades.displayNames(), jdbc.query("""
 				select n.id, p.id as parent, n.name, n.kind = 'COMMON' as common,
 				    (select count(*) from knw_doc d where d.wrk_node_id = n.id and d.status = 'ACTIVE') as documents,
 				    (select count(*) from knw_skl s where s.wrk_node_id = n.id and s.status <> 'DELETED') as skills
@@ -98,7 +112,21 @@ public class KnowledgeDocumentService {
 				where n.tnn_id = ? and n.status = 'ACTIVE' and n.kind <> 'ROOT'
 				order by common desc, n.name, n.id""", (rs, row) -> new KnowledgeNodesView.Node(rs.getObject("id", UUID.class),
 				rs.getObject("parent", UUID.class), rs.getString("name"), rs.getBoolean("common"), rs.getInt("documents"),
-				rs.getInt("skills")), tenant(tenantKey)));
+				rs.getInt("skills")), tenant), attention(tenant));
+	}
+
+	/** 관리자가 확인할 서류철. 받아들이거나 낮추거나 옮기면 사라지므로 읽음 표시를 두지 않는다. */
+	private List<KnowledgeNodesView.Attention> attention(UUID tenant) {
+		return jdbc.query("select " + KnowledgeGrade.COLUMNS + ", d.id, d.wrk_node_id, d.title from knw_doc d"
+				+ " left join knw_doc_tag t on t.ver_id = d.cur_ver_id where d.tnn_id = ? and d.status = 'ACTIVE' order by d.created_at, d.id",
+				(rs, row) -> {
+					KnowledgeGrade grade = KnowledgeGrade.read(rs, grades.taggingEnabled());
+					KnowledgeNodesView.Kind kind = grade.blocked() == KnowledgeGrade.Block.NOT_PICKED ? KnowledgeNodesView.Kind.NOT_PICKED
+							: grade.blocked() == KnowledgeGrade.Block.SECRET_IN_COMMON ? KnowledgeNodesView.Kind.SECRET_IN_COMMON
+							: grade.raised() ? KnowledgeNodesView.Kind.RAISED : null;
+					return kind == null ? null : new KnowledgeNodesView.Attention(rs.getObject("id", UUID.class),
+							rs.getObject("wrk_node_id", UUID.class), rs.getString("title"), kind);
+				}, tenant).stream().filter(Objects::nonNull).toList();
 	}
 
 	/** 새 버전부터. 삭제된 문서도 볼 수 있다. */
@@ -112,8 +140,8 @@ public class KnowledgeDocumentService {
 		UUID tenant = tenant(tenantKey);
 		requireDocument(tenant, document);
 		return jdbc.query("select " + KnowledgeAuditEntry.COLUMNS
-				+ " from knw_adt where tnn_id = ? and trg_kind = ? and trg_id = ? order by seq desc", KnowledgeAuditEntry.MAPPER,
-				tenant, KnowledgeTargetKind.FOLDER.name(), document).stream()
+				+ " from knw_adt where tnn_id = ? and trg_kind in (?, ?) and trg_id = ? order by seq desc", KnowledgeAuditEntry.MAPPER,
+				tenant, KnowledgeTargetKind.FOLDER.name(), KnowledgeTargetKind.GRADE.name(), document).stream()
 				.map(entry -> KnowledgeDocumentView.Event.of(entry, json))
 				.toList();
 	}
@@ -121,20 +149,21 @@ public class KnowledgeDocumentService {
 	// ------------------------------------------------------------------ 변경
 
 	public KnowledgeDocumentView register(String tenantKey, CurrentActor actor, UUID requestId, UUID node, String title, Set<String> agents,
-			String fileName, byte[] content) {
+			Grade grade, String fileName, byte[] content) {
 		String name = title(title);
 		List<String> marks = agents(agents);
 		ThreadDocumentService.validate(fileName, content, maxFileBytes);
 		String hash = ThreadDocumentService.digest(content);
 		UUID document = UUID.randomUUID();
 		KnowledgeRequest request = request(tenantKey, actor, requestId, null, "REGISTERED", Map.of("nodeId", node.toString(), "title", name,
-				"agents", Set.copyOf(marks), "fileName", fileName, "contentHash", hash));
-		return upload(request, node, document, hash, content, (locked, version) -> {
-			jdbc.update("insert into knw_doc(id, tnn_id, wrk_node_id, title, agn, user_id) values (?, ?, ?, ?, ?, ?)",
-					document, request.tenantId(), node, name, marks.toArray(String[]::new), actor.userId());
+				"agents", Set.copyOf(marks), "grade", grade.name(), "fileName", fileName, "contentHash", hash));
+		return upload(request, node, grade, document, hash, content, (locked, version) -> {
+			jdbc.update("insert into knw_doc(id, tnn_id, wrk_node_id, title, agn, user_id, hmn_grd, hmn_grd_user_id)"
+					+ " values (?, ?, ?, ?, ?, ?, ?, ?)", document, request.tenantId(), node, name, marks.toArray(String[]::new), actor.userId(),
+					grade.name(), actor.userId());
 			addVersion(document, version, 1, fileName, content.length, hash, actor);
 			return new KnowledgeChange(document, node, null,
-					Map.of("nodeId", node.toString(), "title", name, "agents", Set.copyOf(marks), "version", 1), null, hash);
+					Map.of("nodeId", node.toString(), "title", name, "agents", Set.copyOf(marks), "grade", grade.name(), "version", 1), null, hash);
 		});
 	}
 
@@ -143,7 +172,7 @@ public class KnowledgeDocumentService {
 		String hash = ThreadDocumentService.digest(content);
 		KnowledgeRequest request = request(tenantKey, actor, requestId, document, "VERSION_REPLACED",
 				Map.of("fileName", fileName, "contentHash", hash));
-		return upload(request, null, document, hash, content, (locked, version) -> {
+		return upload(request, null, null, document, hash, content, (locked, version) -> {
 			List<Version> versions = versionsOf(document);
 			Version latest = versions.get(0);
 			Version before = versions.stream().filter(value -> value.id().equals(locked.document().currentVersion())).findFirst().orElse(latest);
@@ -193,6 +222,8 @@ public class KnowledgeDocumentService {
 			UUID before = locked.document().node();
 			if (before.equals(node)) throw ThreadDocumentException.conflict();
 			requireAttachable(locked.node());
+			// 판정 전이면 옮길 수 있다. 판정이 기밀로 나오면 검색에서 빠진다(KnowledgeGrade.blocked).
+			requireNotSecret(locked.node(), locked.document().grade().known());
 			requireUnique(node, versionsOf(document).stream()
 					.filter(version -> version.processing() || version.id().equals(locked.document().currentVersion()))
 					.map(Version::hash).toList(), document);
@@ -201,13 +232,54 @@ public class KnowledgeDocumentService {
 		});
 	}
 
+	/**
+	 * 관리자가 등급을 고른다. 최종 등급이 낮아지면 이유가 필요하고, 낮춘 것은 지금 버전에만 통한다. AI 판정과 같은 등급을 고르면 판정을 받아들인
+	 * 것이라 최종 등급은 그대로여도 바뀐 것이다. COMMON의 문서를 기밀로 올리는 것은 막지 않는다 — 바로 검색에서 빠진다.
+	 */
+	KnowledgeDocumentView changeGrade(String tenantKey, UUID document, CurrentActor actor, GradeChange change) {
+		// 지금 값이 아니라 화면이 보던 값으로 정한다. 재전송 때 요청 지문이 달라지면 안 된다.
+		Grade seen = ThreadDocumentService.expectedGrade(change.expected());
+		Grade judged = change.expectedJudged() == null ? null : ThreadDocumentService.expectedGrade(change.expectedJudged());
+		if (seen == null) seen = change.expectedPicked() != null ? change.expectedPicked() : judged;
+		int direction = seen == null ? 0 : change.grade().compareTo(seen);
+		String reason = ThreadDocumentService.gradeReason(change.reason(), direction < 0);
+		String action = direction < 0 ? "LOWERED" : change.expectedPicked() == null ? "PICKED" : direction > 0 ? "RAISED" : "ACCEPTED";
+		Map<String, Object> values = new HashMap<>(KnowledgeGrade.recorded(change.grade(), change.expectedPicked()));
+		values.put("version", change.version() == null ? null : change.version().toString());
+		values.put("expected", change.expected());
+		values.put("expectedJudged", change.expectedJudged());
+		KnowledgeRequest request = new KnowledgeRequest(tenant(tenantKey), change.requestId(), KnowledgeActor.user(actor.userId()),
+				KnowledgeTargetKind.GRADE, document, action, reason, values);
+		return apply(request, null, locked -> {
+			KnowledgeGrade now = locked.document().grade();
+			UUID version = locked.document().currentVersion();
+			KnowledgeGrade next = now.pick(change.grade());
+			if (!Objects.equals(version, change.version()) || !DocumentGrade.name(now.settled()).equals(change.expected())
+					|| now.picked() != change.expectedPicked() || !Objects.equals(judgedName(now), change.expectedJudged()) || next.equals(now))
+				throw ThreadDocumentException.conflict();
+			jdbc.update("update knw_doc set hmn_grd = ?, hmn_grd_user_id = ?, chc_grd = ?, chc_ver_id = ?, updated_at = now() where id = ?",
+					next.picked().name(), actor.userId(), next.checked() == null ? null : next.checked().name(),
+					next.checked() == null ? null : version, document);
+			return new KnowledgeChange(document, locked.node().id(), KnowledgeGrade.recorded(now.settled(), now.picked()),
+					KnowledgeGrade.recorded(next.settled(), next.picked()), null, null);
+		});
+	}
+
+	/** AI 판정의 이름. 태깅을 끈 배포라 판정하지 않으면 null이다. */
+	private static String judgedName(KnowledgeGrade grade) {
+		return grade.judged() == null && !grade.tagging() ? null : DocumentGrade.name(grade.judged());
+	}
+
 	/** 기록은 남기고 모든 버전의 원본을 지운다. 진행 중 회차는 건드리지 않는다 — ETL이 문서 상태를 보고 스스로 멈춘 뒤 청크를 지운다. */
 	public void delete(String tenantKey, UUID document, CurrentActor actor, UUID requestId) {
 		apply(request(tenantKey, actor, requestId, document, "DELETED", Map.of()), null, locked -> {
 			Document before = locked.document();
 			String hash = versionsOf(document).stream().filter(version -> version.id().equals(before.currentVersion()))
 					.map(Version::hash).findFirst().orElse(null);
-			jdbc.update("update knw_doc set status = 'DELETED', deleted_at = now(), updated_at = now() where id = ?", document);
+			// 이 문서를 쓴 답변의 등급을 나중에도 알 수 있게 지금 최종 등급을 남긴다.
+			Grade last = before.grade().settled();
+			jdbc.update("update knw_doc set status = 'DELETED', deleted_at = now(), updated_at = now(), last_grd = ? where id = ?",
+					last == null ? null : last.name(), document);
 			jdbc.update("update knw_doc_ver set status = 'CANCELLED' where doc_id = ? and status = 'PROCESSING'", document);
 			sources.discard(document);
 			return new KnowledgeChange(document, before.node(),
@@ -221,20 +293,21 @@ public class KnowledgeDocumentService {
 		KnowledgeChange apply(Locked locked, UUID version);
 	}
 
-	/** 등록과 버전 교체. 예약 → 원본 저장(트랜잭션 밖) → 확정. 저장하는 동안 상태가 바뀔 수 있어 확정할 때 같은 검사를 다시 한다. */
-	private KnowledgeDocumentView upload(KnowledgeRequest request, UUID node, UUID document, String hash, byte[] content, NewVersion work) {
+	/** 등록과 버전 교체. grade는 등록할 때 고른 등급이고 교체면 null이다. 예약 → 원본 저장(트랜잭션 밖) → 확정. 저장하는 동안 상태가 바뀔 수 있어 확정할 때 같은 검사를 다시 한다. */
+	private KnowledgeDocumentView upload(KnowledgeRequest request, UUID node, Grade grade, UUID document, String hash, byte[] content,
+			NewVersion work) {
 		UUID version = UUID.randomUUID();
 		Reservation first = transactions.execute(tx -> {
 			Locked locked = lock(request.tenantId(), request.targetId(), node);
 			var done = audits.replayed(request);
 			if (done.isPresent()) return new Reservation(view(done.get().targetId()), null);
-			requireUploadable(requireLive(locked), hash);
+			requireUploadable(requireLive(locked), hash, grade);
 			return new Reservation(null, sources.reserve(request.tenantId(), document, version, hash));
 		});
 		if (first.done() != null) return first.done();
 		sources.save(first.reserved(), content);
 		return apply(request, node, locked -> {
-			requireUploadable(locked, hash);
+			requireUploadable(locked, hash, grade);
 			sources.confirm(first.reserved());
 			return work.apply(locked, version);
 		});
@@ -269,13 +342,17 @@ public class KnowledgeDocumentService {
 	 */
 	private Locked lock(UUID tenant, UUID document, UUID node) {
 		if (jdbc.queryForList("select id from tnn where id = ? and status = 'ACTIVE' for share", tenant).isEmpty()) throw notFound();
-		Document found = document == null ? null : jdbc.query("select * from knw_doc where id = ? and tnn_id = ? for update",
+		if (document != null) jdbc.queryForList("select id from knw_doc where id = ? and tnn_id = ? for update", document, tenant);
+		// 잠근 뒤에 따로 읽는다. 잠그면서 함께 읽으면 기다리는 동안 ETL이 저장한 AI 판정을 놓친다.
+		Document found = document == null ? null : jdbc.query("select " + KnowledgeGrade.COLUMNS + ", d.id, d.wrk_node_id, d.title, d.agn,"
+				+ " d.cur_ver_id, d.status from knw_doc d left join knw_doc_tag t on t.ver_id = d.cur_ver_id where d.id = ? and d.tnn_id = ?",
 				(rs, row) -> new Document(rs.getObject("id", UUID.class), rs.getObject("wrk_node_id", UUID.class), rs.getString("title"),
-						agents(rs), rs.getObject("cur_ver_id", UUID.class), rs.getString("status").equals("DELETED")),
+						agents(rs), rs.getObject("cur_ver_id", UUID.class), rs.getString("status").equals("DELETED"),
+						KnowledgeGrade.read(rs, grades.taggingEnabled())),
 				document, tenant).stream().findFirst().orElseThrow(KnowledgeDocumentService::notFound);
-		return new Locked(found, jdbc.query("select id, status = 'ACTIVE' and kind <> 'ROOT' as attachable from wrk_node"
+		return new Locked(found, jdbc.query("select id, status = 'ACTIVE' and kind <> 'ROOT' as attachable, kind = 'COMMON' as common from wrk_node"
 				+ " where id = ? and tnn_id = ? for no key update",
-				(rs, row) -> new Node(rs.getObject("id", UUID.class), rs.getBoolean("attachable")),
+				(rs, row) -> new Node(rs.getObject("id", UUID.class), rs.getBoolean("attachable"), rs.getBoolean("common")),
 				node == null ? found.node() : node, tenant).stream().findFirst().orElse(null));
 	}
 
@@ -284,8 +361,9 @@ public class KnowledgeDocumentService {
 		return locked;
 	}
 
-	private void requireUploadable(Locked locked, String hash) {
+	private void requireUploadable(Locked locked, String hash, Grade grade) {
 		requireAttachable(locked.node());
+		requireNotSecret(locked.node(), grade);
 		if (locked.document() != null) requireIdle(locked.document().id());
 		// 버전 교체도 자기 문서를 빼지 않는다. 현재 버전과 같은 파일로 바꾸는 것도 거절한다.
 		requireUnique(locked.node().id(), List.of(hash), null);
@@ -299,6 +377,10 @@ public class KnowledgeDocumentService {
 
 	private static void requireAttachable(Node node) {
 		if (!node.attachable()) throw ThreadDocumentException.nodeNotAttachable();
+	}
+
+	private static void requireNotSecret(Node node, Grade grade) {
+		if (node.common() && grade == Grade.SECRET) throw ThreadDocumentException.secretInCommon();
 	}
 
 	/** 그 노드의 활성 문서 가운데 현재 버전이나 처리 중 버전이 같은 파일이면 거절한다. 예전 버전과 실패한 버전은 보지 않는다. */
@@ -361,23 +443,33 @@ public class KnowledgeDocumentService {
 
 	/** 삭제된 문서도 돌려준다. 삭제된 뒤에 온 재전송에도 앞 결과로 답한다. */
 	private KnowledgeDocumentView view(UUID document) {
-		return views("id = ?", document).get(0);
+		return views("d.id = ?", document).get(0);
 	}
 
 	private List<KnowledgeDocumentView> views(String where, UUID id) {
-		List<Listed> documents = jdbc.query("select d.*, (select t.ctg from knw_doc_tag t where t.ver_id = d.cur_ver_id) as ctg"
-				+ " from knw_doc d where " + where + " order by created_at, id", (rs, row) -> new Listed(
+		List<Listed> documents = jdbc.query("select " + KnowledgeGrade.COLUMNS + ", d.id, d.wrk_node_id, d.title, d.agn, d.cur_ver_id,"
+				+ " d.user_id, d.created_at, d.updated_at, t.ctg, t.grd_rsn, t.err, t.next_at from knw_doc d"
+				+ " left join knw_doc_tag t on t.ver_id = d.cur_ver_id where " + where + " order by d.created_at, d.id", (rs, row) -> new Listed(
 				rs.getObject("id", UUID.class), rs.getObject("wrk_node_id", UUID.class), rs.getString("title"), agents(rs), rs.getString("ctg"),
-				rs.getObject("cur_ver_id", UUID.class), rs.getObject("user_id", UUID.class), rs.getTimestamp("created_at").toInstant(),
+				grading(rs), rs.getObject("cur_ver_id", UUID.class), rs.getObject("user_id", UUID.class), rs.getTimestamp("created_at").toInstant(),
 				rs.getTimestamp("updated_at").toInstant()), id);
 		// 문서를 먼저 읽고 그 id로 버전을 찾는다. 같은 조건으로 따로 찾으면 그사이 옮긴 문서의 버전을 놓친다.
 		Map<UUID, List<KnowledgeDocumentView.Version>> versions = versionViews(documents.stream().map(Listed::id).toList());
 		return documents.stream().map(document -> {
 			List<KnowledgeDocumentView.Version> own = versions.get(document.id());
-			return new KnowledgeDocumentView(document.id(), document.node(), document.title(), document.agents(), document.category(),
+			return new KnowledgeDocumentView(document.id(), document.node(), document.title(), document.agents(), document.category(), document.grading(),
 					own.stream().filter(version -> version.id().equals(document.currentVersion())).findFirst().orElse(null), own.get(0),
 					document.user(), document.createdAt(), document.updatedAt());
 		}).toList();
+	}
+
+	private KnowledgeDocumentView.Grading grading(ResultSet rs) throws SQLException {
+		KnowledgeGrade grade = KnowledgeGrade.read(rs, grades.taggingEnabled());
+		// 이미 판정한 버전을 다시 판정하다 실패한 것은 알리지 않는다. 앞 판정을 그대로 쓴다.
+		String error = grade.judged() == null && grade.tagging() ? rs.getString("err") : null;
+		Timestamp next = error == null ? null : rs.getTimestamp("next_at");
+		return new KnowledgeDocumentView.Grading(DocumentGrade.name(grade.settled()), grade.picked(), judgedName(grade), rs.getString("grd_rsn"), error,
+				next == null ? null : next.toInstant(), grade.blocked());
 	}
 
 	/** 문서마다 새 버전부터. */

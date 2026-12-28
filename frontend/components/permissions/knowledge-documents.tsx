@@ -3,20 +3,25 @@
 /********************************************************
  파일명 : knowledge-documents.tsx (components/permissions)
  설 명 : 전문가 지식 관리 화면의 [서류철] 탭(이슈 #538). 고른 회사의 조직 트리에서 조직을 고르면 거기 바로 붙은 서류철의 상태를 보고,
- 등록·교체·이동·삭제한다. 처리 중인 문서가 있는 동안만 방 문서 화면과 같은 간격으로 다시 읽는다.
+ 등록·교체·이동·삭제하고 보안 등급(이슈 #545)을 고른다. 회사 전체에서 확인할 문서는 탭 위에 모은다. 처리나 등급 판정을 기다리는
+ 문서가 있는 동안만 방 문서 화면과 같은 간격으로 다시 읽는다.
  *********************************************************/
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
+import { GradeTag } from '@/components/grade-chip';
 import { Button } from '@/components/ui/button';
 import type { AgentTenant } from '@/lib/api/agents';
 import {
+  type KnowledgeAttention,
   type KnowledgeDocument,
+  type KnowledgeGradeChange,
   type KnowledgeMark,
   type KnowledgeNode,
   type KnowledgeNodes,
   type KnowledgeVersion,
   changeKnowledgeAgents,
+  changeKnowledgeGrade,
   deleteKnowledgeDocument,
   listKnowledgeDocuments,
   listKnowledgeHistory,
@@ -27,26 +32,32 @@ import {
   reprocessKnowledgeVersion,
 } from '@/lib/api/knowledge';
 import { RbacApiError } from '@/lib/api/rbac-management';
+import type { Grade } from '@/lib/api/thread-documents';
 import {
+  blockedReason,
   categoryLabel,
   changedAt,
+  describeJudgment,
   describeStatus,
   failureReason,
   isProcessing,
+  knownGrade,
   markLabel,
   markLabels,
   recommendedMark,
+  timeOf,
   tooLargeMessage,
 } from '@/lib/knowledge/documents';
 import { cn } from '@/lib/utils';
 import {
   DeleteDialog,
+  GradeDialog,
   MarksDialog,
   MoveDialog,
   RegisterDialog,
   ReplaceDialog,
 } from './knowledge-document-dialogs';
-import { KnowledgeHistory, personOf, timeOf } from './knowledge-history';
+import { KnowledgeHistory, personOf } from './knowledge-history';
 import { NodeScreen, NodeSection } from './knowledge-node-screen';
 import { nodePath } from './knowledge-node-tree';
 import { messageOf } from './management-controls';
@@ -61,18 +72,31 @@ const POLL_MS = 10_000;
 const CATEGORY_READS = 6;
 
 export function KnowledgeDocuments({ tenant }: { tenant: AgentTenant }) {
+  /** 확인할 것에서 눌러 온 문서. visit은 누를 때마다 달라, 이미 보던 조직이어도 목록을 새로 읽는다. */
+  const [target, setTarget] = useState({ visit: 0, documentId: '' });
   return (
     <NodeScreen
       tenant={tenant}
       noun="서류철"
       intro="사내 규정이나 기준처럼 AI가 답변의 근거로 쓸 문서를 조직에 붙입니다. 붙인 조직과 그 하위 조직의 협업방에서 쓰입니다."
+      above={(tree, select) => (
+        <AttentionList
+          tree={tree}
+          onOpen={({ documentId, nodeId }) => {
+            select(nodeId);
+            setTarget(({ visit }) => ({ visit: visit + 1, documentId }));
+          }}
+        />
+      )}
+      onPick={() => setTarget(({ visit }) => ({ visit, documentId: '' }))}
     >
       {(node, tree, reloadTree) => (
         <NodeDocuments
-          key={node.id}
+          key={`${node.id}:${target.visit}`}
           tenant={tenant}
           tree={tree}
           node={node}
+          targetId={target.documentId}
           reloadTree={reloadTree}
         />
       )}
@@ -80,10 +104,64 @@ export function KnowledgeDocuments({ tenant }: { tenant: AgentTenant }) {
   );
 }
 
+const attentionReason = (
+  kind: KnowledgeAttention['kind'],
+  names: Record<Grade, string>,
+) =>
+  ({
+    NOT_PICKED: '등급을 골라 주세요',
+    SECRET_IN_COMMON: `${names.SECRET} 문서라 이 조직에서 검색되지 않습니다`,
+    RAISED: 'AI가 고른 등급보다 높게 판정했습니다',
+  })[kind];
+
+/** 확인할 것. 받아들이거나 낮추거나 옮기면 서버의 목록에서 빠지므로 읽음 표시가 없다. */
+function AttentionList({
+  tree,
+  onOpen,
+}: {
+  tree: KnowledgeNodes;
+  onOpen: (item: KnowledgeAttention) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  if (tree.attention.length === 0) return null;
+  return (
+    <div className="rounded-lg border p-2 text-sm">
+      <Button
+        size="sm"
+        variant="ghost"
+        aria-expanded={open}
+        onClick={() => setOpen((value) => !value)}
+      >
+        확인할 것 {tree.attention.length}건
+      </Button>
+      {open && (
+        <ul aria-label="확인할 것" className="max-h-64 overflow-y-auto">
+          {tree.attention.map((item) => (
+            <li key={item.documentId}>
+              <button
+                type="button"
+                onClick={() => onOpen(item)}
+                className="w-full break-words rounded-md px-3 py-1.5 text-left hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <span className="font-medium">{item.title}</span>{' '}
+                <span className="text-xs text-muted-foreground">
+                  {nodePath(tree.nodes, item.nodeId)} ·{' '}
+                  {attentionReason(item.kind, tree.gradeNames)}
+                </span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+type ItemDialog = 'replace' | 'agents' | 'grade' | 'move' | 'delete';
 type OpenDialog =
   | { kind: 'register' }
   | {
-      kind: 'replace' | 'agents' | 'move' | 'delete';
+      kind: ItemDialog;
       /** 창을 연 순간의 문서. 다시 읽기가 목록을 바꿔도 그대로 둔다. */
       document: KnowledgeDocument;
     };
@@ -93,17 +171,22 @@ function NodeDocuments({
   tenant,
   tree,
   node,
+  targetId,
   reloadTree,
 }: {
   tenant: AgentTenant;
   tree: KnowledgeNodes;
   node: KnowledgeNode;
+  /** 처음 읽은 목록에서 초점을 둘 문서. 없으면 빈 글자다. */
+  targetId: string;
   reloadTree: () => Promise<void>;
 }) {
   // 처리가 막 끝난 뒤에 화면을 열어도 카테고리를 기다린다.
   const [categoryReads, setCategoryReads] = useState(CATEGORY_READS);
   const [dialog, setDialog] = useState<OpenDialog | null>(null);
   const send = useResend();
+  /** 지난번에 읽은 등급. 달라졌으면 "확인할 것"도 다시 읽는다. 처음 읽은 목록은 언제나 다르다고 본다(트리는 그보다 먼저 읽었다). null이면 바꾼 뒤라 트리를 따로 읽는다. */
+  const graded = useRef<string | null>('');
   const {
     list: documents,
     listError,
@@ -114,7 +197,8 @@ function NodeDocuments({
     refresh,
     refreshAll,
     clear,
-    change,
+    notify,
+    change: apply,
     section,
     returnTo,
   } = useKnowledgeList({
@@ -124,21 +208,56 @@ function NodeDocuments({
     ),
     unread: '서류철 목록을 불러오지 못했어요.',
     refusal: (reason) => changeFailure(reason, tree.maxFileBytes),
-    onRead: useCallback((result: KnowledgeDocument[]) => {
-      setCategoryReads((left) => {
-        if (result.some(isProcessing)) return CATEGORY_READS;
-        const waiting = result.some(
-          ({ current, category }) => current !== null && category === null,
+    onRead: useCallback(
+      (result: KnowledgeDocument[]) => {
+        const grades = JSON.stringify(
+          result.map(({ id, grading: { grade, picked, blocked } }) => [
+            id,
+            grade,
+            picked,
+            blocked,
+          ]),
         );
-        return waiting ? Math.max(0, left - 1) : 0;
-      });
-    }, []),
+        if (graded.current !== null && graded.current !== grades)
+          void reloadTree();
+        graded.current = grades;
+        setCategoryReads((left) => {
+          if (result.some(isProcessing)) return CATEGORY_READS;
+          const waiting = result.some(
+            ({ current, category }) => current !== null && category === null,
+          );
+          return waiting ? Math.max(0, left - 1) : 0;
+        });
+      },
+      [reloadTree],
+    ),
     onChanged: () => setDialog(null),
     reloadTree,
   });
+  const change: typeof apply = (...args) => {
+    // 바꾼 뒤에는 조직도 함께 읽으므로 목록이 또 읽지 않게 한다.
+    graded.current = null;
+    return apply(...args);
+  };
+
+  const loaded = documents !== null;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 처음 읽었을 때 한 번만 옮긴다.
+  useEffect(() => {
+    if (!loaded || targetId === '') return;
+    const title = document.getElementById(`knowledge-document-${targetId}`);
+    if (title) {
+      title.focus();
+      return;
+    }
+    notify('그 문서는 그사이 옮겨졌거나 삭제됐어요.');
+    void reloadTree();
+  }, [loaded, targetId]);
 
   const polling =
-    documents !== null && (documents.some(isProcessing) || categoryReads > 0);
+    documents !== null &&
+    (documents.some(isProcessing) ||
+      documents.some(isJudging) ||
+      categoryReads > 0);
   useEffect(() => {
     if (!polling) return;
     const poll = () => {
@@ -172,6 +291,26 @@ function NodeDocuments({
         );
       },
       `"${target.title}"의 전문가 표시를 바꿨어요.`,
+    );
+
+  const changeGrade = (
+    target: KnowledgeDocument,
+    { grade, ...seen }: KnowledgeGradeChange,
+  ) =>
+    void change(
+      target.title,
+      async () => {
+        const saved = await send(
+          JSON.stringify(['grade', target.id, target.updatedAt, grade, seen]),
+          (requestId) =>
+            changeKnowledgeGrade(tenant.key, target.id, requestId, {
+              grade,
+              ...seen,
+            }),
+        );
+        assertApplied(saved.grading.picked === grade);
+      },
+      `"${target.title}"의 등급을 바꿨어요.`,
     );
 
   const common = {
@@ -212,6 +351,7 @@ function NodeDocuments({
             key={item.id}
             tenantKey={tenant.key}
             nodes={tree.nodes}
+            gradeNames={tree.gradeNames}
             item={item}
             busy={busy}
             onOpen={(kind) => open({ kind, document: item })}
@@ -233,20 +373,21 @@ function NodeDocuments({
           nodes={tree.nodes}
           node={node}
           maxBytes={tree.maxFileBytes}
-          onRegister={(chosen, title, agents) =>
+          gradeNames={tree.gradeNames}
+          onRegister={(chosen, title, agents, grade) =>
             void change(
               title,
               () =>
                 send(
-                  JSON.stringify(['register', chosen.id, title, agents]),
+                  JSON.stringify(['register', chosen.id, title, agents, grade]),
                   (requestId) =>
                     registerKnowledgeDocument(
                       tenant.key,
-                      { requestId, nodeId: node.id, title, agents },
+                      { requestId, nodeId: node.id, title, agents, grade },
                       chosen.file,
                     ),
                 ),
-              `"${title}"을(를) 등록했어요. 처리가 끝나면 답변에 쓰입니다.`,
+              `"${title}"을(를) 등록했어요. 처리가 끝나고 등급이 정해지면 답변에 쓰입니다.`,
             )
           }
         />
@@ -283,11 +424,24 @@ function NodeDocuments({
           onChange={(agents) => changeAgents(dialog.document, agents)}
         />
       )}
+      {dialog?.kind === 'grade' && (
+        <GradeDialog
+          {...common}
+          nodes={tree.nodes}
+          document={dialog.document}
+          gradeNames={tree.gradeNames}
+          onChange={(change) => changeGrade(dialog.document, change)}
+        />
+      )}
       {dialog?.kind === 'move' && (
         <MoveDialog
           {...common}
           nodes={tree.nodes}
-          item={{ noun: '서류철', ...dialog.document }}
+          item={{
+            noun: '서류철',
+            secret: knownGrade(dialog.document.grading) === 'SECRET',
+            ...dialog.document,
+          }}
           onMove={(nodeId) =>
             void change(
               dialog.document.title,
@@ -368,6 +522,7 @@ const TONES = {
 function DocumentItem({
   tenantKey,
   nodes,
+  gradeNames,
   item,
   busy,
   onOpen,
@@ -376,9 +531,10 @@ function DocumentItem({
 }: {
   tenantKey: string;
   nodes: readonly KnowledgeNode[];
+  gradeNames: Record<Grade, string>;
   item: KnowledgeDocument;
   busy: boolean;
-  onOpen: (kind: 'replace' | 'agents' | 'move' | 'delete') => void;
+  onOpen: (kind: ItemDialog) => void;
   onApply: (mark: KnowledgeMark) => void;
   onRetry: (version: KnowledgeVersion) => void;
 }) {
@@ -386,6 +542,9 @@ function DocumentItem({
   const status = describeStatus(item);
   const processing = isProcessing(item);
   const recommended = recommendedMark(item);
+  const { grade, picked } = item.grading;
+  const judgment = describeJudgment(item, gradeNames);
+  const blocked = blockedReason(item, gradeNames);
   const titleId = `knowledge-document-${item.id}`;
   const action = {
     size: 'sm',
@@ -394,7 +553,11 @@ function DocumentItem({
   } as const;
   return (
     <li className="flex flex-col gap-2 rounded-lg border p-3 text-sm">
-      <p id={titleId} className="break-words font-medium">
+      <p
+        id={titleId}
+        tabIndex={-1}
+        className="break-words font-medium focus:outline-none focus:ring-2 focus:ring-ring"
+      >
         {item.title}
       </p>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
@@ -407,12 +570,20 @@ function DocumentItem({
         >
           {status.label}
         </span>
+        {picked && <GradeTag grade={grade} />}
+        {picked && picked !== grade && (
+          <span>고른 등급: {gradeNames[picked]}</span>
+        )}
         <span>전문가: {markLabels(item.agents)}</span>
         {item.category !== null && (
           <span>카테고리: {categoryLabel(item.category)}</span>
         )}
         <span className="text-muted-foreground">{timeOf(changedAt(item))}</span>
       </div>
+      {blocked && <p>{blocked}</p>}
+      {judgment && (
+        <p className="break-words text-xs text-muted-foreground">{judgment}</p>
+      )}
       {recommended && (
         <div className="flex items-center gap-2">
           추천: {markLabel(recommended)}
@@ -455,6 +626,9 @@ function DocumentItem({
         <Button {...action} disabled={busy} onClick={() => onOpen('agents')}>
           전문가 표시
         </Button>
+        <Button {...action} disabled={busy} onClick={() => onOpen('grade')}>
+          보안 등급
+        </Button>
         <Button {...action} disabled={busy} onClick={() => onOpen('move')}>
           옮기기
         </Button>
@@ -483,6 +657,8 @@ function DocumentItem({
             item.latest.id,
             item.latest.status,
             item.current?.status,
+            item.grading.grade,
+            item.grading.picked,
           ].join()}
           nodes={nodes}
         >
@@ -491,7 +667,7 @@ function DocumentItem({
               <li key={version.id} className="break-words">
                 v{version.seq} · {version.fileName} ·{' '}
                 {personOf(version.userName)} · {timeOf(version.createdAt)} ·{' '}
-                {versionStatus(version, version.id === item.current?.id)}
+                {versionStatus(version, item)}
               </li>
             ))
           }
@@ -501,12 +677,18 @@ function DocumentItem({
   );
 }
 
+/** 지금 버전의 AI 판정을 기다리는가. 실패했어도 정해진 간격으로 다시 하므로 계속 기다린다. */
+const isJudging = ({ current, grading }: KnowledgeDocument) =>
+  current !== null && grading.judged === 'PENDING';
+
 function versionStatus(
-  { status, error }: KnowledgeVersion,
-  current: boolean,
+  { id, status, error }: KnowledgeVersion,
+  item: KnowledgeDocument,
 ): string {
+  const current = id === item.current?.id;
   if (status === 'PROCESSING') return current ? '다시 처리 중' : '처리 중';
   if (status === 'FAILED') return `처리 실패: ${failureReason(error)}`;
   if (status === 'CANCELLED') return '취소됨';
-  return current ? '사용 중' : '이전 버전';
+  if (!current) return '이전 버전';
+  return item.grading.blocked === null ? '사용 중' : '지금 버전';
 }

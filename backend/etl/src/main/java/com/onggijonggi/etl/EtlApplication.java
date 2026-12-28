@@ -1,11 +1,14 @@
 package com.onggijonggi.etl;
 
 import com.onggijonggi.common.document.Chunker;
+import com.onggijonggi.common.knowledge.KnowledgeAuditWriter;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.boot.context.properties.ConfigurationPropertiesScan;
 import org.springframework.context.annotation.Bean;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.EnableScheduling;
+import org.springframework.transaction.PlatformTransactionManager;
 
 /**
  * Class Name : EtlApplication.java
@@ -21,6 +24,12 @@ public class EtlApplication {
 	@Bean
 	Chunker chunker(EtlProperties properties) {
 		return new Chunker(properties.chunk().settings());
+	}
+
+	/** 서류철의 AI 판정으로 최종 등급이 올라가면 공통 지식 변경 기록에 남긴다(#545). 공용 모듈은 컴포넌트 스캔 범위 밖이다. */
+	@Bean
+	KnowledgeAuditWriter knowledgeAuditWriter(JdbcTemplate jdbc, PlatformTransactionManager manager) {
+		return new KnowledgeAuditWriter(jdbc, manager);
 	}
 
 	/** main: 스프링 부트 애플리케이션을 구동한다. */

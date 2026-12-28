@@ -131,6 +131,8 @@ export function useKnowledgeList<T>({
       void reloadTree();
     },
     clear,
+    /** 바꾸기와 상관없는 알림을 보인다. */
+    notify: setNotice,
     change,
     /** 목록을 감싼 자리. 돌아갈 버튼이 없을 때 초점이 간다. */
     section,

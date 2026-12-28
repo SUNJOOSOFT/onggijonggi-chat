@@ -1,5 +1,6 @@
 package com.onggijonggi.api.chat;
 
+import com.onggijonggi.common.document.Grade;
 import java.util.List;
 import java.util.UUID;
 
@@ -15,7 +16,8 @@ public record KnowledgeScope(UUID tenant, List<Target> targets) {
 	 *
 	 * @param node 문서가 붙은 노드의 이름
 	 * @param category AI가 붙인 카테고리. 아직 없거나 미분류면 null이다
+	 * @param grade 최종 보안 등급. 검색에 쓰이는 서류철에는 늘 있다(KnowledgeGrade)
 	 */
 	public record Target(UUID document, UUID version, int versionSeq, String title, String node, String category, int runSeq,
-			String embeddingModel, int dimensions) { }
+			String embeddingModel, int dimensions, Grade grade) { }
 }

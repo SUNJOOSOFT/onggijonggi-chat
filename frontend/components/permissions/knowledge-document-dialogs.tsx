@@ -2,12 +2,14 @@
 
 /********************************************************
  파일명 : knowledge-document-dialogs.tsx (components/permissions)
- 설 명 : 서류철을 바꾸는 창(이슈 #538) — 등록, 새 버전, 전문가 표시, 옮기기, 삭제. 뒤의 셋은 스킬(이슈 #540)도 쓴다. 실패하면 창과 입력을 그대로 두어 다시 보낼 수 있다.
+ 설 명 : 서류철을 바꾸는 창(이슈 #538) — 등록, 새 버전, 전문가 표시, 보안 등급(이슈 #545), 옮기기, 삭제. 전문가 표시와 뒤의 둘은 스킬(이슈 #540)도
+ 쓴다. 실패하면 창과 입력을 그대로 두어 다시 보낼 수 있다.
  잘못 고른 것을 알아차리게 회사·조직과 바꿀 것의 이름을 늘 보이고, 모든 협업방에서 쓰이는 조직에 두려 하면 한 번 더 묻는다.
  *********************************************************/
 
 import { type ReactNode, useId, useState } from 'react';
 
+import { gradeName as gradeLabel } from '@/components/grade-chip';
 import {
   AlertDialog,
   AlertDialogCancel,
@@ -19,15 +21,23 @@ import {
 } from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { Textarea } from '@/components/ui/textarea';
+import { friendlyMessageForCode } from '@/lib/api/errors';
 import type {
   KnowledgeDocument,
+  KnowledgeGradeChange,
   KnowledgeMark,
   KnowledgeNode,
 } from '@/lib/api/knowledge';
+import type { Grade } from '@/lib/api/thread-documents';
 import {
   ACCEPTED_FILES,
+  GRADES,
   MARKS,
+  describeJudgment,
   fileProblem,
+  isLowering,
+  isUnchanged,
   markLabel,
   titleOf,
   titleProblem,
@@ -58,6 +68,8 @@ export interface AttachedItem {
   title: string;
   nodeId: string;
   agents: KnowledgeMark[];
+  /** 기밀이라 모든 협업방에서 쓰이는 조직에는 둘 수 없다. */
+  secret?: boolean;
 }
 const titleRow = ({ noun, title }: AttachedItem): [string, string] => [
   noun === '서류철' ? '문서' : noun,
@@ -244,25 +256,73 @@ export function MarksField({
   );
 }
 
+function GradeField({
+  names,
+  value,
+  busy,
+  unavailable,
+  onChange,
+  children,
+}: {
+  names: Record<Grade, string>;
+  value: Grade | null;
+  busy: boolean;
+  unavailable: (grade: Grade) => boolean;
+  onChange: (grade: Grade) => void;
+  children?: ReactNode;
+}) {
+  const name = useId();
+  return (
+    <fieldset className="flex flex-col gap-1 text-sm" disabled={busy}>
+      <legend>보안 등급</legend>
+      <div className="flex flex-wrap gap-4 py-1">
+        {GRADES.map((grade) => (
+          <label key={grade} className="flex items-center gap-1.5">
+            <input
+              type="radio"
+              name={name}
+              checked={value === grade}
+              disabled={unavailable(grade)}
+              onChange={() => onChange(grade)}
+            />
+            {names[grade]}
+          </label>
+        ))}
+      </div>
+      {children}
+    </fieldset>
+  );
+}
+
+/** 등급 고르기 아래의 안내. */
+const Note = ({ children }: { children: ReactNode }) => (
+  <p className="text-xs text-muted-foreground">{children}</p>
+);
+
 export function RegisterDialog({
   nodes,
   node,
   maxBytes,
+  gradeNames,
   onRegister,
   ...dialog
 }: DialogProps & {
   nodes: readonly KnowledgeNode[];
   node: KnowledgeNode;
   maxBytes: number;
+  gradeNames: Record<Grade, string>;
   onRegister: (
     chosen: ChosenFile,
     title: string,
     agents: KnowledgeMark[],
+    grade: Grade,
   ) => void;
 }) {
   const [chosen, setChosen] = useState<ChosenFile | null>(null);
   const [title, setTitle] = useState('');
   const [marks, setMarks] = useState<KnowledgeMark[]>(['common']);
+  // 기본값을 두면 확인하지 않고 넘어간다.
+  const [grade, setGrade] = useState<Grade | null>(null);
   const place: [string, string][] = [
     ['회사', dialog.tenantName],
     ['조직', nodePath(nodes, node.id)],
@@ -292,12 +352,13 @@ export function RegisterDialog({
         chosen === null ||
         fileProblem(chosen.file, maxBytes) !== null ||
         problem !== null ||
-        marks.length === 0
+        marks.length === 0 ||
+        grade === null
       }
       onSubmit={() => {
-        if (chosen)
+        if (chosen && grade)
           common.ask(node.common, () =>
-            onRegister(chosen, title.trim(), marks),
+            onRegister(chosen, title.trim(), marks, grade),
           );
       }}
     >
@@ -322,6 +383,21 @@ export function RegisterDialog({
         )}
       </div>
       <MarksField marks={marks} busy={dialog.busy} onChange={setMarks} />
+      <GradeField
+        names={gradeNames}
+        value={grade}
+        busy={dialog.busy}
+        unavailable={(each) => node.common && each === 'SECRET'}
+        onChange={setGrade}
+      >
+        {grade === null && <Note>등급을 골라야 등록할 수 있습니다.</Note>}
+        {node.common && (
+          <Note>
+            모든 협업방에서 쓰이는 조직에는 {gradeNames.SECRET} 문서를 둘 수
+            없습니다.
+          </Note>
+        )}
+      </GradeField>
       {common.dialog}
     </ActionDialog>
   );
@@ -360,8 +436,14 @@ export function ReplaceDialog({
       />
       <p className="text-sm text-muted-foreground">
         새 버전의 처리가 끝날 때까지 지금 버전을 계속 씁니다. 제목과 전문가
-        표시는 그대로입니다.
+        표시, 고른 등급은 그대로입니다.
       </p>
+      {document.grading.judged !== null && (
+        <p className="text-sm text-muted-foreground">
+          처리가 끝나면 AI가 새 버전의 등급을 다시 판정합니다. 그동안 잠시
+          검색되지 않고, 판정이 고른 등급보다 높으면 등급이 올라갑니다.
+        </p>
+      )}
     </ActionDialog>
   );
 }
@@ -392,6 +474,93 @@ export function MarksDialog({
   );
 }
 
+export function GradeDialog({
+  nodes,
+  document,
+  gradeNames,
+  onChange,
+  ...dialog
+}: DialogProps & {
+  nodes: readonly KnowledgeNode[];
+  document: KnowledgeDocument;
+  gradeNames: Record<Grade, string>;
+  onChange: (change: KnowledgeGradeChange) => void;
+}) {
+  const [grade, setGrade] = useState<Grade | null>(null);
+  const [reason, setReason] = useState('');
+  const reasonId = useId();
+  const { grading } = document;
+  const lowering = grade !== null && isLowering(grading, grade);
+  const common = nodes.find(({ id }) => id === document.nodeId)?.common;
+  const judgment = describeJudgment(document, gradeNames);
+  const target: [string, string][] = [
+    ['회사', dialog.tenantName],
+    ['문서', document.title],
+  ];
+  // 고르기 전에는 AI가 판정했어도 지금 등급이 없다.
+  if (grading.picked)
+    target.push(
+      ['지금 등급', gradeLabel(grading.grade, gradeNames)],
+      ['고른 등급', gradeNames[grading.picked]],
+    );
+  else target.push(['고른 등급', '아직 고르지 않음']);
+  return (
+    <ActionDialog
+      {...dialog}
+      title="보안 등급 바꾸기"
+      target={target}
+      submitLabel="바꾸기"
+      disabled={grade === null || (lowering && reason.trim() === '')}
+      onSubmit={() => {
+        if (grade)
+          onChange({
+            grade,
+            versionId: document.current?.id ?? null,
+            expected: grading.grade,
+            expectedPicked: grading.picked,
+            expectedJudged: grading.judged,
+            reason: reason.trim() || null,
+          });
+      }}
+    >
+      {judgment && <p className="break-words text-sm">{judgment}</p>}
+      <GradeField
+        names={gradeNames}
+        value={grade}
+        busy={dialog.busy}
+        unavailable={(each) => isUnchanged(grading, each)}
+        onChange={setGrade}
+      >
+        {grade !== null && grade === grading.grade && (
+          <Note>AI 판정을 받아들입니다. 지금 등급은 그대로입니다.</Note>
+        )}
+        {lowering && grading.judged !== null && (
+          <Note>
+            {grading.judged === 'PENDING'
+              ? 'AI가 아직 판정하지 않았습니다. 고른 등급보다 높게 판정하면 등급이 다시 올라갑니다.'
+              : 'AI가 새 버전을 더 높게 판정하면 등급이 다시 올라갑니다.'}
+          </Note>
+        )}
+        {common && grade === 'SECRET' && (
+          <Note>검색에서 빠집니다. 다른 조직으로 옮기면 다시 쓰입니다.</Note>
+        )}
+      </GradeField>
+      <div className="flex flex-col gap-1 text-sm">
+        <label htmlFor={reasonId}>이유{lowering ? '(필수)' : '(선택)'}</label>
+        <Textarea
+          id={reasonId}
+          value={reason}
+          maxLength={500}
+          required={lowering}
+          disabled={dialog.busy}
+          onChange={(event) => setReason(event.target.value)}
+        />
+        <Note>이유는 변경 기록에 남고 지울 수 없습니다.</Note>
+      </div>
+    </ActionDialog>
+  );
+}
+
 export function MoveDialog({
   nodes,
   item,
@@ -413,13 +582,14 @@ export function MoveDialog({
       : []),
   ];
   const common = useCommonCheck(item.noun, target, '옮기기');
+  const refused = node?.common && item.secret;
   return (
     <ActionDialog
       {...dialog}
       title="다른 조직으로 옮기기"
       target={target}
       submitLabel="옮기기"
-      disabled={!node}
+      disabled={!node || refused}
       onSubmit={() => {
         if (node) common.ask(node.common, () => onMove(node.id));
       }}
@@ -436,6 +606,11 @@ export function MoveDialog({
           }}
         />
       </div>
+      {refused && (
+        <p role="alert" className="text-sm text-destructive">
+          {friendlyMessageForCode('KNOWLEDGE_SECRET_IN_COMMON')}
+        </p>
+      )}
       {common.dialog}
     </ActionDialog>
   );

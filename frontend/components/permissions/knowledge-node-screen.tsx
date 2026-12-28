@@ -12,6 +12,7 @@ import {
   useState,
 } from 'react';
 
+import { GradesContext } from '@/components/grade-chip';
 import { Button } from '@/components/ui/button';
 import type { AgentTenant } from '@/lib/api/agents';
 import {
@@ -27,12 +28,18 @@ export function NodeScreen({
   noun,
   intro,
   mayLeaveNode = () => true,
+  above,
+  onPick,
   children,
 }: {
   tenant: AgentTenant;
   noun: KnowledgeNoun;
   intro: string;
   mayLeaveNode?: () => boolean;
+  /** 트리 위에 둘 것. select로 조직을 고를 수 있다. */
+  above?: (tree: KnowledgeNodes, select: (id: string) => void) => ReactNode;
+  /** 트리에서 다른 조직을 골랐을 때 부른다. */
+  onPick?: () => void;
   /** 고른 조직의 화면. 조직마다 key를 달리해야 앞 조직의 상태가 남지 않는다. */
   children: (
     node: KnowledgeNode,
@@ -75,10 +82,15 @@ export function NodeScreen({
   if (tree === null) return alert || <p>조직을 불러오는 중…</p>;
   // 그사이 비활성이 된 조직이어도 고른 채로 둔다. 치우면 열린 창과 쓰던 글, 서버가 거절한 이유까지 함께 사라진다.
   const node = tree.nodes.find(({ id }) => id === selected?.id) ?? selected;
+  const select = (id: string) =>
+    setSelected(tree.nodes.find((item) => item.id === id) ?? null);
   return (
-    <>
+    <GradesContext.Provider
+      value={{ documents: [], gradeNames: tree.gradeNames }}
+    >
       <p className="rounded-lg bg-muted px-4 py-3 text-sm">{intro}</p>
       {alert}
+      {above?.(tree, select)}
       <div className="grid gap-5 md:grid-cols-[16rem_1fr]">
         {tree.nodes.length === 0 ? (
           <p className="text-sm">활성 상태인 조직이 없습니다.</p>
@@ -90,10 +102,9 @@ export function NodeScreen({
               nodes={tree.nodes}
               selected={node?.id ?? null}
               onSelect={(id) => {
-                if (id !== node?.id && mayLeaveNode())
-                  setSelected(
-                    tree.nodes.find((item) => item.id === id) ?? null,
-                  );
+                if (id === node?.id || !mayLeaveNode()) return;
+                select(id);
+                onPick?.();
               }}
             />
           </nav>
@@ -107,7 +118,7 @@ export function NodeScreen({
               </p>
             )}
       </div>
-    </>
+    </GradesContext.Provider>
   );
 }
 

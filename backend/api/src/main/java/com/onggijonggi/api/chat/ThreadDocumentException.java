@@ -57,6 +57,11 @@ public class ThreadDocumentException extends ResponseStatusException {
 		return new ThreadDocumentException(HttpStatus.CONFLICT, "MEMORY_STATE_CONFLICT", "기억의 상태가 바뀌어 요청을 처리할 수 없습니다.", null);
 	}
 
+	/** 기밀 서류철은 모든 협업방에서 쓰이는 COMMON에 둘 수 없다. 등록과 이동이 함께 쓴다. */
+	static ThreadDocumentException secretInCommon() {
+		return new ThreadDocumentException(HttpStatus.CONFLICT, "KNOWLEDGE_SECRET_IN_COMMON", "기밀 문서는 모든 협업방에서 쓰이는 워크스페이스에 둘 수 없습니다.", null);
+	}
+
 	public String getCode() {
 		return code;
 	}

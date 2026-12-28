@@ -15,6 +15,7 @@ import com.onggijonggi.api.auth.CurrentActor;
 import com.onggijonggi.api.chat.Agent;
 import com.onggijonggi.api.chat.KnowledgeScope;
 import com.onggijonggi.api.chat.KnowledgeScopeService;
+import com.onggijonggi.common.document.Grade;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.RejectedExecutionException;
@@ -127,7 +128,7 @@ class KnowledgeSearchTest {
 
 	/** 현재 회차는 2다. */
 	private static KnowledgeScope.Target target(String model, int dimensions) {
-		return new KnowledgeScope.Target(UUID.randomUUID(), UUID.randomUUID(), 1, "예산 규정", "재무팀", null, 2, model, dimensions);
+		return new KnowledgeScope.Target(UUID.randomUUID(), UUID.randomUUID(), 1, "예산 규정", "재무팀", null, 2, model, dimensions, Grade.NORMAL);
 	}
 
 	private static ChunkSearcher.Hit hit(KnowledgeScope.Target target, UUID version, int runSeq) {
