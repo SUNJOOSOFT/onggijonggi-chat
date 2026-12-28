@@ -2,6 +2,7 @@ package com.onggijonggi.api.common;
 
 import com.onggijonggi.api.auth.keycloak.KeycloakAdminUnavailableException;
 import com.onggijonggi.api.authz.RbacStateConflictException;
+import com.onggijonggi.api.chat.AgentInstructionException;
 import com.onggijonggi.api.chat.IdempotencyKeyConflictException;
 import com.onggijonggi.api.chat.InviteeOutsideWorkspaceException;
 import com.onggijonggi.api.chat.MsgFileRejectedException;
@@ -115,6 +116,13 @@ public class GlobalExceptionHandler {
 	 * 알려 줄 수 있게 코드를 붙인다. */
 	@ExceptionHandler(ThreadApprovalException.class)
 	public ResponseEntity<ErrorResponse> handleThreadApproval(ThreadApprovalException ex, ServerWebExchange exchange) {
+		return ResponseEntity.status(ex.getStatusCode())
+				.body(ErrorResponse.of(ex.getCode(), ex.getReason(), traceId(exchange)));
+	}
+
+	/** 전문가 지침·역할 설명(#535)을 저장할 수 없는 이유. 관리자가 무엇을 고칠지 알 수 있게 코드를 붙인다. */
+	@ExceptionHandler(AgentInstructionException.class)
+	public ResponseEntity<ErrorResponse> handleAgentInstruction(AgentInstructionException ex, ServerWebExchange exchange) {
 		return ResponseEntity.status(ex.getStatusCode())
 				.body(ErrorResponse.of(ex.getCode(), ex.getReason(), traceId(exchange)));
 	}

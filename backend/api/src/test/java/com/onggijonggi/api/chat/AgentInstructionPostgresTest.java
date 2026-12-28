@@ -138,19 +138,20 @@ class AgentInstructionPostgresTest {
 
 	/** 칸이 이미 있을 때를 본다. 첫 저장끼리는 칸을 만드는 유일 제약에서도 줄을 서서 잠금이 빠져도 드러나지 않는다. */
 	@Test
-	void aSaveWaitsForTheOneInProgressAndTakesTheNextVersion() throws Exception {
+	void aSaveThatStartedFromTheSameVersionWaitsAndIsRefused() throws Exception {
 		save(Agent.FIN, "처음");
-		whileHolding(() -> save(Agent.FIN, "먼저"), () -> save(Agent.FIN, "나중")).get(10, TimeUnit.SECONDS);
+		Future<Void> late = whileHolding(() -> save(Agent.FIN, "먼저"), () -> save(Agent.FIN, "나중"));
 
-		assertThat(versions(tenant)).extracting(row -> row.substring(0, row.lastIndexOf('|')))
-				.containsExactly("fin|1|처음", "fin|2|먼저", "fin|3|나중");
-		assertThat(audits(tenant)).hasSize(3);
+		assertThatThrownBy(() -> late.get(10, TimeUnit.SECONDS)).cause().isInstanceOfSatisfying(AgentInstructionException.class,
+				refused -> assertThat(refused.getCode()).isEqualTo("INSTRUCTION_VERSION_CONFLICT"));
+		assertThat(contents(tenant)).containsExactly("처음", "먼저");
+		assertThat(audits(tenant)).hasSize(2);
 	}
 
 	@Test
 	void theSameRequestIsSavedOnceEvenWhenItIsTheFirstSave() throws Exception {
 		UUID key = UUID.randomUUID();
-		Runnable request = () -> store.saveBlocking(tenant, Agent.FIN, "재무", person, key);
+		Runnable request = () -> store.saveBlocking(tenant, Agent.FIN, "재무", person, key, 0);
 		whileHolding(request, request).get(10, TimeUnit.SECONDS);
 		request.run();
 
@@ -161,11 +162,11 @@ class AgentInstructionPostgresTest {
 	@Test
 	void theSameKeyWithAnotherTextOrSlotIsAConflictAndSavesNothing() {
 		UUID key = UUID.randomUUID();
-		store.saveBlocking(tenant, Agent.FIN, "재무", person, key);
+		store.saveBlocking(tenant, Agent.FIN, "재무", person, key, 0);
 
-		assertThatThrownBy(() -> store.saveBlocking(tenant, Agent.FIN, "다른 글", person, key))
+		assertThatThrownBy(() -> store.saveBlocking(tenant, Agent.FIN, "다른 글", person, key, 1))
 				.isInstanceOf(KnowledgeRequestConflictException.class);
-		assertThatThrownBy(() -> store.saveBlocking(tenant, Agent.LAW, "재무", person, key))
+		assertThatThrownBy(() -> store.saveBlocking(tenant, Agent.LAW, "재무", person, key, 0))
 				.isInstanceOf(KnowledgeRequestConflictException.class);
 		assertThat(contents(tenant)).containsExactly("재무");
 	}
@@ -194,8 +195,8 @@ class AgentInstructionPostgresTest {
 		UUID other = newTenant();
 		UUID thread = newThread(tenant);
 		UUID otherThread = newThread(other);
-		store.saveBlocking(other, null, "다른 회사 공통", person, UUID.randomUUID());
-		store.saveBlocking(other, Agent.FIN, "다른 회사 재무", person, UUID.randomUUID());
+		store.saveBlocking(other, null, "다른 회사 공통", person, UUID.randomUUID(), 0);
+		store.saveBlocking(other, Agent.FIN, "다른 회사 재무", person, UUID.randomUUID(), 0);
 		assertThat(store.currentBlocking(thread, Agent.FIN)).isEqualTo(new AgentInstructions(null, null));
 
 		save(null, "우리 공통");
@@ -210,7 +211,7 @@ class AgentInstructionPostgresTest {
 	@Test
 	void theFileIsImportedOnceAsASystemChange() {
 		// 다른 회사의 이력은 상관없다.
-		store.saveBlocking(newTenant(), null, "다른 회사", person, UUID.randomUUID());
+		store.saveBlocking(newTenant(), null, "다른 회사", person, UUID.randomUUID(), 0);
 
 		assertThat(store.importBlocking(tenant, Map.of("common", "공통", "fin", "재무"))).isTrue();
 		assertThat(store.importBlocking(tenant, Map.of("common", "바꾼 공통", "law", "법무"))).isFalse();
@@ -278,8 +279,11 @@ class AgentInstructionPostgresTest {
 
 	// ------------------------------------------------------------------ 도우미
 
+	/** 지금 버전을 보고 저장한다. */
 	private void save(Agent agent, String content) {
-		store.saveBlocking(tenant, agent, content, person, UUID.randomUUID());
+		Integer current = jdbc.queryForObject("select coalesce(max(v.ver), 0) from agn_ins i join agn_ins_ver v on v.agn_ins_id = i.id"
+				+ " where i.tnn_id = ? and i.agn_key = ?", Integer.class, tenant, AgentInstructionStore.keyOf(agent));
+		store.saveBlocking(tenant, agent, content, person, UUID.randomUUID(), current);
 	}
 
 	/** first를 커밋하지 않은 채 second를 시작하고, second가 잠금을 기다리는 것을 확인한 뒤 커밋한다. */

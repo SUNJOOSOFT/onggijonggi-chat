@@ -107,14 +107,19 @@ export function AppSidebar({
 
   // 권한 관리 메뉴는 bff의 casbin 프로필이 켜져 있을 때만 보인다(꺼져 있으면 API가 404).
   const [permissionsEnabled, setPermissionsEnabled] = useState(false);
+  const [platformAdmin, setPlatformAdmin] = useState(false);
   useEffect(() => {
     let alive = true;
     managementAccess()
       .then((access) => {
-        if (alive) setPermissionsEnabled(access.workspace || access.platform);
+        if (!alive) return;
+        setPermissionsEnabled(access.workspace || access.platform);
+        setPlatformAdmin(access.platform);
       })
       .catch(() => {
-        if (alive) setPermissionsEnabled(false);
+        if (!alive) return;
+        setPermissionsEnabled(false);
+        setPlatformAdmin(false);
       });
     return () => {
       alive = false;
@@ -214,6 +219,7 @@ export function AppSidebar({
                   type="button"
                   className="p-2 h-fit"
                   aria-label="새 대화"
+                  data-leaves-page=""
                   onClick={() => {
                     setOpenMobile(false);
                     router.push('/');
@@ -254,6 +260,20 @@ export function AppSidebar({
                       }}
                     >
                       권한 관리
+                    </Link>
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
+              )}
+              {platformAdmin && (
+                <SidebarMenuItem>
+                  <SidebarMenuButton asChild>
+                    <Link
+                      href="/admin/agents"
+                      onClick={() => {
+                        setOpenMobile(false);
+                      }}
+                    >
+                      전문가 지침
                     </Link>
                   </SidebarMenuButton>
                 </SidebarMenuItem>

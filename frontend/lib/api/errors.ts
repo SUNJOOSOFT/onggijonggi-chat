@@ -20,6 +20,10 @@ export type BffErrorCode =
   | 'INVITEE_NO_WORKSPACE_ACCESS' // 409 CORE — 초대 대상이 그 방의 워크스페이스를 볼 수 없음
   | 'RBAC_STATE_CONFLICT' // 409 CORE — Workspace·부여 관리가 현재 권한 구성 때문에 거부됨(선언 리소스, 마지막 ADMIN 등)
   | 'WORKSPACE_HAS_KNOWLEDGE' // 409 CORE — 비활성화하려는 노드나 그 하위 노드에 서류철이 붙어 있음(#536)
+  | 'INSTRUCTION_VERSION_CONFLICT' // 409 CORE — 보고 고친 지침 버전 뒤에 다른 관리자의 저장이 있음(#535)
+  | 'INSTRUCTION_TOO_LONG' // 400 CORE — 지침이 글자 수 상한을 넘음(#535)
+  | 'INSTRUCTION_INVALID_CHARACTER' // 400 CORE — 지침에 저장할 수 없는 문자(NUL)가 있음(#535)
+  | 'AGENT_ROLE_INVALID' // 400 CORE — 전문가 역할 설명이 한 줄이 아니거나 글자 수 상한을 넘음(#535)
   | 'MODEL_UNAVAILABLE' // 502 CORE — 게이트웨이가 모델 호출을 거절
   | 'AI_TURN_TIMEOUT' // WS CORE — AI 턴이 시간 제한(turn-timeout)을 넘겨 중단됨(이슈 #389)
   | 'AI_TOOL_CALL_NOT_EXECUTED' // WS CORE — 모델이 도구를 부르지 않고 호출문을 본문 글자로만 씀(이슈 #441)
@@ -77,6 +81,13 @@ const FRIENDLY_BY_CODE: Record<string, string> = {
   // 다시 시도해도 같다 — 서류철을 치워야 풀린다(#536). 하위 조직에 붙은 것도 막는다.
   WORKSPACE_HAS_KNOWLEDGE:
     '이 조직이나 하위 조직에 서류철이 붙어 있어 비활성화할 수 없어요. 서류철을 다른 조직으로 옮기거나 삭제한 뒤 다시 시도해 주세요.',
+  INSTRUCTION_VERSION_CONFLICT:
+    '다른 관리자가 먼저 저장했어요. 새로고침한 뒤 다시 저장해 주세요.',
+  INSTRUCTION_TOO_LONG: '지침이 글자 수 상한을 넘어 저장하지 않았어요.',
+  INSTRUCTION_INVALID_CHARACTER:
+    '지침에 저장할 수 없는 문자가 있어요. 붙여 넣은 글을 확인해 주세요.',
+  AGENT_ROLE_INVALID:
+    '역할 설명은 줄바꿈 없이 한 줄로, 글자 수 상한 안에서 적어 주세요.',
   // 남이 먼저 바꿨거나 방이 잠겼다 — 다시 불러오면 지금 할 수 있는 작업이 보인다.
   DOCUMENT_STATE_CONFLICT:
     '방이나 문서 상태가 방금 바뀌었어요. 목록을 새로고침한 뒤 다시 시도해 주세요.',
