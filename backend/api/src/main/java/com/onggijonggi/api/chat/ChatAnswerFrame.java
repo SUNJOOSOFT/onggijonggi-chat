@@ -58,6 +58,9 @@ import java.util.UUID;
  *
  *               memories는 이 답변이 저장한 기억(이슈 #541)이고 끝 프레임과 방에 들어올 때 받는 지금까지 내용에만 실린다. 저장한 사람은 늘 이 턴의 요청자라, 방 전체가 나눠 받는
  *               프레임에서는 요청자에게만 취소할 수 있다고 알린다. 노드 관리자는 이력(MsgItem)을 다시 읽을 때 취소할 수 있다고 받는다.
+ *
+ *               nothingSaved는 기억을 저장해 달라는 부탁에 답했는데 저장한 것이 없다는 표시다(이슈 #541). 모델이 저장했다고 말해도 화면이 이
+ *               값으로 바로잡는다. 끝 프레임에만 실린다.
  */
 public record ChatAnswerFrame(
 		UUID threadId,
@@ -77,7 +80,8 @@ public record ChatAnswerFrame(
 		@JsonIgnore String requesterSubject,
 		UUID askedMsgId,
 		Instant createdAt,
-		List<MemoryView> memories) implements WsFrame {
+		List<MemoryView> memories,
+		boolean nothingSaved) implements WsFrame {
 
 	/** 저장한 기억을 싣지 않는 프레임. */
 	public ChatAnswerFrame(UUID threadId, UUID msgId, UUID turnId, String model, long seq, String delta,
@@ -85,7 +89,7 @@ public record ChatAnswerFrame(
 			GroundingNotice groundingNotice, Agent agent, Integer offset, String content, Boolean mine,
 			String requesterSubject, UUID askedMsgId, Instant createdAt) {
 		this(threadId, msgId, turnId, model, seq, delta, citations, restrictedResultsOmitted, status, groundingNotice,
-				agent, offset, content, mine, requesterSubject, askedMsgId, createdAt, List.of());
+				agent, offset, content, mine, requesterSubject, askedMsgId, createdAt, List.of(), false);
 	}
 
 	/** askedMsgId·생성 시각을 싣지 않는 프레임. */
@@ -113,6 +117,6 @@ public record ChatAnswerFrame(
 		boolean requester = requesterSubject.equals(subject);
 		return new ChatAnswerFrame(threadId, msgId, turnId, model, seq, delta, citations, restrictedResultsOmitted,
 				status, groundingNotice, agent, offset, content, requester, requesterSubject, askedMsgId, createdAt,
-				requester ? memories : memories.stream().map(MemoryView::notCancellable).toList());
+				requester ? memories : memories.stream().map(MemoryView::notCancellable).toList(), nothingSaved);
 	}
 }

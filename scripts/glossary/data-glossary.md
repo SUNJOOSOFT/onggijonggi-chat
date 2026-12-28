@@ -132,6 +132,7 @@ DB 테이블·컬럼과 ES 필드 이름은 **snake_case**로 쓰고, `_`로 분
 | `unt` | `until` | 끝나는 때 | 알고리즘 | - |
 | `updated` | `updated` | 수정됨 | 예외 | 관용 — `updated_at`은 범용 관례라 원형 유지 |
 | `uploaded` | `uploaded` | 업로드됨 | 예외 | 관용 — `uploaded_by` 대칭 |
+| `use` | `use` | 사용 | 알고리즘 | - |
 | `user` | `user` | 사용자 | 알고리즘 | - |
 | `vld` | `valid` | 유효 | 알고리즘 | - |
 | `vrf` | `verification` | 검사 | 알고리즘 | - |

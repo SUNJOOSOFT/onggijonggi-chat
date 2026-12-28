@@ -17,6 +17,7 @@ import {
   CONVERSATION_CITATION,
   DOCUMENT_CITATION,
   KNOWLEDGE_CITATION,
+  MEMORY_CITATION,
   WEB_CITATION,
 } from '@/lib/chat/citations';
 import { aiTurnFrames, errorFrame, parseInboundMessage } from '@/mocks/rooms';
@@ -116,6 +117,7 @@ describe('서버 → 클라이언트 골든 파일', () => {
       WEB_CITATION,
       CONVERSATION_CITATION,
       KNOWLEDGE_CITATION,
+      MEMORY_CITATION,
     ]);
   });
 });

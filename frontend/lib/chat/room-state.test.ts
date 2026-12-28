@@ -2356,6 +2356,18 @@ describe('memories — 답변이 저장한 기억(이슈 #541)', () => {
     expect(chats(missedEnd)[0].memories).toEqual([saved]);
   });
 
+  it('저장을 부탁받고 저장한 것이 없다는 값을 끝 프레임과 이력에서 똑같이 읽는다', () => {
+    const ended = { ...end('done'), memories: [], nothingSaved: true };
+    const streamed = fold([answer('저장했습니다', 'streaming'), ended]);
+    expect(chats(streamed)[0].nothingSaved).toBe(true);
+
+    const item = { ...history([]), nothingSaved: true };
+    const opened = applyHistory(initialRoomState, [item]);
+    expect(chats(opened)[0].nothingSaved).toBe(true);
+    const missedEnd = applyHistory(fold([answer('답', 'streaming')]), [item]);
+    expect(chats(missedEnd)[0].nothingSaved).toBe(true);
+  });
+
   it('이력이 이미 담은 취소를 늦게 온 끝 프레임이 되돌리지 않는다', () => {
     const opened = applyHistory(initialRoomState, [history([cancelled])]);
     expect(chats(applyFrame(opened, end('done')))[0].memories).toEqual([

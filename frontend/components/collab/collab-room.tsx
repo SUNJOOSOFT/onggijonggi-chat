@@ -301,6 +301,7 @@ function MessageRow({
               message.restrictedResultsOmitted ||
               message.groundingNotice !== null) && (
               <CitationsPanel
+                threadId={threadId}
                 state={{
                   status: 'success',
                   citations: message.citations,
@@ -315,6 +316,11 @@ function MessageRow({
             <TerminalStatusNote status={message.terminalStatus} />
             {message.memories !== undefined && message.memories.length > 0 && (
               <SavedMemories threadId={threadId} memories={message.memories} />
+            )}
+            {message.nothingSaved && !message.memories?.length && (
+              <p className="mt-1 text-xs text-muted-foreground">
+                이 답변에서 저장한 기억은 없어요.
+              </p>
             )}
           </>
         ) : (

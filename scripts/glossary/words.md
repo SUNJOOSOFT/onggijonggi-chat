@@ -138,6 +138,7 @@
 | `until` | 끝나는 때 |
 | `updated` | 수정됨 |
 | `uploaded` | 업로드됨 |
+| `use` | 사용 |
 | `user` | 사용자 |
 | `valid` | 유효 |
 | `verification` | 검사 |

@@ -199,9 +199,17 @@ public class MsgPersistenceService {
 	 * gradeJson은 답할 때 본 방 문서들의 등급이다(SeenGrade, 이슈 #544). */
 	@Transactional
 	public void completeBlocking(UUID msgId, String content, String citationsJson, String agentJson, String gradeJson) {
+		completeBlocking(msgId, content, citationsJson, agentJson, gradeJson, List.of());
+	}
+
+	/** memories는 답변에 쓴 기억이다. 답변과 한 트랜잭션으로 쓰인 기록(knw_mem_use, 이슈 #541)을 남긴다. */
+	@Transactional
+	public void completeBlocking(UUID msgId, String content, String citationsJson, String agentJson, String gradeJson,
+			List<UUID> memories) {
 		msgRepository.findById(msgId).ifPresent(msg -> {
 			msg.complete(content, citationsJson, agentJson, gradeJson);
 			msgRepository.save(msg);
+			memories.forEach(memory -> jdbc.update("insert into knw_mem_use(mem_id, msg_id) values (?, ?)", memory, msgId));
 		});
 	}
 

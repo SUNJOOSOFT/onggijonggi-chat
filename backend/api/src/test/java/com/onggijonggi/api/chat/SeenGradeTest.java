@@ -75,6 +75,19 @@ class SeenGradeTest {
 		assertThat(SeenGrade.fromJson(json, withKnowledge.toJson(json))).as("서류철만 판정 전이어도 남는다").isEqualTo(withKnowledge);
 	}
 
+	/** 답변에 넣은 기억(이슈 #541)도 서류철처럼 판정 전으로 따로 남고, 다음 답변이 물려받는다. */
+	@Test
+	void memoriesAreKeptApartAndStayUnjudged() {
+		SeenGrade seen = seen(INTERNAL, A, INTERNAL).plus(SeenGrade.memories(List.of(B)));
+
+		assertThat(seen.toJson(json)).isEqualTo("{\"grade\":\"SECRET\",\"floor\":\"INTERNAL\",\"docs\":{\"" + A + "\":\"INTERNAL\"},\"memories\":{\"" + B + "\":null}}");
+		assertThat(SeenGrade.fromJson(json, seen.toJson(json))).isEqualTo(seen);
+		assertThat(seen.effective()).isEqualTo(SECRET);
+		assertThat(seen.known()).isEqualTo(INTERNAL);
+		assertThat(seen.unjudged()).as("방 문서로 찾지 않는다").isEmpty();
+		assertThat(seen(NORMAL, A, null).plus(seen).resolved(Map.of()).knowledgeResolved(Map.of()).memories()).containsOnlyKeys(B);
+	}
+
 	/** 서류철(이슈 #537)은 방 문서와 칸이 다르다. 방 문서 목록으로 푸는 때에 빠지지 않는다. 등급이 생기기 전(#545)에 남긴 null은 판정 전이다. */
 	@Test
 	void knowledgeIsKeptApartFromRoomDocumentsAndStaysUnjudged() {

@@ -9,6 +9,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.LocalDate;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -71,13 +72,14 @@ class WsFrameGoldenTest {
 						Citation.web("https://example.com/a", "웹 제목", "웹 요약", "검색어", true),
 						Citation.conversation("10/16 14:03 황정민 대리", "대화 발췌", ORIGIN_MSG_ID),
 						Citation.knowledge(UUID.fromString("99999999-9999-4999-8999-999999999999"), "예산 편성 규정", "서류철 발췌", 0.82,
-								"99999999-9999-4999-8999-999999999999:4:0", "page=4", "재무팀", 3, Grade.INTERNAL)),
+								"99999999-9999-4999-8999-999999999999:4:0", "page=4", "재무팀", 3, Grade.INTERNAL),
+						Citation.memory(new MemoryRecall.Memory(FILE_ID, "품의 기준은 500만 원이다", "fin", "재무팀", LocalDate.of(2026, 7, 2), null, 0.74))),
 				false,
 				// offset·mine은 이슈 #413 — 이 조각이 답변의 12번째 글자부터이고, 받는 사람이 요청자다. content(전체 내용)는
 				// 끝 프레임·들어올 때 프레임에만 실려 조각에서는 null이다. 요청자 subject는 직렬화하지 않아 샘플에서 비운다.
 				ChatAnswerStatus.STREAMING, GroundingNotice.NO_EVIDENCE, Agent.FIN, 12, null, true, null, MSG_ID, CREATED_AT,
 				// 실제로는 끝 프레임과 방에 들어올 때 받는 프레임에만 실린다(이슈 #541).
-				List.of(new MemoryView(FILE_ID, "fin", "재무팀", "품의 기준은 500만 원이다", "CONFIRMED", true))));
+				List.of(new MemoryView(FILE_ID, "fin", "재무팀", "품의 기준은 500만 원이다", "CONFIRMED", true)), false));
 		samples.put("chat.message", new ChatMessageFrame(THREAD_ID, MSG_ID, CLIENT_MSG_ID, TURN_ID, 3L,
 				participant.subject(), participant.displayName(), "@AI 요약해줘",
 				List.of(new MsgFileView(FILE_ID, "보고서.pdf")), true, CREATED_AT, new HandoffRef(ORIGIN_MSG_ID, Agent.FIN)));

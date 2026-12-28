@@ -6,6 +6,7 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -140,6 +141,31 @@ class ModelOutputFilterTest {
 				assertThat(ModelOutputFilter.finished(labels.own(agent, at, "답"), own)).isEqualTo("답");
 				assertThat(ModelOutputFilter.finished(labels.other(agent, at, "답"), own)).isEqualTo("답");
 			}
+		}
+	}
+
+	/** 앞 답변에 붙이는 저장 표시(이슈 #541)를 흉내 내면 이름표와 함께 지운다. 흐르는 동안에도 보이지 않고, 본문 가운데의 것은 둔다. */
+	@Test
+	void aMimickedSaveMarkAtTheStartIsRemoved() {
+		MemoryView memory = new MemoryView(UUID.randomUUID(), "fin", "재무팀", "기준은 [월 단위] \"500만 원\"이다", "CANDIDATE", true);
+		MemoryView cancelled = new MemoryView(UUID.randomUUID(), "fin", "재무팀", "틀린 사실", "CANCELLED", false);
+		String mark = SpeakerLabels.saved(List.of(memory, cancelled), false);
+		assertThat(mark).isEqualTo("[saveMemory로 저장: \"기준은  월 단위  '500만 원'이다\" (승인 요청); (취소된 기억)]");
+		assertThat(SpeakerLabels.saved(List.of(), false)).isNull();
+		for (String status : List.of("REJECTED", "EXPIRED"))
+			assertThat(SpeakerLabels.saved(List.of(new MemoryView(UUID.randomUUID(), "fin", "재무팀", "틀린 사실", status, false)), false))
+					.isEqualTo("[saveMemory로 저장: (쓰지 않는 기억)]");
+		for (String each : List.of(mark, SpeakerLabels.saved(List.of(), true))) {
+			for (String raw : List.of(each + "\n답", LABEL + "\n" + each + "\n답")) {
+				String previous = "";
+				for (int end = 1; end <= raw.length(); end++) {
+					String now = ModelOutputFilter.streaming(raw.substring(0, end), "FIN");
+					assertThat(now).startsWith(previous).doesNotContain("saveMemory");
+					previous = now;
+				}
+				assertThat(previous).isEqualTo("답").isEqualTo(ModelOutputFilter.finished(raw, "FIN"));
+			}
+			assertThat(ModelOutputFilter.finished("앞서 " + each, "FIN")).isEqualTo("앞서 " + each);
 		}
 	}
 

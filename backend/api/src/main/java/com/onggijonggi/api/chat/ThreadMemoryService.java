@@ -17,6 +17,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.text.Normalizer;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -34,9 +35,13 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BooleanSupplier;
+import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataAccessException;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -47,10 +52,13 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.server.ResponseStatusException;
+import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Scheduler;
+import reactor.core.scheduler.Schedulers;
 
 /**
  * Class Name : ThreadMemoryService.java
- * Description : 협업방에서 남긴 기억(knw_mem, #541)의 저장·확정·취소·만료. 기억의 상태는 여기서만 바꾼다. 정본은 DB이고 색인은 ETL이 따라간다.
+ * Description : 협업방에서 남긴 기억(knw_mem, #541)의 저장·확정·취소·만료와, 답변에 쓸 기억 고르기. 기억의 상태는 여기서만 바꾼다. 정본은 DB이고 색인은 ETL이 따라간다.
  *               바꾸는 길은 모두 고객사 → (방) → 노드 → 기억 → 변경 기록 순서로 잠근다. 노드 행이 같은 노드의 저장·대체·취소를 줄 세운다.
  *               변경 기록과 서버 로그에 문장을 남기지 않는다. 기록에는 salt를 섞은 해시만 남는다.
  */
@@ -67,10 +75,24 @@ public class ThreadMemoryService {
 	static final Duration INDEX_LAG = Duration.ofMinutes(2);
 	/** 대체할지 물은 뒤 이 시간이 지나면 다시 묻는다. */
 	private static final Duration ANSWER_WITHIN = Duration.ofDays(1);
+	/** 기억을 찾는 데 쓰는 질문의 길이. 뒤는 버린다. */
+	private static final int MAX_QUESTION_CHARS = 1000;
 	/** 한 주기에 만료시키는 수. */
 	private static final int EXPIRY_BATCH = 500;
 
 	private static final String LIVE = "(m.status = 'CONFIRMED' and (m.vld_unt is null or m.vld_unt > now()))";
+	/**
+	 * 답변에 쓰는 범위. 앞날부터 바뀌는 대체면 그날까지는 이전 기억이 맞으므로, 끝난 기억이라도 유효 종료 전이면 함께 쓴다. 이전 기억을 대체한 것이 다시
+	 * 더 이른 날짜로 대체됐으면 유효 종료가 남아 있어도 이미 낡은 값이다. 그래서 뒤를 이은 기억 가운데 시작한 것이 있는지도 본다. 시작하기 전에
+	 * 대체된 기억(유효 종료 = 시작)은 쓰일 날이 없다. 저장·취소·노드 끄기는 LIVE만 본다.
+	 */
+	private static final String USABLE = """
+			(%s or (m.status = 'REPLACED' and m.fact is not null and m.vld_unt > greatest(now(), m.vld_from) and not exists (
+				with recursive successor as (
+					select id, vld_from from knw_mem where prv_id = m.id and status in ('CONFIRMED', 'REPLACED')
+					union all
+					select s.id, s.vld_from from knw_mem s join successor p on s.prv_id = p.id where s.status in ('CONFIRMED', 'REPLACED')
+				) select 1 from successor where vld_from <= now())))""".formatted(LIVE);
 	private static final String WAITING = "(m.status = 'CANDIDATE' and m.exp_at > now())";
 	private static final String SELECT = "select m.*, " + LIVE + " as live, " + WAITING + " as waiting from knw_mem m where ";
 
@@ -82,11 +104,14 @@ public class ThreadMemoryService {
 	private final DirectManageAuthorizer managers;
 	private final MemorySearcher searcher;
 	private final ZoneId zone;
+	private final Scheduler searches;
+	private final Duration recallTimeout;
 	/** 방마다 마지막으로 물은 것. expire()가 오래된 것을 치운다. */
 	private final Map<UUID, Question> questions = new ConcurrentHashMap<>();
 
 	public ThreadMemoryService(JdbcTemplate jdbc, PlatformTransactionManager manager, KnowledgeAuditWriter audits, ThreadOutputService rooms,
 			WorkspaceNodeRepository nodes, DirectManageAuthorizer managers, MemorySearcher searcher,
+			@Qualifier("ragSearchScheduler") Scheduler searches, @Value("${app.memory.recall.timeout:1s}") Duration recallTimeout,
 			@Value("${app.thread.ai.time-zone:Asia/Seoul}") String zone) {
 		this.jdbc = jdbc;
 		this.transactions = new TransactionTemplate(manager);
@@ -96,6 +121,8 @@ public class ThreadMemoryService {
 		this.managers = managers;
 		this.searcher = searcher;
 		this.zone = ZoneId.of(zone);
+		this.searches = searches;
+		this.recallTimeout = recallTimeout;
 	}
 
 	/**
@@ -109,7 +136,7 @@ public class ThreadMemoryService {
 	 * @param ended 턴이 끝났는가. 비슷한 기억을 찾는 데 오래 걸릴 수 있어, 저장하기 직전에 한 번 더 본다
 	 */
 	record Save(UUID thread, CurrentActor actor, UUID key, UUID originMsg, UUID answerMsg, Agent called, boolean common, String fact,
-			LocalDate validFrom, String replaces, boolean keepBoth, BooleanSupplier ended) {
+			LocalDate validFrom, String replaces, boolean keepBoth, Predicate<UUID> asked, BooleanSupplier ended) {
 
 		String mark() {
 			return common || called == null ? COMMON : called.key();
@@ -160,6 +187,12 @@ public class ThreadMemoryService {
 		return question == null || question.at().isBefore(Instant.now().minus(ANSWER_WITHIN)) ? Map.of() : question.memories();
 	}
 
+	/** 이 방의 앞 답변이 대체할지 물었고 아직 답을 받지 않았는가. 지우지 않고 보기만 한다. */
+	boolean asked(UUID thread) {
+		Question question = questions.get(thread);
+		return question != null && !question.memories().isEmpty() && !question.at().isBefore(Instant.now().minus(ANSWER_WITHIN));
+	}
+
 	/** 비슷한 기억을 보이고 물었다고 적는다. 서버가 다시 뜨면 잊고, 그러면 한 번 더 묻는다. */
 	void ask(UUID thread, Map<UUID, String> memories) {
 		questions.put(thread, new Question(Map.copyOf(memories), Instant.now()));
@@ -198,6 +231,8 @@ public class ThreadMemoryService {
 		if (!node.attachable()) throw new Refused("이 방의 워크스페이스에는 기억을 남길 수 없습니다.");
 
 		Memory old = command.replaces() == null ? null : replaceTarget(command, node.id(), nearby.ids());
+		// 답변에 쓰는 기억이 문맥에 있어 모델이 묻지 않고도 대체할 것을 댈 수 있다. 물은 적이 없으면 비슷한 기억처럼 돌려줘 먼저 묻게 한다.
+		if (old != null && !command.asked().test(old.id())) return new Outcome(null, List.of(similar(old)), true);
 		if (old == null && (command.replaces() != null || !command.keepBoth())) {
 			List<Similar> similar = similar(node.id(), command.mark(), fact, nearby.ids());
 			if (!similar.isEmpty()) return new Outcome(null, similar, true);
@@ -275,7 +310,11 @@ public class ThreadMemoryService {
 		return jdbc.query(SELECT + "m.wrk_node_id = ? and m.agn @> ?::text[] and ((" + LIVE + " and m.id = any(?)) or ((" + LIVE + " or " + WAITING
 				+ ") and m.fact = ?)) order by m.created_at", ThreadMemoryService::memory, node, new String[] { mark },
 				nearby.toArray(UUID[]::new), fact).stream()
-				.map(memory -> new Similar(memory.id(), memory.fact(), LocalDate.ofInstant(memory.createdAt(), zone), memory.waiting())).toList();
+				.map(this::similar).toList();
+	}
+
+	private Similar similar(Memory memory) {
+		return new Similar(memory.id(), memory.fact(), LocalDate.ofInstant(memory.createdAt(), zone), memory.waiting());
 	}
 
 	/**
@@ -365,6 +404,100 @@ public class ThreadMemoryService {
 				// DB 오류 문구에는 행의 문장이 실릴 수 있어 종류만 남긴다.
 				log.warn("기억 후보 만료 실패 — 다음 주기에 다시 한다 memoryId={} cause={}", id, error.getClass().getSimpleName());
 			}
+		}
+	}
+
+	// ------------------------------------------------------------------ 답변에 쓰기
+
+	private record Usable(UUID tenant, MemoryRecall.Memory memory, boolean indexed, boolean overdue) {
+	}
+
+	/**
+	 * 이 방에서 이 전문가가 쓸 수 있는 기억 가운데 질문과 관련된 것. agent가 null이면({@code @AI}) 공통만이다. 오류를 내지 않는다 — 시간을
+	 * 넘기거나 실패하면 빠졌다고 남기고 기억 없이 답하게 한다.
+	 */
+	Mono<MemoryRecall> recall(UUID thread, CurrentActor actor, Agent agent, String question) {
+		String text = question(question);
+		if (!enabled() || text.isEmpty()) return Mono.just(MemoryRecall.NONE);
+		// 시간을 넘겨도 DB 조회는 끝까지 둔다(cache). 권한 정책을 다시 읽는 중에 끊기면 잠시 동안 모든 권한 확인이 실패한다.
+		return Mono.fromCallable(() -> usable(thread, actor, agent)).subscribeOn(Schedulers.boundedElastic()).cache()
+				.flatMap(usable -> usable.isEmpty() ? Mono.just(MemoryRecall.NONE)
+						: Mono.fromCallable(() -> relevant(thread, usable, text)).subscribeOn(searches))
+				.timeout(recallTimeout)
+				.onErrorResume(error -> {
+					// DB 오류 문구에는 행의 문장이 실릴 수 있어 종류만 남긴다.
+					log.warn("기억 빠짐 — 기억 없이 답한다 threadId={} cause={}", thread, error.getClass().getSimpleName());
+					return Mono.just(MemoryRecall.MISSED);
+				});
+	}
+
+	/** 멘션은 모든 기억에 똑같이 붙는 말이라 뺀다. */
+	private static String question(String prompt) {
+		String text = Normalizer.normalize(collapse(AiMentionParser.parse(prompt).prompt()), Normalizer.Form.NFC);
+		return text.codePointCount(0, text.length()) <= MAX_QUESTION_CHARS ? text : text.substring(0, text.offsetByCodePoints(0, MAX_QUESTION_CHARS));
+	}
+
+	/**
+	 * 방의 노드에서 ROOT까지에 붙은 지금 맞는 기억(USABLE). 부른 사람의 권한으로 거르지 않는다(KnowledgeScopeService와 같다) — 방에 들어올 수 있는지만 본다.
+	 */
+	private List<Usable> usable(UUID thread, CurrentActor actor, Agent agent) {
+		String[] marks = agent == null ? new String[] { COMMON } : new String[] { agent.key(), COMMON };
+		return transactions.execute(tx -> {
+			rooms.access(thread, actor);
+			Instant now = Instant.now();
+			return jdbc.query("select m.*, n.name as node_name, (m.idx_status = 'DONE' and m.emb_mdl is not distinct from ?) as indexed,"
+					+ " m.apv_at < now() - make_interval(secs => ?) as overdue from thr h join wrk_node room on room.id = h.wrk_node_id"
+					+ " join wrk_node n on n.id = any(room.path) join knw_mem m on m.wrk_node_id = n.id and m.tnn_id = h.tnn_id"
+					+ " where h.id = ? and m.agn && ?::text[] and " + USABLE,
+					(rs, row) -> {
+						Instant from = rs.getObject("vld_from", OffsetDateTime.class).toInstant();
+						return new Usable(rs.getObject("tnn_id", UUID.class), new MemoryRecall.Memory(rs.getObject("id", UUID.class),
+								rs.getString("fact"), ((String[]) rs.getArray("agn").getArray())[0], rs.getString("node_name"),
+								LocalDate.ofInstant(rs.getObject("created_at", OffsetDateTime.class).toInstant(), zone),
+								from.isAfter(now) ? LocalDate.ofInstant(from, zone) : null, 0),
+								rs.getBoolean("indexed"), rs.getBoolean("overdue"));
+					},
+					searcher.model(), INDEX_LAG.toSeconds(), thread, marks);
+		});
+	}
+
+	/** 색인은 어느 기억이 관련됐는지만 고른다. 문장은 DB에서 읽은 것을 쓴다. */
+	private MemoryRecall relevant(UUID thread, List<Usable> usable, String question) {
+		boolean missed = usable.stream().anyMatch(each -> !each.indexed() && each.overdue());
+		if (missed) log.warn("기억 빠짐 — 색인되지 않은 기억이 있다 threadId={}", thread);
+		Map<UUID, MemoryRecall.Memory> indexed = usable.stream().filter(Usable::indexed).map(Usable::memory)
+				.collect(Collectors.toMap(MemoryRecall.Memory::id, Function.identity()));
+		try {
+			return new MemoryRecall(searcher.relevant(usable.get(0).tenant(), indexed.keySet(), question).stream()
+					.filter(found -> indexed.containsKey(found.id())).map(found -> indexed.get(found.id()).scored(found.score())).toList(), missed);
+		} catch (RagUnavailableException unavailable) {
+			log.warn("기억 빠짐 — 기억 없이 답한다 threadId={}: {}", thread, unavailable.getMessage());
+			return MemoryRecall.MISSED;
+		}
+	}
+
+	/** 답변에 쓰인 기억이 어디서 나왔는지. saver는 저장한 사람의 로그인 식별자다. 화면에 내보내지 않는다. */
+	record Origin(String saver, MemorySource.RoomState roomState, UUID thread, String title) {
+	}
+
+	/** 지금 보는 방의 답변에 쓰인 기억만 알려준다. 다른 방의 기억이면 있는지도 알리지 않는다(404). */
+	Origin origin(UUID threadId, UUID id, CurrentActor viewer) {
+		record Row(UUID tenant, UUID thread, String saver) {
+		}
+		Row found = transactions.execute(tx -> {
+			UUID tenant = rooms.access(threadId, viewer).getTenantId();
+			return jdbc.query("select m.tnn_id, m.thr_id, u.keycloak_subj from knw_mem m join app_user u on u.id = m.user_id where m.id = ? and m.tnn_id = ?"
+					+ " and exists (select 1 from knw_mem_use s join msg a on a.id = s.msg_id where s.mem_id = m.id and a.thr_id = ?)",
+					(rs, row) -> new Row(rs.getObject("tnn_id", UUID.class), rs.getObject("thr_id", UUID.class), rs.getString("keycloak_subj")),
+					id, tenant, threadId).stream().findFirst().orElseThrow(ThreadMemoryService::notFound);
+		});
+		if (jdbc.queryForList("select id from thr where id = ?", found.thread()).isEmpty())
+			return new Origin(found.saver(), MemorySource.RoomState.DELETED, null, null);
+		try {
+			Thr room = transactions.execute(tx -> rooms.access(found.thread(), viewer));
+			return new Origin(found.saver(), MemorySource.RoomState.VISIBLE, room.getId(), room.getTitle());
+		} catch (ResponseStatusException hidden) {
+			return new Origin(found.saver(), MemorySource.RoomState.HIDDEN, null, null);
 		}
 	}
 

@@ -20,7 +20,9 @@
     "msgId" : null,
     "grade" : "SECRET",
     "node" : null,
-    "version" : null
+    "version" : null,
+    "agent" : null,
+    "savedOn" : null
   }, {
     "kind" : "WEB",
     "docId" : null,
@@ -35,7 +37,9 @@
     "msgId" : null,
     "grade" : null,
     "node" : null,
-    "version" : null
+    "version" : null,
+    "agent" : null,
+    "savedOn" : null
   }, {
     "kind" : "CONVERSATION",
     "docId" : null,
@@ -50,7 +54,9 @@
     "msgId" : "77777777-7777-4777-8777-777777777777",
     "grade" : null,
     "node" : null,
-    "version" : null
+    "version" : null,
+    "agent" : null,
+    "savedOn" : null
   }, {
     "kind" : "KNOWLEDGE",
     "docId" : "99999999-9999-4999-8999-999999999999",
@@ -65,7 +71,26 @@
     "msgId" : null,
     "grade" : "INTERNAL",
     "node" : "재무팀",
-    "version" : 3
+    "version" : 3,
+    "agent" : null,
+    "savedOn" : null
+  }, {
+    "kind" : "MEMORY",
+    "docId" : null,
+    "title" : "기억",
+    "snippet" : "품의 기준은 500만 원이다",
+    "score" : 0.74,
+    "chunkId" : "55555555-5555-4555-8555-555555555555",
+    "loc" : null,
+    "url" : null,
+    "query" : null,
+    "read" : false,
+    "msgId" : null,
+    "grade" : null,
+    "node" : "재무팀",
+    "version" : null,
+    "agent" : "fin",
+    "savedOn" : "2026-07-02"
   } ],
   "restrictedResultsOmitted" : false,
   "status" : "streaming",
@@ -83,5 +108,6 @@
     "fact" : "품의 기준은 500만 원이다",
     "status" : "CONFIRMED",
     "cancellable" : true
-  } ]
+  } ],
+  "nothingSaved" : false
 }

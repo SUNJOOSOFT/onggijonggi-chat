@@ -217,13 +217,14 @@ class LlmChatStreamServiceTest {
 		LlmChatStreamService service = new LlmChatStreamService(ChatClient.builder(model), new CurrentTimeTool("Asia/Seoul"), mock(WebTools.class));
 		List<ChatMessage> messages = List.of(new ChatMessage("user", "기억해줘"));
 		SaveMemoryTool memory = new SaveMemoryTool(mock(ThreadMemoryService.class), UUID.randomUUID(), new CurrentActor(UUID.randomUUID(), "kc-1", "황정민"),
-				UUID.randomUUID(), UUID.randomUUID(), null, () -> true, text -> text);
+				UUID.randomUUID(), UUID.randomUUID(), null, () -> true, text -> text, similar -> { });
 
 		service.streamChat(new ChatStreamRequest(UUID.randomUUID(), "test-model", messages, null, null, null, null, null, null, null, null, memory)).blockLast();
 		ToolCallback save = ((ToolCallingChatOptions) received.get().getOptions()).getToolCallbacks().stream()
 				.filter(candidate -> candidate.getToolDefinition().name().equals(SaveMemoryTool.NAME)).findFirst().orElseThrow();
-		assertThat(save.getToolDefinition().description()).contains("답변 방식에 대한 요청은 기억으로 남기지 않아요");
-		assertThat(save.getToolDefinition().inputSchema()).containsPattern("\"required\"\\s*:\\s*\\[\\s*\"fact\"\\s*]");
+		assertThat(save.getToolDefinition().description()).as("거절 문구가 설명에 있으면 모델이 도구 대신 그 문구를 쓴다").contains("늘 부른다")
+				.doesNotContain("남기지 않아요");
+		assertThat(save.getToolDefinition().inputSchema()).containsPattern("\"required\"\\s*:\\s*\\[\\s*\"fact\"\\s*,\\s*\"kind\"\\s*]");
 		assertThat(save.call("{\"fact\":\"하나\"}")).contains("답변이 이미 끝났습니다");
 
 		service.streamChat(new ChatStreamRequest(UUID.randomUUID(), "test-model", messages, null)).blockLast();

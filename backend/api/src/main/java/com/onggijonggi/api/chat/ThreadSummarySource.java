@@ -106,7 +106,8 @@ class ThreadSummarySource {
 	 * 요약에 보여 줄 메시지. 다음은 뺀다.
 	 * - 답을 받지 못하고 끝난 요청 — 답할 때의 문맥(#482)과 같다.
 	 * - 대화를 읽고 쓴 답(대화 출처가 있다)과 회의록을 부탁받은 답.
-	 * 남은 AI 답은 문서·웹 출처가 있거나 첨부를 받고 쓴 것만 새 내용으로 보고 근거로 쓴다. 나머지는 요약이나 문맥을 되풀이한 말일 수 있다.
+	 * 남은 AI 답은 문서·웹 출처가 있거나 첨부를 받고 쓴 것만 새 내용으로 보고 근거로 쓴다. 저장된 기억(#541)만 인용한 답은 이미 남긴 사실의 되풀이라
+	 * 근거가 아니다 — 취소한 기억이 요약에 남지 않게 한다. 나머지는 요약이나 문맥을 되풀이한 말일 수 있다.
 	 */
 	private Map<UUID, Line> usable(UUID threadId, List<Msg> found, SpeakerLabels labels) {
 		Map<UUID, Entry> entries = reader.entries(found, labels);
@@ -129,7 +130,7 @@ class ThreadSummarySource {
 			List<String> sources = Citation.fromSrcJson(json, msg.getSrcJson()).stream().map(Citation::kind).toList();
 			Msg request = msg.getRplMsgId() == null ? null : requests.get(msg.getRplMsgId());
 			if (sources.contains(Citation.CONVERSATION) || (request != null && request.getContent().contains("회의록"))) continue;
-			usable.put(msg.getId(), new Line(entry, !sources.isEmpty() || withFiles.contains(msg.getRplMsgId())));
+			usable.put(msg.getId(), new Line(entry, sources.stream().anyMatch(kind -> !Citation.MEMORY.equals(kind)) || withFiles.contains(msg.getRplMsgId())));
 		}
 		return usable;
 	}

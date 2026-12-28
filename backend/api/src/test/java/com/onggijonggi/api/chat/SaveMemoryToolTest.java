@@ -47,7 +47,7 @@ class SaveMemoryToolTest {
 
 	private SaveMemoryTool tool() {
 		return new SaveMemoryTool(memories, UUID.randomUUID(), new CurrentActor(UUID.randomUUID(), "kc-1", "황정민"), origin, answer, Agent.FIN, ended::get,
-				text -> text == null ? null : text.replace("[[12]]", ""));
+				text -> text == null ? null : text.replace("[[12]]", ""), similar -> { });
 	}
 
 	private static ThreadMemoryService.Outcome saved(ThreadMemoryService.Save command, String status, boolean checked) {
@@ -56,7 +56,7 @@ class SaveMemoryToolTest {
 
 	@Test
 	void theRequestCarriesTheMessageTheAnswerAndTheArguments() {
-		assertThat(tool.saveMemory(" 기준은  500만 원이다 ", true, "2026-07-01", null, null)).isEqualTo("저장했습니다: 기준은 500만 원이다");
+		assertThat(tool.saveMemory(" 기준은  500만 원이다 ", true, "2026-07-01", null, null, null)).isEqualTo("저장했습니다: 기준은 500만 원이다");
 
 		ThreadMemoryService.Save command = commands().get(0);
 		assertThat(command.originMsg()).isEqualTo(origin);
@@ -107,12 +107,12 @@ class SaveMemoryToolTest {
 		assertThat(save("기준은 500만 원이다")).startsWith("비슷한 기억이 있습니다. 저장하지 않았습니다.")
 				.contains("- 기준은 300만 원이다 (id " + old + ", 2026-07-02 저장)", "2026-07-03 저장, 관리자 승인을 기다리는 중", "대체할지 따로 남길지 사용자에게 묻습니다");
 		assertThat(tool.saved()).isEmpty();
-		assertThat(tool.saveMemory("기준은 500만 원이다", null, null, old.toString(), null)).contains("사용자가 아직 답하지 않았습니다");
-		assertThat(tool.saveMemory("기준은 오백만 원이다", null, null, null, true)).contains("사용자가 아직 답하지 않았습니다");
+		assertThat(tool.saveMemory("기준은 500만 원이다", null, null, old.toString(), null, null)).contains("사용자가 아직 답하지 않았습니다");
+		assertThat(tool.saveMemory("기준은 오백만 원이다", null, null, null, true, null)).contains("사용자가 아직 답하지 않았습니다");
 		verify(memories, times(1)).save(any());
 
 		tool = tool();
-		tool.saveMemory("기준은 500만 원이다", null, null, "기준은 300만 원이다", null);
+		tool.saveMemory("기준은 500만 원이다", null, null, "기준은 300만 원이다", null, null);
 		assertThat(commands().get(1).replaces()).as("다음 메시지에서는 대체한다").isEqualTo("기준은 300만 원이다");
 	}
 
@@ -127,9 +127,24 @@ class SaveMemoryToolTest {
 
 		assertThat(save("기준은 500만 원이다")).contains("앞 답변에서 이미 물은 기억입니다", old.id().toString());
 		assertThat(save("출장비는 월초에 낸다")).contains("대체할지 따로 남길지 사용자에게 묻습니다");
-		assertThat(tool.saveMemory("출장비는 월초에 낸다", null, null, other.fact(), null)).as("이번에 처음 물은 것").contains("아직 답하지 않았습니다");
-		assertThat(tool.saveMemory("기준은 500만 원이다", null, null, "기준은  300만 원이다", null)).startsWith("저장했습니다");
+		assertThat(tool.saveMemory("출장비는 월초에 낸다", null, null, other.fact(), null, null)).as("이번에 처음 물은 것").contains("아직 답하지 않았습니다");
+		assertThat(tool.saveMemory("기준은 500만 원이다", null, null, "기준은  300만 원이다", null, null)).startsWith("저장했습니다");
 		verify(memories).ask(any(), eq(Map.of(old.id(), old.fact(), other.id(), other.fact())));
+	}
+
+	/** 모델은 답변에 쓰는 기억을 이미 보고 있어, 묻지 않고 대체나 따로 남기기를 고를 수 있다. 무엇을 물었는지 넘겨 서버가 먼저 묻게 한다. */
+	@Test
+	void replacingOrKeepingBothNeedsAQuestionTheUserHasSeen() {
+		UUID old = UUID.randomUUID();
+		tool.saveMemory("기준은 500만 원이다", null, null, old.toString(), true, "FACT");
+		assertThat(commands().get(0).asked().test(old)).isFalse();
+		assertThat(commands().get(0).keepBoth()).isFalse();
+
+		doReturn(Map.of(old, "기준은 300만 원이다")).when(memories).takeAsked(any());
+		tool = tool();
+		tool.saveMemory("기준은 500만 원이다", null, null, null, true, "FACT");
+		assertThat(commands().get(1).asked().test(old)).isTrue();
+		assertThat(commands().get(1).keepBoth()).isTrue();
 	}
 
 	@Test
@@ -142,7 +157,7 @@ class SaveMemoryToolTest {
 	/** 대화를 읽은 턴에서는 모델이 문장 끝에 메시지 번호를 붙인다. 다른 방에서는 뜻이 없는 표시다. */
 	@Test
 	void messageNumberMarksAreNotStored() {
-		assertThat(tool.saveMemory("기준은 500만 원이다 [[12]]", null, null, "기준은 300만 원이다 [[12]]", null)).isEqualTo("저장했습니다: 기준은 500만 원이다");
+		assertThat(tool.saveMemory("기준은 500만 원이다 [[12]]", null, null, "기준은 300만 원이다 [[12]]", null, null)).isEqualTo("저장했습니다: 기준은 500만 원이다");
 		assertThat(commands().get(0).replaces().strip()).isEqualTo("기준은 300만 원이다");
 	}
 
@@ -161,15 +176,27 @@ class SaveMemoryToolTest {
 	@Test
 	void badArgumentsAndFinishedTurnsNeverReachTheService() {
 		for (String date : List.of("내년", "2026-13-01", "+99999-01-01"))
-			assertThat(tool.saveMemory("하나", null, date, null, null)).contains("날짜로 넣어야 합니다");
+			assertThat(tool.saveMemory("하나", null, date, null, null, null)).contains("날짜로 넣어야 합니다");
 		assertThat(save(" ")).contains("비어 있습니다");
 		ended.set(true);
 		assertThat(save("하나")).contains("답변이 이미 끝났습니다");
 		verify(memories, never()).save(any());
 	}
 
+	/** 저장하지 않는 부탁도 도구가 받아 거절한다. 문구가 앞 답변에만 남으면 모델이 사실 앞에서도 따라 쓴다. */
+	@Test
+	void answerStyleAndPersonalDetailsAreRefusedByTheTool() {
+		assertThat(tool.saveMemory("앞으로 짧게 답한다", null, null, null, null, "STYLE")).startsWith("저장하지 못했습니다")
+				.contains("답변 방식에 대한 요청은 기억으로 남기지 않아요").contains("전문가 지침 변경을 요청해 주세요");
+		assertThat(tool.saveMemory("김 대리 번호는 010이다", null, null, null, null, " personal ")).startsWith("저장하지 못했습니다").contains("개인정보");
+		verify(memories, never()).save(any());
+
+		doAnswer(call -> saved(call.getArgument(0), "CONFIRMED", true)).when(memories).save(any());
+		assertThat(tool.saveMemory("택시비는 밤 10시 뒤에만 낸다", null, null, null, null, "FACT")).startsWith("저장했습니다");
+	}
+
 	private String save(String fact) {
-		return tool.saveMemory(fact, null, null, null, null);
+		return tool.saveMemory(fact, null, null, null, null, null);
 	}
 
 	private List<ThreadMemoryService.Save> commands() {

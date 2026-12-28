@@ -403,6 +403,21 @@ class ThreadSummaryPostgresTest {
 		assertThat(cursor(room)).isEqualTo(30);
 	}
 
+	/** 저장된 기억(이슈 #541)은 이미 남긴 사실이라, 그것만 인용한 답은 근거가 아니다. 다른 출처도 있으면 근거다. */
+	@Test void answersThatOnlyCiteMemoriesAreNotEvidence() {
+		String memory = "{\"kind\":\"MEMORY\",\"title\":\"기억\",\"snippet\":\"\",\"score\":0}";
+		human(room, 0, "성수로 정합시다");
+		answered(1, "@FIN 품의 기준이 뭐지?", "기억으로 쓴 답", "[" + memory + "]");
+		answered(3, "@FIN 시세 찾아줘", "기억과 웹으로 쓴 답", "[{\"kind\":\"WEB\",\"title\":\"기사\",\"url\":\"https://example.com\",\"score\":0}," + memory + "]");
+		say(room, 5, 30);
+		ahead = Duration.ofMinutes(2);
+
+		batch.run();
+
+		assertThat(prompts.get(0)).containsPattern("(?m)^\\(참고\\) \\[.* @FIN의 답변] 기억으로 쓴 답$")
+				.containsPattern("(?m)^#4 \\[.* @FIN의 답변] 기억과 웹으로 쓴 답$");
+	}
+
 	/** 답이 가리키는 요청이 앞 묶음에 있어도 회의록 답을 알아본다. 근거가 없는 묶음은 모델을 부르지 않고 지나간다. */
 	@Test void aBatchWithoutEvidenceMovesOnWithoutTheModel() {
 		say(room, 0, 18);

@@ -575,6 +575,22 @@ class IngestionIntegrationTest {
 		await("새 모델로 색인", () -> "bge-m3".equals(jdbc.queryForObject("select emb_mdl from knw_mem where id = ?", String.class, memory)));
 	}
 
+	/** #541: 앞날부터 바뀌는 대체면 이전 기억도 유효 종료까지 색인에 남고(모델이 바뀌면 다시 채운다), 그날이 지나면 빠진다. */
+	@Test
+	void aReplacedMemoryStaysInTheIndexUntilItEnds() {
+		UUID memory = memory(knowledge().document(), "CONFIRMED", "다음 달까지 맞는 문장이다");
+		await("기억 색인", () -> "DONE".equals(memoryIndex(memory)));
+
+		jdbc.update("update knw_mem set status = 'REPLACED', vld_unt = now() + interval '1 hour', emb_mdl = 'old-model' where id = ?", memory);
+		await("새 모델로 색인", () -> "DONE".equals(memoryIndex(memory))
+				&& "bge-m3".equals(jdbc.queryForObject("select emb_mdl from knw_mem where id = ?", String.class, memory)));
+		assertThat(countBy("knw_mem", "mem_id", memory)).isEqualTo(1);
+
+		jdbc.update("update knw_mem set vld_unt = now() where id = ?", memory);
+		await("끝난 기억 제거", () -> "NONE".equals(memoryIndex(memory)));
+		assertThat(countBy("knw_mem", "mem_id", memory)).isZero();
+	}
+
 	/** #541: 별칭만 사라졌으면 색인에 문장이 남아 있다. 그사이 취소한 기억도 지운다. */
 	@Test
 	void aMemoryCancelledWhileTheAliasIsMissingIsStillRemovedFromTheIndex() {

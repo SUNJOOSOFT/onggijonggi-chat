@@ -36,7 +36,7 @@ class ChatAnswerFrameTest {
 	void onlyTheRequesterMayCancelTheSavedMemories() {
 		MemoryView memory = new MemoryView(UUID.randomUUID(), "fin", "재무팀", "기준은 500만 원이다", "CONFIRMED", true);
 		ChatAnswerFrame frame = new ChatAnswerFrame(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), "m", 1L, "", List.of(), false,
-				ChatAnswerStatus.DONE, null, null, null, "답", null, "requester", null, null, List.of(memory));
+				ChatAnswerStatus.DONE, null, null, null, "답", null, "requester", null, null, List.of(memory), false);
 
 		assertThat(frame.forRecipient("requester").memories()).containsExactly(memory);
 		assertThat(frame.forRecipient("someone-else").memories()).containsExactly(memory.notCancellable());

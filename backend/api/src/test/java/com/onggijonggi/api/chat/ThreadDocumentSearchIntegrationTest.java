@@ -189,7 +189,7 @@ class ThreadDocumentSearchIntegrationTest {
 		List<UUID> given = List.of(same, unrelated, otherTenant, otherModel);
 
 		assertThat(memories.similar(tenant, given, "연차 이월은 3월까지다")).containsExactly(same).doesNotContain(notGiven);
-		assertThat(memories.similar(tenant, given, "휴가 이월은 3월까지다")).as("코사인 0.45는 기준 0.85에 못 미친다").isEmpty();
+		assertThat(memories.similar(tenant, given, "휴가 이월은 3월까지다")).as("코사인 0.45는 기준 0.75에 못 미친다").isEmpty();
 	}
 
 	private UUID memory(UUID owner, String model, int axis) {

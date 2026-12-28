@@ -258,6 +258,7 @@ export function answerFrame(
     askedMsgId: null,
     createdAt: new Date().toISOString(),
     memories: [],
+    nothingSaved: false,
   };
 }
 

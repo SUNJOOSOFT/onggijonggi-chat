@@ -73,6 +73,8 @@ export interface ChatAnswerFrame {
   createdAt?: string | null;
   /** 이 턴에 저장한 기억(이슈 #541). 끝 프레임과 방에 들어올 때 받는 지금까지 내용에만 실리고, 나머지는 빈 배열이다. 옛 서버는 보내지 않는다. */
   memories?: SavedMemory[];
+  /** 기억을 저장해 달라는 부탁에 답했는데 저장한 것이 없다(이슈 #541). 끝 프레임에만 true다. 옛 서버는 보내지 않는다. */
+  nothingSaved?: boolean;
 }
 
 /** 답변이 저장한 기억 한 건(백엔드 MemoryView, 이슈 #541). 이력(MsgItem.memories)과 모양이 같다. */

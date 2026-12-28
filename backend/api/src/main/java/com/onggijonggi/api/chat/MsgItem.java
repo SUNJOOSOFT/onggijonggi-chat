@@ -39,6 +39,7 @@ import tools.jackson.databind.ObjectMapper;
  *        자기 메시지가 닿았는지 안다. AGENT·SYSTEM, 싣지 않은 메시지, 저장하기 전의 옛 메시지는 null이다
  * @param handoff 사람 메시지가 이어받은 앞 전문가 답변(이슈 #547). 없으면 null이다 — WS chat.message의 같은 필드와 짝이다
  * @param memories AI 답변이 저장한 기억과 지금 상태(이슈 #541). 없으면 빈 배열이다 — WS chat.answer의 같은 필드와 짝이다
+ * @param nothingSaved 기억을 저장해 달라는 부탁에 답했는데 저장한 것이 없으면 true(이슈 #541) — WS chat.answer의 같은 필드와 짝이다
  */
 public record MsgItem(
 		UUID id,
@@ -59,7 +60,8 @@ public record MsgItem(
 		UUID askedMsgId,
 		String clientMsgId,
 		HandoffRef handoff,
-		List<MemoryView> memories
+		List<MemoryView> memories,
+		boolean nothingSaved
 ) {
 
 	/**
@@ -90,7 +92,9 @@ public record MsgItem(
 				attachments, Citation.fromSrcJson(objectMapper, msg.getSrcJson()),
 				msg.getAthKind() == AthKind.AGENT ? Agent.fromPylJson(objectMapper, msg.getPylJson()) : null,
 				membership, approval, askable, askedMsgId, msg.getClientMsgId(),
-				msg.getAthKind() == AthKind.HUMAN ? HandoffRef.fromPylJson(objectMapper, msg.getPylJson()) : null, memories);
+				msg.getAthKind() == AthKind.HUMAN ? HandoffRef.fromPylJson(objectMapper, msg.getPylJson()) : null, memories,
+				// 중지하는 사이에 저장이 끝났으면 적어 둔 값보다 실제로 있는 기억이 맞다.
+				msg.getAthKind() == AthKind.AGENT && memories.isEmpty() && AnswerTrace.nothingSaved(objectMapper, msg.getPylJson()));
 	}
 
 }

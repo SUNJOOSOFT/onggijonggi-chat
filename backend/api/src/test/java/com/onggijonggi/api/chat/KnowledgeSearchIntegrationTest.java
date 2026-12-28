@@ -1,6 +1,7 @@
 package com.onggijonggi.api.chat;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.within;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.ArgumentMatchers.any;
@@ -14,6 +15,7 @@ import com.onggijonggi.api.authz.DirectManageAuthorizer;
 import com.onggijonggi.api.authz.RbacPolicyRefresh;
 import com.onggijonggi.api.authz.WorkspaceAuthorizer;
 import com.onggijonggi.api.rag.KnowledgeSearch;
+import com.onggijonggi.api.rag.MemorySearcher;
 import com.onggijonggi.api.rag.SearchResult;
 import com.onggijonggi.api.rag.StubHttpServer;
 import com.onggijonggi.common.authz.Tenant;
@@ -31,6 +33,7 @@ import com.onggijonggi.common.chat.persistence.ThrRepository;
 import com.onggijonggi.common.document.ChunkIndexContract;
 import com.onggijonggi.common.document.Grade;
 import com.onggijonggi.common.document.KnowledgeChunkIndexContract;
+import com.onggijonggi.common.document.MemoryIndexContract;
 import com.onggijonggi.common.document.TagPrompt;
 import java.io.IOException;
 import java.io.InputStream;
@@ -117,6 +120,7 @@ class KnowledgeSearchIntegrationTest {
 	}
 
 	@Autowired KnowledgeSearch search;
+	@Autowired MemorySearcher memories;
 	@Autowired KnowledgeScopeService scopes;
 	@Autowired KnowledgeDocumentService documents;
 	@Autowired TenantRepository tenants;
@@ -339,6 +343,43 @@ class KnowledgeSearchIntegrationTest {
 				DIMENSIONS, document);
 	}
 
+	// ------------------------------------------------------------------ 저장된 기억(#541)
+
+	/** 같은 형태소 분석과 벡터로, DB가 고른 id·회사·모델 안에서만 찾는다. 낱말과 뜻이 모두 멀면 나오지 않는다. */
+	@Test void relevantMemoriesAreFoundByWordsOrMeaningOnlyAmongTheGivenIds() throws IOException {
+		recreateIndex("knw_mem_v1", MemoryIndexContract.ALIAS, MemoryIndexContract.MAPPING);
+		UUID tenant = root.getTenantId();
+		UUID close = memory(tenant, "출장비는 월말에 정산한다", 0, "bge-m3");
+		// 뜻은 기준에 못 미치지만(코사인 0.5) 낱말이 들어맞는다.
+		List<Float> half = unit(1);
+		half.set(0, 0.57735f);
+		UUID words = memory(tenant, "품의 기준은 500만 원이다", half, "bge-m3");
+		UUID onlyWords = memory(tenant, "품의 기준이라는 말만 같다", unit(1), "bge-m3");
+		UUID far = memory(tenant, "회의실은 3층이다", 1, "bge-m3");
+		UUID otherModel = memory(tenant, "예전 모델로 넣은 기억", 0, "old");
+		UUID otherTenant = memory(UUID.randomUUID(), "품의 기준은 다르다", 0, "bge-m3");
+		UUID notGiven = memory(tenant, "품의 기준은 300만 원이다", 0, "bge-m3");
+		es().post().uri("/" + MemoryIndexContract.ALIAS + "/_refresh").retrieve().toBodilessEntity();
+
+		var found = memories.relevant(tenant, List.of(close, words, onlyWords, far, otherModel, otherTenant), "품의 기준");
+
+		assertThat(found).extracting(MemorySearcher.Relevant::id).containsExactlyInAnyOrder(close, words).doesNotContain(notGiven);
+		assertThat(found).filteredOn(each -> each.id().equals(close)).singleElement().satisfies(each -> assertThat(each.score()).isGreaterThan(0.99));
+		assertThat(found).filteredOn(each -> each.id().equals(words)).singleElement().satisfies(each -> assertThat(each.score()).isCloseTo(0.5, within(0.01)));
+	}
+
+	private UUID memory(UUID tenant, String fact, int axis, String model) {
+		return memory(tenant, fact, unit(axis), model);
+	}
+
+	private UUID memory(UUID tenant, String fact, List<Float> vector, String model) {
+		UUID id = UUID.randomUUID();
+		es().put().uri("/" + MemoryIndexContract.ALIAS + "/_doc/" + id).contentType(MediaType.APPLICATION_JSON).body(bytes(json.writeValueAsString(Map.of(
+				MemoryIndexContract.MEM_ID, id.toString(), ChunkIndexContract.TNN_ID, tenant.toString(), MemoryIndexContract.FACT, fact,
+				ChunkIndexContract.EMB, vector, ChunkIndexContract.EMB_MDL, model)))).retrieve().toBodilessEntity();
+		return id;
+	}
+
 	private UUID current(UUID document) {
 		return jdbc.queryForObject("select cur_ver_id from knw_doc where id = ?", UUID.class, document);
 	}
@@ -390,15 +431,19 @@ class KnowledgeSearchIntegrationTest {
 
 	/** 공용 매핑(ETL이 쓰는 것과 같은 파일)으로 색인과 별칭을 새로 만든다. */
 	private static void recreateIndex() throws IOException {
+		recreateIndex(INDEX, ALIAS, KnowledgeChunkIndexContract.MAPPING);
+	}
+
+	private static void recreateIndex(String index, String alias, String resource) throws IOException {
 		try {
-			es().delete().uri("/" + INDEX).retrieve().toBodilessEntity();
+			es().delete().uri("/" + index).retrieve().toBodilessEntity();
 		} catch (HttpClientErrorException.NotFound absent) {
 			// 처음에는 없다.
 		}
-		try (InputStream mapping = new ClassPathResource(KnowledgeChunkIndexContract.MAPPING).getInputStream()) {
-			es().put().uri("/" + INDEX).contentType(MediaType.APPLICATION_JSON).body(mapping.readAllBytes()).retrieve().toBodilessEntity();
+		try (InputStream mapping = new ClassPathResource(resource).getInputStream()) {
+			es().put().uri("/" + index).contentType(MediaType.APPLICATION_JSON).body(mapping.readAllBytes()).retrieve().toBodilessEntity();
 		}
-		es().put().uri("/" + INDEX + "/_alias/" + ALIAS).retrieve().toBodilessEntity();
+		es().put().uri("/" + index + "/_alias/" + alias).retrieve().toBodilessEntity();
 	}
 
 	private static List<Float> unit(int axis) {

@@ -1,6 +1,6 @@
 /********************************************************
  파일명 : thread-memories.test.ts (lib/api)
- 설 명 : 기억 취소 요청이 서버 계약대로 나가고, 거절이 사용자 문구로 바뀌는지 본다(이슈 #541).
+ 설 명 : 기억 취소와 출처 요청이 서버 계약대로 나가고, 거절이 사용자 문구로 바뀌는지 본다(이슈 #541).
  *********************************************************/
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -9,7 +9,7 @@ vi.mock('./http', () => ({ authFetch: vi.fn() }));
 
 import { friendlyMessageForCode } from './errors';
 import { authFetch } from './http';
-import { cancelThreadMemory } from './thread-memories';
+import { cancelThreadMemory, fetchMemorySource } from './thread-memories';
 
 const fetcher = vi.mocked(authFetch);
 
@@ -49,6 +49,27 @@ describe('cancelThreadMemory', () => {
     fetcher.mockRejectedValue(new TypeError('Failed to fetch'));
     await expect(cancelThreadMemory('r', 'm', 'q')).rejects.toThrow(
       '서버에 연결하지 못했어요',
+    );
+  });
+});
+
+describe('fetchMemorySource', () => {
+  it('방·기억 주소로 읽고, 없으면 사용자 문구로 알린다', async () => {
+    const source = {
+      requester: '황정민 대리',
+      roomState: 'HIDDEN',
+      threadId: null,
+      title: null,
+    };
+    fetcher.mockResolvedValue(Response.json(source));
+    await expect(fetchMemorySource('room-1', 'mem-1')).resolves.toEqual(source);
+    expect(fetcher.mock.calls[0][0]).toBe(
+      '/api/threads/room-1/memories/mem-1/source',
+    );
+
+    fetcher.mockResolvedValue(new Response('', { status: 502 }));
+    await expect(fetchMemorySource('r', 'm')).rejects.toThrow(
+      '누가 남겼는지 불러오지 못했어요.',
     );
   });
 });
