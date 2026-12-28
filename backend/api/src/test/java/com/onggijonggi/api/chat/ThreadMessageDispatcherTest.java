@@ -1,6 +1,8 @@
 package com.onggijonggi.api.chat;
 
 import com.onggijonggi.api.auth.CurrentActor;
+import com.onggijonggi.api.rag.ChunkSearcher;
+import com.onggijonggi.api.rag.KnowledgeSearch;
 import com.onggijonggi.api.rag.SearchResult;
 import com.onggijonggi.api.rag.ThreadDocumentSearch;
 import com.onggijonggi.api.web.WebSources;
@@ -4997,7 +4999,7 @@ class ThreadMessageDispatcherTest {
 			});
 			dispatcher = new ThreadMessageDispatcher(room.registry, llm, persistence, noOpDocumentSearch(), new ObjectMapper(),
 					"test-model", Duration.ofSeconds(120), 20, 20, VirtualTimeScheduler.create(), true, null, null,
-					new AgentDefinitions(), skills, new CurrentTimeTool("Asia/Seoul"), ids -> Mono.just(Map.of()), conversation(),
+					new AgentDefinitions(), skills, null, new CurrentTimeTool("Asia/Seoul"), ids -> Mono.just(Map.of()), conversation(),
 					null, null, null, 3);
 		}
 
@@ -5036,12 +5038,12 @@ class ThreadMessageDispatcherTest {
 
 		AgentsRoom(List<Msg> window, ThreadConversationReader reader, AgentInstructionStore instructions, int maxPending,
 				int maxAgents) {
-			this(window, reader, instructions, maxPending, maxAgents, noOpDocumentSearch(), null, null, null);
+			this(window, reader, instructions, maxPending, maxAgents, noOpDocumentSearch(), null, null, null, null);
 		}
 
 		AgentsRoom(List<Msg> window, ThreadConversationReader reader, AgentInstructionStore instructions, int maxPending,
 				int maxAgents, ThreadDocumentSearch documents, ThreadDocumentCreation creation, ThreadSummaryContext summary,
-				DocumentGrades grades) {
+				DocumentGrades grades, KnowledgeSearch knowledge) {
 			when(llm.streamChat(any())).thenAnswer(invocation -> {
 				Sinks.Many<String> reply = Sinks.many().unicast().onBackpressureBuffer();
 				replies.add(reply);
@@ -5055,8 +5057,8 @@ class ThreadMessageDispatcherTest {
 					.pendingAgent(invocation.getArgument(0), room.threadId, invocation.getArgument(1)));
 			dispatcher = new ThreadMessageDispatcher(room.registry, llm, persistence, documents, new ObjectMapper(),
 					"test-model", Duration.ofSeconds(120), maxPending, 20, VirtualTimeScheduler.create(), true, null, creation,
-					new AgentDefinitions(), new CurrentTimeTool("Asia/Seoul"), ids -> Mono.just(Map.of()), reader, instructions, summary,
-					grades, maxAgents);
+					new AgentDefinitions(), null, knowledge, new CurrentTimeTool("Asia/Seoul"), ids -> Mono.just(Map.of()), reader,
+					instructions, summary, grades, maxAgents);
 		}
 
 		Optional<ErrorFrame> send(String content, UUID turnId) {
@@ -5350,6 +5352,9 @@ class ThreadMessageDispatcherTest {
 
 		private final ThreadDocumentCreation creation = mock(ThreadDocumentCreation.class);
 
+		/** 서류철은 없는 것이 기본이다. */
+		private final KnowledgeSearch knowledge = mock(KnowledgeSearch.class);
+
 		private final AgentsRoom agents;
 
 		GradedRoom() {
@@ -5362,6 +5367,7 @@ class ThreadMessageDispatcherTest {
 
 		GradedRoom(ThreadConversationReader reader, ThreadSummaryContext summary) {
 			when(documents.searchableDocuments(any(), any())).thenReturn(Mono.just(List.of(SearchableDocument.untagged("규정.pdf"))));
+			when(knowledge.available(any(), any(), any())).thenReturn(Mono.just(List.of()));
 			when(creation.create(any(), any(), any(), any(), any(), any())).thenReturn(new ThreadDocumentCreation.Result(true, "등록했습니다"));
 			agents = new AgentsRoom(List.of(), reader, null, 20, 3, documents, creation, summary, new DocumentGrades(null, null) {
 				@Override
@@ -5370,7 +5376,7 @@ class ThreadMessageDispatcherTest {
 					return ids.stream().filter(now::containsKey).collect(Collectors.toMap(id -> id,
 							id -> new Row(new DocumentGrade(now.get(id), null, null), null, null, null)));
 				}
-			});
+			}, knowledge);
 		}
 
 		/** grade가 null이면 판정 전이다. */
@@ -5402,6 +5408,348 @@ class ThreadMessageDispatcherTest {
 			verify(agents.persistence, timeout(2000)).completeBlocking(any(), eq(content), any(), any(), grade.capture());
 			return grade.getValue();
 		}
+	}
+
+	// --- 서류철(이슈 #537) ---
+
+	/** 쓸 수 있는 서류철이 없는 방은 서류철이 생기기 전과 지시도 도구도 한 글자까지 같다. */
+	@Test
+	void withoutKnowledgeTheRoomDocumentPromptIsUnchanged() {
+		KnowledgeRoom room = new KnowledgeRoom(List.of("규정.pdf"));
+
+		ChatStreamRequest request = room.ask("@SOL 예산 알려줘");
+
+		assertThat(request.messages()).hasSize(3);
+		assertThat(systemBeforeLastUser(request.messages())).isEqualTo("이 방에 고정된 문서:\n- 규정.pdf\n"
+				+ "목록만 보고 답하지 마세요. 이 문서들과 관련된 질문이면 답하기 전에 반드시 searchThreadDocuments를 먼저 호출하고, 검색 결과로만 답하세요. "
+				+ "이 문서의 내용이 있어야 답할 수 있는 질문이면 searchThreadDocuments 도구로 검색한 뒤 그 근거로 답하세요. "
+				+ "문서가 필요 없는 질문에는 검색하지 마세요.");
+		assertThat(request.documentTool()).isNotNull();
+		assertThat(request.knowledgeTool()).isNull();
+	}
+
+	/** 방 문서가 없어도 서류철이 있으면 그 도구와 목록만 붙는다. 카테고리가 없으면 이름만 싣는다. 모델이 부르기 전에는 검색하지 않는다. */
+	@Test
+	void knowledgeAloneBringsItsOwnToolAndList() {
+		KnowledgeRoom room = new KnowledgeRoom(List.of(), knowledge("예산 편성 규정", "재무·회계"), knowledge("회의실 안내", null));
+
+		ChatStreamRequest request = room.ask("@SOL 예산 알려줘");
+
+		assertThat(systemBeforeLastUser(request.messages()))
+				.startsWith("이 방에서 쓸 수 있는 서류철:\n- 예산 편성 규정 — 재무·회계\n- 회의실 안내\n서류철은 회사가 등록한")
+				.contains(KnowledgeTool.NAME).doesNotContain("고정된 문서").doesNotContain("외 ");
+		assertThat(request.documentTool()).isNull();
+		assertThat(request.knowledgeTool()).isNotNull();
+		verify(room.knowledge, never()).search(any(), any(), any(), any());
+		room.agents.reply(0, "답");
+		assertThat(room.ended(1)).satisfies(done -> {
+			assertThat(done.citations()).isEmpty();
+			assertThat(done.groundingNotice()).isNull();
+		});
+		assertThat(room.stored("답")).isEqualTo(NO_DOCS);
+	}
+
+	/** 둘 다 있으면 지시 하나에 이어 붙이고, 방 문서의 "검색 결과로만"이 서류철을 막지 않게 덧붙인다. */
+	@Test
+	void roomDocumentsAndKnowledgeShareOneInstruction() {
+		KnowledgeScope.Target budget = knowledge("예산 편성 규정", null);
+		KnowledgeRoom room = new KnowledgeRoom(List.of("규정.pdf"), budget);
+
+		ChatStreamRequest request = room.ask("@SOL 예산 알려줘");
+
+		assertThat(request.messages()).hasSize(3);
+		assertThat(systemBeforeLastUser(request.messages())).isEqualTo(
+				ThreadMessageDispatcher.documentsPrompt(List.of(SearchableDocument.untagged("규정.pdf"))) + "\n\n"
+						+ ThreadMessageDispatcher.knowledgePrompt(List.of(budget)) + "\n\n" + ThreadMessageDispatcher.BOTH_DOCUMENTS_RULE);
+		assertThat(request.documentTool()).isNotNull();
+		assertThat(request.knowledgeTool()).isNotNull();
+	}
+
+	/** 많으면 가까운 것 20개의 이름만 싣고 나머지는 몇 건인지 알린다. */
+	@Test
+	void longKnowledgeListsAreCut() {
+		List<KnowledgeScope.Target> many = java.util.stream.IntStream.rangeClosed(1, 23).mapToObj(i -> knowledge("서류" + i, null)).toList();
+
+		assertThat(ThreadMessageDispatcher.knowledgePrompt(many)).contains("- 서류20\n외 3건\n").doesNotContain("서류21");
+		assertThat(ThreadMessageDispatcher.knowledgePrompt(many.subList(0, 20))).contains("- 서류20\n서류철은").doesNotContain("외 ");
+	}
+
+	/** 두 목록은 서로 독립이다. 한쪽을 읽지 못해도 다른 쪽의 도구는 붙고, 읽지 못한 쪽은 확인하지 못했다고 알린다. */
+	@Test
+	void oneFailedListDoesNotTakeTheOtherAway() {
+		KnowledgeRoom noDocuments = new KnowledgeRoom(List.of(), knowledge("예산 편성 규정", null));
+		when(noDocuments.documents.searchableDocuments(any(), any())).thenReturn(Mono.error(new IllegalStateException("db down")));
+		ChatStreamRequest request = noDocuments.ask("@SOL 예산 알려줘");
+		assertThat(systemBeforeLastUser(request.messages())).contains("방에 고정된 문서를 검색하지 못했습니다").contains("- 예산 편성 규정\n")
+				.doesNotContain("db down");
+		assertThat(request.documentTool()).isNull();
+		assertThat(request.knowledgeTool()).isNotNull();
+		noDocuments.agents.reply(0, "답");
+		assertThat(noDocuments.ended(1).groundingNotice()).isEqualTo(GroundingNotice.UNAVAILABLE);
+
+		KnowledgeRoom noKnowledge = new KnowledgeRoom(List.of("규정.pdf"));
+		when(noKnowledge.knowledge.available(any(), any(), any())).thenReturn(Mono.error(new IllegalStateException("db down")));
+		request = noKnowledge.ask("@SOL 예산 알려줘");
+		assertThat(systemBeforeLastUser(request.messages())).contains("- 규정.pdf\n").contains("회사 서류철을 검색하지 못했습니다")
+				.doesNotContain("db down");
+		assertThat(request.documentTool()).isNotNull();
+		assertThat(request.knowledgeTool()).isNull();
+		noKnowledge.agents.reply(0, "답");
+		assertThat(noKnowledge.ended(1).groundingNotice()).isEqualTo(GroundingNotice.UNAVAILABLE);
+	}
+
+	/** 찾은 근거는 노드·버전과 함께 도구 결과·답변에 남고, 새로고침이나 재연결이 읽는 저장값도 같다. 돌려준 서류철은 등급 칸에 남는다. */
+	@Test
+	void foundKnowledgeIsCitedAndKeptWithTheAnswer() {
+		KnowledgeScope.Target budget = knowledge("예산 편성 규정", null);
+		KnowledgeRoom room = new KnowledgeRoom(List.of(), budget, knowledge("목록에만 있는 서류", null));
+		room.ask("@SOL 예산 알려줘");
+
+		String result = room.search(0, found(budget, "a"), found(budget, "b"));
+		room.search(0, found(budget, "b"));
+		assertThat(result).contains("- [재무팀 · 예산 편성 규정 (v3) page=4] 조각 a\n").contains("조각 b").contains(ThreadMessageDispatcher.FOUND_WEB_RULE);
+		List<Citation> cited = List.of(
+				Citation.knowledge(budget.document(), "예산 편성 규정", "조각 a", 0.9, "a", "page=4", "재무팀", 3),
+				Citation.knowledge(budget.document(), "예산 편성 규정", "조각 b", 0.9, "b", "page=4", "재무팀", 3));
+
+		room.agents.reply(0, "답");
+
+		assertThat(room.ended(1).citations()).isEqualTo(cited);
+		ArgumentCaptor<String> saved = ArgumentCaptor.forClass(String.class);
+		assertThat(room.stored("답")).isEqualTo("{\"grade\":\"SECRET\",\"docs\":{},\"knowledge\":{\"" + budget.document() + "\":null}}");
+		verify(room.agents.persistence).completeBlocking(any(), eq("답"), saved.capture(), any(), any());
+		assertThat(Citation.fromSrcJson(new ObjectMapper(), saved.getValue())).isEqualTo(cited);
+	}
+
+	/** 안내는 하나다. 어느 쪽이든 근거를 찾으면 없고, 한쪽이라도 확인하지 못했으면 근거 없음보다 앞선다. 같은 도구는 마지막 결과를 따른다. */
+	@Test
+	void theNoticeCombinesBothSearches() {
+		var none = SearchResult.Status.NO_EVIDENCE;
+		var down = SearchResult.Status.UNAVAILABLE;
+		var hit = SearchResult.Status.FOUND;
+
+		assertThat(noticeAfter("knowledge", none)).isEqualTo(GroundingNotice.NO_EVIDENCE);
+		assertThat(noticeAfter("knowledge", down)).isEqualTo(GroundingNotice.UNAVAILABLE);
+		assertThat(noticeAfter("documents", none, "knowledge", none)).isEqualTo(GroundingNotice.NO_EVIDENCE);
+		assertThat(noticeAfter("documents", down, "knowledge", none)).isEqualTo(GroundingNotice.UNAVAILABLE);
+		assertThat(noticeAfter("documents", none, "knowledge", down)).isEqualTo(GroundingNotice.UNAVAILABLE);
+		assertThat(noticeAfter("knowledge", down, "documents", none)).isEqualTo(GroundingNotice.UNAVAILABLE);
+		assertThat(noticeAfter("documents", down, "knowledge", hit)).isNull();
+		assertThat(noticeAfter("knowledge", hit, "documents", down)).isNull();
+		assertThat(noticeAfter("knowledge", down, "knowledge", none)).isEqualTo(GroundingNotice.NO_EVIDENCE);
+	}
+
+	/** 도구와 그 결과를 번갈아 받아 차례로 부른 턴의 안내. */
+	private static GroundingNotice noticeAfter(Object... toolsAndResults) {
+		KnowledgeScope.Target budget = knowledge("예산 편성 규정", null);
+		KnowledgeRoom room = new KnowledgeRoom(List.of("규정.pdf"), budget);
+		ChatStreamRequest request = room.ask("@SOL 예산 알려줘");
+		for (int i = 0; i < toolsAndResults.length; i += 2) {
+			SearchResult.Status status = (SearchResult.Status) toolsAndResults[i + 1];
+			if (toolsAndResults[i].equals("knowledge")) {
+				when(room.knowledge.search(any(), any(), any(), any())).thenReturn(Mono.just(new KnowledgeSearch.Result(status, null,
+						status == SearchResult.Status.FOUND ? List.of(found(budget, "a")) : List.of())));
+				request.knowledgeTool().searchKnowledgeDocuments("예산");
+			} else {
+				when(room.documents.search(any(), any(), any(), any(), any()))
+						.thenReturn(Mono.just(new SearchResult(status, null, "q", false, List.of())));
+				request.documentTool().searchThreadDocuments("예산");
+			}
+		}
+		room.agents.reply(0, "답");
+		return room.ended(1).groundingNotice();
+	}
+
+	/** 낱말로만 찾은 조각에는 유사도가 없다. 낱말 점수를 관련도로 보이면 100%를 넘는다. */
+	@Test
+	void aChunkFoundOnlyByWordsHasNoRelevance() {
+		KnowledgeScope.Target budget = knowledge("예산 편성 규정", null);
+		KnowledgeRoom room = new KnowledgeRoom(List.of(), budget);
+		room.ask("@SOL 예산 알려줘");
+		room.search(0, new KnowledgeSearch.Found(new ChunkSearcher.Hit("a", budget.document().toString(), budget.version().toString(), 1, 1,
+				"page=4", "조각 a", null, 7.3), budget));
+		room.agents.reply(0, "답");
+
+		assertThat(room.ended(1).citations()).singleElement().satisfies(citation -> assertThat(citation.score()).isZero());
+	}
+
+	/** 검색이 실패하면 원인 없이 확인하지 못했다고, 못 찾으면 못 찾았다고만 모델에 알린다. */
+	@Test
+	void aFailedKnowledgeSearchIsToldToTheModel() {
+		KnowledgeRoom room = new KnowledgeRoom(List.of(), knowledge("예산 편성 규정", null));
+		KnowledgeTool tool = room.ask("@SOL 예산 알려줘").knowledgeTool();
+
+		when(room.knowledge.search(any(), any(), any(), any())).thenReturn(Mono.error(new IllegalStateException("검색 서버 끊김")));
+		assertThat(tool.searchKnowledgeDocuments("예산")).contains("회사 서류철을 검색하지 못했습니다").doesNotContain("끊김");
+		when(room.knowledge.search(any(), any(), any(), any())).thenReturn(Mono.just(
+				new KnowledgeSearch.Result(SearchResult.Status.NO_EVIDENCE, SearchResult.Reason.NO_MATCH, List.of())));
+		assertThat(tool.searchKnowledgeDocuments("예산")).isEqualTo(ThreadMessageDispatcher.NO_KNOWLEDGE_RESULT);
+	}
+
+	/** 뒤 전문가는 자기 범위로 새로 찾는다. 앞 답의 등급은 물려받지만 근거는 물려받지 않는다. */
+	@Test
+	void theNextExpertSearchesItsOwnScopeAndInheritsOnlyTheGrade() {
+		KnowledgeScope.Target budget = knowledge("예산 편성 규정", null);
+		KnowledgeRoom room = new KnowledgeRoom(List.of(), budget);
+		room.ask("@SOL @FIN 예산 알려줘");
+		room.search(0, found(budget, "a"));
+		room.agents.reply(0, "첫 답");
+		room.agents.awaitTurns(2);
+		assertThat(room.agents.requests.get(1).knowledgeTool()).isNotNull();
+		room.agents.reply(1, "둘째 답");
+
+		assertThat(room.ended(2).citations()).isEmpty();
+		assertThat(room.stored("둘째 답")).contains("\"knowledge\":{\"" + budget.document() + "\":null}");
+		room.search(1, found(budget, "a"));
+		InOrder scopes = inOrder(room.knowledge);
+		scopes.verify(room.knowledge).available(eq(room.agents.room.threadId), any(), eq(Agent.SOL));
+		scopes.verify(room.knowledge).search(eq(room.agents.room.threadId), any(), eq(Agent.SOL), eq("예산"));
+		scopes.verify(room.knowledge).available(eq(room.agents.room.threadId), any(), eq(Agent.FIN));
+		scopes.verify(room.knowledge).search(eq(room.agents.room.threadId), any(), eq(Agent.FIN), eq("예산"));
+	}
+
+	/** 방 문서와 서류철을 함께 보고 답하면, 방 문서의 등급을 푼 뒤에도 둘 다 남는다. 그 사이 만든 파일도 둘 다 물려받는다. */
+	@Test
+	void anAnswerAndItsFilesInheritBothRoomDocumentsAndKnowledge() {
+		KnowledgeScope.Target budget = knowledge("예산 편성 규정", null);
+		GradedRoom graded = new GradedRoom();
+		when(graded.knowledge.available(any(), any(), any())).thenReturn(Mono.just(List.of(budget)));
+		when(graded.knowledge.search(any(), any(), any(), any()))
+				.thenReturn(Mono.just(new KnowledgeSearch.Result(SearchResult.Status.FOUND, null, List.of(found(budget, "k")))));
+		UUID internal = graded.document(Grade.INTERNAL);
+		UUID pending = graded.document(null);
+		graded.send("@SOL 보고서 만들어줘");
+		graded.search(0, chunk("a", internal), chunk("b", pending));
+		ChatStreamRequest request = graded.agents.requests.get(0);
+		request.knowledgeTool().searchKnowledgeDocuments("예산");
+		request.createTool().createThreadDocument("보고서", "MD", List.of());
+		graded.now.put(pending, Grade.NORMAL);
+		graded.agents.reply(0, "답");
+
+		ArgumentCaptor<SeenGrade> inherited = ArgumentCaptor.forClass(SeenGrade.class);
+		verify(graded.creation).create(any(), any(), any(), any(), any(), inherited.capture());
+		assertThat(inherited.getValue().docs()).containsOnlyKeys(internal, pending);
+		assertThat(inherited.getValue().knowledge()).containsOnlyKeys(budget.document());
+		SeenGrade stored = SeenGrade.fromJson(new ObjectMapper(), graded.stored("답"));
+		assertThat(stored.docs()).isEqualTo(Map.of(internal, Grade.INTERNAL, pending, Grade.NORMAL));
+		assertThat(stored.knowledge()).containsOnlyKeys(budget.document());
+	}
+
+	/** `@AI`는 전문가 없이 찾는다. */
+	@Test
+	void theCommonAiSearchesWithoutAnExpert() {
+		KnowledgeRoom room = new KnowledgeRoom(List.of(), knowledge("예산 편성 규정", null));
+
+		assertThat(room.ask("@AI 예산 알려줘").knowledgeTool()).isNotNull();
+
+		verify(room.knowledge).available(any(), any(), isNull());
+	}
+
+	/** 요약 밀림·이어받기·여러 전문가의 지시가 겹쳐도 두 도구와 문서 지시가 남는다. */
+	@Test
+	void bothToolsSurviveEveryStackedGuide() {
+		String at = Instant.now().toString();
+		Msg shown = numbered(30, human(UUID.randomUUID(), at, "창 안의 말"));
+		KnowledgeRoom room = new KnowledgeRoom(summary(new ThreadSummaryContext.Background(List.of(shown), "요약 글", "밀렸다", SeenGrade.NONE)),
+				List.of("규정.pdf"), knowledge("예산 편성 규정", null));
+
+		room.agents.dispatcher.dispatch(handoffCommand(room.agents.room, "@SOL @LAW 검토해줘", null, UUID.randomUUID(), finHandoff(at)));
+		room.agents.awaitTurns(1);
+		room.agents.reply(0, "종합 검토");
+		room.agents.awaitTurns(2);
+
+		assertThat(room.agents.requests).allSatisfy(request -> {
+			assertThat(request.documentTool()).isNotNull();
+			assertThat(request.knowledgeTool()).isNotNull();
+			assertThat(request.messages()).extracting(ChatMessage::content).anyMatch("밀렸다"::equals)
+					.anyMatch(content -> content.contains("이어받은 것입니다"));
+			assertThat(request.messages()).filteredOn(message -> message.content().contains("- 예산 편성 규정\n")).singleElement()
+					.satisfies(message -> assertThat(message.content()).contains("- 규정.pdf\n"));
+		});
+	}
+
+	/** 1:1은 서류철을 조회하지도 않는다. */
+	@Test
+	void directTurnsNeverLookUpKnowledge() {
+		KnowledgeRoom room = new KnowledgeRoom(List.of(), knowledge("예산 편성 규정", null));
+
+		room.agents.dispatcher.dispatch(directCommand(room.agents.room, "예산 알려줘", UUID.randomUUID(), reservedTurn()));
+		room.agents.awaitTurns(1);
+
+		assertThat(room.agents.requests.get(0).knowledgeTool()).isNull();
+		verify(room.knowledge, never()).available(any(), any(), any());
+	}
+
+	/** 프롬프트에 실린 서류철 이름과, 검색이 돌려준 조각·이름은 웹 검색어로 나가지 않는다. */
+	@Test
+	void knowledgeNamesAndChunksDoNotLeaveThroughTheWeb() {
+		String clause = "임원 보수는 기본급의 두 배를 넘지 않으며 성과급은 이사회가 분기마다 따로 정한다";
+		KnowledgeRoom room = new KnowledgeRoom(List.of(), knowledge("임원 보수 규정", null));
+		ToolCallback web = room.ask("@SOL 웹에서 찾아줘").toolExecutions().wrap(new ToolCallback[] { fakeTool("webSearch") })[0];
+
+		assertThat(web.call("{\"query\":\"임원 보수 규정 사례\"}")).contains("웹으로 보내지 않았다");
+		assertThat(web.call("{\"query\":\"해외 출장 여비표\"}")).isEqualTo("결과");
+		KnowledgeScope.Target travel = knowledge("해외 출장 여비표", null);
+		room.search(0, new KnowledgeSearch.Found(new ChunkSearcher.Hit("a", travel.document().toString(), travel.version().toString(), 1, 1,
+				"page=4", clause, 0.9, null), travel));
+		assertThat(web.call("{\"query\":\"해외 출장 여비표\"}")).contains("웹으로 보내지 않았다");
+		assertThat(web.call("{\"query\":\"" + clause + "\"}")).contains("웹으로 보내지 않았다");
+		assertThat(web.call("{\"query\":\"임원 보수 일반 현황\"}")).isEqualTo("결과");
+	}
+
+	/** 방 문서와 서류철이 정해진 협업방. 모델의 답은 테스트가 흘린다. */
+	private static final class KnowledgeRoom {
+
+		private final ThreadDocumentSearch documents = mock(ThreadDocumentSearch.class);
+
+		private final KnowledgeSearch knowledge = mock(KnowledgeSearch.class);
+
+		private final AgentsRoom agents;
+
+		KnowledgeRoom(List<String> fileNames, KnowledgeScope.Target... usable) {
+			this(null, fileNames, usable);
+		}
+
+		KnowledgeRoom(ThreadSummaryContext summary, List<String> fileNames, KnowledgeScope.Target... usable) {
+			when(documents.searchableDocuments(any(), any()))
+					.thenReturn(Mono.just(fileNames.stream().map(SearchableDocument::untagged).toList()));
+			when(knowledge.available(any(), any(), any())).thenReturn(Mono.just(List.of(usable)));
+			agents = new AgentsRoom(List.of(), conversation(), null, 20, 3, documents, null, summary, null, knowledge);
+		}
+
+		ChatStreamRequest ask(String content) {
+			agents.send(content, UUID.randomUUID());
+			agents.awaitTurns(1);
+			return agents.requests.get(0);
+		}
+
+		/** 모델이 서류철 도구를 불러 이 조각들을 받는다. */
+		String search(int turn, KnowledgeSearch.Found... found) {
+			when(knowledge.search(any(), any(), any(), any()))
+					.thenReturn(Mono.just(new KnowledgeSearch.Result(SearchResult.Status.FOUND, null, List.of(found))));
+			return agents.requests.get(turn).knowledgeTool().searchKnowledgeDocuments("예산");
+		}
+
+		/** 답이 이만큼 끝나기를 기다려 마지막 것을 돌려준다. */
+		ChatAnswerFrame ended(int count) {
+			eventually(() -> assertThat(agents.ended()).hasSize(count));
+			return agents.ended().get(count - 1);
+		}
+
+		String stored(String content) {
+			ArgumentCaptor<String> grade = ArgumentCaptor.forClass(String.class);
+			verify(agents.persistence, timeout(2000)).completeBlocking(any(), eq(content), any(), any(), grade.capture());
+			return grade.getValue();
+		}
+	}
+
+	private static KnowledgeScope.Target knowledge(String title, String category) {
+		return new KnowledgeScope.Target(UUID.randomUUID(), UUID.randomUUID(), 3, title, "재무팀", category, 1, "bge-m3", 1024);
+	}
+
+	private static KnowledgeSearch.Found found(KnowledgeScope.Target document, String chunk) {
+		return new KnowledgeSearch.Found(new ChunkSearcher.Hit(chunk, document.document().toString(), document.version().toString(),
+				document.runSeq(), 1, "page=4", "조각 " + chunk, 0.9, null), document);
 	}
 
 	private static SearchResult.Chunk chunk(String id, UUID document) {

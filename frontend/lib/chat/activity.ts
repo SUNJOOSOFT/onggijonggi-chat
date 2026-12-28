@@ -15,6 +15,7 @@ const LABEL_BY_KIND: Record<string, string> = {
   WEB_SEARCH: '웹 검색 중…',
   WEB_FETCH: '페이지 읽는 중…',
   DOCUMENT_SEARCH: '방 문서 찾는 중…',
+  KNOWLEDGE_SEARCH: '서류철 찾는 중…',
   DOCUMENT_REVISE: '개정본 만드는 중…',
   DOCUMENT_CREATE: '문서 만드는 중…',
   CONVERSATION_READ: '지난 대화 읽는 중…',

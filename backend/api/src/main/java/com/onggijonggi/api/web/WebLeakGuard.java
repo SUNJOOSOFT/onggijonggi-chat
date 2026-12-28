@@ -19,10 +19,10 @@ import tools.jackson.databind.json.JsonMapper;
 /**
  * Class Name : WebLeakGuard.java
  * Description : 웹 검색어·웹 읽기 주소로 사내 문서 내용이 밖으로 나가기 직전의 규칙 검사(이슈 #445 1단계). 턴마다 새로 만든다 —
- *               그 턴 프롬프트에 들어간 문서 근거가 턴마다 다르다. 근거는 셋으로 모은다: 모델이 방 문서를 검색해 받은 청크 원문,
- *               턴 처음부터 프롬프트에 있는 고정 문서의 파일명·요약, 회사 지침(이슈 #534)이다.
+ *               그 턴 프롬프트에 들어간 문서 근거가 턴마다 다르다. 근거는 셋으로 모은다: 모델이 방 문서와 서류철(이슈 #537)을 검색해 받은 청크 원문,
+ *               턴 처음부터 프롬프트에 있는 고정 문서의 파일명·요약과 서류철의 이름, 회사 지침(이슈 #534)이다.
  *               막는 것은 네 가지다. ① 문서 근거 글귀가 OVERLAP_CHARS자 이상 이어서 검색어·주소에 들어 있다. ② 주민등록번호·전화번호·
- *               이메일 형태가 있다. ③ 고정 문서의 파일명(확장자 뺀 이름)이 들어 있다. ④ 문서 근거의 짧은 문장(MIN_SENTENCE_CHARS자 이상,
+ *               이메일 형태가 있다. ③ 고정 문서의 파일명(확장자 뺀 이름)이나 서류철의 이름이 들어 있다. ④ 문서 근거의 짧은 문장(MIN_SENTENCE_CHARS자 이상,
  *               OVERLAP_CHARS자 미만) 하나가 통째로 들어 있다 — 짧은 조항은 문장 전체가 ①의 길이에 못 미쳐, 그대로 옮겨도 통과했다
  *               (#468 화면 확인). 조항 제목("제2조(회원)")·근거 머리표("[파일 제2조]")는 떼고 본다.
  *               사용자가 직접 쓴 글은 사내 정보가 아니다 — 사용자 발화에도 있는 글귀·번호·이름은 막지 않는다(사용자가 방 문서 용어로
@@ -69,7 +69,7 @@ public final class WebLeakGuard {
 	private final List<String> evidence = new CopyOnWriteArrayList<>();
 	/** 방 문서 근거의 짧은 문장(글자·숫자만, MIN_SENTENCE_CHARS자 이상 OVERLAP_CHARS자 미만). 긴 문장은 evidence의 겹침 검사가 잡는다. */
 	private final Set<String> sentences = ConcurrentHashMap.newKeySet();
-	/** 고정 문서 파일명에서 확장자를 뺀 이름(글자·숫자만). */
+	/** 고정 문서 파일명에서 확장자를 뺀 이름과 서류철의 이름(글자·숫자만). */
 	private final List<String> names = new CopyOnWriteArrayList<>();
 	/** 사용자가 직접 쓴 글(글자·숫자만). */
 	private volatile List<String> userTexts = List.of();
@@ -101,8 +101,13 @@ public final class WebLeakGuard {
 	public void addFileName(String fileName) {
 		if (fileName == null) return;
 		int dot = fileName.lastIndexOf('.');
-		String stem = squash(dot > 0 ? fileName.substring(0, dot) : fileName);
-		if (stem.length() >= MIN_NAME_CHARS) names.add(stem);
+		addTitle(dot > 0 ? fileName.substring(0, dot) : fileName);
+	}
+
+	/** 서류철의 이름을 더한다. 파일명이 아니라 점 뒤를 떼지 않는다 — 떼면 "2026.1 급여 규정"이 "2026"이 되어 상관없는 검색까지 막는다. */
+	public void addTitle(String title) {
+		String squashed = squash(title);
+		if (squashed.length() >= MIN_NAME_CHARS && !names.contains(squashed)) names.add(squashed);
 	}
 
 	/** 이 요청의 사용자 발화들. 여기 있는 글귀·번호·이름은 사용자가 직접 쓴 것이라 막지 않는다. */

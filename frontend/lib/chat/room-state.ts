@@ -984,10 +984,9 @@ function extendAnswer(
     citations: mergeCitations(target.citations, frame.citations),
     restrictedResultsOmitted:
       target.restrictedResultsOmitted || frame.restrictedResultsOmitted,
-    // 안내는 한 턴에 한 번만 결정되고 사라지지 않는다 — 이후 패킷이 null을 보내도 덮어쓰지 않는다.
-    groundingNotice: target.groundingNotice ?? frame.groundingNotice,
-    // 역할별 에이전트도 한 턴에 한 번만 정해지고 사라지지 않는다(이슈 #357) — groundingNotice와
-    // 같은 이유다.
+    // 서버는 프레임마다 지금의 안내를 싣는다. 한 번 못 찾고 다시 찾은 답변은 안내가 없어져야 한다(이슈 #537).
+    groundingNotice: frame.groundingNotice,
+    // 역할별 에이전트는 한 턴에 한 번만 정해지고 사라지지 않는다(이슈 #357).
     agent: target.agent ?? frame.agent,
     // 처음 얻은 생성 시각을 지킨다 — 이후 프레임이 시각 없이 와도 지워지지 않는다(이슈 #417).
     createdAt: target.createdAt ?? frame.createdAt ?? null,
@@ -1276,7 +1275,8 @@ export function applyFrame(state: RoomState, frame: WsFrame): RoomState {
               status: 'done',
               citations: [],
               restrictedResultsOmitted: false,
-              groundingNotice: null,
+              groundingNotice: (state.messages[index] as RoomMessage)
+                .groundingNotice,
               agent: null,
               mine: null,
             })

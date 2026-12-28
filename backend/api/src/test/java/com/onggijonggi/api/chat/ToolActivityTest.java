@@ -27,6 +27,8 @@ class ToolActivityTest {
 				.contains(new ToolActivity("WEB_FETCH", "https://example.org/a"));
 		assertThat(ToolActivity.of(ThreadDocumentTool.NAME, "{\"query\":\"연차 신청\"}", json))
 				.contains(new ToolActivity("DOCUMENT_SEARCH", "연차 신청"));
+		assertThat(ToolActivity.of(KnowledgeTool.NAME, "{\"query\":\"연차 신청\"}", json))
+				.contains(new ToolActivity("KNOWLEDGE_SEARCH", "연차 신청"));
 		assertThat(ToolActivity.of(ThreadDocumentCreateTool.NAME, "{\"title\":\"주간 보고\"}", json))
 				.contains(new ToolActivity("DOCUMENT_CREATE", "주간 보고"));
 		// 기간·번호는 방에 알리지 않는다 — 사람에게는 "지난 대화 읽는 중"이면 충분하다(이슈 #531).
@@ -48,7 +50,7 @@ class ToolActivityTest {
 		assertThat(ToolActivity.of(LoadSkillTool.NAME, "{}", json))
 				.hasValueSatisfying(value -> assertThat(value.kind()).isNotEqualTo("TOOL"));
 		for (Class<?> toolClass : List.of(CurrentTimeTool.class, WebTools.class, ThreadDocumentTool.class, ThreadDocumentCreateTool.class,
-				ThreadConversationTool.class)) {
+				ThreadConversationTool.class, KnowledgeTool.class)) {
 			for (Method method : toolClass.getDeclaredMethods()) {
 				Tool tool = method.getAnnotation(Tool.class);
 				if (tool == null) {

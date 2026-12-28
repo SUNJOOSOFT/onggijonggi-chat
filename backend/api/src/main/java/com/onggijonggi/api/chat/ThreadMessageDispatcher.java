@@ -1,6 +1,8 @@
 package com.onggijonggi.api.chat;
 
 import com.onggijonggi.api.auth.CurrentActor;
+import com.onggijonggi.api.rag.ChunkSearcher;
+import com.onggijonggi.api.rag.KnowledgeSearch;
 import com.onggijonggi.api.rag.SearchResult;
 import com.onggijonggi.api.rag.ThreadDocumentSearch;
 import com.onggijonggi.api.web.WebLeakGuard;
@@ -80,6 +82,9 @@ public class ThreadMessageDispatcher {
 	/** 내장 스킬(이슈 #539). 없으면(테스트용 생성자) 스킬 도구를 붙이지 않는다. */
 	private final SkillDefinitions skillDefinitions;
 
+	/** 서류철 검색(이슈 #537). 없으면(테스트용 생성자) 쓸 수 있는 서류철이 없는 것으로 본다. */
+	private final KnowledgeSearch knowledgeSearch;
+
 	private final CurrentTimeTool currentTimeTool;
 
 	private final SpeakerNames speakerNames;
@@ -155,8 +160,12 @@ public class ThreadMessageDispatcher {
 	/** 문서 목록 지시에 태그를 싣는 최대 문서 수와 요약 길이. 그 밖의 문서는 파일 이름만 싣는다. */
 	static final int MAX_TAGGED_DOCUMENTS = 20;
 	static final int SUMMARY_MAX_CHARS = 200;
+	/** 서류철 목록에 이름을 싣는 최대 수(이슈 #537). 나머지는 몇 건인지만 적는다. */
+	static final int MAX_LISTED_KNOWLEDGE = 20;
 	/** 방 문서 검색 도구가 근거를 찾지 못했을 때 모델에 돌려주는 문장. 웹을 쓸지는 모델이 판단한다(이슈 #368). */
 	static final String NO_EVIDENCE_RESULT = "이 방에 고정된 문서에서 관련된 근거를 찾지 못했습니다. 문서에 있는 내용처럼 추측하지 마세요.";
+	/** 서류철 검색 도구가 근거를 찾지 못했을 때 모델에 돌려주는 문장(이슈 #537). */
+	static final String NO_KNOWLEDGE_RESULT = "회사 서류철에서 관련된 근거를 찾지 못했습니다. 서류철에 있는 내용처럼 추측하지 마세요.";
 	/** 한 답변에서 개정본 만들기가 이만큼 실패하면 더 부르지 않는다(이슈 #438). 거절이 이어지면 턴 제한까지 도는 일이 있었다. */
 	static final int MAX_REVISION_FAILURES = 3;
 	/** 실패 상한에 닿은 뒤의 호출에 돌려주는 문장. 실패(FAILED)로 시작해 모델이 만들었다고 답하지 않게 한다. */
@@ -182,6 +191,7 @@ public class ThreadMessageDispatcher {
 			WebTools webTools,
 			AgentDefinitions agentDefinitions,
 			SkillDefinitions skillDefinitions,
+			KnowledgeSearch knowledgeSearch,
 			CurrentTimeTool currentTimeTool,
 			SpeakerNames speakerNames,
 			ThreadConversationReader conversationReader,
@@ -196,7 +206,7 @@ public class ThreadMessageDispatcher {
 			@Value("${app.thread.ai.max-agents-per-message:3}") int maxAgentsPerMessage) {
 		this(roomSessionRegistry, llmChatStreamService, msgPersistenceService, threadDocumentSearch, json, modelId,
 				turnTimeout, maxPendingPerRoom, maxContextMessages, Schedulers.parallel(), webTools.enabled(), documentRevision,
-				documentCreation, agentDefinitions, skillDefinitions, currentTimeTool, speakerNames, conversationReader, agentInstructions,
+				documentCreation, agentDefinitions, skillDefinitions, knowledgeSearch, currentTimeTool, speakerNames, conversationReader, agentInstructions,
 				summaryContext, documentGrades, maxAgentsPerMessage);
 	}
 
@@ -258,7 +268,7 @@ public class ThreadMessageDispatcher {
 			ThreadSummaryContext summaryContext, DocumentGrades documentGrades, int maxAgentsPerMessage) {
 		this(roomSessionRegistry, llmChatStreamService, msgPersistenceService, threadDocumentSearch, json, modelId,
 				turnTimeout, maxPendingPerRoom, maxContextMessages, deadlineScheduler, webEnabled, documentRevision,
-				documentCreation, agentDefinitions, null, currentTimeTool, speakerNames, conversationReader, agentInstructions,
+				documentCreation, agentDefinitions, null, null, currentTimeTool, speakerNames, conversationReader, agentInstructions,
 				summaryContext, documentGrades, maxAgentsPerMessage);
 	}
 
@@ -267,7 +277,7 @@ public class ThreadMessageDispatcher {
 			String modelId, Duration turnTimeout, int maxPendingPerRoom, int maxContextMessages,
 			Scheduler deadlineScheduler, boolean webEnabled, ThreadDocumentRevision documentRevision,
 			ThreadDocumentCreation documentCreation, AgentDefinitions agentDefinitions, SkillDefinitions skillDefinitions,
-			CurrentTimeTool currentTimeTool, SpeakerNames speakerNames, ThreadConversationReader conversationReader, AgentInstructionStore agentInstructions,
+			KnowledgeSearch knowledgeSearch, CurrentTimeTool currentTimeTool, SpeakerNames speakerNames, ThreadConversationReader conversationReader, AgentInstructionStore agentInstructions,
 			ThreadSummaryContext summaryContext, DocumentGrades documentGrades, int maxAgentsPerMessage) {
 		if (modelId == null || modelId.isBlank()) {
 			throw new IllegalArgumentException("app.thread.ai.model must not be blank");
@@ -301,6 +311,7 @@ public class ThreadMessageDispatcher {
 		this.documentCreation = documentCreation;
 		this.agentDefinitions = agentDefinitions;
 		this.skillDefinitions = skillDefinitions;
+		this.knowledgeSearch = knowledgeSearch;
 		this.currentTimeTool = currentTimeTool;
 		this.speakerNames = speakerNames;
 		this.conversationReader = conversationReader;
@@ -1065,7 +1076,7 @@ public class ThreadMessageDispatcher {
 							List<Msg> seen = withMessages(withHandoff(context, activeTurn.turn.handoff()), activeTurn.turn.answers());
 							return promptMessages(activeTurn, seen)
 									.map(messages -> withSummary(messages, background.summary()))
-									.flatMap(messages -> withDocumentTool(activeTurn, messages))
+									.flatMap(messages -> withDocumentTools(activeTurn, messages))
 									.map(prompt -> withLagGuide(prompt, background.lagGuide()))
 									.flatMap(prompt -> withConversationTool(activeTurn, context, seen, prompt))
 									.map(prompt -> withHandoffGuide(activeTurn.turn, context, seen, prompt))
@@ -1078,7 +1089,8 @@ public class ThreadMessageDispatcher {
 					return Flux.defer(() -> llmChatStreamService.streamChat(
 							new ChatStreamRequest(activeTurn.turn.threadId(), modelIdFor(activeTurn.turn),
 									prompt.messages(), activeTurn.turn.timeZone(), prompt.documentTool(),
-									activeTurn.toolExecutions, activeTurn.webSources, createTool(activeTurn), activeTurn.conversation, activeTurn.skills)));
+									activeTurn.toolExecutions, activeTurn.webSources, createTool(activeTurn), activeTurn.conversation, activeTurn.skills,
+									activeTurn.knowledge)));
 				}))
 				.filter(delta -> !delta.isEmpty())
 				.doOnNext(delta -> {
@@ -1399,13 +1411,41 @@ public class ThreadMessageDispatcher {
 	private record TurnPrompt(List<ChatMessage> messages, ThreadDocumentTool documentTool) { }
 
 	/**
-	* 방에 검색할 고정 문서(고정·READY)가 있으면 방 문서 검색 도구(ThreadDocumentTool)를 붙이고, 어떤 문서가 있는지
-	* 이번 발화 바로 앞에 system 메시지로 알린다. 검색은 모델이 도구를 부를 때만 한다 — 예전에는 매 턴 미리 검색해,
-	* 문서가 필요 없는 질문(첨부 요약·현재 시각)에도 관련 없는 청크가 출처로 붙었다.
-	* 문서 목록을 읽지 못하면 도구 없이 검색 실패와 같은 지시·안내(UNAVAILABLE)로 답한다 — 장애를 조용히 넘기지 않는다.
-	* 고정 문서가 없는 방은 도구도 지시도 없다(안내 대상도 아니다, 이슈 #353).
+	* 방에 검색할 고정 문서(고정·READY)가 있으면 방 문서 검색 도구(ThreadDocumentTool)를, 쓸 수 있는 서류철이 있으면 서류철 검색 도구
+	* (KnowledgeTool, 이슈 #537)를 붙이고, 어떤 문서가 있는지 이번 발화 바로 앞에 system 메시지 하나로 알린다. 검색은 모델이 도구를 부를
+	* 때만 한다 — 예전에는 매 턴 미리 검색해, 문서가 필요 없는 질문(첨부 요약·현재 시각)에도 관련 없는 청크가 출처로 붙었다.
+	* 목록을 읽지 못하면 그 도구 없이 검색 실패와 같은 지시·안내(UNAVAILABLE)로 답한다 — 장애를 조용히 넘기지 않는다. 두 조회는 서로
+	* 독립이라 한쪽이 비거나 실패해도 다른 쪽은 붙는다. 둘 다 없는 방은 도구도 지시도 없다(안내 대상도 아니다, 이슈 #353).
 	*/
-	private Mono<TurnPrompt> withDocumentTool(ActiveTurn activeTurn, List<ChatMessage> messages) {
+	private Mono<TurnPrompt> withDocumentTools(ActiveTurn activeTurn, List<ChatMessage> messages) {
+		return Mono.zip(roomDocuments(activeTurn), knowledgeDocuments(activeTurn)).map(found -> {
+			List<SearchableDocument> documents = found.getT1().orElse(List.of());
+			List<KnowledgeScope.Target> knowledge = found.getT2().orElse(List.of());
+			List<String> sections = new ArrayList<>();
+			if (found.getT1().isEmpty()) {
+				sections.add(unavailablePrompt(webEnabled));
+			} else if (!documents.isEmpty()) {
+				sections.add(documentsPrompt(documents));
+			}
+			if (found.getT2().isEmpty()) {
+				sections.add(knowledgeUnavailablePrompt(webEnabled));
+			} else if (!knowledge.isEmpty()) {
+				sections.add(knowledgePrompt(knowledge));
+			}
+			if (!documents.isEmpty() && !knowledge.isEmpty()) {
+				sections.add(BOTH_DOCUMENTS_RULE);
+			}
+			if (!knowledge.isEmpty()) {
+				activeTurn.knowledge = new KnowledgeTool(query -> searchKnowledge(activeTurn, query));
+			}
+			return new TurnPrompt(sections.isEmpty() ? messages : withSystem(messages, String.join("\n\n", sections)),
+					documents.isEmpty() ? null : new ThreadDocumentTool(query -> searchDocuments(activeTurn, query),
+							(fileName, edits) -> reviseDocument(activeTurn, fileName, edits)));
+		});
+	}
+
+	/** 이 방의 검색할 수 있는 고정 문서. 읽지 못했으면 비어 있는 Optional이다. */
+	private Mono<Optional<List<SearchableDocument>>> roomDocuments(ActiveTurn activeTurn) {
 		PendingTurn turn = activeTurn.turn;
 		return threadDocumentSearch.searchableDocuments(turn.threadId(), actorOf(turn))
 				.doOnNext(documents -> documents.forEach(document -> {
@@ -1413,15 +1453,28 @@ public class ThreadMessageDispatcher {
 					activeTurn.webGuard.addFileName(document.fileName());
 					activeTurn.webGuard.addEvidence(document.summary());
 				}))
-				.map(documents -> documents.isEmpty()
-						? new TurnPrompt(messages, null)
-						: new TurnPrompt(withSystem(messages, documentsPrompt(documents)),
-								new ThreadDocumentTool(query -> searchDocuments(activeTurn, query),
-										(fileName, edits) -> reviseDocument(activeTurn, fileName, edits))))
+				.map(Optional::of)
 				.onErrorResume(error -> {
-					activeTurn.groundingNotice = GroundingNotice.UNAVAILABLE;
+					activeTurn.foundNothing(ThreadDocumentTool.NAME, GroundingNotice.UNAVAILABLE);
 					log.error("방 문서 목록 조회 실패로 안내를 보낸다 threadId={} traceId={}", turn.threadId(), turn.traceId(), error);
-					return Mono.just(new TurnPrompt(withSystem(messages, unavailablePrompt(webEnabled)), null));
+					return Mono.just(Optional.empty());
+				});
+	}
+
+	/** 이 턴의 전문가가 쓸 수 있는 서류철(이슈 #537). 1:1은 조회하지 않는다. 읽지 못했으면 비어 있는 Optional이다. */
+	private Mono<Optional<List<KnowledgeScope.Target>>> knowledgeDocuments(ActiveTurn activeTurn) {
+		PendingTurn turn = activeTurn.turn;
+		if (knowledgeSearch == null || turn.labels() == null) {
+			return Mono.just(Optional.of(List.of()));
+		}
+		return knowledgeSearch.available(turn.threadId(), actorOf(turn), turn.agent())
+				.doOnNext(knowledge -> knowledge.stream().limit(MAX_LISTED_KNOWLEDGE)
+						.forEach(document -> activeTurn.webGuard.addTitle(document.title())))
+				.map(Optional::of)
+				.onErrorResume(error -> {
+					activeTurn.foundNothing(KnowledgeTool.NAME, GroundingNotice.UNAVAILABLE);
+					log.error("서류철 목록 조회 실패로 안내를 보낸다 threadId={} traceId={}", turn.threadId(), turn.traceId(), error);
+					return Mono.just(Optional.empty());
 				});
 	}
 
@@ -1487,19 +1540,12 @@ public class ThreadMessageDispatcher {
 		Map<UUID, DocumentGrade> grades = foundGrades(activeTurn, result);
 		synchronized (activeTurn) {
 			if (result != null && result.status() == SearchResult.Status.FOUND) {
-				Set<String> seen = activeTurn.citations.stream().map(Citation::chunkId).collect(Collectors.toSet());
-				List<Citation> citations = new ArrayList<>(activeTurn.citations);
-				result.chunks().stream().map(chunk -> toCitation(chunk, grades.get(chunk.documentId()))).filter(citation -> seen.add(citation.chunkId()))
-						.forEach(citations::add);
-				activeTurn.citations = List.copyOf(citations);
+				activeTurn.cite(result.chunks().stream().map(chunk -> toCitation(chunk, grades.get(chunk.documentId()))).toList());
 				result.chunks().forEach(chunk -> activeTurn.webGuard.addEvidence(chunk.content()));
-				activeTurn.groundingNotice = null;
 				return groundingPrompt(result, webEnabled);
 			}
 			boolean unavailable = result == null || result.status() == SearchResult.Status.UNAVAILABLE;
-			if (activeTurn.citations.isEmpty()) {
-				activeTurn.groundingNotice = unavailable ? GroundingNotice.UNAVAILABLE : GroundingNotice.NO_EVIDENCE;
-			}
+			activeTurn.foundNothing(ThreadDocumentTool.NAME, unavailable ? GroundingNotice.UNAVAILABLE : GroundingNotice.NO_EVIDENCE);
 			if (unavailable && result != null) {
 				log.warn("방 문서 검색을 끝내지 못해 근거 없이 답변하게 한다 threadId={} traceId={} reason={}",
 						turn.threadId(), turn.traceId(), result.reason());
@@ -1507,6 +1553,37 @@ public class ThreadMessageDispatcher {
 				log.info("방 문서 근거를 못 찾았다 threadId={} traceId={} reason={}", turn.threadId(), turn.traceId(), result.reason());
 			}
 			return unavailable ? unavailablePrompt(webEnabled) : NO_EVIDENCE_RESULT;
+		}
+	}
+
+	/**
+	* 모델이 부른 서류철 검색(이슈 #537). 결과를 다루는 규칙은 방 문서(searchDocuments)와 같다. 돌려준 조각의 문서는 모두 이 답변이 본
+	* 것으로 남긴다. 서류철에는 아직 등급이 없어(#545) 판정 전으로 남는다.
+	*/
+	private String searchKnowledge(ActiveTurn activeTurn, String query) {
+		PendingTurn turn = activeTurn.turn;
+		KnowledgeSearch.Result result;
+		try {
+			result = knowledgeSearch.search(turn.threadId(), actorOf(turn), turn.agent(), query).block(turnTimeout);
+		} catch (RuntimeException error) {
+			log.error("서류철 검색 호출 실패로 안내를 보낸다 threadId={} traceId={}", turn.threadId(), turn.traceId(), error);
+			result = null;
+		}
+		synchronized (activeTurn) {
+			if (result != null && result.status() == SearchResult.Status.FOUND) {
+				activeTurn.see(SeenGrade.knowledge(result.found().stream().map(found -> found.document().document()).toList()));
+				activeTurn.cite(result.found().stream().map(ThreadMessageDispatcher::toCitation).toList());
+				result.found().forEach(found -> {
+					activeTurn.webGuard.addTitle(found.document().title());
+					activeTurn.webGuard.addEvidence(found.chunk().content());
+				});
+				return knowledgeGroundingPrompt(result.found(), webEnabled);
+			}
+			boolean unavailable = result == null || result.status() == SearchResult.Status.UNAVAILABLE;
+			activeTurn.foundNothing(KnowledgeTool.NAME, unavailable ? GroundingNotice.UNAVAILABLE : GroundingNotice.NO_EVIDENCE);
+			log.info("서류철 근거 없이 답변하게 한다 threadId={} traceId={} reason={}", turn.threadId(), turn.traceId(),
+					result == null ? null : result.reason());
+			return unavailable ? knowledgeUnavailablePrompt(webEnabled) : NO_KNOWLEDGE_RESULT;
 		}
 	}
 
@@ -1615,6 +1692,28 @@ public class ThreadMessageDispatcher {
 				+ "문서가 필요 없는 질문에는 검색하지 마세요.";
 	}
 
+	/** 방 문서 구획과 서류철 구획이 함께 있을 때 뒤에 붙는 지시. 방 문서 구획의 "검색 결과로만"이 서류철을 막지 않게 한다. */
+	static final String BOTH_DOCUMENTS_RULE = "위의 \"검색 결과로만 답하세요\"는 이 방에 고정된 문서에 대한 말입니다. 이 방에 고정된 문서는 " + ThreadDocumentTool.NAME
+			+ ", 회사 서류철은 " + KnowledgeTool.NAME + "로 찾습니다. 어느 쪽에 있는 내용인지 모르겠으면 둘 다 호출하고, 찾은 근거를 함께 써서 답하세요.";
+
+	/**
+	* 이 방에서 쓸 수 있는 서류철과, 필요한 질문에만 검색 도구를 쓰라는 지시(이슈 #537). 방 문서(documentsPrompt)와 달리 여러 방에 함께
+	* 붙는 자료라 이름과 카테고리만 싣는다. knowledge는 이 방에 가까운 것부터다.
+	*/
+	static String knowledgePrompt(List<KnowledgeScope.Target> knowledge) {
+		StringBuilder prompt = new StringBuilder("이 방에서 쓸 수 있는 서류철:\n");
+		knowledge.stream().limit(MAX_LISTED_KNOWLEDGE).forEach(document -> {
+			prompt.append("- ").append(document.title());
+			if (document.category() != null) prompt.append(" — ").append(document.category());
+			prompt.append('\n');
+		});
+		int hidden = knowledge.size() - MAX_LISTED_KNOWLEDGE;
+		if (hidden > 0) prompt.append("외 ").append(hidden).append("건\n목록에 없는 서류철도 검색하면 나올 수 있습니다. ");
+		return prompt + "서류철은 회사가 등록한 규정, 기준표 같은 자료입니다. 목록만 보고 답하지 마세요. "
+				+ "서류철의 내용이 있어야 답할 수 있는 질문이면 답하기 전에 반드시 " + KnowledgeTool.NAME + "를 먼저 호출하고, 찾은 근거로 답하세요. "
+				+ "서류철이 필요 없는 질문에는 검색하지 마세요.";
+	}
+
 	/** 이번 발화(맨 끝 user) 바로 앞에 system 지시를 끼운다. */
 	private static List<ChatMessage> withSystem(List<ChatMessage> messages, String prompt) {
 		List<ChatMessage> withPrompt = new ArrayList<>(messages);
@@ -1624,8 +1723,17 @@ public class ThreadMessageDispatcher {
 
 	/** 문서 검색을 하지 못한 턴의 지시. 고장 원인(검색 엔진·모델 불일치·설정)은 넣지 않는다. */
 	private static String unavailablePrompt(boolean webEnabled) {
-		String prompt = "이번 질문에 대해 방에 고정된 문서를 검색하지 못했습니다. 문서 없이 답할 수 있는 일반 질문이면 그대로 답하세요. "
-				+ "고정 문서의 내용이 필요한 질문이면 지금 문서를 확인할 수 없다고 알리세요.";
+		return unavailablePrompt("이번 질문에 대해 방에 고정된 문서를 검색하지 못했습니다. 문서 없이 답할 수 있는 일반 질문이면 그대로 답하세요. "
+				+ "고정 문서의 내용이 필요한 질문이면 지금 문서를 확인할 수 없다고 알리세요.", webEnabled);
+	}
+
+	/** 서류철 검색을 하지 못한 턴의 지시(이슈 #537). */
+	private static String knowledgeUnavailablePrompt(boolean webEnabled) {
+		return unavailablePrompt("이번 질문에 대해 회사 서류철을 검색하지 못했습니다. 서류철 없이 답할 수 있는 일반 질문이면 그대로 답하세요. "
+				+ "서류철의 내용이 필요한 질문이면 지금 서류철을 확인할 수 없다고 알리세요.", webEnabled);
+	}
+
+	private static String unavailablePrompt(String prompt, boolean webEnabled) {
 		if (!webEnabled) {
 			return prompt;
 		}
@@ -1641,6 +1749,22 @@ public class ThreadMessageDispatcher {
 			prompt.append("- [").append(chunk.fileName()).append(' ').append(chunk.loc()).append("] ")
 					.append(chunk.content()).append('\n');
 		}
+		return withWebRule(prompt, webEnabled);
+	}
+
+	/** 서류철에서 찾은 근거. 같은 내용을 여러 노드가 다르게 정했을 수 있어 어느 노드의 몇 번째 버전인지도 알린다. */
+	private static String knowledgeGroundingPrompt(List<KnowledgeSearch.Found> found, boolean webEnabled) {
+		StringBuilder prompt = new StringBuilder(
+				"다음은 회사 서류철에서 찾은 근거입니다. 답변에 참고하되, 근거에 없는 내용은 추측하지 마세요. 답변은 이 문서 근거를 우선합니다.\n");
+		for (KnowledgeSearch.Found each : found) {
+			prompt.append("- [").append(each.document().node()).append(" · ").append(each.document().title()).append(" (v")
+					.append(each.document().versionSeq()).append(") ").append(each.chunk().loc()).append("] ")
+					.append(each.chunk().content()).append('\n');
+		}
+		return withWebRule(prompt, webEnabled);
+	}
+
+	private static String withWebRule(StringBuilder prompt, boolean webEnabled) {
 		// 웹 규칙은 근거 목록 뒤(이번 발화 바로 앞)에 둔다 — 근거 앞에 두면 근거에 묻혀, 요청받고도 도구를 부르지 않고
 		// 웹에서 찾은 것처럼 답하는 경우가 있었다(이슈 #368).
 		if (webEnabled) {
@@ -1655,6 +1779,15 @@ public class ThreadMessageDispatcher {
 		return new Citation(chunk.documentId().toString(), chunk.fileName(), chunk.content(),
 				score == null ? 0.0 : score, chunk.chunkId(), chunk.loc(),
 				grade == null ? null : DocumentGrade.name(grade.settled()));
+	}
+
+	private static Citation toCitation(KnowledgeSearch.Found found) {
+		ChunkSearcher.Hit chunk = found.chunk();
+		KnowledgeScope.Target document = found.document();
+		// 낱말로만 찾은 조각에는 유사도가 없다. 낱말 점수는 0~1이 아니라 관련도로 보일 수 없어 0으로 두고, 화면은 0이면 보이지 않는다.
+		return Citation.knowledge(document.document(), document.title(), chunk.content(),
+				chunk.vectorScore() == null ? 0.0 : chunk.vectorScore(), chunk.chunkId(),
+				chunk.loc(), document.node(), document.versionSeq());
 	}
 
 	/**
@@ -2134,7 +2267,7 @@ public class ThreadMessageDispatcher {
 	}
 
 	/**
-	* 답변에 남길 근거 — 방 문서 근거 뒤에 이 턴의 웹 출처(이슈 #401)와 방 대화 출처(이슈 #531)를 붙인다. 방 대화 출처는 "문서 근거
+	* 답변에 남길 근거 — 방 문서·서류철 근거 뒤에 이 턴의 웹 출처(이슈 #401)와 방 대화 출처(이슈 #531)를 붙인다. 방 대화 출처는 "문서 근거
 	* 없음" 안내에 영향을 주지 않게 activeTurn.citations에 섞지 않고 여기서만 더한다. 완료 프레임과 저장이 같은 값을 쓴다.
 	* 웹 출처는 답변이 끝날 때 한 번에 싣는다 — 방 문서 근거처럼 STREAMING·취소 프레임에는 없다. 턴이 끝날 때 한 번만 만들어
 	* 프레임과 저장에 같이 넘긴다 — 그 사이 늦게 끝난 도구가 출처를 더해도 둘이 어긋나지 않는다.
@@ -2342,7 +2475,7 @@ public class ThreadMessageDispatcher {
 		/** 모델이 보낸 그대로의 본문(이슈 #441). 걸러내는 판단은 항상 이 누적 전체를 보고 한다. */
 		private final StringBuffer raw = new StringBuffer();
 
-		/** 모델이 부른 방 문서 검색(FOUND)으로 찾은 근거(이슈 #347). 도구 실행 스레드가 activeTurn을 잡고 새 목록으로
+		/** 모델이 부른 방 문서·서류철 검색(FOUND)으로 찾은 근거(이슈 #347). 도구 실행 스레드가 activeTurn을 잡고 새 목록으로
 		 * 바꾸고, 완료 프레임이 읽는다. */
 		private volatile List<Citation> citations = List.of();
 
@@ -2353,9 +2486,15 @@ public class ThreadMessageDispatcher {
 		/** 이 턴의 웹 도구 유출 검사(이슈 #445). 방 문서 근거가 생길 때마다 채우고, 웹 도구 호출 직전에 TurnToolExecutions가 쓴다. */
 		private final WebLeakGuard webGuard = new WebLeakGuard(webSources::searchedUrl);
 
-		/** 이 턴에서 방 문서 근거를 찾지 못했을 때 STREAMING·DONE 프레임에 함께 실을 안내(이슈 #353). 문서 목록 조회 실패면
+		/** 이 턴에서 방 문서·서류철 근거를 찾지 못했을 때 STREAMING·DONE 프레임에 함께 실을 안내(이슈 #353). 문서 목록 조회 실패면
 		 * LLM 호출 전에, 검색 도구가 근거를 못 찾으면 그 호출 뒤에 정해져 이후 프레임부터 실린다. citations와 같이 volatile이다. */
 		private volatile GroundingNotice groundingNotice;
+
+		/** 도구마다 마지막으로 근거를 찾지 못한 까닭(이슈 #537). 이 턴을 잠그고 읽고 쓴다. */
+		private final Map<String, GroundingNotice> missed = new HashMap<>();
+
+		/** 이 턴의 서류철 검색 도구(이슈 #537). 모델을 부르기 전에 정한다. 쓸 수 있는 서류철이 없거나 1:1이면 null이다. */
+		private volatile KnowledgeTool knowledge;
 
 		/** 이 턴의 대화 구간 읽기 도구(이슈 #531). 모델을 부르기 전에 정하고, 읽은 기록은 답변이 끝날 때 출처가 된다. 1:1이면 null이다. */
 		private volatile ThreadConversationTool conversation;
@@ -2408,6 +2547,23 @@ public class ThreadMessageDispatcher {
 
 		/** 이 턴이 낸 끝 프레임(완료·중지·실패). 다음 턴으로 넘어가기 전에 들어온 연결·1:1 재전송에 다시 준다(이슈 #413). */
 		private volatile ChatAnswerFrame endFrame;
+
+		/** 찾은 근거를 더한다. 이미 있는 청크는 두 번 넣지 않는다. 근거를 하나라도 찾은 턴에는 안내가 없다. */
+		synchronized void cite(List<Citation> found) {
+			Set<String> seen = citations.stream().map(Citation::chunkId).collect(Collectors.toSet());
+			List<Citation> all = new ArrayList<>(citations);
+			found.stream().filter(citation -> seen.add(citation.chunkId())).forEach(all::add);
+			citations = List.copyOf(all);
+			groundingNotice = null;
+		}
+
+		/** 그 도구로 근거를 찾지 못했다. 같은 도구는 마지막 결과를 따르고, 한 도구라도 확인하지 못했으면 다른 도구의 근거 없음보다 앞세운다. */
+		synchronized void foundNothing(String tool, GroundingNotice notice) {
+			missed.put(tool, notice);
+			if (citations.isEmpty()) {
+				groundingNotice = missed.containsValue(GroundingNotice.UNAVAILABLE) ? GroundingNotice.UNAVAILABLE : notice;
+			}
+		}
 
 		/** 이 턴의 답에 흉내 낸 이름표를 지울 때 쓰는 자기 이름(이슈 #530). 이름표를 붙이지 않는 1:1이면 null이다. */
 		String ownLabelName() {

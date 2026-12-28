@@ -119,6 +119,22 @@ class LlmChatStreamServiceTest {
 				.containsExactlyInAnyOrder(CurrentTimeTool.NAME, ThreadDocumentTool.NAME, ThreadDocumentTool.REVISE_NAME);
 	}
 
+	/** 서류철 도구(이슈 #537)도 요청에 있을 때만 싣고, 모델이 부르면 그 검색어로 턴의 검색을 실행한다. 방 문서 도구가 없어도 붙는다. */
+	@Test
+	void attachesTheKnowledgeToolWhenTheTurnHasOne() {
+		LlmChatStreamService service = new LlmChatStreamService(ChatClient.builder(model), new CurrentTimeTool("Asia/Seoul"),
+				mock(WebTools.class));
+
+		service.streamChat(new ChatStreamRequest(UUID.randomUUID(), "test-model", List.of(new ChatMessage("user", "연차")), null, null,
+				null, null, null, null, null, new KnowledgeTool(query -> "근거: " + query))).blockLast();
+
+		assertThat(((ToolCallingChatOptions) received.get().getOptions()).getToolCallbacks())
+				.extracting(tool -> tool.getToolDefinition().name()).containsExactlyInAnyOrder(CurrentTimeTool.NAME, KnowledgeTool.NAME);
+		ToolCallback callback = ((ToolCallingChatOptions) received.get().getOptions()).getToolCallbacks().stream()
+				.filter(tool -> tool.getToolDefinition().name().equals(KnowledgeTool.NAME)).findFirst().orElseThrow();
+		assertThat(callback.call("{\"query\":\"예산 편성\"}")).contains("근거: 예산 편성");
+	}
+
 	/** 요청에 방 문서 검색 도구가 있으면 모델에 싣고, 모델이 부르면 그 검색어로 턴의 검색을 실행한다. 없으면 싣지 않는다. */
 	@Test
 	void attachesTheDocumentToolOnlyWhenTheTurnHasOne() {

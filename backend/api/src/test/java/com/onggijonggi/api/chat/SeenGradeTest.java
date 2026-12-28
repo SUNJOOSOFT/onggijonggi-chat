@@ -69,6 +69,25 @@ class SeenGradeTest {
 		}
 		SeenGrade rebuilt = SeenGrade.fromJson(json, seen(NORMAL, A, INTERNAL).plus(SeenGrade.unjudged(List.of(A))).toJson(json));
 		assertThat(rebuilt.resolved(Map.of(A, row(NORMAL))).effective()).as("앞 답변에서 대외비로 알던 문서가 다시 판정 중일 때").isEqualTo(INTERNAL);
+
+		SeenGrade withKnowledge = seen(INTERNAL, A, NORMAL).plus(SeenGrade.knowledge(List.of(B)));
+		assertThat(SeenGrade.fromJson(json, withKnowledge.toJson(json))).as("서류철만 판정 전이어도 남는다").isEqualTo(withKnowledge);
+	}
+
+	/** 서류철(이슈 #537)은 방 문서와 칸이 다르다. 방 문서 목록으로 푸는 때에 빠지지 않고, 등급이 생기기 전까지 판정 전이다. */
+	@Test
+	void knowledgeIsKeptApartFromRoomDocumentsAndStaysUnjudged() {
+		SeenGrade seen = seen(NORMAL, A, INTERNAL).plus(SeenGrade.knowledge(List.of(B)));
+
+		assertThat(seen.toJson(json)).isEqualTo("{\"grade\":\"SECRET\",\"docs\":{\"" + A + "\":\"INTERNAL\"},\"knowledge\":{\"" + B + "\":null}}");
+		SeenGrade read = SeenGrade.fromJson(json, seen.toJson(json));
+		assertThat(read).isEqualTo(seen);
+		assertThat(read.floor()).as("판정 전이라 기밀로 적힌 것이지 지켜야 할 등급이 아니다").isEqualTo(NORMAL);
+		assertThat(seen.unjudged()).as("방 문서에서 찾을 id").isEmpty();
+		assertThat(seen.resolved(Map.of())).isEqualTo(seen);
+		assertThat(seen.known()).isEqualTo(INTERNAL);
+		assertThat(seen.effective()).isEqualTo(SECRET);
+		assertThat(SeenGrade.NONE.plus(seen).plus(SeenGrade.knowledge(List.of(A))).knowledge()).containsOnlyKeys(A, B);
 	}
 
 	@Test

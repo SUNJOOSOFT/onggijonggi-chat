@@ -153,6 +153,16 @@ class WebLeakGuardTest {
 		assertThat(guard.check(WebTools.SEARCH_NAME, search("근로기준법 규정 개정"))).isEmpty();
 	}
 
+	/** 서류철의 이름(이슈 #537)은 파일명이 아니라 점 뒤를 떼지 않는다 — 떼면 "2026"만 든 검색까지 막는다. */
+	@Test
+	void blocksAKnowledgeTitleAsAWhole() {
+		WebLeakGuard guard = new WebLeakGuard();
+		guard.addTitle("2026.1 급여 규정");
+
+		assertThat(guard.check(WebTools.SEARCH_NAME, search("2026.1 급여 규정 사례")).orElseThrow().category()).isEqualTo("file-name");
+		assertThat(guard.check(WebTools.SEARCH_NAME, search("2026년 최저임금"))).isEmpty();
+	}
+
 	@Test
 	void theRefusalNeverEchoesTheQueryOrTheEvidence() {
 		WebLeakGuard guard = guardWithClause();

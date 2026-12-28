@@ -11,6 +11,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import tools.jackson.databind.JsonNode;
@@ -22,10 +23,12 @@ import tools.jackson.databind.node.ObjectNode;
  * Description : 모델이 답하면서 본 방 문서들의 등급(#544). 답변과 AI가 만든 문서가 이것을 물려받아 grd_json에 남긴다.
  *               저장하는 모양은 {"grade":"SECRET","docs":{"<id>":"INTERNAL","<id>":null}}이다. 모델이 봤지만 인용하지 않은 문서도 들어가므로
  *               화면·로그·프레임에 싣지 않는다. 판정 전 문서가 있어 grade로 알 수 없을 때만 "floor":"INTERNAL"을 함께 적는다.
+ *               서류철(#537)을 봤으면 "knowledge":{"<id>":null}이 더 있다 — id로 찾는 곳이 달라 칸을 나눈다. 서류철에는 아직 등급이 없어(#545) 늘 판정 전이다.
  * @param floor 문서로 설명되지 않아도 지켜야 하는 등급. 깨진 저장값(기밀)과, 앞 답변이 이어 준 뒤 다시 판정 중이 된 문서의 앞 등급이 남는다
  * @param docs  본 방 문서와 그 등급. null이면 아직 판정 전이다
+ * @param knowledge 본 서류철 문서와 그 등급
  */
-record SeenGrade(Grade floor, Map<UUID, Grade> docs) {
+record SeenGrade(Grade floor, Map<UUID, Grade> docs, Map<UUID, Grade> knowledge) {
 
 	static final SeenGrade NONE = new SeenGrade(Grade.NORMAL, Map.of());
 
@@ -36,13 +39,27 @@ record SeenGrade(Grade floor, Map<UUID, Grade> docs) {
 	SeenGrade {
 		// 판정 전을 null로 두므로 Map.copyOf를 쓸 수 없다.
 		docs = Collections.unmodifiableMap(new TreeMap<>(docs));
+		knowledge = Collections.unmodifiableMap(new TreeMap<>(knowledge));
+	}
+
+	SeenGrade(Grade floor, Map<UUID, Grade> docs) {
+		this(floor, docs, Map.of());
 	}
 
 	/** 등급을 아직 모르는 문서들. 방 문서가 아닌 id(채팅에만 올린 첨부)가 섞여 있어도 된다 — 풀 때(resolved) 빠진다. */
 	static SeenGrade unjudged(Collection<UUID> documents) {
-		Map<UUID, Grade> docs = new TreeMap<>();
-		documents.forEach(id -> docs.put(id, null));
-		return new SeenGrade(Grade.NORMAL, docs);
+		return new SeenGrade(Grade.NORMAL, allUnjudged(documents));
+	}
+
+	/** 모델이 본 서류철 문서들. */
+	static SeenGrade knowledge(Collection<UUID> documents) {
+		return new SeenGrade(Grade.NORMAL, Map.of(), allUnjudged(documents));
+	}
+
+	private static Map<UUID, Grade> allUnjudged(Collection<UUID> documents) {
+		Map<UUID, Grade> grades = new TreeMap<>();
+		documents.forEach(id -> grades.put(id, null));
+		return grades;
 	}
 
 	/** 이 메시지를 읽은 모델이 물려받을 등급. AI 답변에만 있다. */
@@ -62,25 +79,32 @@ record SeenGrade(Grade floor, Map<UUID, Grade> docs) {
 	static SeenGrade fromJson(ObjectMapper json, String gradeJson) {
 		try {
 			JsonNode saved = json.readTree(gradeJson);
-			Map<UUID, Grade> docs = new TreeMap<>();
-			saved.path("docs").properties().forEach(doc -> docs.put(UUID.fromString(doc.getKey()),
-					doc.getValue().isNull() ? null : Grade.valueOf(doc.getValue().asString())));
+			Map<UUID, Grade> docs = grades(saved.path("docs"));
+			Map<UUID, Grade> knowledge = grades(saved.path("knowledge"));
 			Grade grade = Grade.valueOf(saved.path("grade").asString());
-			// 판정 전 문서가 있으면 grade는 그 때문에 기밀이라, docs와 floor로 다시 계산한다.
-			return new SeenGrade(docs.containsValue(null) ? Grade.valueOf(saved.path("floor").asString(Grade.NORMAL.name())) : grade, docs);
+			// 판정 전 문서가 있으면 grade는 그 때문에 기밀이라, 문서들과 floor로 다시 계산한다.
+			boolean waiting = docs.containsValue(null) || knowledge.containsValue(null);
+			return new SeenGrade(waiting ? Grade.valueOf(saved.path("floor").asString(Grade.NORMAL.name())) : grade, docs, knowledge);
 		} catch (RuntimeException e) {
 			log.error("저장된 등급 역직렬화 실패 — 기밀로 본다", e);
 			return UNREADABLE;
 		}
 	}
 
+	private static Map<UUID, Grade> grades(JsonNode saved) {
+		Map<UUID, Grade> grades = new TreeMap<>();
+		saved.properties().forEach(doc -> grades.put(UUID.fromString(doc.getKey()),
+				doc.getValue().isNull() ? null : Grade.valueOf(doc.getValue().asString())));
+		return grades;
+	}
+
 	/** 답변을 끝내는 길에서 부르므로 예외를 던지지 않는다. null은 옛 답변이라는 뜻이라, 실패하면 기밀로 적는다. */
 	String toJson(ObjectMapper json) {
 		try {
 			ObjectNode saved = json.createObjectNode().put("grade", effective().name());
-			if (docs.containsValue(null) && floor != Grade.NORMAL) saved.put("floor", floor.name());
-			ObjectNode documents = saved.putObject("docs");
-			docs.forEach((id, grade) -> documents.put(id.toString(), grade == null ? null : grade.name()));
+			if (waiting() && floor != Grade.NORMAL) saved.put("floor", floor.name());
+			write(saved.putObject("docs"), docs);
+			if (!knowledge.isEmpty()) write(saved.putObject("knowledge"), knowledge);
 			return json.writeValueAsString(saved);
 		} catch (RuntimeException e) {
 			log.error("등급 직렬화 실패 — 기밀로 적는다", e);
@@ -88,11 +112,23 @@ record SeenGrade(Grade floor, Map<UUID, Grade> docs) {
 		}
 	}
 
+	private static void write(ObjectNode saved, Map<UUID, Grade> grades) {
+		grades.forEach((id, grade) -> saved.put(id.toString(), grade == null ? null : grade.name()));
+	}
+
 	/** 같은 문서를 등급을 아는 채로도 모르는 채로도 봤으면 모르는 것으로 두고, 알던 등급은 floor로 지킨다. 기밀이면 더 높아질 수 없으니 그대로 둔다. */
 	SeenGrade plus(SeenGrade other) {
 		Grade floor = Grade.max(this.floor, other.floor);
-		Map<UUID, Grade> merged = new TreeMap<>(docs);
-		for (Map.Entry<UUID, Grade> doc : other.docs.entrySet()) {
+		Map<UUID, Grade> docs = new TreeMap<>(this.docs);
+		floor = merge(docs, other.docs, floor);
+		Map<UUID, Grade> knowledge = new TreeMap<>(this.knowledge);
+		floor = merge(knowledge, other.knowledge, floor);
+		return new SeenGrade(floor, docs, knowledge);
+	}
+
+	/** other를 merged에 더하고, 그러면서 높아진 floor를 돌려준다. */
+	private static Grade merge(Map<UUID, Grade> merged, Map<UUID, Grade> other, Grade floor) {
+		for (Map.Entry<UUID, Grade> doc : other.entrySet()) {
 			UUID id = doc.getKey();
 			Grade theirs = doc.getValue();
 			if (!merged.containsKey(id)) {
@@ -108,15 +144,15 @@ record SeenGrade(Grade floor, Map<UUID, Grade> docs) {
 				merged.put(id, known == Grade.SECRET ? known : null);
 			}
 		}
-		return new SeenGrade(floor, merged);
+		return floor;
 	}
 
-	/** 아직 등급을 모르는 문서. */
+	/** 아직 등급을 모르는 방 문서. */
 	Set<UUID> unjudged() {
 		return docs.entrySet().stream().filter(doc -> doc.getValue() == null).map(Map.Entry::getKey).collect(Collectors.toSet());
 	}
 
-	/** 모르던 문서를 지금 등급으로 푼다. 이미 적힌 등급은 바꾸지 않고(등급 변경은 그 뒤의 사용에만 적용한다), 방 문서가 아닌 id는 뺀다. */
+	/** 모르던 방 문서를 지금 등급으로 푼다. 이미 적힌 등급은 바꾸지 않고(등급 변경은 그 뒤의 사용에만 적용한다), 방 문서가 아닌 id는 뺀다. */
 	SeenGrade resolved(Map<UUID, DocumentGrades.Row> now) {
 		Map<UUID, Grade> resolved = new TreeMap<>(docs);
 		for (UUID id : unjudged()) {
@@ -124,17 +160,21 @@ record SeenGrade(Grade floor, Map<UUID, Grade> docs) {
 			if (row == null) resolved.remove(id);
 			else resolved.put(id, row.grade().settled());
 		}
-		return new SeenGrade(floor, resolved);
+		return new SeenGrade(floor, resolved, knowledge);
 	}
 
 	/** 확정된 것만 본 최고 등급. */
 	Grade known() {
-		return docs.values().stream().filter(Objects::nonNull).reduce(floor, Grade::max);
+		return Stream.concat(docs.values().stream(), knowledge.values().stream()).filter(Objects::nonNull).reduce(floor, Grade::max);
 	}
 
 	/** 판정 전 문서가 하나라도 있으면 기밀이다. */
 	Grade effective() {
-		return docs.containsValue(null) ? Grade.SECRET : known();
+		return waiting() ? Grade.SECRET : known();
+	}
+
+	private boolean waiting() {
+		return docs.containsValue(null) || knowledge.containsValue(null);
 	}
 
 	private static UUID uuid(String id) {

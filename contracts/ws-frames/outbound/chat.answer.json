@@ -18,7 +18,9 @@
     "query" : null,
     "read" : false,
     "msgId" : null,
-    "grade" : "SECRET"
+    "grade" : "SECRET",
+    "node" : null,
+    "version" : null
   }, {
     "kind" : "WEB",
     "docId" : null,
@@ -31,7 +33,9 @@
     "query" : "검색어",
     "read" : true,
     "msgId" : null,
-    "grade" : null
+    "grade" : null,
+    "node" : null,
+    "version" : null
   }, {
     "kind" : "CONVERSATION",
     "docId" : null,
@@ -44,7 +48,24 @@
     "query" : null,
     "read" : false,
     "msgId" : "77777777-7777-4777-8777-777777777777",
-    "grade" : null
+    "grade" : null,
+    "node" : null,
+    "version" : null
+  }, {
+    "kind" : "KNOWLEDGE",
+    "docId" : "99999999-9999-4999-8999-999999999999",
+    "title" : "예산 편성 규정",
+    "snippet" : "서류철 발췌",
+    "score" : 0.82,
+    "chunkId" : "99999999-9999-4999-8999-999999999999:4:0",
+    "loc" : "page=4",
+    "url" : null,
+    "query" : null,
+    "read" : false,
+    "msgId" : null,
+    "grade" : null,
+    "node" : "재무팀",
+    "version" : 3
   } ],
   "restrictedResultsOmitted" : false,
   "status" : "streaming",

@@ -47,6 +47,25 @@ describe('citationKey', () => {
   });
 });
 
+describe('서류철 근거(이슈 #537)', () => {
+  const knowledge: Citation = {
+    ...base,
+    kind: 'KNOWLEDGE',
+    docId: 'k1',
+    chunkId: 'k1:4:0',
+    grade: 'SECRET',
+  };
+
+  it('청크로 가린다', () => {
+    expect(citationKey(knowledge)).toBe('k1:4:0');
+    expect(citationKey({ ...knowledge, chunkId: null })).toBe('k1');
+  });
+
+  it('등급은 매기기 전이라 값이 와도 보이지 않는다', () => {
+    expect(citationGrade(knowledge, [])).toBeNull();
+  });
+});
+
 describe('safeWebUrl', () => {
   it('http·https만 링크로 연다', () => {
     expect(safeWebUrl('https://spring.io/guides')).toBe(

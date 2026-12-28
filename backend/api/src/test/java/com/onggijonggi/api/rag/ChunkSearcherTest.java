@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.onggijonggi.api.authz.ThreadScopeFilter;
+import com.onggijonggi.api.chat.KnowledgeScope;
 import com.onggijonggi.api.chat.ThreadDocumentScope;
 import java.time.Clock;
 import java.time.Duration;
@@ -33,7 +34,7 @@ class ChunkSearcherTest {
 			new RagProperties.Search(3, 2, 20, 100, 0.5, "60%", 60, 2, 10), true), WebClient.builder(), JsonMapper.builder().build());
 
 	private static ChunkSearcher.Hit hit(String doc, int seq, Double vector, Double keyword) {
-		return new ChunkSearcher.Hit(doc + ":1:" + seq, doc, 1, seq, "para=" + seq, "본문" + seq, vector, keyword);
+		return new ChunkSearcher.Hit(doc + ":1:" + seq, doc, null, 1, seq, "para=" + seq, "본문" + seq, vector, keyword);
 	}
 
 	@Test
@@ -258,5 +259,32 @@ class ChunkSearcherTest {
 			searcher.search(scope(a, b, d), "연차", new float[] {1, 0, 0});
 			assertThat(es.requests).as("태그 채널을 끄지 않았다").filteredOn(request -> request.path().startsWith("/thr_doc_tag")).hasSize(2);
 		}
+	}
+
+	/** 서류철은 자기 색인에서 고객사와 (버전, 회차)로만 찾고, 같은 회차는 한 조건으로 묶는다. 두 채널이 찾은 조각도 버전을 잃지 않는다(이슈 #537). */
+	@Test
+	void knowledgeIsSearchedInItsOwnIndexByVersionAndRun() throws Exception {
+		UUID tenant = UUID.randomUUID(), doc = UUID.randomUUID();
+		var first = knowledge(doc, 1);
+		var second = knowledge(UUID.randomUUID(), 1);
+		var reprocessed = knowledge(UUID.randomUUID(), 2);
+		String chunk = "{\"_score\":0.9,\"_source\":{\"chunk_id\":\"c\",\"doc_id\":\"" + doc + "\",\"ver_id\":\"" + first.version()
+				+ "\",\"run_seq\":1,\"seq\":1,\"loc\":\"para=1\",\"content\":\"본문\"}}";
+		try (StubHttpServer es = new StubHttpServer().reply("/knw_doc_chunk/_search", 200, "{\"hits\":{\"hits\":[" + chunk + "]}}")) {
+			var result = tagged(es, true).search(new KnowledgeScope(tenant, List.of(first, second, reprocessed)), "예산", new float[] {1, 0, 0});
+
+			assertThat(result).singleElement().satisfies(hit -> {
+				assertThat(hit.version()).isEqualTo(first.version().toString());
+				assertThat(hit.vectorScore()).isNotNull();
+				assertThat(hit.keywordScore()).isNotNull();
+			});
+			assertThat(es.requests).as("벡터와 키워드만 부른다").hasSize(2).allSatisfy(request -> assertThat(request.body())
+					.contains("\"tnn_id\":\"" + tenant + "\"").contains("\"ver_id\":[\"" + first.version() + "\",\"" + second.version() + "\"]")
+					.contains("\"ver_id\":[\"" + reprocessed.version() + "\"]").contains("\"run_seq\":1").contains("\"run_seq\":2"));
+		}
+	}
+
+	private static KnowledgeScope.Target knowledge(UUID document, int runSeq) {
+		return new KnowledgeScope.Target(document, UUID.randomUUID(), 1, "예산 규정", "재무팀", null, runSeq, "bge-m3", 3);
 	}
 }
