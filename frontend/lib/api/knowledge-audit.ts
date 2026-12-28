@@ -38,12 +38,14 @@ export interface AuditChange {
   kind: string;
   /** 서류철의 제목, 지침 칸의 이름, 스킬의 보이는 이름. 방 문서와 기억, 모르는 종류는 null이다. */
   title: string | null;
+  /** 등급의 기록이면 무엇의 등급인지(FOLDER, SKILL). 방 문서면 null이다. */
+  gradeOf: string | null;
   nodeId: string | null;
   action: string;
   actorName: string | null;
   /** 시스템 변경의 출처. 사람이 바꿨으면 null이다. */
   source: string | null;
-  /** 서류철의 등급을 바꾼 이유. */
+  /** 관리자가 서류철이나 스킬의 등급을 바꾸거나 스킬 초안을 반려하며 쓴 이유. */
   reason: string | null;
   /** 이유가 있지만 방 안의 글일 수 있어 오지 않았는가. */
   reasonHidden: boolean;

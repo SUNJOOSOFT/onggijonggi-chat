@@ -109,5 +109,12 @@
     "status" : "CONFIRMED",
     "cancellable" : true
   } ],
-  "nothingSaved" : false
+  "nothingSaved" : false,
+  "skillDraft" : {
+    "id" : "55555555-5555-4555-8555-555555555555",
+    "tenantKey" : "acme",
+    "label" : "품의 확인",
+    "waiting" : true
+  },
+  "nothingDrafted" : false
 }

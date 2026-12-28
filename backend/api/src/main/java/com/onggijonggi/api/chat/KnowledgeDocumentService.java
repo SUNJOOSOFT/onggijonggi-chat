@@ -1,7 +1,6 @@
 package com.onggijonggi.api.chat;
 
 import com.onggijonggi.api.auth.CurrentActor;
-import com.onggijonggi.common.document.DocumentGrade;
 import com.onggijonggi.common.document.Grade;
 import com.onggijonggi.common.document.KnowledgeGrade;
 import com.onggijonggi.common.knowledge.KnowledgeActor;
@@ -13,7 +12,6 @@ import com.onggijonggi.common.knowledge.KnowledgeRequest;
 import com.onggijonggi.common.knowledge.KnowledgeTargetKind;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -87,12 +85,6 @@ public class KnowledgeDocumentService {
 	/** 이미 끝난 요청이면 done, 아니면 reserved만 있다. */
 	private record Reservation(KnowledgeDocumentView done, KnowledgeSources.Reserved reserved) { }
 
-	/**
-	 * 등급 변경 요청. grade와 이유 말고는 모두 화면이 보고 있던 값이다. 하나라도 그사이 달라졌으면 받지 않는다 — 보지 않은 판정을 확인한 것으로
-	 * 남기지 않는다.
-	 */
-	record GradeChange(UUID requestId, Grade grade, UUID version, String expected, Grade expectedPicked, String expectedJudged, String reason) { }
-
 	// ------------------------------------------------------------------ 조회
 
 	public List<KnowledgeDocumentView> list(String tenantKey, UUID node) {
@@ -107,7 +99,7 @@ public class KnowledgeDocumentService {
 		return new KnowledgeNodesView(maxFileBytes, grades.displayNames(), jdbc.query("""
 				select n.id, p.id as parent, n.name, n.kind = 'COMMON' as common,
 				    (select count(*) from knw_doc d where d.wrk_node_id = n.id and d.status = 'ACTIVE') as documents,
-				    (select count(*) from knw_skl s where s.wrk_node_id = n.id and s.status <> 'DELETED') as skills
+				    (select count(*) from knw_skl s where s.wrk_node_id = n.id and s.status in ('ACTIVE', 'DISABLED')) as skills
 				from wrk_node n left join wrk_node p on p.id = n.prn_id and p.kind <> 'ROOT'
 				where n.tnn_id = ? and n.status = 'ACTIVE' and n.kind <> 'ROOT'
 				order by common desc, n.name, n.id""", (rs, row) -> new KnowledgeNodesView.Node(rs.getObject("id", UUID.class),
@@ -121,9 +113,7 @@ public class KnowledgeDocumentService {
 				+ " left join knw_doc_tag t on t.ver_id = d.cur_ver_id where d.tnn_id = ? and d.status = 'ACTIVE' order by d.created_at, d.id",
 				(rs, row) -> {
 					KnowledgeGrade grade = KnowledgeGrade.read(rs, grades.taggingEnabled());
-					KnowledgeNodesView.Kind kind = grade.blocked() == KnowledgeGrade.Block.NOT_PICKED ? KnowledgeNodesView.Kind.NOT_PICKED
-							: grade.blocked() == KnowledgeGrade.Block.SECRET_IN_COMMON ? KnowledgeNodesView.Kind.SECRET_IN_COMMON
-							: grade.raised() ? KnowledgeNodesView.Kind.RAISED : null;
+					KnowledgeNodesView.Kind kind = KnowledgeNodesView.Kind.of(grade);
 					return kind == null ? null : new KnowledgeNodesView.Attention(rs.getObject("id", UUID.class),
 							rs.getObject("wrk_node_id", UUID.class), rs.getString("title"), kind);
 				}, tenant).stream().filter(Objects::nonNull).toList();
@@ -236,39 +226,19 @@ public class KnowledgeDocumentService {
 	 * 관리자가 등급을 고른다. 최종 등급이 낮아지면 이유가 필요하고, 낮춘 것은 지금 버전에만 통한다. AI 판정과 같은 등급을 고르면 판정을 받아들인
 	 * 것이라 최종 등급은 그대로여도 바뀐 것이다. COMMON의 문서를 기밀로 올리는 것은 막지 않는다 — 바로 검색에서 빠진다.
 	 */
-	KnowledgeDocumentView changeGrade(String tenantKey, UUID document, CurrentActor actor, GradeChange change) {
-		// 지금 값이 아니라 화면이 보던 값으로 정한다. 재전송 때 요청 지문이 달라지면 안 된다.
-		Grade seen = ThreadDocumentService.expectedGrade(change.expected());
-		Grade judged = change.expectedJudged() == null ? null : ThreadDocumentService.expectedGrade(change.expectedJudged());
-		if (seen == null) seen = change.expectedPicked() != null ? change.expectedPicked() : judged;
-		int direction = seen == null ? 0 : change.grade().compareTo(seen);
-		String reason = ThreadDocumentService.gradeReason(change.reason(), direction < 0);
-		String action = direction < 0 ? "LOWERED" : change.expectedPicked() == null ? "PICKED" : direction > 0 ? "RAISED" : "ACCEPTED";
-		Map<String, Object> values = KnowledgeGrade.requested(change.grade(), change.expectedPicked());
-		values.put("version", change.version() == null ? null : change.version().toString());
-		values.put("expected", change.expected());
-		values.put("expectedJudged", change.expectedJudged());
-		KnowledgeRequest request = new KnowledgeRequest(tenant(tenantKey), change.requestId(), KnowledgeActor.user(actor.userId()),
-				KnowledgeTargetKind.GRADE, document, action, reason, values);
-		return apply(request, null, locked -> {
+	KnowledgeDocumentView changeGrade(String tenantKey, UUID document, CurrentActor actor, KnowledgeGradeChange change) {
+		return apply(change.request(tenant(tenantKey), actor, KnowledgeGrade.DOCUMENT, document), null, locked -> {
 			KnowledgeGrade now = locked.document().grade();
 			UUID version = locked.document().currentVersion();
-			KnowledgeGrade next = now.pick(change.grade());
-			if (!Objects.equals(version, change.version()) || !DocumentGrade.name(now.settled()).equals(change.expected())
-					|| now.picked() != change.expectedPicked() || !Objects.equals(judgedName(now), change.expectedJudged()) || next.equals(now))
-				throw ThreadDocumentException.conflict();
+			KnowledgeGrade next = change.next(version == null ? null : version.toString(), now).orElseThrow(ThreadDocumentException::conflict);
 			jdbc.update("update knw_doc set hmn_grd = ?, hmn_grd_user_id = ?, chc_grd = ?, chc_ver_id = ?, updated_at = now() where id = ?",
 					next.picked().name(), actor.userId(), next.checked() == null ? null : next.checked().name(),
 					next.checked() == null ? null : version, document);
 			Integer seq = versionsOf(document).stream().filter(each -> each.id().equals(version)).map(Version::seq).findFirst().orElse(null);
-			return new KnowledgeChange(document, locked.node().id(), KnowledgeGrade.recorded(now.settled(), now.picked(), seq),
-					KnowledgeGrade.recorded(next.settled(), next.picked(), seq), null, null);
+			return new KnowledgeChange(document, locked.node().id(),
+					KnowledgeGrade.recorded(KnowledgeGrade.DOCUMENT, now.settled(), now.picked(), seq),
+					KnowledgeGrade.recorded(KnowledgeGrade.DOCUMENT, next.settled(), next.picked(), seq), null, null);
 		});
-	}
-
-	/** AI 판정의 이름. 태깅을 끈 배포라 판정하지 않으면 null이다. */
-	private static String judgedName(KnowledgeGrade grade) {
-		return grade.judged() == null && !grade.tagging() ? null : DocumentGrade.name(grade.judged());
 	}
 
 	/** 기록은 남기고 모든 버전의 원본을 지운다. 진행 중 회차는 건드리지 않는다 — ETL이 문서 상태를 보고 스스로 멈춘 뒤 청크를 지운다. */
@@ -452,7 +422,8 @@ public class KnowledgeDocumentService {
 				+ " d.user_id, d.created_at, d.updated_at, t.ctg, t.grd_rsn, t.err, t.next_at from knw_doc d"
 				+ " left join knw_doc_tag t on t.ver_id = d.cur_ver_id where " + where + " order by d.created_at, d.id", (rs, row) -> new Listed(
 				rs.getObject("id", UUID.class), rs.getObject("wrk_node_id", UUID.class), rs.getString("title"), agents(rs), rs.getString("ctg"),
-				grading(rs), rs.getObject("cur_ver_id", UUID.class), rs.getObject("user_id", UUID.class), rs.getTimestamp("created_at").toInstant(),
+				KnowledgeDocumentView.Grading.of(rs, KnowledgeGrade.read(rs, grades.taggingEnabled()), KnowledgeGrade::blocked),
+				rs.getObject("cur_ver_id", UUID.class), rs.getObject("user_id", UUID.class), rs.getTimestamp("created_at").toInstant(),
 				rs.getTimestamp("updated_at").toInstant()), id);
 		// 문서를 먼저 읽고 그 id로 버전을 찾는다. 같은 조건으로 따로 찾으면 그사이 옮긴 문서의 버전을 놓친다.
 		Map<UUID, List<KnowledgeDocumentView.Version>> versions = versionViews(documents.stream().map(Listed::id).toList());
@@ -462,15 +433,6 @@ public class KnowledgeDocumentService {
 					own.stream().filter(version -> version.id().equals(document.currentVersion())).findFirst().orElse(null), own.get(0),
 					document.user(), document.createdAt(), document.updatedAt());
 		}).toList();
-	}
-
-	private KnowledgeDocumentView.Grading grading(ResultSet rs) throws SQLException {
-		KnowledgeGrade grade = KnowledgeGrade.read(rs, grades.taggingEnabled());
-		// 이미 판정한 버전을 다시 판정하다 실패한 것은 알리지 않는다. 앞 판정을 그대로 쓴다.
-		String error = grade.judged() == null && grade.tagging() ? rs.getString("err") : null;
-		Timestamp next = error == null ? null : rs.getTimestamp("next_at");
-		return new KnowledgeDocumentView.Grading(DocumentGrade.name(grade.settled()), grade.picked(), judgedName(grade), rs.getString("grd_rsn"), error,
-				next == null ? null : next.toInstant(), grade.blocked());
 	}
 
 	/** 문서마다 새 버전부터. */

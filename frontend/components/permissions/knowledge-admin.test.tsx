@@ -132,6 +132,16 @@ it('기본은 지침이고, 탭을 바꾸면 주소가 바뀌며 고른 회사�
   await screen.findByText('지침 화면 beta');
 });
 
+it('주소가 고른 회사로 열고, 모르는 회사면 첫 회사를 연다', async () => {
+  address.query = 'tab=skills&tenant=beta';
+  render(<KnowledgeAdmin />);
+  await screen.findByText('스킬 화면 베타');
+  cleanup();
+  address.query = 'tab=skills&tenant=gone';
+  render(<KnowledgeAdmin />);
+  await screen.findByText('스킬 화면 에이스');
+});
+
 it('주소의 탭으로 열고, 모르는 탭이면 지침을 연다', async () => {
   address.query = 'tab=documents';
   render(<KnowledgeAdmin />);

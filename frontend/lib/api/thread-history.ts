@@ -8,6 +8,7 @@ import type {
   HandoffRef,
   MessageAttachment,
   SavedMemory,
+  SkillDraft,
 } from '@/lib/transport/frames';
 import type { Citation } from './chat';
 import { type HistoryPaging, bffUrl, threadMessagesPath } from './config';
@@ -76,6 +77,10 @@ export interface ThreadMessageItem {
   memories?: SavedMemory[];
   /** 기억을 저장해 달라는 부탁에 답했는데 저장한 것이 없으면 true(이슈 #541). 옛 서버의 응답에는 칸이 없다. */
   nothingSaved?: boolean;
+  /** AGENT 답변이 만든 스킬 초안(이슈 #540). 없으면 null이고, 옛 서버의 응답에는 칸이 없다. */
+  skillDraft?: SkillDraft | null;
+  /** 스킬을 만들어 달라는 부탁에 답했는데 만든 초안이 없으면 true(이슈 #540). 옛 서버의 응답에는 칸이 없다. */
+  nothingDrafted?: boolean;
 }
 
 export async function fetchThreadMessages(

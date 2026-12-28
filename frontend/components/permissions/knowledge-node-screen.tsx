@@ -28,7 +28,9 @@ export function NodeScreen({
   noun,
   intro,
   mayLeaveNode = () => true,
+  needed,
   above,
+  instead,
   onPick,
   children,
 }: {
@@ -36,8 +38,15 @@ export function NodeScreen({
   noun: KnowledgeNoun;
   intro: string;
   mayLeaveNode?: () => boolean;
+  /** 트리에 있어야 하는 켜진 조직. 없으면 그사이 새로 생긴 것이라 트리를 다시 읽는다. 배열이 바뀔 때마다 한 번만 본다. */
+  needed?: readonly string[];
   /** 트리 위에 둘 것. select로 조직을 고를 수 있다. */
   above?: (tree: KnowledgeNodes, select: (id: string) => void) => ReactNode;
+  /** 있으면 조직을 고르는 화면 대신 보인다. 고른 조직은 그대로 기억한다. */
+  instead?: (
+    tree: KnowledgeNodes,
+    reloadTree: () => Promise<void>,
+  ) => ReactNode;
   /** 트리에서 다른 조직을 골랐을 때 부른다. */
   onPick?: () => void;
   /** 고른 조직의 화면. 조직마다 key를 달리해야 앞 조직의 상태가 남지 않는다. */
@@ -71,6 +80,13 @@ export function NodeScreen({
     };
   }, [reload]);
 
+  const loaded = tree !== null;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: tree를 넣으면, 다시 읽어도 없는 조직(그사이 꺼졌다)이 있을 때 끝없이 읽는다.
+  useEffect(() => {
+    if (needed?.some((id) => tree && !tree.nodes.some((it) => it.id === id)))
+      void reload();
+  }, [needed, loaded, reload]);
+
   const alert = error && (
     <div role="alert" className="text-sm">
       {error}{' '}
@@ -84,6 +100,15 @@ export function NodeScreen({
   const node = tree.nodes.find(({ id }) => id === selected?.id) ?? selected;
   const select = (id: string) =>
     setSelected(tree.nodes.find((item) => item.id === id) ?? null);
+  if (instead)
+    return (
+      <GradesContext.Provider
+        value={{ documents: [], gradeNames: tree.gradeNames }}
+      >
+        {alert}
+        {instead(tree, reload)}
+      </GradesContext.Provider>
+    );
   return (
     <GradesContext.Provider
       value={{ documents: [], gradeNames: tree.gradeNames }}

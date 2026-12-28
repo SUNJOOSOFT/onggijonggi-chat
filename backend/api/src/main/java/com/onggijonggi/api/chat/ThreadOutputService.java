@@ -171,20 +171,22 @@ public class ThreadOutputService {
 	private Current currentGrades(Collection<SeenGrade> seen) {
 		try {
 			return new Current(grades.find(seen.stream().flatMap(each -> each.unjudged().stream()).collect(Collectors.toSet())),
-					grades.knowledge(seen.stream().flatMap(each -> each.unjudgedKnowledge().stream()).collect(Collectors.toSet())));
+					grades.knowledge(seen.stream().flatMap(each -> each.unjudgedKnowledge().stream()).collect(Collectors.toSet())),
+					grades.skills(seen.stream().flatMap(each -> each.unjudgedSkills().stream()).collect(Collectors.toSet())));
 		} catch (RuntimeException error) {
 			log.error("출력의 등급 조회 실패 — 판정 전으로 보인다 count={}", seen.size(), error);
 			return null;
 		}
 	}
 
-	/** 판정 전으로 남은 방 문서와 서류철의 지금 등급. */
-	private record Current(Map<UUID, DocumentGrades.Row> documents, Map<UUID, Grade> knowledge) { }
+	/** 판정 전으로 남은 방 문서, 서류철, 조직 스킬의 지금 등급. */
+	private record Current(Map<UUID, DocumentGrades.Row> documents, Map<UUID, Grade> knowledge, Map<SeenGrade.SkillRead, Grade> skills) { }
 
 	/** 판정 전 문서가 남아 있어도 이미 기밀이면 기밀이라고 알린다. now가 null이면(조회 실패) 판정 전인 채로 둔다. */
 	private static String grade(SeenGrade seen, Current now) {
 		if (seen == null) return null;
-		SeenGrade resolved = now == null ? seen : seen.resolved(now.documents()).knowledgeResolved(now.knowledge());
+		SeenGrade resolved = now == null ? seen
+				: seen.resolved(now.documents()).knowledgeResolved(now.knowledge()).skillsResolved(now.skills());
 		return !resolved.waiting() || resolved.known() == Grade.SECRET ? resolved.effective().name() : DocumentGrade.PENDING;
 	}
 

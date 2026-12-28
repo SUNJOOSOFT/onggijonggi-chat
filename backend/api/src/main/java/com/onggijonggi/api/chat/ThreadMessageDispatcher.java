@@ -44,6 +44,7 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -105,6 +106,9 @@ public class ThreadMessageDispatcher {
 	/** 배경 요약(이슈 #532). 없으면(테스트용 생성자) 요약 없이 답한다. */
 	private final ThreadSummaryContext summaryContext;
 	private final ThreadMemoryService memories;
+
+	/** 스킬 초안을 만드는 곳(이슈 #540). null이면 초안 도구를 붙이지 않는다. */
+	private final KnowledgeSkillService skillDrafts;
 
 	/** 방 문서의 지금 등급(이슈 #544). 없으면(테스트용 생성자) 판정 전으로 둔다. */
 	private final DocumentGrades documentGrades;
@@ -211,6 +215,7 @@ public class ThreadMessageDispatcher {
 			ThreadSummaryContext summaryContext,
 			DocumentGrades documentGrades,
 			ThreadMemoryService memories,
+			KnowledgeSkillService skillDrafts,
 			ObjectMapper json,
 			@Value("${app.thread.ai.model:${spring.ai.openai.chat.options.model}}") String modelId,
 			@Value("${app.thread.ai.turn-timeout:120s}") Duration turnTimeout,
@@ -220,7 +225,7 @@ public class ThreadMessageDispatcher {
 		this(roomSessionRegistry, llmChatStreamService, msgPersistenceService, threadDocumentSearch, json, modelId,
 				turnTimeout, maxPendingPerRoom, maxContextMessages, Schedulers.parallel(), webTools.enabled(), documentRevision,
 				documentCreation, agentDefinitions, skillDefinitions, organizationSkills, knowledgeSearch, currentTimeTool, speakerNames, conversationReader, agentInstructions,
-				summaryContext, documentGrades, memories, maxAgentsPerMessage);
+				summaryContext, documentGrades, memories, skillDrafts, maxAgentsPerMessage);
 	}
 
 	/** 웹 도구가 켜진 배포(기본값)로 만든다. */
@@ -306,6 +311,21 @@ public class ThreadMessageDispatcher {
 			OrganizationSkills organizationSkills, KnowledgeSearch knowledgeSearch, CurrentTimeTool currentTimeTool, SpeakerNames speakerNames,
 			ThreadConversationReader conversationReader, AgentInstructionStore agentInstructions,
 			ThreadSummaryContext summaryContext, DocumentGrades documentGrades, ThreadMemoryService memories, int maxAgentsPerMessage) {
+		this(roomSessionRegistry, llmChatStreamService, msgPersistenceService, threadDocumentSearch, json, modelId,
+				turnTimeout, maxPendingPerRoom, maxContextMessages, deadlineScheduler, webEnabled, documentRevision,
+				documentCreation, agentDefinitions, skillDefinitions, organizationSkills, knowledgeSearch, currentTimeTool, speakerNames, conversationReader, agentInstructions,
+				summaryContext, documentGrades, memories, null, maxAgentsPerMessage);
+	}
+
+	ThreadMessageDispatcher(RoomSessionRegistry roomSessionRegistry, LlmChatStreamService llmChatStreamService,
+			MsgPersistenceService msgPersistenceService, ThreadDocumentSearch threadDocumentSearch, ObjectMapper json,
+			String modelId, Duration turnTimeout, int maxPendingPerRoom, int maxContextMessages,
+			Scheduler deadlineScheduler, boolean webEnabled, ThreadDocumentRevision documentRevision,
+			ThreadDocumentCreation documentCreation, AgentDefinitions agentDefinitions, SkillDefinitions skillDefinitions,
+			OrganizationSkills organizationSkills, KnowledgeSearch knowledgeSearch, CurrentTimeTool currentTimeTool, SpeakerNames speakerNames,
+			ThreadConversationReader conversationReader, AgentInstructionStore agentInstructions,
+			ThreadSummaryContext summaryContext, DocumentGrades documentGrades, ThreadMemoryService memories, KnowledgeSkillService skillDrafts,
+			int maxAgentsPerMessage) {
 		if (modelId == null || modelId.isBlank()) {
 			throw new IllegalArgumentException("app.thread.ai.model must not be blank");
 		}
@@ -347,6 +367,7 @@ public class ThreadMessageDispatcher {
 		this.summaryContext = summaryContext;
 		this.documentGrades = documentGrades;
 		this.memories = memories;
+		this.skillDrafts = skillDrafts;
 		// 방 프레임은 registry의 대기열에서 비동기로 나가 실패를 방송한 자리로 돌려받을 수 없다(이슈 #405) — 실패한
 		// 프레임의 세대를 registry가 알려 주면 그 방의 AI 작업을 실패로 닫는다(예전에 방송이 예외를 던질 때 하던 처리와 같다).
 		roomSessionRegistry.onBroadcastFailure(this::closeAfterBroadcastFailure);
@@ -850,7 +871,8 @@ public class ThreadMessageDispatcher {
 			frames.add(new ChatAnswerFrame(threadId, activeTurn.msgId, turn.turnId(), modelIdFor(turn), activeTurn.seq, "",
 					List.of(), false, ChatAnswerStatus.STREAMING, activeTurn.groundingNotice, turn.agent(), null,
 					activeTurn.content.toString(), mine, null, turn.askedMsgId(), activeTurn.startedAt,
-					mine ? activeTurn.savedMemories() : activeTurn.savedMemories().stream().map(MemoryView::notCancellable).toList(), false));
+					mine ? activeTurn.savedMemories() : activeTurn.savedMemories().stream().map(MemoryView::notCancellable).toList(), false,
+					activeTurn.madeDraft(), false));
 		}
 		ToolActivity activity = activeTurn.currentActivity.get();
 		if (activity != null) {
@@ -998,7 +1020,8 @@ public class ThreadMessageDispatcher {
 		return new ChatAnswerFrame(activeTurn.turn.threadId(), activeTurn.msgId, activeTurn.turn.turnId(),
 				modelIdFor(activeTurn.turn), activeTurn.seq, "", citations, false, status, activeTurn.groundingNotice,
 				activeTurn.turn.agent(), null, content, null, activeTurn.turn.fromSubject(),
-				activeTurn.turn.askedMsgId(), activeTurn.startedAt, activeTurn.savedMemories(), activeTurn.nothingSaved());
+				activeTurn.turn.askedMsgId(), activeTurn.startedAt, activeTurn.savedMemories(), activeTurn.nothingSaved(),
+				activeTurn.madeDraft(), activeTurn.nothingDrafted());
 	}
 
 	/**
@@ -1114,7 +1137,8 @@ public class ThreadMessageDispatcher {
 									.flatMap(prompt -> withConversationTool(activeTurn, context, seen, prompt))
 									.map(prompt -> withHandoffGuide(activeTurn.turn, context, seen, prompt))
 									.map(prompt -> withTurnOrderGuide(activeTurn.turn, seen, prompt))
-									.map(prompt -> withMemoryGuide(activeTurn, prompt));
+									.map(prompt -> withMemoryGuide(activeTurn, prompt))
+									.map(prompt -> withDraftGuide(activeTurn, prompt));
 						}))
 				.flatMapMany(prompt -> {
 					if (abandoned(activeTurn)) {
@@ -1124,7 +1148,7 @@ public class ThreadMessageDispatcher {
 							new ChatStreamRequest(activeTurn.turn.threadId(), modelIdFor(activeTurn.turn),
 									prompt.messages(), activeTurn.turn.timeZone(), prompt.documentTool(),
 									activeTurn.toolExecutions, activeTurn.webSources, createTool(activeTurn), activeTurn.conversation, activeTurn.skills,
-									activeTurn.knowledge, activeTurn.memory)));
+									activeTurn.knowledge, activeTurn.memory, activeTurn.draft)));
 				}))
 				.filter(delta -> !delta.isEmpty())
 				.doOnNext(delta -> {
@@ -1346,6 +1370,16 @@ public class ThreadMessageDispatcher {
 		return new TurnPrompt(withSystem(prompt.messages(), String.join(" ", guides)), prompt.documentTool());
 	}
 
+	/** 스킬을 만들어 달라는 부탁(이슈 #540)에 도구를 먼저 부르라고 알린다. 까닭과 자리는 withMemoryGuide와 같다. 초안 도구가 붙은 턴에만 넣는다. */
+	private static TurnPrompt withDraftGuide(ActiveTurn activeTurn, TurnPrompt prompt) {
+		if (activeTurn.draft == null || !SkillRequest.asks(activeTurn.turn.prompt())) {
+			return prompt;
+		}
+		return new TurnPrompt(withSystem(prompt.messages(), "이번 메시지는 스킬을 만들어 달라는 부탁입니다. 앞 답변의 문구를 따라 쓰지 말고 "
+				+ DraftSkillTool.NAME + "을 먼저 부르세요. 이번에 부탁한 절차 하나만 만드세요. "
+				+ "이번 답변에서 도구 결과를 받지 않았으면 초안을 만들었다거나 승인을 요청했다고 말하지 마세요."), prompt.documentTool());
+	}
+
 	private static String mentions(List<Agent> agents) {
 		return agents.stream().map(agent -> "@" + SpeakerLabels.nameOf(agent)).collect(Collectors.joining(", "));
 	}
@@ -1387,12 +1421,12 @@ public class ThreadMessageDispatcher {
 					return Mono.just(Map.of());
 				});
 		return Mono.zip(attachments, speakerNames(turn, context), companyInstructions(activeTurn), organizationSkills(turn),
-				savedByAnswer(turn, context))
+				savedByAnswer(turn, context), draftsByAnswer(turn, context))
 				.doOnNext(found -> {
 					guardPromptTexts(activeTurn.webGuard, context, found.getT1(), turn);
 					activeTurn.skills = skillTool(activeTurn, found.getT4());
 				})
-				.map(found -> buildPromptMessages(context, found.getT1(), found.getT2(), found.getT3(), found.getT5(), activeTurn));
+				.map(found -> buildPromptMessages(context, found.getT1(), found.getT2(), found.getT3(), found.getT5(), found.getT6(), activeTurn));
 	}
 
 	/** 문맥에 실을 앞 답변들이 저장한 기억과 지금 상태(이슈 #541). 읽지 못하면 표시 없이 답한다. */
@@ -1402,6 +1436,17 @@ public class ThreadMessageDispatcher {
 		return Mono.fromCallable(() -> memories.byAnswer(answers, null)).subscribeOn(Schedulers.boundedElastic())
 				.onErrorResume(e -> {
 					log.error("앞 답변이 저장한 기억 조회 실패 threadId={} traceId={}", turn.threadId(), turn.traceId(), e);
+					return Mono.just(Map.of());
+				});
+	}
+
+	/** 문맥에 실을 앞 답변들이 만든 스킬 초안(이슈 #540). 읽지 못하면 표시 없이 답한다. */
+	private Mono<Map<UUID, SkillDraftView>> draftsByAnswer(PendingTurn turn, List<Msg> context) {
+		List<UUID> answers = context.stream().filter(msg -> msg.getAthKind() == AthKind.AGENT).map(Msg::getId).toList();
+		if (skillDrafts == null || turn.labels() == null || answers.isEmpty()) return Mono.just(Map.of());
+		return Mono.fromCallable(() -> skillDrafts.draftsByAnswer(answers)).subscribeOn(Schedulers.boundedElastic())
+				.onErrorResume(e -> {
+					log.error("앞 답변이 만든 스킬 초안 조회 실패 threadId={} traceId={}", turn.threadId(), turn.traceId(), e);
 					return Mono.just(Map.of());
 				});
 	}
@@ -1763,7 +1808,7 @@ public class ThreadMessageDispatcher {
 					.filter(skill -> turn.earlierAgents().isEmpty() || !skill.name().equals(SkillDefinitions.MEETING_MINUTES)).forEach(usable::add);
 		}
 		organization.stream().filter(skill -> skill.usableBy(turn.agent()) && (skillDefinitions == null || !skillDefinitions.contains(skill.name())))
-				.map(skill -> guarded(activeTurn.webGuard, skill)).forEach(usable::add);
+				.map(skill -> guarded(activeTurn, skill)).forEach(usable::add);
 		return usable.isEmpty() ? null : new LoadSkillTool(usable, json);
 	}
 
@@ -1778,15 +1823,30 @@ public class ThreadMessageDispatcher {
 				withoutMarks, onSimilar);
 	}
 
-	/** 조직 스킬은 회사 내부 글이다. 웹 검색어·주소로 나가지 않게, 본문은 모델에 돌려주기 전에 검사 대상에 넣는다. */
-	private static SkillDefinition guarded(WebLeakGuard webGuard, SkillDefinition skill) {
+	/**
+	 * 이 턴의 스킬 초안 만들기 도구(이슈 #540). 기억 저장 도구처럼 협업방의 첫 전문가에게만 붙는다. 답변이 그때까지 물려받은 등급을 추천으로
+	 * 남긴다.
+	 */
+	private DraftSkillTool draftTool(ActiveTurn activeTurn, PendingTurn turn, BooleanSupplier ended, UnaryOperator<String> withoutMarks) {
+		if (skillDrafts == null || turn.labels() == null || !turn.earlierAgents().isEmpty()) return null;
+		return new DraftSkillTool(skillDrafts, turn.threadId(), actorOf(turn), activeTurn.msgId, turn.agent(),
+				() -> resolved(activeTurn.seen()).effective(), ended, withoutMarks);
+	}
+
+	/**
+	 * 조직 스킬은 회사 내부 글이다. 웹 검색어·주소로 나가지 않게, 본문은 모델에 돌려주기 전에 검사 대상에 넣고 답변이 그 등급을 물려받게 한다.
+	 * 목록에만 실린 스킬의 등급은 물려받지 않는다.
+	 */
+	private static SkillDefinition guarded(ActiveTurn activeTurn, SkillDefinition skill) {
+		WebLeakGuard webGuard = activeTurn.webGuard;
 		webGuard.addEvidence(skill.label());
 		webGuard.addEvidence(skill.description());
 		return new SkillDefinition(skill.name(), skill.label(), skill.description(), skill.common(), skill.experts(), () -> {
 			String body = skill.body().get();
 			webGuard.addEvidence(body);
+			activeTurn.see(skill.seen());
 			return body;
-		}, skill.version());
+		}, skill.version(), skill.seen());
 	}
 
 	private static CurrentActor actorOf(PendingTurn turn) {
@@ -1934,7 +1994,7 @@ public class ThreadMessageDispatcher {
 	*/
 	private List<ChatMessage> buildPromptMessages(List<Msg> context, Map<UUID, List<MsgFile>> files,
 			Map<UUID, String> names, AgentInstructions instructions, Map<UUID, List<MemoryView>> saved,
-			ActiveTurn activeTurn) {
+			Map<UUID, SkillDraftView> drafted, ActiveTurn activeTurn) {
 		PendingTurn turn = activeTurn.turn;
 		SpeakerLabels labels = turn.labels();
 		List<ChatMessage> messages = new ArrayList<>(context.size() + 2);
@@ -1979,9 +2039,8 @@ public class ThreadMessageDispatcher {
 				continue;
 			}
 			String mark = SpeakerLabels.saved(saved.getOrDefault(msg.getId(), List.of()), AnswerTrace.nothingSaved(json, msg.getPylJson()));
-			if (mark != null) {
-				answer = mark + "\n" + answer;
-			}
+			String draftMark = SpeakerLabels.drafted(drafted.get(msg.getId()), AnswerTrace.nothingDrafted(json, msg.getPylJson()));
+			answer = Stream.of(mark, draftMark, answer).filter(Objects::nonNull).collect(Collectors.joining("\n"));
 			Agent author = Agent.fromPylJson(json, msg.getPylJson());
 			messages.add(author == turn.agent()
 					? new ChatMessage("assistant", labels.own(author, msg.getCreatedAt(), answer))
@@ -2442,12 +2501,16 @@ public class ThreadMessageDispatcher {
 		return new AnswerTrace(agent, modelIdFor(activeTurn.turn), agent == null ? null : agentDefinitions.get(agent).version(),
 				instructions == null ? null : instructions.versions(agent),
 				activeTurn.skills == null ? Map.of() : activeTurn.skills.loaded(), activeTurn.recall.missed() ? true : null,
-				activeTurn.nothingSaved() ? true : null).toPylJson(json);
+				activeTurn.nothingSaved() ? true : null, activeTurn.nothingDrafted() ? true : null).toPylJson(json);
 	}
 
 	/** 이 답변에 남길 등급(이슈 #544). 답하는 사이 판정이 끝난 문서를 저장 직전에 한 번 더 푼다. DB를 읽는다. */
 	private String gradeJson(SeenGrade seen) {
-		return (documentGrades == null ? seen : documentGrades.resolve(seen)).toJson(json);
+		return resolved(seen).toJson(json);
+	}
+
+	private SeenGrade resolved(SeenGrade seen) {
+		return documentGrades == null ? seen : documentGrades.resolve(seen);
 	}
 
 	/** 비어 있으면 null — 재접속 복구(ThreadWebSocketHandler)가 null을 "출처 없음"으로 본다. */
@@ -2655,6 +2718,7 @@ public class ThreadMessageDispatcher {
 
 		/** 이 턴의 답변에 넣은 저장된 기억(이슈 #541). 모델을 부르기 전에 정한다. */
 		private volatile MemoryRecall recall = MemoryRecall.NONE;
+		private final DraftSkillTool draft;
 
 		/** 이 턴에 들어간 회사 지침(이슈 #534). 읽지 못했거나 읽기 전에 끝났으면 null이다. 중지·실패를 저장하는 스레드도 읽는다. */
 		private volatile AgentInstructions instructions;
@@ -2907,6 +2971,7 @@ public class ThreadMessageDispatcher {
 			this.memory = memoryTool(turn, msgId, terminalClaimed::get, this::withoutMarks, similar ->
 					remember(similar.stream().collect(Collectors.toMap(ThreadMemoryService.Similar::id, ThreadMemoryService.Similar::fact))));
 			this.memoryAsked = memory != null && memories.asked(turn.threadId());
+			this.draft = draftTool(this, turn, terminalClaimed::get, this::withoutMarks);
 			this.answer = Msg.pendingAgent(this.msgId, turn.threadId(), this.seq, turn.humanMsgId());
 		}
 
@@ -2914,6 +2979,16 @@ public class ThreadMessageDispatcher {
 		private boolean nothingSaved() {
 			return memory != null && memory.saved().isEmpty()
 					&& (MemoryRequest.asks(turn.prompt()) || (memoryAsked && MemoryRequest.decides(turn.prompt())));
+		}
+
+		/** 이 턴에서 만든 스킬 초안. 없으면 null이다. */
+		private SkillDraftView madeDraft() {
+			return draft == null ? null : draft.made();
+		}
+
+		/** 스킬을 만들어 달라는 부탁을 받았는데 만든 초안이 없는가. nothingSaved처럼 도구가 한 일로 정한다. */
+		private boolean nothingDrafted() {
+			return draft != null && draft.made() == null && SkillRequest.asks(turn.prompt());
 		}
 
 		/** 이 턴에서 지금까지 저장한 기억. */

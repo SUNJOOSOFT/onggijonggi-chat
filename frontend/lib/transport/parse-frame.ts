@@ -87,6 +87,17 @@ const chatAnswerFrameSchema = z.object({
     )
     .optional(),
   nothingSaved: z.boolean().optional(),
+  // 이슈 #540 — 옛 서버는 보내지 않는다.
+  skillDraft: z
+    .object({
+      id: z.string(),
+      tenantKey: z.string(),
+      label: z.string(),
+      waiting: z.boolean(),
+    })
+    .nullable()
+    .optional(),
+  nothingDrafted: z.boolean().optional(),
 });
 
 const chatMessageFrameSchema = z.object({

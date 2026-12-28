@@ -5,6 +5,7 @@ import com.onggijonggi.api.chat.KnowledgeAuditView.Change;
 import com.onggijonggi.api.chat.KnowledgeAuditView.ReviewState;
 import com.onggijonggi.api.chat.KnowledgeAuditView.Signal;
 import com.onggijonggi.api.knowledge.KnowledgeAuditVerifier;
+import com.onggijonggi.common.document.KnowledgeGrade;
 import com.onggijonggi.common.knowledge.KnowledgeActor;
 import com.onggijonggi.common.knowledge.KnowledgeAuditEntry;
 import com.onggijonggi.common.knowledge.KnowledgeAuditWriter;
@@ -123,6 +124,8 @@ public class KnowledgeAuditService {
 			Long before) { }
 
 	private record Row(KnowledgeAuditEntry entry, List<Signal> signals) { }
+	/** 기록의 대상을 찾은 곳과 보일 이름. */
+	private record Target(String title, KnowledgeTargetKind kind) { }
 	private record Reviewed(long reviewedSeq, UUID userId, Instant at) { }
 	private record Due(long total, long seq, String kind, String title, UUID node, Instant checkedAt, UUID changedBy, String source) { }
 
@@ -191,10 +194,7 @@ public class KnowledgeAuditService {
 			StringBuilder where = new StringBuilder();
 			MapSqlParameterSource params = new MapSqlParameterSource("limit", PAGE_SIZE + 1);
 			if (!filter.system()) where.append(" and act_kind = 'USER'");
-			// 서류철의 등급은 서류철을 골라도 나온다. 확인 기록에는 무엇의 등급인지가 없어 대상으로 가린다.
-			if (filter.kind() != null) condition(where, params, filter.kind() == KnowledgeTargetKind.FOLDER
-					? "(trg_kind = :kind or trg_kind = 'GRADE' and exists (select 1 from knw_doc d where d.id = knw_adt.trg_id))"
-					: "trg_kind = :kind", "kind", filter.kind().name());
+			if (filter.kind() != null) condition(where, params, kindClause(filter.kind()), "kind", filter.kind().name());
 			// 옮긴 것은 떠난 노드에서도 보인다.
 			if (filter.nodeId() != null)
 				condition(where, params, "(wrk_node_id = :node or bfr_json ->> 'nodeId' = :node::text)", "node", filter.nodeId());
@@ -209,6 +209,17 @@ public class KnowledgeAuditService {
 			return new Page(tenant, more ? rows.subList(0, PAGE_SIZE) : rows, more);
 		}).flatMap(page -> views(page.tenant(), actor, page.rows())
 				.map(items -> new KnowledgeAuditView.Changes(items, page.more() ? items.get(items.size() - 1).seq() : null)));
+	}
+
+	/** 서류철과 스킬의 등급은 서류철과 스킬을 골라도 나온다. 확인 기록에는 무엇의 등급인지가 없어 대상으로 가린다. */
+	private static String kindClause(KnowledgeTargetKind kind) {
+		String graded = switch (kind) {
+			case FOLDER -> "knw_doc";
+			case SKILL -> "knw_skl";
+			default -> null;
+		};
+		return graded == null ? "trg_kind = :kind"
+				: "(trg_kind = :kind or trg_kind = 'GRADE' and exists (select 1 from " + graded + " g where g.id = knw_adt.trg_id))";
 	}
 
 	private record Page(UUID tenant, List<Row> rows, boolean more) { }
@@ -236,21 +247,31 @@ public class KnowledgeAuditService {
 
 	/** 기록에 대상의 이름, 확인한 사람, 사람 이름을 붙인다. */
 	private Mono<List<Change>> views(UUID tenant, CurrentActor actor, List<Row> rows) {
-		return blocking(() -> Map.entry(titles(tenant, rows), reviews(tenant, rows.stream().map(row -> row.entry().seq()).toList())))
+		return blocking(() -> Map.entry(targets(tenant, rows), reviews(tenant, rows.stream().map(row -> row.entry().seq()).toList())))
 				.flatMap(found -> names.ofUsers(Stream.concat(rows.stream().map(row -> row.entry().actorUserId()),
 						found.getValue().stream().map(Reviewed::userId)).filter(Objects::nonNull).toList())
 						.map(known -> rows.stream().map(row -> view(row, found.getKey(), found.getValue(), known, actor)).toList()));
 	}
 
-	private Change view(Row row, Map<UUID, String> titles, List<Reviewed> reviews, Map<UUID, String> known, CurrentActor actor) {
+	private Change view(Row row, Map<UUID, Target> targets, List<Reviewed> reviews, Map<UUID, String> known, CurrentActor actor) {
 		KnowledgeAuditEntry entry = row.entry();
 		List<Reviewed> own = reviews.stream().filter(review -> review.reviewedSeq() == entry.seq()).toList();
-		// 방 문서의 등급을 바꾼 이유는 방 참여자가 쓴 글이다. 서류철의 것으로 밝혀진 것만 보낸다.
-		boolean reasonShown = documentGrade(entry);
-		return new Change(entry.seq(), entry.targetKind(), titles.get(entry.targetId()), entry.workspaceNodeId(), entry.action(),
-				known.get(entry.actorUserId()), entry.source(), reasonShown ? entry.reason() : null, !reasonShown && entry.reason() != null,
+		Target target = targets.get(entry.targetId());
+		boolean reasonShown = reasonByManager(entry);
+		return new Change(entry.seq(), entry.targetKind(), target == null ? null : target.title(),
+				target == null || !entry.targetKind().equals(KnowledgeTargetKind.GRADE.name()) ? null : target.kind(), entry.workspaceNodeId(),
+				entry.action(), known.get(entry.actorUserId()), entry.source(), reasonShown ? entry.reason() : null, !reasonShown && entry.reason() != null,
 				tree(entry.beforeJson()), tree(entry.afterJson()), entry.createdAt(), row.signals(),
 				own.stream().map(review -> new KnowledgeAuditView.Review(known.get(review.userId()), review.at())).toList(), state(entry, own, actor), openable(entry));
+	}
+
+	/** 이유를 관리자가 썼는가. 방 문서의 등급과 기억의 이유는 방 참여자가 쓴 글이라, 관리자의 것으로 밝혀진 것만 보낸다. */
+	private boolean reasonByManager(KnowledgeAuditEntry entry) {
+		return switch (entry.targetKind()) {
+			case "GRADE" -> List.of(KnowledgeGrade.DOCUMENT, KnowledgeGrade.SKILL).contains(gradeOf(entry));
+			case "SKILL" -> entry.action().equals("REJECTED");
+			default -> false;
+		};
 	}
 
 	private ReviewState state(KnowledgeAuditEntry entry, List<Reviewed> reviews, CurrentActor actor) {
@@ -261,16 +282,19 @@ public class KnowledgeAuditService {
 	}
 
 	/** 서류철의 제목, 지침 칸의 이름, 스킬의 보이는 이름. 방 문서의 이름과 기억의 글은 방 참여자의 것이라 찾지 않는다. */
-	private Map<UUID, String> titles(UUID tenant, List<Row> rows) {
-		Map<UUID, String> titles = new HashMap<>();
+	private Map<UUID, Target> targets(UUID tenant, List<Row> rows) {
+		Map<UUID, Target> targets = new HashMap<>();
 		UUID[] ids = rows.stream().map(row -> row.entry().targetId()).distinct().toArray(UUID[]::new);
 		jdbc.query("""
-				select id, title from knw_doc where tnn_id = ? and id = any(?)
-				union all select id, agn_key from agn_ins where tnn_id = ? and id = any(?)
-				union all select s.id, v.lbl from knw_skl s join knw_skl_ver v on v.skl_id = s.id and v.ver = s.cur_ver
+				select id, title, 'FOLDER' as kind from knw_doc where tnn_id = ? and id = any(?)
+				union all select id, agn_key, 'INSTRUCTION' from agn_ins where tnn_id = ? and id = any(?)
+				union all select s.id, v.lbl, 'SKILL' from knw_skl s join knw_skl_ver v on v.skl_id = s.id and v.ver = s.cur_ver
 				where s.tnn_id = ? and s.id = any(?)""",
-				rs -> { titles.put(rs.getObject("id", UUID.class), rs.getString("title")); }, tenant, ids, tenant, ids, tenant, ids);
-		return titles;
+				rs -> {
+					targets.put(rs.getObject("id", UUID.class),
+							new Target(rs.getString("title"), KnowledgeTargetKind.valueOf(rs.getString("kind"))));
+				}, tenant, ids, tenant, ids, tenant, ids);
+		return targets;
 	}
 
 	/** 그 기록들의 [확인함]. 먼저 한 것부터. */
@@ -402,14 +426,14 @@ public class KnowledgeAuditService {
 		if (entry.action().equals(REVIEWED)) return false;
 		return switch (entry.targetKind()) {
 			case "FOLDER", "INSTRUCTION" -> true;
-			default -> documentGrade(entry);
+			case "GRADE" -> gradeOf(entry).equals(KnowledgeGrade.DOCUMENT);
+			default -> false;
 		};
 	}
 
-	/** 서류철의 등급을 바꾼 기록인가. */
-	private boolean documentGrade(KnowledgeAuditEntry entry) {
-		return entry.targetKind().equals(KnowledgeTargetKind.GRADE.name()) && entry.afterJson() != null
-				&& json.readTree(entry.afterJson()).path("of").asString("").equals("KNOWLEDGE_DOCUMENT");
+	/** 등급의 기록이 적은, 무엇의 등급인지. 적혀 있지 않으면 빈 글자다. */
+	private String gradeOf(KnowledgeAuditEntry entry) {
+		return entry.afterJson() == null ? "" : json.readTree(entry.afterJson()).path("of").asString("");
 	}
 
 	private Integer version(String values) {

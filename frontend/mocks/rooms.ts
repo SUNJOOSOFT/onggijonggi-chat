@@ -259,6 +259,8 @@ export function answerFrame(
     createdAt: new Date().toISOString(),
     memories: [],
     nothingSaved: false,
+    skillDraft: null,
+    nothingDrafted: false,
   };
 }
 

@@ -62,6 +62,8 @@ tasks.named('test') {
 	useJUnitPlatform {
 		excludeTags 'rag-eval'
 	}
+	// Gradle의 기본 512MB로는 모자란다. 테스트가 띄운 Spring 컨텍스트가 쌓여, 뒤로 갈수록 느려지다 CI의 제한 시간을 넘긴다.
+	maxHeapSize = '1g'
 }
 
 tasks.register('ragEval', Test) {

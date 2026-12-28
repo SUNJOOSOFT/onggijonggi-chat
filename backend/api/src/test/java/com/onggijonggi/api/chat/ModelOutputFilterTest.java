@@ -155,12 +155,15 @@ class ModelOutputFilterTest {
 		for (String status : List.of("REJECTED", "EXPIRED"))
 			assertThat(SpeakerLabels.saved(List.of(new MemoryView(UUID.randomUUID(), "fin", "재무팀", "틀린 사실", status, false)), false))
 					.isEqualTo("[saveMemory로 저장: (쓰지 않는 기억)]");
-		for (String each : List.of(mark, SpeakerLabels.saved(List.of(), true))) {
+		String drafted = SpeakerLabels.drafted(new SkillDraftView(UUID.randomUUID(), "acme", "[품의]\n\"확인\"", true), false);
+		assertThat(drafted).isEqualTo("[draftSkill로 만든 초안: \" 품의  '확인'\" (승인 대기)]");
+		assertThat(SpeakerLabels.drafted(null, false)).isNull();
+		for (String each : List.of(mark, SpeakerLabels.saved(List.of(), true), drafted, SpeakerLabels.drafted(null, true), mark + "\n" + drafted)) {
 			for (String raw : List.of(each + "\n답", LABEL + "\n" + each + "\n답")) {
 				String previous = "";
 				for (int end = 1; end <= raw.length(); end++) {
 					String now = ModelOutputFilter.streaming(raw.substring(0, end), "FIN");
-					assertThat(now).startsWith(previous).doesNotContain("saveMemory");
+					assertThat(now).startsWith(previous).doesNotContain("saveMemory", "draftSkill");
 					previous = now;
 				}
 				assertThat(previous).isEqualTo("답").isEqualTo(ModelOutputFilter.finished(raw, "FIN"));

@@ -34,6 +34,9 @@ const ACTIONS: Readonly<Record<string, string>> = {
   PICKED: '고름',
   ACCEPTED: 'AI 판정을 받아들임',
   CREATED: '만듦',
+  DRAFTED: '초안을 만듦',
+  APPROVED: '초안을 승인함',
+  REJECTED: '초안을 반려함',
   ENABLED: '다시 사용',
   DISABLED: '사용 안 함으로 바꿈',
   CONFIRMED: '확정',
@@ -45,6 +48,7 @@ const ACTIONS: Readonly<Record<string, string>> = {
 
 /** 스킬과 기억의 상태. */
 const STATUSES: Readonly<Record<string, string>> = {
+  DRAFT: '초안',
   ACTIVE: '사용 중',
   DISABLED: '사용 안 함',
   CANDIDATE: '승인 대기',
@@ -92,13 +96,16 @@ const markName = (value: string) =>
     ? markLabel(value as (typeof MARKS)[number])
     : value;
 
-/** 무엇을 바꿨나. 등급은 서류철의 것만 이름이 온다. 방 문서와 기억은 방 참여자만 볼 수 있어 종류만 보인다. */
+/** 무엇을 바꿨나. 등급은 서류철과 스킬의 것만 이름이 온다. 방 문서와 기억은 방 참여자만 볼 수 있어 종류만 보인다. */
 export function targetLabel({
   kind,
   title,
-}: { kind: string; title: string | null }) {
+  gradeOf,
+}: { kind: string; title: string | null; gradeOf?: string | null }) {
   if (kind === 'GRADE')
-    return title === null ? '방 문서의 등급' : `서류철 "${title}"의 등급`;
+    return title === null
+      ? '방 문서의 등급'
+      : `${kindLabel(gradeOf ?? 'FOLDER')} "${title}"의 등급`;
   if (title === null) return kindLabel(kind);
   return kind === 'INSTRUCTION'
     ? `${markName(title)} 지침`
@@ -180,7 +187,11 @@ function valueLabel(
         return value === 'PENDING' ? '판정 전' : known(gradeNames, value);
       case 'of':
         return known(
-          { THREAD_DOCUMENT: '방 문서', KNOWLEDGE_DOCUMENT: '서류철' },
+          {
+            THREAD_DOCUMENT: '방 문서',
+            KNOWLEDGE_DOCUMENT: '서류철',
+            KNOWLEDGE_SKILL: '스킬',
+          },
           value,
         );
       default:

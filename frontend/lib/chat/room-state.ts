@@ -30,6 +30,7 @@ import type {
   MessageAttachment,
   PresenceParticipant,
   SavedMemory,
+  SkillDraft,
   SystemNoticeFrame,
   WsFrame,
 } from '@/lib/transport/frames';
@@ -131,6 +132,10 @@ export interface RoomMessage {
   memories?: SavedMemory[];
   /** 저장을 부탁받았는데 이 답변에서 저장한 기억이 없다(이슈 #541). 모델이 저장했다고 말했을 수 있어 화면이 알린다. */
   nothingSaved?: boolean;
+  /** 이 AI 답변이 만든 스킬 초안(이슈 #540). 기억과 같은 때 온다. */
+  skillDraft?: SkillDraft | null;
+  /** 스킬을 만들어 달라고 부탁받았는데 이 답변에서 만든 초안이 없다(이슈 #540). nothingSaved와 같은 까닭으로 알린다. */
+  nothingDrafted?: boolean;
   /**
    * 서버가 저장한 생성 시각(ISO-8601, 이슈 #417). 이력은 늘 가지고 있고, 실시간 프레임은 1:1·옛 서버에서는 싣지 않아 null일 수
    * 있다. 한 번 얻은 시각은 null로 되돌리지 않고, 이력으로 다시 받으면 저장값으로 맞춘다.
@@ -711,6 +716,8 @@ function settleStreamingAnswers(
       citations: item.citations ?? target.citations,
       memories: item.memories ?? target.memories,
       nothingSaved: item.nothingSaved ?? target.nothingSaved,
+      skillDraft: item.skillDraft ?? target.skillDraft,
+      nothingDrafted: item.nothingDrafted ?? target.nothingDrafted,
       agent: item.agent ?? target.agent,
     };
     next = clearActivityOf({ ...next, messages }, item.id);
@@ -803,6 +810,8 @@ function toRoomMessage(item: ThreadMessageItem): RoomMessage {
     handoff: item.handoff ?? null,
     memories: item.memories,
     nothingSaved: item.nothingSaved,
+    skillDraft: item.skillDraft,
+    nothingDrafted: item.nothingDrafted,
     createdAt: item.createdAt ?? null,
   };
 }
@@ -950,6 +959,8 @@ function extendAnswer(
     | 'createdAt'
     | 'memories'
     | 'nothingSaved'
+    | 'skillDraft'
+    | 'nothingDrafted'
   >,
 ): RoomState {
   const messages = [...state.messages];
@@ -968,6 +979,8 @@ function extendAnswer(
       // 이력으로 받은 기억은 그 뒤의 취소까지 담고 있어 끝 프레임으로 되돌리지 않는다.
       memories: target.memories?.length ? target.memories : frame.memories,
       nothingSaved: target.nothingSaved || frame.nothingSaved,
+      skillDraft: target.skillDraft ?? frame.skillDraft,
+      nothingDrafted: target.nothingDrafted || frame.nothingDrafted,
     };
     return { ...state, messages };
   }
@@ -1006,6 +1019,8 @@ function extendAnswer(
     createdAt: target.createdAt ?? frame.createdAt ?? null,
     memories: frame.memories?.length ? frame.memories : target.memories,
     nothingSaved: target.nothingSaved || frame.nothingSaved,
+    skillDraft: frame.skillDraft ?? target.skillDraft,
+    nothingDrafted: target.nothingDrafted || frame.nothingDrafted,
   };
   return { ...state, messages };
 }
@@ -1264,7 +1279,8 @@ export function applyFrame(state: RoomState, frame: WsFrame): RoomState {
         !isTerminalStatus(frame.status) &&
         frame.groundingNotice === null &&
         frame.agent === null &&
-        !frame.memories?.length
+        !frame.memories?.length &&
+        !frame.skillDraft
       ) {
         return answered;
       }

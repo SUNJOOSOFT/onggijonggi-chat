@@ -100,7 +100,8 @@ public class KnowledgeDocumentController {
 	@PutMapping("/{documentId}/grade")
 	public Mono<KnowledgeDocumentView> changeGrade(@PathVariable String tenantKey, @PathVariable UUID documentId,
 			@Valid @RequestBody GradeRequest request) {
-		var change = new KnowledgeDocumentService.GradeChange(request.requestId(), request.grade(), request.versionId(), request.expected(),
+		var change = new KnowledgeGradeChange(request.requestId(), request.grade(),
+				request.versionId() == null ? null : request.versionId().toString(), request.expected(),
 				request.expectedPicked(), request.expectedJudged(), request.reason());
 		return as(actor -> documents.changeGrade(tenantKey, documentId, actor, change));
 	}

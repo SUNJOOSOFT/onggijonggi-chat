@@ -232,6 +232,34 @@ class LlmChatStreamServiceTest {
 				.extracting(candidate -> candidate.getToolDefinition().name()).doesNotContain(SaveMemoryTool.NAME);
 	}
 
+	/** 스킬 초안 도구(이슈 #540)는 글 셋만 받는다. 붙이지 않는 턴의 모델에는 보이지 않는다. */
+	@Test
+	void attachesTheSkillDraftToolOnlyWhenTheTurnHasOne() {
+		AtomicReference<Prompt> received = new AtomicReference<>();
+		ChatModel model = mock(ChatModel.class);
+		when(model.getOptions()).thenReturn(ToolCallingChatOptions.builder().build());
+		when(model.stream(any(Prompt.class))).thenAnswer(call -> {
+			received.set(call.getArgument(0));
+			return Flux.empty();
+		});
+		LlmChatStreamService service = new LlmChatStreamService(ChatClient.builder(model), new CurrentTimeTool("Asia/Seoul"), mock(WebTools.class));
+		List<ChatMessage> messages = List.of(new ChatMessage("user", "스킬로 만들어줘"));
+		DraftSkillTool draft = new DraftSkillTool(mock(KnowledgeSkillService.class), UUID.randomUUID(), new CurrentActor(UUID.randomUUID(), "kc-1", "황정민"),
+				UUID.randomUUID(), null, () -> com.onggijonggi.common.document.Grade.NORMAL, () -> true, text -> text);
+
+		service.streamChat(new ChatStreamRequest(UUID.randomUUID(), "test-model", messages, null, null, null, null, null, null, null, null, null, draft))
+				.blockLast();
+		ToolCallback made = ((ToolCallingChatOptions) received.get().getOptions()).getToolCallbacks().stream()
+				.filter(candidate -> candidate.getToolDefinition().name().equals(DraftSkillTool.NAME)).findFirst().orElseThrow();
+		assertThat(made.getToolDefinition().description()).contains("분명히 부탁했을 때만", "하나만", "제품 규칙");
+		assertThat(new ObjectMapper().readTree(made.getToolDefinition().inputSchema()).get("properties").propertyNames())
+				.containsExactlyInAnyOrder("label", "description", "body");
+
+		service.streamChat(new ChatStreamRequest(UUID.randomUUID(), "test-model", messages, null)).blockLast();
+		assertThat(((ToolCallingChatOptions) received.get().getOptions()).getToolCallbacks())
+				.extracting(candidate -> candidate.getToolDefinition().name()).doesNotContain(DraftSkillTool.NAME);
+	}
+
 	/** 스킬 불러오기 도구(이슈 #539)는 설명을 턴마다 새로 만든 그대로 실리고, 다른 도구처럼 턴의 공통 지점을 지난다. */
 	@Test
 	void attachesTheSkillToolOnlyWhenTheTurnHasOne() {

@@ -201,7 +201,7 @@ class KnowledgeAuditPostgresTest {
 	void theReasonIsSentOnlyForTheGradeOfADocument() {
 		UUID document = document(deep, "급여 기준");
 		record(admin, KnowledgeTargetKind.GRADE, document, deep, "LOWERED", "공개된 자료", null,
-				KnowledgeGrade.recorded(Grade.NORMAL, Grade.NORMAL, 1));
+				KnowledgeGrade.recorded(KnowledgeGrade.DOCUMENT, Grade.NORMAL, Grade.NORMAL, 1));
 		Map<String, Object> room = Map.of("of", "THREAD_DOCUMENT", "grade", "NORMAL");
 		long lowered = record(admin, KnowledgeTargetKind.GRADE, UUID.randomUUID(), deep, "LOWERED", "방 안의 글", room, room);
 		long raised = record(admin, KnowledgeTargetKind.GRADE, UUID.randomUUID(), deep, "RAISED", "방 안의 글", room, room);
@@ -251,8 +251,8 @@ class KnowledgeAuditPostgresTest {
 	void theGradeOfADocumentIsShownLikeTheDocument() {
 		UUID document = document(deep, "급여 기준");
 		UUID version = version(document, 1, true);
-		long lowered = record(admin, KnowledgeTargetKind.GRADE, document, deep, "LOWERED", KnowledgeGrade.recorded(Grade.SECRET, Grade.SECRET, null),
-				KnowledgeGrade.recorded(Grade.NORMAL, Grade.NORMAL, null));
+		long lowered = record(admin, KnowledgeTargetKind.GRADE, document, deep, "LOWERED", KnowledgeGrade.recorded(KnowledgeGrade.DOCUMENT, Grade.SECRET, Grade.SECRET, null),
+				KnowledgeGrade.recorded(KnowledgeGrade.DOCUMENT, Grade.NORMAL, Grade.NORMAL, null));
 		record(admin, KnowledgeTargetKind.GRADE, UUID.randomUUID(), deep, "RAISED", Map.of("of", "THREAD_DOCUMENT", "grade", "NORMAL"),
 				Map.of("of", "THREAD_DOCUMENT", "grade", "SECRET"));
 
@@ -270,13 +270,7 @@ class KnowledgeAuditPostgresTest {
 	/** 스킬은 회사의 것이라 이름을 보인다. 기억은 방 참여자의 글이라 목록에도 내용에도 나오지 않는다. */
 	@Test
 	void aSkillShowsItsNameButAMemoryNeverShowsItsText() {
-		UUID skill = UUID.randomUUID();
-		new TransactionTemplate(manager).executeWithoutResult(tx -> {
-			jdbc.update("insert into knw_skl(id, tnn_id, wrk_node_id, name, agn, cur_ver) values (?, ?, ?, 'weekly', '{common}', 1)", skill,
-					tenantId, deep);
-			jdbc.update("insert into knw_skl_ver(skl_id, ver, lbl, dsc, content, user_id) values (?, 1, '주간 보고', '설명', '본문', ?)", skill,
-					admin.userId());
-		});
+		UUID skill = skill("주간 보고");
 		UUID memory = UUID.randomUUID();
 		jdbc.update("insert into knw_mem(id, tnn_id, wrk_node_id, agn, fact, salt, status, thr_id, msg_id, ans_msg_id, user_id, exp_at)"
 				+ " values (?, ?, ?, '{common}', '품의 기준은 오백만 원', 'salt', 'CANDIDATE', ?, ?, ?, ?, now())", memory, tenantId, deep,
@@ -289,6 +283,47 @@ class KnowledgeAuditPostgresTest {
 		assertThat(new JsonMapper().writeValueAsString(all)).doesNotContain("품의", "오백만");
 		for (long seq : List.of(made, remembered))
 			assertStatus(HttpStatus.NOT_FOUND, () -> service.content(tenant, auditor, seq).block());
+	}
+
+	/** 스킬의 등급(#540)도 서류철의 등급처럼 이름과 이유를 보이고, 낮췄으면 먼저 볼 것에 든다. 스킬로 걸러도 나오고, 확인한 기록도 함께 나온다. */
+	@Test
+	void theGradeOfASkillIsShownLikeTheSkill() {
+		UUID skill = skill("주간 보고");
+		long lowered = record(admin, KnowledgeTargetKind.GRADE, skill, deep, "LOWERED", "공개된 양식",
+				KnowledgeGrade.recorded(KnowledgeGrade.SKILL, Grade.SECRET, Grade.INTERNAL, 1),
+				KnowledgeGrade.recorded(KnowledgeGrade.SKILL, Grade.NORMAL, Grade.NORMAL, 1));
+		record(admin, KnowledgeTargetKind.GRADE, document(deep, "급여 기준"), deep, "RAISED", null,
+				KnowledgeGrade.recorded(KnowledgeGrade.DOCUMENT, Grade.SECRET, Grade.SECRET, 1));
+		Map<String, Object> room = Map.of("of", "THREAD_DOCUMENT", "grade", "NORMAL");
+		record(admin, KnowledgeTargetKind.GRADE, UUID.randomUUID(), deep, "RAISED", "방 안의 글", room, room);
+
+		assertThat(changes(filter()).items()).extracting(Change::title, Change::gradeOf, Change::reason, Change::reasonHidden, Change::openable)
+				.containsExactly(tuple(null, null, null, true, false), tuple("급여 기준", KnowledgeTargetKind.FOLDER, null, false, true),
+						tuple("주간 보고", KnowledgeTargetKind.SKILL, "공개된 양식", false, false));
+		assertThat(attention().items()).extracting(Change::seq, Change::signals)
+				.containsExactly(tuple(lowered, List.of(Signal.GRADE_LOWERED)));
+		assertStatus(HttpStatus.NOT_FOUND, () -> service.content(tenant, auditor, lowered).block());
+
+		service.review(tenant, auditor, lowered).block();
+		assertThat(attention().items()).isEmpty();
+		assertThat(changes(new KnowledgeAuditService.Filter(false, KnowledgeTargetKind.SKILL, null, null, null, null, false, null)).items())
+				.extracting(Change::action, Change::title, Change::gradeOf).containsExactly(
+						tuple("REVIEWED", "주간 보고", KnowledgeTargetKind.SKILL), tuple("LOWERED", "주간 보고", KnowledgeTargetKind.SKILL));
+	}
+
+	/** 초안을 반려한 이유는 관리자가 쓴 것이라 보인다. 초안의 이름과 앞뒤 값은 다른 스킬처럼 보이고 본문은 열리지 않는다. */
+	@Test
+	void aSkillDraftIsShownLikeASkillWithTheReasonItWasRejected() {
+		UUID skill = skill("품의 확인");
+		long drafted = record(admin, KnowledgeTargetKind.SKILL, skill, deep, "DRAFTED", null, Map.of("status", "DRAFT", "version", 1));
+		record(admin, KnowledgeTargetKind.SKILL, skill, deep, "APPROVED", Map.of("status", "DRAFT"), Map.of("status", "ACTIVE", "grade", "NORMAL"));
+		record(admin, KnowledgeTargetKind.SKILL, skill, deep, "REJECTED", "이미 있는 스킬", Map.of("status", "DRAFT"), null);
+		record(admin, KnowledgeTargetKind.SKILL, skill, deep, "DELETED", "모르는 글", Map.of("status", "ACTIVE"), null);
+
+		assertThat(changes(filter()).items()).extracting(Change::action, Change::title, Change::gradeOf, Change::reason, Change::reasonHidden)
+				.containsExactly(tuple("DELETED", "품의 확인", null, null, true), tuple("REJECTED", "품의 확인", null, "이미 있는 스킬", false),
+						tuple("APPROVED", "품의 확인", null, null, false), tuple("DRAFTED", "품의 확인", null, null, false));
+		assertStatus(HttpStatus.NOT_FOUND, () -> service.content(tenant, auditor, drafted).block());
 	}
 
 	/** 공통 지침은 그 회사의 모든 전문가 답변에 들어간다. 전문가 한 명의 칸은 아니다. */
@@ -531,7 +566,7 @@ class KnowledgeAuditPostgresTest {
 		UUID document = document(deep, "예산 규정");
 		version(document, 1, true);
 		record(admin, KnowledgeTargetKind.FOLDER, document, deep, "REGISTERED", null, Map.of("version", 1));
-		record(admin, KnowledgeTargetKind.GRADE, document, deep, "RAISED", null, KnowledgeGrade.recorded(Grade.SECRET, Grade.SECRET, 1));
+		record(admin, KnowledgeTargetKind.GRADE, document, deep, "RAISED", null, KnowledgeGrade.recorded(KnowledgeGrade.DOCUMENT, Grade.SECRET, Grade.SECRET, 1));
 		for (long seq = 1; seq <= 4; seq++) age(seq, Duration.ofDays(400));
 
 		service.review(tenant, auditor, 2).block();
@@ -611,10 +646,10 @@ class KnowledgeAuditPostgresTest {
 	void theGradeOfADocumentShowsTheVersionItWasSetOn() {
 		UUID document = document(deep, "급여 기준");
 		version(document, 1, true);
-		long old = record(admin, KnowledgeTargetKind.GRADE, document, deep, "RAISED", KnowledgeGrade.recorded(Grade.NORMAL, Grade.NORMAL, null),
-				KnowledgeGrade.recorded(Grade.SECRET, Grade.SECRET, null));
-		long graded = record(admin, KnowledgeTargetKind.GRADE, document, deep, "LOWERED", KnowledgeGrade.recorded(Grade.SECRET, Grade.SECRET, 1),
-				KnowledgeGrade.recorded(Grade.NORMAL, Grade.NORMAL, 1));
+		long old = record(admin, KnowledgeTargetKind.GRADE, document, deep, "RAISED", KnowledgeGrade.recorded(KnowledgeGrade.DOCUMENT, Grade.NORMAL, Grade.NORMAL, null),
+				KnowledgeGrade.recorded(KnowledgeGrade.DOCUMENT, Grade.SECRET, Grade.SECRET, null));
+		long graded = record(admin, KnowledgeTargetKind.GRADE, document, deep, "LOWERED", KnowledgeGrade.recorded(KnowledgeGrade.DOCUMENT, Grade.SECRET, Grade.SECRET, 1),
+				KnowledgeGrade.recorded(KnowledgeGrade.DOCUMENT, Grade.NORMAL, Grade.NORMAL, 1));
 		assertThat(shown(graded)).containsExactly(tuple(1, false, false, true, true));
 
 		version(document, 2, true);
@@ -844,6 +879,17 @@ class KnowledgeAuditPostgresTest {
 		UUID id = UUID.randomUUID();
 		jdbc.update("insert into knw_doc(id, tnn_id, wrk_node_id, title, agn, user_id) values (?, ?, ?, ?, '{fin}', ?)", id, tenantId, node,
 				title, admin.userId());
+		return id;
+	}
+
+	private UUID skill(String label) {
+		UUID id = UUID.randomUUID();
+		new TransactionTemplate(manager).executeWithoutResult(tx -> {
+			jdbc.update("insert into knw_skl(id, tnn_id, wrk_node_id, name, agn, cur_ver) values (?, ?, ?, 'weekly', '{common}', 1)", id,
+					tenantId, deep);
+			jdbc.update("insert into knw_skl_ver(skl_id, ver, lbl, dsc, content, user_id) values (?, 1, ?, '설명', '본문', ?)", id, label,
+					admin.userId());
+		});
 		return id;
 	}
 

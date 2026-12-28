@@ -5,8 +5,10 @@ import static com.onggijonggi.common.document.Grade.NORMAL;
 import static com.onggijonggi.common.document.Grade.SECRET;
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.onggijonggi.api.chat.SeenGrade.SkillRead;
 import com.onggijonggi.common.document.DocumentGrade;
 import com.onggijonggi.common.document.Grade;
+import com.onggijonggi.common.document.KnowledgeGrade;
 import java.util.HashMap;
 import java.util.Collections;
 import java.util.List;
@@ -121,9 +123,61 @@ class SeenGradeTest {
 		assertThat(old.knowledgeResolved(Map.of())).isEqualTo(old);
 	}
 
+	/** 불러온 조직 스킬(이슈 #540)의 등급도 이어받는다. 방 문서와 서류철을 푸는 때에 빠지지 않고, 판정 전이면 나중에 푼다. */
+	@Test
+	void theGradeOfALoadedSkillIsInheritedAndResolvedLater() {
+		SeenGrade seen = seen(NORMAL, A, null).plus(SeenGrade.knowledge(Collections.singletonMap(B, null))).plus(SeenGrade.skill(A, 1, skill(null, INTERNAL)));
+		assertThat(seen.toJson(json)).isEqualTo("{\"grade\":\"SECRET\",\"floor\":\"INTERNAL\",\"docs\":{\"" + A + "\":null},\"knowledge\":{\"" + B
+				+ "\":null},\"skills\":{\"" + A + ":1\":null}}");
+		SeenGrade read = SeenGrade.fromJson(json, seen.toJson(json));
+		assertThat(read).isEqualTo(seen);
+
+		SeenGrade resolved = read.resolved(Map.of(A, row(NORMAL))).knowledgeResolved(Map.of(B, NORMAL));
+		SkillRead first = new SkillRead(A, 1, true);
+		assertThat(resolved.unjudgedSkills()).containsExactly(first);
+		assertThat(resolved.effective()).isEqualTo(SECRET);
+		assertThat(resolved.skillsResolved(Map.of())).isEqualTo(resolved);
+		assertThat(resolved.skillsResolved(Map.of(new SkillRead(A, 2, true), NORMAL)).effective()).as("다른 버전의 등급").isEqualTo(SECRET);
+		assertThat(resolved.skillsResolved(Map.of(first, NORMAL)).effective()).as("읽을 때 고른 등급보다 낮아지지 않는다").isEqualTo(INTERNAL);
+		assertThat(resolved.skillsResolved(Map.of(first, SECRET)).effective()).isEqualTo(SECRET);
+
+		SeenGrade known = SeenGrade.fromJson(json, SeenGrade.skill(A, 1, skill(INTERNAL, NORMAL)).toJson(json));
+		assertThat(SeenGrade.NONE.plus(known).effective()).isEqualTo(INTERNAL);
+		assertThat(known.skillsResolved(Map.of(first, SECRET)).effective()).as("이미 적힌 등급은 바꾸지 않는다").isEqualTo(INTERNAL);
+		SeenGrade both = known.plus(SeenGrade.skill(A, 2, skill(null, NORMAL)));
+		assertThat(both.skills()).as("버전마다 따로 남는다").hasSize(2);
+		assertThat(both.skillsResolved(Map.of(new SkillRead(A, 2, true), NORMAL)).effective()).isEqualTo(INTERNAL);
+	}
+
+	/** 고르기 전에 읽은 것은 "일반을 골랐다"와 갈라 남긴다. */
+	@Test
+	void aSkillReadBeforeItsGradeWasPickedIsMarked() {
+		SeenGrade seen = SeenGrade.skill(A, 3, skill(NORMAL, null));
+		assertThat(seen.toJson(json)).isEqualTo("{\"grade\":\"SECRET\",\"docs\":{},\"skills\":{\"" + A + ":3:unpicked\":null}}");
+		assertThat(SeenGrade.fromJson(json, seen.toJson(json)).unjudgedSkills()).containsExactly(new SkillRead(A, 3, false));
+	}
+
+	/** 스킬의 등급을 풀어도 함께 쓴 기억은 남아, 기억의 등급을 모르는 동안 기밀로 둔다. */
+	@Test
+	void resolvingASkillKeepsTheMemoriesOfTheAnswer() {
+		SeenGrade seen = SeenGrade.memories(List.of(B)).plus(SeenGrade.skill(A, 1, skill(null, NORMAL)));
+		SeenGrade resolved = SeenGrade.fromJson(json, seen.toJson(json)).skillsResolved(Map.of(new SeenGrade.SkillRead(A, 1, true), NORMAL));
+
+		assertThat(resolved.unjudgedSkills()).isEmpty();
+		assertThat(resolved.memories()).containsOnlyKeys(B);
+		assertThat(resolved.waiting()).isTrue();
+		assertThat(resolved.effective()).isEqualTo(SECRET);
+	}
+
+	private static KnowledgeGrade skill(Grade judged, Grade picked) {
+		return new KnowledgeGrade(judged, picked, null, true, false);
+	}
+
 	@Test
 	void aBrokenValueIsSecretAndStaysSecretWhenInherited() {
-		for (String broken : List.of("{}", "[]", "{\"grade\":\"TOP\",\"docs\":{}}", "{\"grade\":\"NORMAL\",\"docs\":{\"x\":null}}")) {
+		for (String broken : List.of("{}", "[]", "{\"grade\":\"TOP\",\"docs\":{}}", "{\"grade\":\"NORMAL\",\"docs\":{\"x\":null}}",
+				"{\"grade\":\"NORMAL\",\"docs\":{},\"skills\":{\"" + A + "\":\"NORMAL\"}}",
+				"{\"grade\":\"NORMAL\",\"docs\":{},\"skills\":{\"" + A + ":1:x\":\"NORMAL\"}}")) {
 			SeenGrade read = SeenGrade.fromJson(json, broken);
 			assertThat(read.effective()).as(broken).isEqualTo(SECRET);
 			assertThat(SeenGrade.fromJson(json, read.toJson(json)).effective()).isEqualTo(SECRET);

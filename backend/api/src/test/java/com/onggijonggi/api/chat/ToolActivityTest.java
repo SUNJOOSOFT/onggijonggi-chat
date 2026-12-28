@@ -39,6 +39,7 @@ class ToolActivityTest {
 		assertThat(ToolActivity.skillLoad("회의록 작성")).isEqualTo(new ToolActivity("SKILL_LOAD", "회의록 작성"));
 		// 저장할 문장을 방에 미리 보이지 않는다.
 		assertThat(ToolActivity.of(SaveMemoryTool.NAME, "{\"fact\":\"기준은 500만 원이다\"}", json)).contains(new ToolActivity("MEMORY_SAVE", null));
+		assertThat(ToolActivity.of(DraftSkillTool.NAME, "{\"label\":\"품의 확인\"}", json)).contains(new ToolActivity("SKILL_DRAFT", null));
 		assertThat(ToolActivity.of("unknownTool", "{\"x\":1}", json)).contains(new ToolActivity("TOOL", null));
 	}
 
@@ -52,7 +53,7 @@ class ToolActivityTest {
 		assertThat(ToolActivity.of(LoadSkillTool.NAME, "{}", json))
 				.hasValueSatisfying(value -> assertThat(value.kind()).isNotEqualTo("TOOL"));
 		for (Class<?> toolClass : List.of(CurrentTimeTool.class, WebTools.class, ThreadDocumentTool.class, ThreadDocumentCreateTool.class,
-				ThreadConversationTool.class, KnowledgeTool.class, SaveMemoryTool.class)) {
+				ThreadConversationTool.class, KnowledgeTool.class, SaveMemoryTool.class, DraftSkillTool.class)) {
 			for (Method method : toolClass.getDeclaredMethods()) {
 				Tool tool = method.getAnnotation(Tool.class);
 				if (tool == null) {

@@ -2309,6 +2309,73 @@ describe('입퇴장·승인 줄의 시각(이슈 #417)', () => {
   });
 });
 
+describe('skillDraft — 답변이 만든 스킬 초안(이슈 #540)', () => {
+  const draft = {
+    id: 'skill-1',
+    tenantKey: 'beta',
+    label: '품의 확인',
+    waiting: true,
+  };
+  const reviewed = { ...draft, waiting: false };
+  const frame = (status: 'streaming' | 'done' | 'failed'): WsFrame => ({
+    ...(answer('', status) as ChatAnswerFrame),
+    skillDraft: draft,
+  });
+  const history = (skillDraft: ThreadMessageItem['skillDraft']) => ({
+    id: 'agent-msg-1',
+    seq: 1000,
+    athKind: 'AGENT' as const,
+    status: 'COMPLETE' as const,
+    content: '답',
+    authorSubject: null,
+    authorDisplayName: null,
+    createdAt: '2026-12-28T01:00:00Z',
+    completedAt: '2026-12-28T01:00:00Z',
+    attachments: [],
+    skillDraft,
+  });
+
+  it('끝 프레임의 초안을 남기고, 글자 없이 끝나거나 들어올 때 받은 것도 보인다', () => {
+    for (const status of ['done', 'failed'] as const) {
+      const streamed = fold([answer('답', 'streaming'), frame(status)]);
+      expect(chats(streamed)[0].skillDraft).toEqual(draft);
+    }
+    expect(chats(fold([frame('streaming')]))[0].skillDraft).toEqual(draft);
+    // 뒤따르는 조각에는 실리지 않는다.
+    const continued = fold([frame('streaming'), answer('답', 'streaming')]);
+    expect(chats(continued)[0].skillDraft).toEqual(draft);
+  });
+
+  it('이력에서도 읽고, 끝 프레임을 놓친 답변은 이력으로 채운다', () => {
+    const missedEnd = applyHistory(fold([answer('답', 'streaming')]), [
+      history(draft),
+    ]);
+    expect(chats(missedEnd)[0].skillDraft).toEqual(draft);
+  });
+
+  it('부탁받고 만든 것이 없다는 값을 끝 프레임과 이력에서 똑같이 읽는다', () => {
+    const ended = { ...frame('done'), skillDraft: null, nothingDrafted: true };
+    const streamed = fold([answer('만들었습니다', 'streaming'), ended]);
+    expect(chats(streamed)[0].nothingDrafted).toBe(true);
+
+    const item = { ...history(null), nothingDrafted: true };
+    const opened = applyHistory(initialRoomState, [item]);
+    expect(chats(opened)[0].nothingDrafted).toBe(true);
+    expect(chats(applyFrame(opened, frame('done')))[0].nothingDrafted).toBe(
+      true,
+    );
+    const missedEnd = applyHistory(fold([answer('답', 'streaming')]), [item]);
+    expect(chats(missedEnd)[0].nothingDrafted).toBe(true);
+  });
+
+  it('이력이 담은 검토 결과를 늦게 온 끝 프레임이 되돌리지 않는다', () => {
+    const opened = applyHistory(initialRoomState, [history(reviewed)]);
+    expect(chats(applyFrame(opened, frame('done')))[0].skillDraft).toEqual(
+      reviewed,
+    );
+  });
+});
+
 describe('memories — 답변이 저장한 기억(이슈 #541)', () => {
   const saved = {
     id: 'mem-1',

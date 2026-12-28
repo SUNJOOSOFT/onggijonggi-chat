@@ -35,11 +35,12 @@ class TaggingWorkerTest {
 
 	private final TagStore store = mock(TagStore.class);
 	private final KnowledgeTagStore knowledge = mock(KnowledgeTagStore.class);
+	private final SkillTagStore skills = mock(SkillTagStore.class);
 	private final Tagger tagger = mock(Tagger.class);
 	private final IngestionWorkers workers = mock(IngestionWorkers.class);
 	private final TaggingProperties settings = TaggingClientTest.properties("http://unused");
 	private final TagIndex index = mock(TagIndex.class);
-	private final TaggingWorker worker = new TaggingWorker(store, knowledge, tagger, index, mock(ChunkIndex.class), workers, settings);
+	private final TaggingWorker worker = new TaggingWorker(store, knowledge, skills, tagger, index, mock(ChunkIndex.class), workers, settings);
 	private final List<TagStore.Target> targets = List.of(target(), target(), target());
 
 	@AfterEach
@@ -198,6 +199,30 @@ class TaggingWorkerTest {
 		verify(index, times(3)).write(any(), any(), anyString());
 	}
 
+	/** 방 문서 → 서류철 → 스킬 순서로 한 건씩 한다. 서류철이 일시 장애로 실패하면 같은 바퀴에 스킬을 부르지 않는다. */
+	@Test
+	void aSkillIsJudgedOnlyWhenNoDocumentWaits() {
+		RunStore.Job folder = knowledgeTarget();
+		var skill = new SkillTagStore.Target(UUID.randomUUID(), UUID.randomUUID(), 2, "이름", "설명", "본문");
+		when(store.targets(anyString(), anyInt())).thenReturn(List.of());
+		when(knowledge.next(anyString())).thenReturn(Optional.of(folder), Optional.empty());
+		when(skills.next(settings.fingerprint())).thenReturn(Optional.of(skill));
+		when(tagger.tag(folder)).thenThrow(EtlFailure.transientFailure("TAGGING_UNAVAILABLE", "끊김", null));
+		var tags = new TagPrompt.Tags("기타", List.of(), "", Grade.INTERNAL, "이유");
+		when(tagger.tag("이름\n설명\n\n본문")).thenReturn(tags).thenThrow(EtlFailure.transientFailure("TAGGING_UNAVAILABLE", "끊김", null))
+				.thenThrow(EtlFailure.permanent("TAGGING_REJECTED", "HTTP 400"));
+		worker.start();
+
+		assertThat(worker.cycle()).isZero();
+		verify(skills, never()).next(anyString());
+		assertThat(worker.cycle()).isEqualTo(1);
+		verify(skills).saveDone(skill, tags, settings.fingerprint(), settings.retryFirstDelay(), settings.retryDelay());
+		assertThat(worker.cycle()).as("일시 장애면 쉰다").isZero();
+		assertThat(worker.cycle()).as("영구 실패는 다음으로 넘어간다").isEqualTo(1);
+		verify(skills).saveFailed(skill, "TAGGING_UNAVAILABLE", settings.fingerprint(), settings.retryFirstDelay(), settings.retryDelay());
+		verify(skills).saveFailed(skill, "TAGGING_REJECTED", settings.fingerprint(), settings.permanentRetryDelay(), settings.permanentRetryDelay());
+	}
+
 	@Test
 	void aKnowledgeFailureIsRecordedLikeAThreadDocumentFailure() {
 		RunStore.Job folder = knowledgeTarget();
@@ -233,13 +258,13 @@ class TaggingWorkerTest {
 		ChunkIndex chunks = mock(ChunkIndex.class);
 		when(workers.isRunning()).thenReturn(true);
 		when(chunks.prepared()).thenReturn(true);
-		var disabled = new TaggingWorker(store, knowledge, tagger, index, chunks, workers, TaggingClientTest.properties(""));
+		var disabled = new TaggingWorker(store, knowledge, skills, tagger, index, chunks, workers, TaggingClientTest.properties(""));
 
 		disabled.start();
 		Thread.sleep(300);
 
 		assertThat(disabled.isRunning()).isFalse();
-		verifyNoInteractions(store, knowledge, tagger, index);
+		verifyNoInteractions(store, knowledge, skills, tagger, index);
 	}
 
 	private static RunStore.Job knowledgeTarget() {

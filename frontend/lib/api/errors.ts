@@ -26,6 +26,8 @@ export type BffErrorCode =
   | 'KNOWLEDGE_NODE_NOT_ATTACHABLE' // 409 CORE — 비활성 조직이라 서류철을 붙일 수 없음(#536)
   | 'SKILL_VERSION_CONFLICT' // 409 CORE — 보고 고친 스킬 버전 뒤에 다른 관리자의 저장이 있음(#540)
   | 'SKILL_STATE_CONFLICT' // 409 CORE — 스킬이 이미 그 상태이거나 초안이라 바꿀 수 없음(#540)
+  | 'SKILL_DRAFT_MOVED' // 409 CORE — 승인하려는 초안이 화면에서 본 조직에 있지 않음(#540)
+  | 'SKILL_ALREADY_THERE' // 409 CORE — 옮기려는 조직에 이미 있음(#540)
   | 'SKILL_NAME_TAKEN' // 409 CORE — 회사에 이름이 같은 스킬이 있음(#540)
   | 'SKILL_NAME_RESERVED' // 409 CORE — 제품 기본 스킬의 이름임(#540)
   | 'SKILL_NODE_NOT_ATTACHABLE' // 409 CORE — 비활성 조직이라 스킬을 붙이거나 켤 수 없음(#540)
@@ -33,6 +35,7 @@ export type BffErrorCode =
   | 'SKILL_LABEL_INVALID' // 400 CORE — 스킬의 보이는 이름이 비었거나 길거나 한 줄이 아님(#540)
   | 'SKILL_DESCRIPTION_INVALID' // 400 CORE — 스킬 설명이 비었거나 길거나 한 줄이 아님(#540)
   | 'SKILL_BODY_INVALID' // 400 CORE — 스킬 본문이 비었거나 길거나 저장할 수 없는 문자가 있음(#540)
+  | 'SKILL_SECRET_IN_COMMON' // 409 CORE — 모든 협업방에서 쓰이는 조직에 기밀 스킬을 두려 함(#540)
   | 'KNOWLEDGE_SECRET_IN_COMMON' // 409 CORE — 모든 협업방에서 쓰이는 조직에 기밀 서류철을 두려 함(#545)
   | 'INSTRUCTION_VERSION_CONFLICT' // 409 CORE — 보고 고친 지침 버전 뒤에 다른 관리자의 저장이 있음(#535)
   | 'INSTRUCTION_TOO_LONG' // 400 CORE — 지침이 글자 수 상한을 넘음(#535)
@@ -110,6 +113,10 @@ const FRIENDLY_BY_CODE: Record<string, string> = {
     '다른 관리자가 먼저 저장했어요. 바뀐 글을 확인한 뒤 다시 시도해 주세요.',
   SKILL_STATE_CONFLICT:
     '스킬 상태가 방금 바뀌었어요. 목록을 확인한 뒤 다시 시도해 주세요.',
+  SKILL_DRAFT_MOVED:
+    '초안이 그사이 다른 조직으로 옮겨졌어요. 지금 조직을 확인한 뒤 다시 시도해 주세요.',
+  SKILL_ALREADY_THERE:
+    '이미 그 조직에 있는 스킬이에요. 다른 조직을 골라 주세요.',
   // 이름은 회사 전체에서 겹치지 않아야 해, 지금 보는 조직의 목록에는 없을 수 있다.
   SKILL_NAME_TAKEN:
     '이름이 같은 스킬이 이미 있어요. 다른 조직에 있거나 사용 안 함인 것도 셉니다. 다른 이름을 적어 주세요.',
@@ -125,6 +132,8 @@ const FRIENDLY_BY_CODE: Record<string, string> = {
     '설명은 줄바꿈이나 보이지 않는 문자 없이 한 줄로, 글자 수 상한 안에서 적어 주세요.',
   SKILL_BODY_INVALID:
     '본문이 비었거나 글자 수 상한을 넘었거나 저장할 수 없는 문자가 있어요. 붙여 넣은 글을 확인해 주세요.',
+  SKILL_SECRET_IN_COMMON:
+    '모든 협업방에서 쓰이는 조직에는 기밀 스킬을 둘 수 없어요. 다른 조직이나 등급을 골라 주세요.',
   KNOWLEDGE_SECRET_IN_COMMON:
     '모든 협업방에서 쓰이는 조직에는 기밀 서류철을 둘 수 없어요. 다른 조직을 골라 주세요.',
   INSTRUCTION_VERSION_CONFLICT:

@@ -24,6 +24,9 @@ record SpeakerLabels(ZoneId zone, Instant now) {
 	/** 저장 표시의 첫머리. */
 	static final String SAVE_MARK = SaveMemoryTool.NAME;
 
+	/** 스킬 초안 표시의 첫머리. */
+	static final String DRAFT_MARK = DraftSkillTool.NAME + "로 만든 초안";
+
 	static final String UNKNOWN = "알 수 없는 참여자";
 
 	private static final DateTimeFormatter THIS_YEAR = DateTimeFormatter.ofPattern("MM/dd HH:mm");
@@ -92,7 +95,17 @@ record SpeakerLabels(ZoneId zone, Instant now) {
 			default -> null;
 		};
 		if (state == null) return memory.status().equals("CANCELLED") ? "(취소된 기억)" : "(쓰지 않는 기억)";
-		String fact = memory.fact().replaceAll("[\\[\\]\\p{C}\\p{Zl}\\p{Zp}]", " ").replace('"', '\'');
-		return "\"" + fact + "\" (" + state + ")";
+		return quoted(memory.fact()) + " (" + state + ")";
+	}
+
+	/** 앞 답변이 스킬 초안을 만들었는지(이슈 #540) 적는 표시. saved와 같은 까닭으로 붙이고, 적을 것이 없으면 null이다. */
+	static String drafted(SkillDraftView draft, boolean nothingDrafted) {
+		if (draft == null) return nothingDrafted ? "[" + DRAFT_MARK + " 없음]" : null;
+		return "[" + DRAFT_MARK + ": " + quoted(draft.label()) + (draft.waiting() ? " (승인 대기)]" : " (관리자 확인을 마침)]");
+	}
+
+	/** 표시를 닫거나 줄을 바꾸는 글자를 뺀다. */
+	private static String quoted(String text) {
+		return "\"" + text.replaceAll("[\\[\\]\\p{C}\\p{Zl}\\p{Zp}]", " ").replace('"', '\'') + "\"";
 	}
 }

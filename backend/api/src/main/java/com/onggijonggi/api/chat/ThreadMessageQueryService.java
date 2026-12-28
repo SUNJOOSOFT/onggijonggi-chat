@@ -60,17 +60,19 @@ public class ThreadMessageQueryService implements SpeakerNames {
 	private final RankedDisplayNames rankedDisplayNames;
 	private final MsgFileService msgFileService;
 	private final ThreadMemoryService memories;
+	private final KnowledgeSkillService skills;
 	private final ObjectMapper objectMapper;
 
 	public ThreadMessageQueryService(MsgRepository msgRepository, ThrMbrRepository thrMbrRepository,
 			AppUserRepository appUserRepository, RankedDisplayNames rankedDisplayNames,
-			MsgFileService msgFileService, ThreadMemoryService memories, ObjectMapper objectMapper) {
+			MsgFileService msgFileService, ThreadMemoryService memories, KnowledgeSkillService skills, ObjectMapper objectMapper) {
 		this.msgRepository = msgRepository;
 		this.thrMbrRepository = thrMbrRepository;
 		this.appUserRepository = appUserRepository;
 		this.rankedDisplayNames = rankedDisplayNames;
 		this.msgFileService = msgFileService;
 		this.memories = memories;
+		this.skills = skills;
 		this.objectMapper = objectMapper;
 	}
 
@@ -142,6 +144,10 @@ public class ThreadMessageQueryService implements SpeakerNames {
 		return ascending;
 	}
 
+	/** 답변마다 저장한 기억(이슈 #541)과 만든 스킬 초안(이슈 #540). */
+	private record Saved(Map<UUID, List<MemoryView>> memories, Map<UUID, SkillDraftView> drafts) {
+	}
+
 	/**
 	* HUMAN 메시지의 thrMbrId → userId → keycloakSubj를 한 번에 모아 조회하고, subject도 중복
 	* 없이 조회한다(#128의 CollabThreadController.summariesFor와 같은 이유) — 같은 사람이 여러
@@ -154,8 +160,10 @@ public class ThreadMessageQueryService implements SpeakerNames {
 						messages.stream().map(Msg::getId).toList())))
 				.zipWith(Mono.fromCallable(() -> askableMsgIds(messages)))
 				.zipWith(Mono.fromCallable(() -> askedByAnswer(messages)))
-				.zipWith(Mono.fromCallable(() -> memories.byAnswer(messages.stream().filter(msg -> msg.getAthKind() == AthKind.AGENT)
-						.map(Msg::getId).toList(), requesterSubject)))
+				.zipWith(Mono.fromCallable(() -> {
+					List<UUID> answers = messages.stream().filter(msg -> msg.getAthKind() == AthKind.AGENT).map(Msg::getId).toList();
+					return new Saved(memories.byAnswer(answers, requesterSubject), skills.draftsByAnswer(answers));
+				}))
 				.subscribeOn(Schedulers.boundedElastic())
 				.flatMap(lookups -> {
 					Map<UUID, String> subjectByThrMbrId = lookups.getT1().getT1().getT1().getT1();
@@ -164,7 +172,7 @@ public class ThreadMessageQueryService implements SpeakerNames {
 					Map<UUID, ApprovalNotice> approvalByMsgId = approvalNotices(messages);
 					Set<UUID> askable = lookups.getT1().getT1().getT2();
 					Map<UUID, UUID> askedByAnswer = lookups.getT1().getT2();
-					Map<UUID, List<MemoryView>> memoriesByAnswer = lookups.getT2();
+					Saved saved = lookups.getT2();
 					Set<String> subjects = new HashSet<>(subjectByThrMbrId.values());
 					noticeByMsgId.values().forEach(notice -> subjects.add(notice.subject()));
 					approvalByMsgId.values().forEach(notice -> {
@@ -187,7 +195,7 @@ public class ThreadMessageQueryService implements SpeakerNames {
 													&& requesterSubject != null
 													&& requesterSubject.equals(subjectOf(msg, subjectByThrMbrId)),
 											askedByAnswer.get(msg.getId()),
-											memoriesByAnswer.getOrDefault(msg.getId(), List.of()),
+											saved.memories().getOrDefault(msg.getId(), List.of()), saved.drafts().get(msg.getId()),
 											objectMapper))
 									.toList());
 				});

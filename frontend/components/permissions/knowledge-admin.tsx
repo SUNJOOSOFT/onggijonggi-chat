@@ -41,7 +41,7 @@ export function KnowledgeAdmin() {
   const pathname = usePathname();
   const address = useSearchParams();
   const requested = address.get('tab');
-  /** 지식 감사 화면(이슈 #546)에서 넘어올 때 보던 회사. */
+  /** 다른 화면의 링크가 고른 회사(이슈 #540, #546). 처음 열 때만 쓴다. */
   const from = useRef(address.get('tenant'));
   const tab: Tab =
     TABS.find(({ key }) => key === requested)?.key ?? TABS[0].key;

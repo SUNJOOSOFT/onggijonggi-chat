@@ -1,11 +1,16 @@
 package com.onggijonggi.api.chat;
 
+import com.onggijonggi.common.document.DocumentGrade;
 import com.onggijonggi.common.document.Grade;
 import com.onggijonggi.common.document.KnowledgeGrade;
 import com.onggijonggi.common.knowledge.KnowledgeAuditEntry;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
+import java.util.function.Function;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -39,7 +44,17 @@ public record KnowledgeDocumentView(UUID id, UUID nodeId, String title, List<Str
 	 * @param reason AI가 그렇게 판정한 이유
 	 * @param error 판정에 실패한 이유(코드). nextAt에 다시 한다. 판정했거나 아직 시도하지 않았으면 둘 다 null이다
 	 */
-	public record Grading(String grade, Grade picked, String judged, String reason, String error, Instant nextAt, KnowledgeGrade.Block blocked) { }
+	public record Grading(String grade, Grade picked, String judged, String reason, String error, Instant nextAt, KnowledgeGrade.Block blocked) {
+
+		/** 태그의 grd_rsn, err, next_at을 함께 읽은 행에서 만든다. blocked는 서류철과 스킬(#540)의 쓰이는 조건이 달라 받는다. */
+		static Grading of(ResultSet rs, KnowledgeGrade grade, Function<KnowledgeGrade, KnowledgeGrade.Block> blocked) throws SQLException {
+			// 이미 판정한 버전을 다시 판정하다 실패한 것은 알리지 않는다. 앞 판정을 그대로 쓴다.
+			String error = grade.judged() == null && grade.tagging() ? rs.getString("err") : null;
+			Timestamp next = error == null ? null : rs.getTimestamp("next_at");
+			return new Grading(DocumentGrade.name(grade.settled()), grade.picked(), KnowledgeGradeChange.judgedName(grade), rs.getString("grd_rsn"),
+					error, next == null ? null : next.toInstant(), blocked.apply(grade));
+		}
+	}
 
 	/**
 	 * 공통 지식 변경 기록 한 줄. before·after에는 바뀐 속성만 있고 파일 내용은 없다. 이름을 못 찾으면 actorName이 null이다.
