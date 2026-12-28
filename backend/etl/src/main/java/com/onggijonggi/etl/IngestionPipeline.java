@@ -27,7 +27,7 @@ public class IngestionPipeline {
 		}
 	}
 
-	private final RunStore runs;
+	private final RunQueue runs;
 	private final SourceReader sources;
 	private final TextExtractor extractor;
 	private final Chunker chunker;
@@ -35,7 +35,7 @@ public class IngestionPipeline {
 	private final ChunkIndex index;
 	private final EtlProperties properties;
 
-	public IngestionPipeline(RunStore runs, SourceReader sources, TextExtractor extractor, Chunker chunker,
+	public IngestionPipeline(RunQueue runs, SourceReader sources, TextExtractor extractor, Chunker chunker,
 			EmbeddingClient embeddings, ChunkIndex index, EtlProperties properties) {
 		this.runs = runs;
 		this.sources = sources;

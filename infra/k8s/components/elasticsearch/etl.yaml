@@ -11,7 +11,8 @@ spec:
   template:
     metadata: {labels: {app: etl}}
     spec:
-      terminationGracePeriodSeconds: 20
+      # 방 문서·서류철 회차(8초씩)와 태깅(5초)을 기다린 뒤 끝낸다.
+      terminationGracePeriodSeconds: 30
       initContainers:
         - name: wait-deps
           image: postgres:16-alpine

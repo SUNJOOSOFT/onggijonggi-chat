@@ -21,12 +21,13 @@ import org.springframework.stereotype.Component;
 public class IngestionWorkers implements SmartLifecycle {
 
 	private static final Logger log = LoggerFactory.getLogger(IngestionWorkers.class);
-	/** 종료 시 처리 중인 회차를 기다리는 상한. compose 종료 유예(etl은 20초) 안에 Spring 종료까지 끝나야 한다. */
+	/** 종료 시 처리 중인 회차를 기다리는 상한. 방 문서·서류철(#536) 워커와 태깅(5초)이 차례로 기다리므로
+	 *  최대 21초이고, 컨테이너 종료 유예(etl은 30초) 안에 Spring 종료까지 끝나야 한다. */
 	private static final Duration STOP_WAIT = Duration.ofSeconds(8);
 	/** 기동 때 검색 인덱스 준비가 실패하면 다시 시도하는 간격. */
 	private static final Duration INDEX_RETRY = Duration.ofSeconds(30);
 
-	private final RunStore runs;
+	private final RunQueue runs;
 	private final IngestionPipeline pipeline;
 	private final EmbeddingClient embeddings;
 	private final ChunkIndex index;
@@ -40,7 +41,7 @@ public class IngestionWorkers implements SmartLifecycle {
 	/** 기동 때 검색 인덱스를 준비하는 스레드. 종료 때 재시도 대기·이전 대기를 끊는다. */
 	private volatile Thread preparer;
 
-	public IngestionWorkers(RunStore runs, IngestionPipeline pipeline, EmbeddingClient embeddings, ChunkIndex index,
+	public IngestionWorkers(RunQueue runs, IngestionPipeline pipeline, EmbeddingClient embeddings, ChunkIndex index,
 			EtlProperties properties) {
 		this.runs = runs;
 		this.pipeline = pipeline;
