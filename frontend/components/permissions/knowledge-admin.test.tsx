@@ -88,8 +88,14 @@ vi.mock('./knowledge-memories', () => ({
     tenantKey === 'beta' ? { waiting: 3, nodes: {} } : null,
     vi.fn(),
   ],
-  KnowledgeMemories: ({ tenant }: { tenant: { name: string } }) => (
-    <p>기억 화면 {tenant.name}</p>
+  KnowledgeMemories: ({
+    tenant,
+    initialView,
+  }: { tenant: { name: string }; initialView: string | null }) => (
+    <p>
+      기억 화면 {tenant.name}
+      {initialView && ` ${initialView}`}
+    </p>
   ),
 }));
 
@@ -167,6 +173,15 @@ it('주소의 탭으로 열고, 모르는 탭이면 지침을 연다', async () 
   render(<KnowledgeAdmin />);
   await screen.findByText('기억 화면 에이스');
   tab('기억');
+  cleanup();
+  address.query = 'tab=memories&tenant=beta&view=ended';
+  render(<KnowledgeAdmin />);
+  await screen.findByText('기억 화면 베타 ended');
+  for (const company of ['acme', 'beta'])
+    fireEvent.change(screen.getByLabelText(/회사/), {
+      target: { value: company },
+    });
+  await screen.findByText('기억 화면 베타');
   cleanup();
   address.query = 'tab=unknown';
   render(<KnowledgeAdmin />);

@@ -61,7 +61,8 @@ public class KnowledgeMemoryService {
 			+ " and p.wrk_node_id = m.wrk_node_id and p.status = 'REPLACED' and p.fact is not null as revives,"
 			+ " used.total as uses, used.last_at from knw_mem m join wrk_node n on n.id = m.wrk_node_id left join knw_mem p on p.id = m.prv_id"
 			+ " cross join lateral (select count(*) as total, max(created_at) as last_at from knw_mem_use where mem_id = m.id) used where m.tnn_id = ? and ";
-	private static final List<String> EVENT_VALUES = List.of("status", "nodeId", "replaces", "withoutReplacing", "grade");
+	private static final List<String> EVENT_VALUES = List.of("status", "nodeId", "replaces", "withoutReplacing", "grade",
+			KnowledgeRevert.REVERTED_SEQ);
 	private static final String NEWEST = " order by m.created_at desc, m.id desc";
 
 	private final JdbcTemplate jdbc;

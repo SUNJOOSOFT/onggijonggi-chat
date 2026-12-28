@@ -48,12 +48,13 @@ import tools.jackson.databind.ObjectMapper;
  *               방에서 읽는 쪽은 OrganizationSkills다.
  */
 @Service
-public class KnowledgeSkillService {
+public class KnowledgeSkillService implements KnowledgeReverter {
 
 	static final int MAX_LABEL_LENGTH = 60;
 
 	private static final String APPROVED = "APPROVED";
 	private static final String REJECTED = "REJECTED";
+	private static final String RESTORED = "RESTORED";
 	/** 이동 요청의 값 가운데 관리자가 본 상태. */
 	private static final String EXPECTED_STATUS = "expectedStatus";
 
@@ -330,12 +331,17 @@ public class KnowledgeSkillService {
 			if (before.status().equals("DRAFT")) throw KnowledgeSkillException.stateConflict();
 			KnowledgeGrade now = before.grade();
 			KnowledgeGrade next = change.next(String.valueOf(before.version()), now).orElseThrow(KnowledgeSkillException::stateConflict);
-			jdbc.update("update knw_skl set hmn_grd = ?, hmn_grd_user_id = ?, chc_grd = ?, chc_ver = ?, updated_at = now() where id = ?",
-					next.picked().name(), actor.userId(), next.checked() == null ? null : next.checked().name(),
-					next.checked() == null ? null : before.version(), skill);
-			return new KnowledgeChange(skill, before.node(), KnowledgeGrade.recorded(KnowledgeGrade.SKILL, now.settled(), now.picked(), before.version()),
-					KnowledgeGrade.recorded(KnowledgeGrade.SKILL, next.settled(), next.picked(), before.version()), null, null);
+			return setGrade(before, actor, next);
 		}).targetId());
+	}
+
+	private KnowledgeChange setGrade(Skill before, CurrentActor actor, KnowledgeGrade next) {
+		KnowledgeGrade now = before.grade();
+		jdbc.update("update knw_skl set hmn_grd = ?, hmn_grd_user_id = ?, chc_grd = ?, chc_ver = ?, updated_at = now() where id = ?",
+				next.picked().name(), actor.userId(), next.checked() == null ? null : next.checked().name(),
+				next.checked() == null ? null : before.version(), before.id());
+		return new KnowledgeChange(before.id(), before.node(), KnowledgeGrade.recorded(KnowledgeGrade.SKILL, now.settled(), now.picked(), before.version()),
+				KnowledgeGrade.recorded(KnowledgeGrade.SKILL, next.settled(), next.picked(), before.version()), null, null);
 	}
 
 	/** @param expectedVersion 관리자가 보고 고친 버전. 지금 버전과 다르면 저장하지 않는다. */
@@ -348,21 +354,29 @@ public class KnowledgeSkillService {
 
 	/** 이전 버전의 글로 새 버전을 쌓는다. 옛 버전은 그대로 둔다. */
 	public KnowledgeSkillsView.Saved restore(String tenantKey, UUID skill, CurrentActor actor, UUID requestId, int expectedVersion, int version) {
-		return addVersion(request(tenantKey, actor, requestId, skill, "RESTORED", Map.of("version", version)), actor, expectedVersion, version,
-				() -> jdbc.query("select lbl, dsc, content from knw_skl_ver where skl_id = ? and ver = ?", (rs, row) -> text(rs), skill, version)
-						.stream().findFirst().orElseThrow(KnowledgeSkillService::notFound));
+		return addVersion(request(tenantKey, actor, requestId, skill, RESTORED, Map.of("version", version)), actor, expectedVersion, version,
+				() -> textOf(skill, version));
+	}
+
+	private Text textOf(UUID skill, int version) {
+		return jdbc.query("select lbl, dsc, content from knw_skl_ver where skl_id = ? and ver = ?", (rs, row) -> text(rs), skill, version)
+				.stream().findFirst().orElseThrow(KnowledgeSkillService::notFound);
 	}
 
 	public KnowledgeSkillsView.Skill changeAgents(String tenantKey, UUID skill, CurrentActor actor, UUID requestId, Set<String> agents) {
 		List<String> marks = KnowledgeDocumentService.agents(agents);
 		KnowledgeRequest request = request(tenantKey, actor, requestId, skill, "AGENTS_CHANGED", Map.of("agents", Set.copyOf(marks)));
 		return view(change(request, null, locked -> {
-			Set<String> before = Set.copyOf(locked.skill().agents());
 			// 기록 없는 성공으로 답하면 늦게 온 재전송이 나중 변경을 되돌릴 수 있다. 아래도 같다.
-			if (before.equals(Set.copyOf(marks))) throw KnowledgeSkillException.stateConflict();
-			jdbc.update("update knw_skl set agn = ?, updated_at = now() where id = ?", marks.toArray(String[]::new), skill);
-			return new KnowledgeChange(skill, locked.skill().node(), Map.of("agents", before), Map.of("agents", Set.copyOf(marks)), null, null);
+			if (Set.copyOf(locked.skill().agents()).equals(Set.copyOf(marks))) throw KnowledgeSkillException.stateConflict();
+			return setAgents(locked.skill(), marks);
 		}).targetId());
+	}
+
+	private KnowledgeChange setAgents(Skill before, List<String> marks) {
+		jdbc.update("update knw_skl set agn = ?, updated_at = now() where id = ?", marks.toArray(String[]::new), before.id());
+		return new KnowledgeChange(before.id(), before.node(), Map.of("agents", Set.copyOf(before.agents())), Map.of("agents", Set.copyOf(marks)),
+				null, null);
 	}
 
 	/** @param expectedStatus 관리자가 본 상태. 초안 화면이 이미 승인된 스킬을 옮기지 않게 한다. null이면 보지 않는다 */
@@ -371,27 +385,37 @@ public class KnowledgeSkillService {
 		if (expectedStatus != null) values.put(EXPECTED_STATUS, expectedStatus);
 		return view(change(request(tenantKey, actor, requestId, skill, "NODE_MOVED", values), node, locked -> {
 			if (expectedStatus != null && !locked.skill().status().equals(expectedStatus)) throw KnowledgeSkillException.stateConflict();
-			UUID before = locked.skill().node();
-			if (before.equals(node)) throw KnowledgeSkillException.alreadyThere();
-			requireAttachable(locked.node());
-			// 판정 전이면 옮길 수 있다. 판정이 기밀로 나오면 답변에서 빠진다(KnowledgeGrade.blocked).
-			requireNotSecret(locked.node(), locked.skill().grade().known());
-			jdbc.update("update knw_skl set wrk_node_id = ?, updated_at = now() where id = ?", node, skill);
-			return new KnowledgeChange(skill, node, Map.of("nodeId", before.toString()), Map.of("nodeId", node.toString()), null, null);
+			if (locked.skill().node().equals(node)) throw KnowledgeSkillException.alreadyThere();
+			return setNode(locked);
 		}).targetId());
+	}
+
+	/** 잠근 노드로 옮긴다. */
+	private KnowledgeChange setNode(Locked locked) {
+		Skill before = locked.skill();
+		UUID node = locked.node().id();
+		requireAttachable(locked.node());
+		// 판정 전이면 옮길 수 있다. 판정이 기밀로 나오면 답변에서 빠진다(KnowledgeGrade.blocked).
+		requireNotSecret(locked.node(), before.grade().known());
+		jdbc.update("update knw_skl set wrk_node_id = ?, updated_at = now() where id = ?", node, before.id());
+		return new KnowledgeChange(before.id(), node, Map.of("nodeId", before.node().toString()), Map.of("nodeId", node.toString()), null, null);
 	}
 
 	/** 초안은 여기서 켜지 않는다. 승인을 거쳐야 한다. */
 	public KnowledgeSkillsView.Skill setEnabled(String tenantKey, UUID skill, CurrentActor actor, UUID requestId, boolean enabled) {
-		String from = enabled ? "DISABLED" : "ACTIVE";
-		String to = enabled ? "ACTIVE" : "DISABLED";
 		return view(change(request(tenantKey, actor, requestId, skill, enabled ? "ENABLED" : "DISABLED", Map.of()), null, locked -> {
-			if (!locked.skill().status().equals(from)) throw KnowledgeSkillException.stateConflict();
-			// 쓰지 않는 스킬은 노드를 끄는 것을 막지 않아, 그사이 노드가 꺼졌을 수 있다.
-			if (enabled) requireAttachable(locked.node());
-			jdbc.update("update knw_skl set status = ?, updated_at = now() where id = ?", to, skill);
-			return new KnowledgeChange(skill, locked.skill().node(), Map.of("status", from), Map.of("status", to), null, null);
+			if (!locked.skill().status().equals(enabled ? "DISABLED" : "ACTIVE")) throw KnowledgeSkillException.stateConflict();
+			return setStatus(locked, enabled);
 		}).targetId());
+	}
+
+	private KnowledgeChange setStatus(Locked locked, boolean enabled) {
+		Skill before = locked.skill();
+		String to = enabled ? "ACTIVE" : "DISABLED";
+		// 쓰지 않는 스킬은 노드를 끄는 것을 막지 않아, 그사이 노드가 꺼졌을 수 있다.
+		if (enabled) requireAttachable(locked.node());
+		jdbc.update("update knw_skl set status = ?, updated_at = now() where id = ?", to, before.id());
+		return new KnowledgeChange(before.id(), before.node(), Map.of("status", before.status()), Map.of("status", to), null, null);
 	}
 
 	/** 목록과 답변에서 빠지고 되살릴 수 없다. 글과 기록은 남긴다. 초안은 이유를 남기고 반려해야 한다. */
@@ -408,6 +432,64 @@ public class KnowledgeSkillService {
 		return new KnowledgeChange(before.id(), before.node(), before.values(), null, before.text().hash(), null);
 	}
 
+	// ------------------------------------------------------------------ 되돌리기
+
+	@Override
+	public Map<Long, KnowledgeAuditView.Revert> revertStates(UUID tenant, List<RecordedChange> changes) {
+		Map<Long, KnowledgeAuditView.Revert> states = new HashMap<>();
+		UUID[] ids = changes.stream().map(change -> change.entry().targetId()).distinct().toArray(UUID[]::new);
+		for (Skill skill : skills("s.tnn_id = ? and s.id = any(?)", tenant, ids))
+			changes.stream().filter(change -> change.entry().targetId().equals(skill.id()))
+					.forEach(change -> states.put(change.entry().seq(), revertState(change, skill)));
+		return states;
+	}
+
+	/** 지금 상태가 기록의 "바뀐 뒤"와 같은지 본다. 앞 값이 지금의 규칙에 맞는지는 되돌릴 때 본다. */
+	private static KnowledgeAuditView.Revert revertState(RecordedChange change, Skill skill) {
+		if (Set.of("DRAFTED", APPROVED, REJECTED).contains(change.action())) return KnowledgeAuditView.Revert.DRAFT;
+		if (skill.status().equals("DELETED")) return KnowledgeAuditView.Revert.DELETED;
+		if (change.grade()) return change.gradeState(skill.grade(), skill.version());
+		return switch (change.action()) {
+			case "CREATED" -> KnowledgeAuditView.Revert.CREATED;
+			case "SAVED", RESTORED -> RecordedChange.version(change.before()) == null ? KnowledgeAuditView.Revert.UNSUPPORTED
+					: RecordedChange.state(Objects.equals(skill.version(), RecordedChange.version(change.after())));
+			case "AGENTS_CHANGED" -> change.agentsState(skill.agents());
+			case "NODE_MOVED" -> change.nodeState(skill.node());
+			case "ENABLED", "DISABLED" -> RecordedChange.state(skill.status().equals(RecordedChange.text(change.after(), "status")));
+			default -> KnowledgeAuditView.Revert.UNSUPPORTED;
+		};
+	}
+
+	/** 글은 앞 버전의 글로 새 버전을 쌓고, 나머지는 앞 값으로 바꾼다. */
+	@Override
+	public void revert(KnowledgeRevert revert) {
+		RecordedChange change = revert.change();
+		if (change.grade()) {
+			revert(revert, change.gradeAction(), null, locked -> setGrade(locked.skill(), revert.actor(),
+					change.previousGrade(locked.skill().grade(), locked.skill().version()).orElseThrow(KnowledgeRevertException::changed)));
+			return;
+		}
+		switch (change.action()) {
+			case "SAVED", RESTORED -> revert(revert, RESTORED, null, locked -> {
+				int version = RecordedChange.version(change.before());
+				return setText(locked.skill(), textOf(locked.skill().id(), version), version, revert.actor());
+			});
+			case "AGENTS_CHANGED" -> revert(revert, "AGENTS_CHANGED", null,
+					locked -> setAgents(locked.skill(), KnowledgeDocumentService.agents(RecordedChange.agents(change.before()))));
+			case "NODE_MOVED" -> revert(revert, "NODE_MOVED", change.nodeBefore(), this::setNode);
+			case "ENABLED" -> revert(revert, "DISABLED", null, locked -> setStatus(locked, false));
+			case "DISABLED" -> revert(revert, "ENABLED", null, locked -> setStatus(locked, true));
+			default -> throw KnowledgeRevertException.unavailable();
+		}
+	}
+
+	private void revert(KnowledgeRevert revert, String action, UUID node, Function<Locked, KnowledgeChange> work) {
+		change(revert.request(action), node, locked -> {
+			KnowledgeRevert.require(revertState(revert.change(), locked.skill()));
+			return revert.mark(work.apply(locked));
+		});
+	}
+
 	// ------------------------------------------------------------------ 공통 길
 
 	private KnowledgeSkillsView.Saved addVersion(KnowledgeRequest request, CurrentActor actor, int expectedVersion, Integer restoredFrom,
@@ -415,16 +497,19 @@ public class KnowledgeSkillService {
 		KnowledgeAuditEntry entry = change(request, null, locked -> {
 			Skill before = locked.skill();
 			if (before.version() != expectedVersion) throw KnowledgeSkillException.versionConflict();
-			Text text = next.get();
-			int version = before.version() + 1;
-			addVersion(before.id(), version, text, restoredFrom, actor);
-			jdbc.update("update knw_skl set cur_ver = ?, updated_at = now() where id = ?", version, before.id());
-			Map<String, Object> after = text.values(version);
-			if (restoredFrom != null) after.put("restoredFrom", restoredFrom);
-			return new KnowledgeChange(before.id(), before.node(), before.text().values(before.version()), after, before.text().hash(), text.hash());
+			return setText(before, next.get(), restoredFrom, actor);
 		});
 		// 재전송이면 그사이 버전이 늘었어도 앞에서 만든 번호로 답한다. 스킬은 지금의 모습이다.
 		return new KnowledgeSkillsView.Saved(json.readTree(entry.afterJson()).get("version").asInt(), view(entry.targetId()));
+	}
+
+	private KnowledgeChange setText(Skill before, Text text, Integer restoredFrom, CurrentActor actor) {
+		int version = before.version() + 1;
+		addVersion(before.id(), version, text, restoredFrom, actor);
+		jdbc.update("update knw_skl set cur_ver = ?, updated_at = now() where id = ?", version, before.id());
+		Map<String, Object> after = text.values(version);
+		if (restoredFrom != null) after.put("restoredFrom", restoredFrom);
+		return new KnowledgeChange(before.id(), before.node(), before.text().values(before.version()), after, before.text().hash(), text.hash());
 	}
 
 	private void addVersion(UUID skill, int version, Text text, Integer restoredFrom, CurrentActor actor) {
@@ -473,14 +558,18 @@ public class KnowledgeSkillService {
 		if (skill != null) {
 			// 버전과 조인해 잠그면, 기다리는 사이 새 버전이 생겼을 때 그 버전 행을 보지 못한다. 잠근 뒤 따로 읽는다.
 			if (jdbc.queryForList("select id from knw_skl where id = ? and tnn_id = ? for update", skill, tenant).isEmpty()) throw notFound();
-			found = jdbc.queryForObject(CURRENT + " where s.id = ?", (rs, row) -> new Skill(skill, rs.getObject("wrk_node_id", UUID.class),
-					rs.getString("name"), KnowledgeDocumentService.agents(rs), rs.getString("status"), rs.getInt("cur_ver"), text(rs),
-					KnowledgeGrade.read(rs, grades.taggingEnabled())), skill);
+			found = skills("s.id = ?", skill).get(0);
 		}
 		return new Locked(found, jdbc.query("select id, status = 'ACTIVE' and kind <> 'ROOT' as attachable, kind = 'COMMON' as common from wrk_node"
 				+ " where id = ? and tnn_id = ? for no key update",
 				(rs, row) -> new Node(rs.getObject("id", UUID.class), rs.getBoolean("attachable"), rs.getBoolean("common")),
 				node == null ? found.node() : node, tenant).stream().findFirst().orElse(null));
+	}
+
+	private List<Skill> skills(String where, Object... values) {
+		return jdbc.query(CURRENT + " where " + where, (rs, row) -> new Skill(rs.getObject("id", UUID.class), rs.getObject("wrk_node_id", UUID.class),
+				rs.getString("name"), KnowledgeDocumentService.agents(rs), rs.getString("status"), rs.getInt("cur_ver"), text(rs),
+				KnowledgeGrade.read(rs, grades.taggingEnabled())), values);
 	}
 
 	private static void requireAttachable(Node node) {

@@ -119,12 +119,13 @@ const type = (name: string, value: string) =>
 const id = expect.any(String);
 
 /** 화면 틀(knowledge-admin.tsx)이 하는 만큼만 한다. */
-function Screen() {
+function Screen({ view }: { view?: string }) {
   const [counts, reloadCounts] = useMemoryCounts('acme');
   return (
     <KnowledgeMemories
       tenant={{ key: 'acme', name: '에이스' }}
       counts={counts}
+      initialView={view}
       reloadCounts={reloadCounts}
     />
   );
@@ -162,6 +163,18 @@ beforeEach(() => {
   waits([candidate()]);
 });
 afterEach(cleanup);
+
+it('링크가 고른 보기로 열고, 모르는 보기면 승인 대기를 연다', () => {
+  const chosen = () =>
+    screen
+      .getAllByRole('button', { pressed: true })
+      .map((each) => each.textContent);
+  render(<Screen view="ended" />);
+  expect(chosen()).toEqual(['끝난 기억']);
+  cleanup();
+  render(<Screen view="unknown" />);
+  expect(chosen()).toEqual(['승인 대기']);
+});
 
 describe('승인 대기', () => {
   it('건수와 만료 임박을 보이고, 그대로 승인하면 목록과 건수를 다시 읽는다', async () => {
@@ -650,6 +663,12 @@ describe('확정', () => {
         },
       ],
       events: [
+        {
+          ...event,
+          seq: 4,
+          action: 'RESTORED',
+          after: { status: 'CONFIRMED', revertedSeq: 31 },
+        },
         { ...event, seq: 3, action: 'REVIEWED' },
         {
           ...event,
@@ -673,10 +692,11 @@ describe('확정', () => {
     screen.getByText(/이전 기억을 대체해 저장함/);
     screen.getByText('(완전히 삭제된 기억)');
     screen.getByText(/확인함\(지식 감사\)/);
+    screen.getByText(/다시 확정함 · 감사 기록 31번을 되돌림$/);
     const [ended, used, overdue] = within(
       screen.getByRole('list', { name: '대체 이력' }),
     ).getAllByRole('listitem');
-    expect(ended.textContent).toBe('(완전히 삭제된 기억)새 기억으로 대체됨');
+    expect(ended.textContent).toBe('(완전히 삭제된 기억)다른 기억으로 대체됨');
     expect(used.textContent).toMatch(/확정 · 2026.*부터$/);
     expect(overdue.textContent).toBe('기한이 지난 후보승인 기간이 지남');
     expect(api.readMemorySource).not.toHaveBeenCalled();

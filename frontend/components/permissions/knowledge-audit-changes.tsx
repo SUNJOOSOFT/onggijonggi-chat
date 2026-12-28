@@ -38,6 +38,7 @@ import {
   AuditSection,
   timeOf,
 } from './knowledge-audit-record';
+import { AuditRevert } from './knowledge-audit-revert';
 import { Section, fieldClass, messageOf } from './management-controls';
 
 const NO_FILTER: AuditFilter = {
@@ -81,6 +82,11 @@ export function AuditChanges({
     done.current.set(change.seq, change);
     attention.settle();
     recent.settle();
+  }
+
+  function reload() {
+    attention.reload();
+    recent.reload();
   }
 
   return (
@@ -132,8 +138,7 @@ export function AuditChanges({
           className="h-9"
           onClick={() => {
             reloadOptions();
-            attention.reload();
-            recent.reload();
+            reload();
           }}
         >
           새로고침
@@ -150,6 +155,7 @@ export function AuditChanges({
           list={attention}
           scope={scope}
           onReviewed={reviewed}
+          reload={reload}
         />
       </Section>
       <Section title="모든 변경">
@@ -159,6 +165,7 @@ export function AuditChanges({
           list={recent}
           scope={scope}
           onReviewed={reviewed}
+          reload={reload}
         />
       </Section>
     </>
@@ -278,12 +285,15 @@ function ChangeList({
   list,
   scope,
   onReviewed,
+  reload,
 }: {
   label: string;
   empty: string;
   list: ChangePages;
   scope: AuditScope;
   onReviewed: (change: AuditChange) => void;
+  /** 두 목록을 다시 읽는다. */
+  reload: () => void;
 }) {
   const [notice, setNotice] = useState<AuditNotice | null>(null);
   const rows = useRef<HTMLUListElement>(null);
@@ -329,6 +339,14 @@ function ChangeList({
               });
               onReviewed(reviewed);
             }}
+            onReverted={() => {
+              setNotice({ text: `되돌렸어요: 기록 ${change.seq}번` });
+              reload();
+            }}
+            onStale={() => {
+              setNotice({ text: '목록을 다시 읽었어요.' });
+              reload();
+            }}
           />
         ))}
       </ul>
@@ -363,19 +381,36 @@ function ChangeItem({
   change,
   scope,
   onReviewed,
+  onReverted,
+  onStale,
 }: {
   change: AuditChange;
   scope: AuditScope;
   onReviewed: (change: AuditChange) => void;
+  onReverted: () => void;
+  onStale: () => void;
 }) {
   const { options } = scope;
   const what = `${targetLabel(change)} ${actionLabel(change)}`;
+  const label = `기록 ${change.seq}번 ${what}`;
   return (
     <AuditRecord
       scope={scope}
       record={change}
-      label={`기록 ${change.seq}번 ${what}`}
+      label={label}
       onReviewed={onReviewed}
+      actions={
+        scope.manages && (
+          <AuditRevert
+            tenantKey={scope.tenantKey}
+            change={change}
+            options={options}
+            label={label}
+            onReverted={onReverted}
+            onStale={onStale}
+          />
+        )
+      }
     >
       <p className="break-words font-medium">{what}</p>
       <p className="text-xs text-muted-foreground">

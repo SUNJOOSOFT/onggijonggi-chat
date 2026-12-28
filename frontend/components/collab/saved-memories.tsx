@@ -15,7 +15,7 @@ import { toast } from 'sonner';
 /** 저장한 뒤 상태가 바뀐 기억의 문구. 모르는 상태면 저장했다고 말하지 않는다. */
 const ENDED_LABEL: Record<string, string> = {
   CANCELLED: '취소한 기억이에요',
-  REPLACED: '새 기억으로 바뀌었어요',
+  REPLACED: '다른 기억으로 바뀌었어요',
   REJECTED: '관리자가 승인하지 않은 기억이에요',
   EXPIRED: '승인 기간이 지난 기억이에요',
 };

@@ -16,8 +16,8 @@ import tools.jackson.databind.ObjectMapper;
 
 /**
  * Class Name : KnowledgeDocumentView.java
- * Description : 서류철 관리 API의 응답(#536). current는 처리가 끝나 쓰이는 버전이라 첫 처리가 끝나기 전에는 null이고, latest는 가장 최근에
- *               올린 버전이다. 둘이 다르면 새 버전이 처리 중이거나 실패한 것이다.
+ * Description : 서류철 관리 API의 응답(#536). current는 처리가 끝나 쓰이는 버전이라 첫 처리가 끝나기 전에는 null이고, latest는 마지막으로
+ *               처리한 버전이다. 새로 올린 버전이거나, 교체를 되돌려(#546) 다시 쓰려는 앞 버전이다. 둘이 다르면 처리 중이거나 실패한 것이다.
  *               category는 AI가 현재 버전에 붙인 것이다. 아직 붙이지 않았거나 태깅을 끈 배포면 null, 맞는 것이 없으면 UNCLASSIFIED다.
  */
 public record KnowledgeDocumentView(UUID id, UUID nodeId, String title, List<String> agents, String category, Grading grading, Version current,

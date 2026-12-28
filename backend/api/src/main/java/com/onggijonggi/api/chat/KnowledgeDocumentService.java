@@ -15,12 +15,14 @@ import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.stream.Stream;
 import org.springframework.beans.factory.annotation.Value;
@@ -44,8 +46,9 @@ import tools.jackson.databind.ObjectMapper;
  *               ThreadDocumentService의 파일 규칙과 Agent의 키를 함께 쓰려고 chat 패키지에 둔다.
  */
 @Service
-public class KnowledgeDocumentService {
+public class KnowledgeDocumentService implements KnowledgeReverter {
 
+	private static final String RESTORED = "RESTORED";
 	/** 전문가 표시의 허용 값과 저장 순서. 공통이 먼저고 나머지는 Agent의 키다. */
 	private static final List<String> AGENTS = Stream.concat(Stream.of("common"), Arrays.stream(Agent.values()).map(Agent::key)).toList();
 	/** 처리가 끝난 실패 회차는 청크를 정리하면 PURGED가 되고 err는 남는다. 진행 중 회차의 err는 재시도 사유라 보이지 않는다. */
@@ -77,7 +80,8 @@ public class KnowledgeDocumentService {
 	private record Listed(UUID id, UUID node, String title, List<String> agents, String category, KnowledgeDocumentView.Grading grading,
 			UUID currentVersion, UUID user, Instant createdAt, Instant updatedAt) { }
 	private record Node(UUID id, boolean attachable, boolean common) { }
-	private record Version(UUID id, int seq, String hash, String status) {
+	/** lastRun은 이 버전을 처리한 마지막 회차 번호, used는 처리를 마쳐 쓰인 적이 있는지다. */
+	private record Version(UUID id, int seq, String hash, String status, int lastRun, boolean used) {
 		boolean processing() { return status.equals("PROCESSING"); }
 	}
 	/** 잠근 문서(등록이면 null)와 노드(없거나 다른 회사 것이면 null). */
@@ -184,42 +188,56 @@ public class KnowledgeDocumentService {
 			Version target = versions.stream().filter(value -> value.id().equals(version)).findFirst()
 					.orElseThrow(KnowledgeDocumentService::notFound);
 			requireIdle(document);
-			boolean failedLatest = target == versions.get(0) && target.status().equals("FAILED");
+			boolean failedLatest = target == latest(versions, locked.document().currentVersion()) && target.status().equals("FAILED");
 			if (!target.id().equals(locked.document().currentVersion()) && !failedLatest) throw ThreadDocumentException.conflict();
-			// 실패한 버전은 같은 파일 검사에서 빠져 있었다. 그사이 다른 문서가 같은 파일을 올렸을 수 있다.
-			requireUnique(locked.node().id(), List.of(target.hash()), document);
-			jdbc.update("update knw_doc_ver set status = 'PROCESSING' where id = ?", version);
-			addRun(document, version);
+			processAgain(locked, target);
 		});
+	}
+
+	private void processAgain(Locked locked, Version version) {
+		// 실패한 버전과 이전 버전은 같은 파일 검사에서 빠져 있었다. 그사이 다른 문서가 같은 파일을 올렸을 수 있다.
+		requireUnique(locked.node().id(), List.of(version.hash()), locked.document().id());
+		jdbc.update("update knw_doc_ver set status = 'PROCESSING' where id = ?", version.id());
+		addRun(locked.document().id(), version.id());
 	}
 
 	public KnowledgeDocumentView changeAgents(String tenantKey, UUID document, CurrentActor actor, UUID requestId, Set<String> agents) {
 		List<String> marks = agents(agents);
 		KnowledgeRequest request = request(tenantKey, actor, requestId, document, "AGENTS_CHANGED", Map.of("agents", Set.copyOf(marks)));
 		return apply(request, null, locked -> {
-			List<String> before = locked.document().agents();
 			// 기록 없는 성공으로 답하면 늦게 온 재전송이 나중 변경을 되돌릴 수 있다. 이동도 같다.
-			if (Set.copyOf(before).equals(Set.copyOf(marks))) throw ThreadDocumentException.conflict();
-			jdbc.update("update knw_doc set agn = ?, updated_at = now() where id = ?", marks.toArray(String[]::new), document);
-			return new KnowledgeChange(document, locked.node().id(), Map.of("agents", Set.copyOf(before)), Map.of("agents", Set.copyOf(marks)),
-					null, null);
+			if (Set.copyOf(locked.document().agents()).equals(Set.copyOf(marks))) throw ThreadDocumentException.conflict();
+			return setAgents(locked, marks);
 		});
+	}
+
+	private KnowledgeChange setAgents(Locked locked, List<String> marks) {
+		Document document = locked.document();
+		jdbc.update("update knw_doc set agn = ?, updated_at = now() where id = ?", marks.toArray(String[]::new), document.id());
+		return new KnowledgeChange(document.id(), locked.node().id(), Map.of("agents", Set.copyOf(document.agents())),
+				Map.of("agents", Set.copyOf(marks)), null, null);
 	}
 
 	public KnowledgeDocumentView move(String tenantKey, UUID document, CurrentActor actor, UUID requestId, UUID node) {
 		KnowledgeRequest request = request(tenantKey, actor, requestId, document, "NODE_MOVED", Map.of("nodeId", node.toString()));
 		return apply(request, node, locked -> {
-			UUID before = locked.document().node();
-			if (before.equals(node)) throw ThreadDocumentException.conflict();
-			requireAttachable(locked.node());
-			// 판정 전이면 옮길 수 있다. 판정이 기밀로 나오면 검색에서 빠진다(KnowledgeGrade.blocked).
-			requireNotSecret(locked.node(), locked.document().grade().known());
-			requireUnique(node, versionsOf(document).stream()
-					.filter(version -> version.processing() || version.id().equals(locked.document().currentVersion()))
-					.map(Version::hash).toList(), document);
-			jdbc.update("update knw_doc set wrk_node_id = ?, updated_at = now() where id = ?", node, document);
-			return new KnowledgeChange(document, node, Map.of("nodeId", before.toString()), Map.of("nodeId", node.toString()), null, null);
+			if (locked.document().node().equals(node)) throw ThreadDocumentException.conflict();
+			return setNode(locked);
 		});
+	}
+
+	/** 잠근 노드로 옮긴다. */
+	private KnowledgeChange setNode(Locked locked) {
+		Document document = locked.document();
+		UUID node = locked.node().id();
+		requireAttachable(locked.node());
+		// 판정 전이면 옮길 수 있다. 판정이 기밀로 나오면 검색에서 빠진다(KnowledgeGrade.blocked).
+		requireNotSecret(locked.node(), document.grade().known());
+		requireUnique(node, versionsOf(document.id()).stream()
+				.filter(version -> version.processing() || version.id().equals(document.currentVersion()))
+				.map(Version::hash).toList(), document.id());
+		jdbc.update("update knw_doc set wrk_node_id = ?, updated_at = now() where id = ?", node, document.id());
+		return new KnowledgeChange(document.id(), node, Map.of("nodeId", document.node().toString()), Map.of("nodeId", node.toString()), null, null);
 	}
 
 	/**
@@ -230,15 +248,20 @@ public class KnowledgeDocumentService {
 		return apply(change.request(tenant(tenantKey), actor, KnowledgeGrade.DOCUMENT, document), null, locked -> {
 			KnowledgeGrade now = locked.document().grade();
 			UUID version = locked.document().currentVersion();
-			KnowledgeGrade next = change.next(version == null ? null : version.toString(), now).orElseThrow(ThreadDocumentException::conflict);
-			jdbc.update("update knw_doc set hmn_grd = ?, hmn_grd_user_id = ?, chc_grd = ?, chc_ver_id = ?, updated_at = now() where id = ?",
-					next.picked().name(), actor.userId(), next.checked() == null ? null : next.checked().name(),
-					next.checked() == null ? null : version, document);
-			Integer seq = versionsOf(document).stream().filter(each -> each.id().equals(version)).map(Version::seq).findFirst().orElse(null);
-			return new KnowledgeChange(document, locked.node().id(),
-					KnowledgeGrade.recorded(KnowledgeGrade.DOCUMENT, now.settled(), now.picked(), seq),
-					KnowledgeGrade.recorded(KnowledgeGrade.DOCUMENT, next.settled(), next.picked(), seq), null, null);
+			return setGrade(locked, actor, change.next(version == null ? null : version.toString(), now).orElseThrow(ThreadDocumentException::conflict));
 		});
+	}
+
+	private KnowledgeChange setGrade(Locked locked, CurrentActor actor, KnowledgeGrade next) {
+		Document document = locked.document();
+		KnowledgeGrade now = document.grade();
+		jdbc.update("update knw_doc set hmn_grd = ?, hmn_grd_user_id = ?, chc_grd = ?, chc_ver_id = ?, updated_at = now() where id = ?",
+				next.picked().name(), actor.userId(), next.checked() == null ? null : next.checked().name(),
+				next.checked() == null ? null : document.currentVersion(), document.id());
+		Integer seq = currentSeq(document, versionsOf(document.id()));
+		return new KnowledgeChange(document.id(), locked.node().id(),
+				KnowledgeGrade.recorded(KnowledgeGrade.DOCUMENT, now.settled(), now.picked(), seq),
+				KnowledgeGrade.recorded(KnowledgeGrade.DOCUMENT, next.settled(), next.picked(), seq), null, null);
 	}
 
 	/** 기록은 남기고 모든 버전의 원본을 지운다. 진행 중 회차는 건드리지 않는다 — ETL이 문서 상태를 보고 스스로 멈춘 뒤 청크를 지운다. */
@@ -256,6 +279,90 @@ public class KnowledgeDocumentService {
 			return new KnowledgeChange(document, before.node(),
 					Map.of("nodeId", before.node().toString(), "title", before.title(), "agents", Set.copyOf(before.agents())), null, hash, null);
 		});
+	}
+
+	// ------------------------------------------------------------------ 되돌리기
+
+	@Override
+	public Map<Long, KnowledgeAuditView.Revert> revertStates(UUID tenant, List<RecordedChange> changes) {
+		UUID[] ids = changes.stream().map(change -> change.entry().targetId()).distinct().toArray(UUID[]::new);
+		Map<UUID, List<Version>> versions = versionsOf(ids);
+		Map<Long, KnowledgeAuditView.Revert> states = new HashMap<>();
+		for (Document document : documents(tenant, ids)) changes.stream().filter(change -> change.entry().targetId().equals(document.id()))
+				.forEach(change -> states.put(change.entry().seq(), revertState(change, document, versions.getOrDefault(document.id(), List.of()))));
+		return states;
+	}
+
+	/** 지금 상태가 기록의 "바뀐 뒤"와 같은지 본다. 앞 값이 지금의 규칙에 맞는지는 되돌릴 때 본다. */
+	private static KnowledgeAuditView.Revert revertState(RecordedChange change, Document document, List<Version> versions) {
+		if (document.deleted()) return KnowledgeAuditView.Revert.DELETED;
+		Integer current = currentSeq(document, versions);
+		if (change.grade()) return change.gradeState(document.grade(), current);
+		return switch (change.action()) {
+			case "REGISTERED" -> KnowledgeAuditView.Revert.CREATED;
+			case "VERSION_REPLACED", RESTORED -> versionState(change, document, versions);
+			case "AGENTS_CHANGED" -> change.agentsState(document.agents());
+			case "NODE_MOVED" -> change.nodeState(document.node());
+			default -> KnowledgeAuditView.Revert.UNSUPPORTED;
+		};
+	}
+
+	private static KnowledgeAuditView.Revert versionState(RecordedChange change, Document document, List<Version> versions) {
+		Integer after = RecordedChange.version(change.after());
+		boolean used = Objects.equals(currentSeq(document, versions), after);
+		if (!used && !Objects.equals(latest(versions, document.currentVersion()).seq(), after)) return KnowledgeAuditView.Revert.CHANGED;
+		if (versions.stream().anyMatch(Version::processing)) return KnowledgeAuditView.Revert.PROCESSING;
+		if (!used) return KnowledgeAuditView.Revert.UNUSED;
+		Version before = versions.stream().filter(version -> isBefore(change, version)).findFirst().orElse(null);
+		if (before == null || !before.used()) return KnowledgeAuditView.Revert.PREVIOUS_UNUSED;
+		return before.status().equals("READY") ? KnowledgeAuditView.Revert.AVAILABLE : KnowledgeAuditView.Revert.PREVIOUS_FAILED;
+	}
+
+	/** 이 기록에서 바꾸기 전에 쓰던 버전인가. */
+	private static boolean isBefore(RecordedChange change, Version version) {
+		return Objects.equals(version.seq(), RecordedChange.version(change.before()));
+	}
+
+	/** 버전 교체를 되돌리면 앞 버전을 보관된 원본으로 다시 처리한다. 끝나면 ETL이 그 버전을 현재로 바꾸고, 그때까지 지금 버전이 쓰인다. */
+	@Override
+	public void revert(KnowledgeRevert revert) {
+		RecordedChange change = revert.change();
+		if (change.grade()) {
+			revert(revert, change.gradeAction(), null, (locked, versions) -> setGrade(locked, revert.actor(),
+					change.previousGrade(locked.document().grade(), currentSeq(locked.document(), versions)).orElseThrow(KnowledgeRevertException::changed)));
+			return;
+		}
+		switch (change.action()) {
+			case "VERSION_REPLACED", RESTORED -> revert(revert, RESTORED, null, (locked, versions) -> {
+				Version target = versions.stream().filter(version -> isBefore(change, version)).findFirst().orElseThrow();
+				Version now = versions.stream().filter(version -> version.id().equals(locked.document().currentVersion())).findFirst().orElseThrow();
+				requireNotSecret(locked.node(), gradeOn(locked.document().id(), target.id()).known());
+				processAgain(locked, target);
+				// 앞 버전은 올린 때가 옛날이라, 남기지 않으면 방금 바꾼 서류철이 오래된 것으로 보인다.
+				jdbc.update("update knw_doc set updated_at = now() where id = ?", locked.document().id());
+				return new KnowledgeChange(locked.document().id(), locked.node().id(), Map.of("version", now.seq()), Map.of("version", target.seq()),
+						now.hash(), target.hash());
+			});
+			case "AGENTS_CHANGED" -> revert(revert, "AGENTS_CHANGED", null,
+					(locked, versions) -> setAgents(locked, agents(RecordedChange.agents(change.before()))));
+			case "NODE_MOVED" -> revert(revert, "NODE_MOVED", change.nodeBefore(), (locked, versions) -> setNode(locked));
+			default -> throw KnowledgeRevertException.unavailable();
+		}
+	}
+
+	private void revert(KnowledgeRevert revert, String action, UUID node, BiFunction<Locked, List<Version>, KnowledgeChange> work) {
+		apply(revert.request(action), node, locked -> {
+			List<Version> versions = versionsOf(locked.document().id());
+			KnowledgeRevert.require(revertState(revert.change(), locked.document(), versions));
+			return revert.mark(work.apply(locked, versions));
+		});
+	}
+
+	/** 그 버전이 현재 버전이면 될 등급. */
+	private KnowledgeGrade gradeOn(UUID document, UUID version) {
+		return jdbc.queryForObject("select " + KnowledgeGrade.COLUMNS + " from (select wrk_node_id, hmn_grd, chc_grd, chc_ver_id, ?::uuid as cur_ver_id"
+				+ " from knw_doc where id = ?) d left join knw_doc_tag t on t.ver_id = d.cur_ver_id",
+				(rs, row) -> KnowledgeGrade.read(rs, grades.taggingEnabled()), version, document);
 	}
 
 	// ------------------------------------------------------------------ 공통 길
@@ -315,16 +422,19 @@ public class KnowledgeDocumentService {
 		if (jdbc.queryForList("select id from tnn where id = ? and status = 'ACTIVE' for share", tenant).isEmpty()) throw notFound();
 		if (document != null) jdbc.queryForList("select id from knw_doc where id = ? and tnn_id = ? for update", document, tenant);
 		// 잠근 뒤에 따로 읽는다. 잠그면서 함께 읽으면 기다리는 동안 ETL이 저장한 AI 판정을 놓친다.
-		Document found = document == null ? null : jdbc.query("select " + KnowledgeGrade.COLUMNS + ", d.id, d.wrk_node_id, d.title, d.agn,"
-				+ " d.cur_ver_id, d.status from knw_doc d left join knw_doc_tag t on t.ver_id = d.cur_ver_id where d.id = ? and d.tnn_id = ?",
-				(rs, row) -> new Document(rs.getObject("id", UUID.class), rs.getObject("wrk_node_id", UUID.class), rs.getString("title"),
-						agents(rs), rs.getObject("cur_ver_id", UUID.class), rs.getString("status").equals("DELETED"),
-						KnowledgeGrade.read(rs, grades.taggingEnabled())),
-				document, tenant).stream().findFirst().orElseThrow(KnowledgeDocumentService::notFound);
+		Document found = document == null ? null : documents(tenant, document).stream().findFirst().orElseThrow(KnowledgeDocumentService::notFound);
 		return new Locked(found, jdbc.query("select id, status = 'ACTIVE' and kind <> 'ROOT' as attachable, kind = 'COMMON' as common from wrk_node"
 				+ " where id = ? and tnn_id = ? for no key update",
 				(rs, row) -> new Node(rs.getObject("id", UUID.class), rs.getBoolean("attachable"), rs.getBoolean("common")),
 				node == null ? found.node() : node, tenant).stream().findFirst().orElse(null));
+	}
+
+	private List<Document> documents(UUID tenant, UUID... ids) {
+		return jdbc.query("select " + KnowledgeGrade.COLUMNS + ", d.id, d.wrk_node_id, d.title, d.agn,"
+				+ " d.cur_ver_id, d.status from knw_doc d left join knw_doc_tag t on t.ver_id = d.cur_ver_id where d.tnn_id = ? and d.id = any(?)",
+				(rs, row) -> new Document(rs.getObject("id", UUID.class), rs.getObject("wrk_node_id", UUID.class), rs.getString("title"),
+						agents(rs), rs.getObject("cur_ver_id", UUID.class), rs.getString("status").equals("DELETED"),
+						KnowledgeGrade.read(rs, grades.taggingEnabled())), tenant, ids);
 	}
 
 	private static Locked requireLive(Locked locked) {
@@ -365,9 +475,37 @@ public class KnowledgeDocumentService {
 
 	/** 새 버전부터. 문서에는 버전이 늘 하나 이상 있다. */
 	private List<Version> versionsOf(UUID document) {
-		return jdbc.query("select id, ver_seq, content_hash, status from knw_doc_ver where doc_id = ? order by ver_seq desc",
-				(rs, row) -> new Version(rs.getObject("id", UUID.class), rs.getInt("ver_seq"), rs.getString("content_hash"), rs.getString("status")),
-				document);
+		return versionsOf(new UUID[] { document }).get(document);
+	}
+
+	/** 문서마다 새 버전부터. */
+	private Map<UUID, List<Version>> versionsOf(UUID[] documents) {
+		Map<UUID, List<Version>> versions = new HashMap<>();
+		jdbc.query("select v.doc_id, v.id, v.ver_seq, v.content_hash, v.status, (select coalesce(max(r.run_seq), 0) from knw_doc_run r"
+				// 마친 회차만 모델을 남긴다. 정리된 회차는 마친 것도 실패한 것도 PURGED라 상태로는 가릴 수 없다.
+				+ " where r.doc_id = v.doc_id and r.ver_id = v.id) as last_run, exists (select 1 from knw_doc_run r"
+				+ " where r.doc_id = v.doc_id and r.ver_id = v.id and r.emb_mdl is not null) as used from knw_doc_ver v where v.doc_id = any(?) order by v.ver_seq desc",
+				(ResultSet rs) -> {
+					versions.computeIfAbsent(rs.getObject("doc_id", UUID.class), key -> new ArrayList<>()).add(new Version(
+							rs.getObject("id", UUID.class), rs.getInt("ver_seq"), rs.getString("content_hash"), rs.getString("status"),
+							rs.getInt("last_run"), rs.getBoolean("used")));
+				}, (Object) documents);
+		return versions;
+	}
+
+	/**
+	 * 마지막으로 처리한 버전. 보통 가장 최근에 올린 버전이지만, 교체를 되돌리면 앞 버전이다. 올린 버전이 실패한 뒤 쓰던 버전을 다시 처리했으면
+	 * 실패한 버전이다 — 아니면 그 실패가 화면에서 사라지고 다시 시도할 수 없다.
+	 */
+	private static Version latest(List<Version> versions, UUID current) {
+		Version newest = versions.get(0);
+		Version last = versions.stream().max(Comparator.comparingInt(Version::lastRun)).orElse(newest);
+		return last.id().equals(current) && newest.status().equals("FAILED") ? newest : last;
+	}
+
+	/** 지금 쓰는 버전 번호. 첫 처리가 끝나기 전이면 null이다. */
+	private static Integer currentSeq(Document document, List<Version> versions) {
+		return versions.stream().filter(version -> version.id().equals(document.currentVersion())).map(Version::seq).findFirst().orElse(null);
 	}
 
 	private void addVersion(UUID document, UUID version, int seq, String fileName, long size, String hash, CurrentActor actor) {
@@ -426,11 +564,15 @@ public class KnowledgeDocumentService {
 				rs.getObject("cur_ver_id", UUID.class), rs.getObject("user_id", UUID.class), rs.getTimestamp("created_at").toInstant(),
 				rs.getTimestamp("updated_at").toInstant()), id);
 		// 문서를 먼저 읽고 그 id로 버전을 찾는다. 같은 조건으로 따로 찾으면 그사이 옮긴 문서의 버전을 놓친다.
-		Map<UUID, List<KnowledgeDocumentView.Version>> versions = versionViews(documents.stream().map(Listed::id).toList());
+		List<UUID> ids = documents.stream().map(Listed::id).toList();
+		Map<UUID, List<Version>> processed = versionsOf(ids.toArray(UUID[]::new));
+		Map<UUID, List<KnowledgeDocumentView.Version>> versions = versionViews(ids);
 		return documents.stream().map(document -> {
 			List<KnowledgeDocumentView.Version> own = versions.get(document.id());
+			UUID latest = latest(processed.get(document.id()), document.currentVersion()).id();
 			return new KnowledgeDocumentView(document.id(), document.node(), document.title(), document.agents(), document.category(), document.grading(),
-					own.stream().filter(version -> version.id().equals(document.currentVersion())).findFirst().orElse(null), own.get(0),
+					own.stream().filter(version -> version.id().equals(document.currentVersion())).findFirst().orElse(null),
+					own.stream().filter(version -> version.id().equals(latest)).findFirst().orElseThrow(),
 					document.user(), document.createdAt(), document.updatedAt());
 		}).toList();
 	}

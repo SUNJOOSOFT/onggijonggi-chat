@@ -65,6 +65,8 @@ export function KnowledgeHistory<V>({
           <li key={event.seq} className="break-words">
             {timeOf(event.createdAt)} · {whoOf(event)} ·{' '}
             {describeEvent(event, nodes, gradeNames)}
+            {event.after?.revertedSeq !== undefined &&
+              ` · 감사 기록 ${event.after.revertedSeq}번을 되돌림`}
             {event.reason && ` · 이유: ${event.reason}`}
           </li>
         ))}
@@ -115,7 +117,10 @@ function describeEvent(
     case 'SAVED':
       return `고침(${versions})`;
     case 'RESTORED':
-      return `v${after?.restoredFrom}의 글로 되돌림(${versions})`;
+      // 서류철은 새 버전을 만들지 않고 앞 버전을 다시 쓴다.
+      return after?.restoredFrom === undefined
+        ? `이전 버전으로 되돌림(${versions})`
+        : `v${after.restoredFrom}의 글로 되돌림(${versions})`;
     case 'ENABLED':
       return '다시 사용';
     case 'DISABLED':

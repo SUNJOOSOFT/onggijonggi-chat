@@ -2,6 +2,7 @@ package com.onggijonggi.api.chat;
 
 import com.onggijonggi.api.auth.CurrentActor;
 import com.onggijonggi.api.chat.KnowledgeAuditView.Change;
+import com.onggijonggi.api.chat.KnowledgeAuditView.Revert;
 import com.onggijonggi.api.chat.KnowledgeAuditView.ReviewState;
 import com.onggijonggi.api.chat.KnowledgeAuditView.Signal;
 import com.onggijonggi.api.knowledge.KnowledgeAuditVerifier;
@@ -61,11 +62,13 @@ public class KnowledgeAuditService {
 	private static final String REVIEWED = "REVIEWED";
 	/** 확인 기록이 본 기록의 순번. 색인 ix_knw_adt_reviewed와 같은 식이어야 한다. */
 	private static final String REVIEWED_SEQ = "(aft_json ->> 'reviewedSeq')::bigint";
+	/** 기억을 글까지 볼 수 있는 사람(플랫폼 관리자)이 확인했다는 표시. 기록에는 그때의 역할이 남지 않는다. */
+	private static final String TEXT_VISIBLE = "textVisible";
 
 	/**
 	 * 최근 기록마다의 위험 신호. 거르기 전의 모든 기록으로 세야 하므로 거르는 조건은 바깥에만 붙인다. 짧은 시간의 많은 변경은 이어진
 	 * :burst건이 :window 안에 들면 그 안의 모두에 붙인다 — 뒤늦게 기준을 넘어도 앞의 것까지 표시된다.
-	 * 기억을 고치거나 취소할 때 함께 남는 기록(#542)은 사람이 따로 바꾼 것이 아니라 세지 않는다.
+	 * 기억을 고치거나 취소할 때 함께 남는 기록(#542)은 사람이 따로 바꾼 것이 아니라 세지 않는다. 되돌린 기록은 동작이 같아도 사람이 한 것이라 센다.
 	 * 두 시각을 빼지 않고 비교한다. 누가 한 기록의 시각을 infinity로 고쳤으면 빼기가 실패해 목록 전체가 열리지 않는다.
 	 * 지침에는 노드가 없지만 공통 지침은 모든 전문가의 답변에 들어가므로 넓은 변경이다. 옮긴 것은 떠난 노드도 본다 — 그 아래의 방에서
 	 * 한꺼번에 사라진다. 떠난 노드도 글자로 견준다. 고친 기록의 잘못된 id를 uuid로 바꾸다 실패하면 목록 전체가 열리지 않는다.
@@ -76,60 +79,99 @@ public class KnowledgeAuditService {
 			  select n.id::text as id from wrk_node n left join wrk_node p on p.id = n.prn_id
 			  where n.tnn_id = :tenant and (n.kind = 'COMMON' or p.kind = 'ROOT')
 			), recent as (
-			  select seq, trg_kind, trg_id, evt_kind, wrk_node_id, created_at,
+			  select seq, trg_kind, trg_id, evt_kind, wrk_node_id, created_at, aft_json ->> 'objectionId' as objection,
 			         case when evt_kind = 'NODE_MOVED' then bfr_json ->> 'nodeId' end as left_node,
 			         counted_user, created_at <= lag(created_at, :burst - 1) over (partition by counted_user order by created_at, seq)
 			             + :window * interval '1 second' as closes
 			  from knw_adt cross join lateral (select case when trg_kind = 'MEMORY' and evt_kind in ('OBJECTION_ACCEPTED', 'REPLACED', 'RESTORED')
+			        and aft_json ->> 'revertedSeq' is null
 			      then null else act_user_id end as counted_user) counted where tnn_id = :tenant and created_at >= :since and evt_kind <> 'REVIEWED'
+			), widely_used as (
+			  select mem_id from knw_mem_use where mem_id in (select trg_id from recent where trg_kind = 'MEMORY')
+			  group by mem_id having count(*) >= :uses
 			), signals as (
 			  select seq,
 			         coalesce(wrk_node_id::text in (select id from wide_node) or left_node in (select id from wide_node), false)
 			             or trg_kind = 'INSTRUCTION' and exists (select 1 from agn_ins i where i.id = recent.trg_id and i.agn_key = 'common') as wide,
 			         counted_user is not null and coalesce(bool_or(closes) over (partition by counted_user order by created_at, seq
 			             rows between current row and (:burst - 1) following), false) as burst,
-			         trg_kind = 'GRADE' and evt_kind = 'LOWERED' as lowered
+			         trg_kind = 'GRADE' and evt_kind = 'LOWERED' as lowered,
+			         trg_kind = 'MEMORY' and trg_id in (select mem_id from widely_used) as used,
+			         trg_kind = 'MEMORY' and evt_kind = 'OBJECTED' and coalesce(objection in (select id::text from knw_mem_obj
+			             where tnn_id = :tenant and status = 'OPEN'), false) as objected
 			  from recent
 			)
 			""";
 
 	/**
-	 * 지금 쓰는 서류철과 지침의 마지막 확인일. 기준은 마지막으로 사람이 바꾼 기록이고, 사람이 바꾼 적이 없으면(설치 파일에서 들여온 지침)
+	 * 지금 쓰는 서류철, 스킬, 지침, 확정 기억의 마지막 확인일. 기준은 마지막으로 사람이 바꾼 기록이고, 사람이 바꾼 적이 없으면(설치 파일에서 들여온 지침)
 	 * 처음 들어온 기록이다. 확인은 그 기록이나 그 뒤의 것을 본 것만, 바꾼 사람이 아닌 사람의 것만 센다 — 아니면 자기가 바꾼 것을
 	 * 남의 옛 기록을 확인해 넘길 수 있다. 역할 설명(ROLE_CHANGED)과 등급(GRADE)의 변경은 글을 다시 읽은 것이
-	 * 아니라서, 바꾼 것도 확인한 것도 세지 않는다.
+	 * 아니라서, 바꾼 것도 확인한 것도 세지 않는다. 기억의 이의 요청도 그렇다. 기억의 글은 감사자에게 보이지 않으므로, 기억은 글을 볼 수 있는
+	 * 사람의 확인(TEXT_VISIBLE)만 센다.
+	 * 보는 사람이 확인할 수 없는 것은 뒤로 보낸다. 앞에 두면 줄지 않는 줄이 :limit을 다 채워, 확인할 수 있는 것이 끝내 나오지 않는다.
 	 */
 	private static final String RECHECK = """
 			with live as (
 			  select 'FOLDER' as kind, id, title, wrk_node_id as node
 			  from knw_doc where tnn_id = :tenant and status = 'ACTIVE' and cur_ver_id is not null
 			  union all
+			  select 'SKILL', s.id, v.lbl, s.wrk_node_id
+			  from knw_skl s join knw_skl_ver v on v.skl_id = s.id and v.ver = s.cur_ver where s.tnn_id = :tenant and s.status = 'ACTIVE'
+			  union all
 			  select 'INSTRUCTION', i.id, i.agn_key, null from agn_ins i
 			  where i.tnn_id = :tenant and (select v.content from agn_ins_ver v where v.agn_ins_id = i.id order by v.ver desc limit 1) <> ''
+			  union all
+			  select 'MEMORY', m.id, null, m.wrk_node_id from knw_mem m where m.tnn_id = :tenant and %s
 			), checked as (
 			  select live.*, base.seq, base.act_user_id, base.src_kind, greatest(base.created_at, (
 			      select max(review.created_at) from knw_adt review
 			      join knw_adt seen on seen.tnn_id = review.tnn_id and seen.seq = (review.aft_json ->> 'reviewedSeq')::bigint
 			      where review.tnn_id = :tenant and review.trg_id = live.id and review.trg_kind = live.kind and review.evt_kind = 'REVIEWED'
-			      and seen.evt_kind <> 'ROLE_CHANGED' and seen.seq >= base.seq
+			      and seen.evt_kind not in ('ROLE_CHANGED', 'OBJECTED', 'OBJECTION_ACCEPTED', 'OBJECTION_REJECTED') and seen.seq >= base.seq
+			      and (live.kind <> 'MEMORY' or review.aft_json ->> 'textVisible' = 'true')
 			      and review.act_user_id is distinct from base.act_user_id)) as checked_at
 			  from live cross join lateral (
 			    select seq, act_user_id, src_kind, created_at from knw_adt
-			    where tnn_id = :tenant and trg_id = live.id and trg_kind = live.kind and evt_kind not in ('REVIEWED', 'ROLE_CHANGED')
+			    where tnn_id = :tenant and trg_id = live.id and trg_kind = live.kind and evt_kind not in ('REVIEWED', 'ROLE_CHANGED', 'OBJECTED', 'OBJECTION_ACCEPTED', 'OBJECTION_REJECTED')
 			    order by act_user_id is null, case when act_user_id is null then seq else -seq end limit 1) base
 			)
-			select *, count(*) over () as total from checked where checked_at < :due order by checked_at, id limit :limit
-			""";
+			select checked.*, count(*) over () as total, m.agn[1] as agent, m.created_at as saved_at,
+			       (select count(*) from knw_mem_use u where u.mem_id = m.id) as uses
+			from checked left join knw_mem m on m.id = checked.id and checked.kind = 'MEMORY'
+			where checked_at < :due
+			order by (act_user_id = :actor or kind = 'MEMORY' and not :manages) is true, checked_at, checked.id limit :limit
+			""".formatted(ThreadMemoryService.LIVE);
 
 	/** 목록의 조건. null은 거르지 않는다. */
 	public record Filter(boolean attention, KnowledgeTargetKind kind, UUID nodeId, UUID actorId, Instant from, Instant to, boolean system,
 			Long before) { }
 
+	/** 서류철의 버전. */
+	private static final String FOLDER_VERSIONS = """
+			select v.ver_seq as ver, v.id = d.cur_ver_id is true as current, null as content, v.id, v.file_name, v.file_size
+			from knw_doc d join knw_doc_ver v on v.doc_id = d.id
+			where d.tnn_id = ? and d.id = ? and (v.id = d.cur_ver_id or v.ver_seq = any(?)) order by ver""";
+	/** 방에서 만든 초안의 글은 방의 대화에서 나온 것이라, 관리자가 승인한 버전부터 보인다. 승인하지 않은 초안은 보일 것이 없다. */
+	private static final String SKILL_VERSIONS = """
+			select v.ver, v.ver = s.cur_ver as current, v.lbl || E'\\n' || v.dsc || E'\\n\\n' || v.content as content
+			from knw_skl s join knw_skl_ver v on v.skl_id = s.id
+			where s.tnn_id = ? and s.id = ? and (v.ver = s.cur_ver or v.ver = any(?))
+			  and (s.src_thr_id is null or v.ver >= (select min((a.aft_json ->> 'version')::int) from knw_adt a
+			      where a.tnn_id = s.tnn_id and a.trg_id = s.id and a.trg_kind = 'SKILL' and a.evt_kind = 'APPROVED'))
+			order by v.ver""";
+	private static final String INSTRUCTION_VERSIONS = """
+			select v.ver, v.ver = (select max(ver) from agn_ins_ver where agn_ins_id = i.id) as current, v.content
+			from agn_ins i join agn_ins_ver v on v.agn_ins_id = i.id
+			where i.tnn_id = ? and i.id = ? and (v.ver = (select max(ver) from agn_ins_ver where agn_ins_id = i.id) or v.ver = any(?))
+			order by v.ver""";
+
 	private record Row(KnowledgeAuditEntry entry, List<Signal> signals) { }
 	/** 기록의 대상을 찾은 곳과 보일 이름. */
-	private record Target(String title, KnowledgeTargetKind kind) { }
-	private record Reviewed(long reviewedSeq, UUID userId, Instant at) { }
-	private record Due(long total, long seq, String kind, String title, UUID node, Instant checkedAt, UUID changedBy, String source) { }
+	private record Target(String title, KnowledgeTargetKind kind, KnowledgeAuditView.MemoryPlace memoryPlace) { }
+	private record Reviewed(long reviewedSeq, UUID userId, Instant at, boolean textVisible) { }
+	private record Due(long total, long seq, String kind, String title, UUID node, Instant checkedAt, UUID changedBy, String source,
+			KnowledgeAuditView.Memory memory) { }
 
 	private final JdbcTemplate jdbc;
 	private final NamedParameterJdbcTemplate named;
@@ -137,28 +179,35 @@ public class KnowledgeAuditService {
 	private final KnowledgeAuditWriter audits;
 	private final KnowledgeAuditVerifier verifier;
 	private final KnowledgeSources sources;
+	private final KnowledgeRevertService reverts;
 	private final AdminNames names;
 	private final GradeProperties grades;
 	private final ObjectMapper json;
 	private final int burstCount;
+	private final int memoryUseCount;
 	private final Duration burstWindow;
 	private final Duration recheckAfter;
 
 	KnowledgeAuditService(JdbcTemplate jdbc, PlatformTransactionManager manager, KnowledgeAuditWriter audits, KnowledgeAuditVerifier verifier,
-			KnowledgeSources sources, AdminNames names, GradeProperties grades, ObjectMapper json,
+			KnowledgeSources sources, KnowledgeRevertService reverts, AdminNames names, GradeProperties grades, ObjectMapper json,
 			@Value("${app.knowledge.audit.burst-count}") int burstCount, @Value("${app.knowledge.audit.burst-window}") Duration burstWindow,
+			@Value("${app.knowledge.audit.memory-use-count}") int memoryUseCount,
 			@Value("${app.knowledge.audit.recheck-after}") Duration recheckAfter) {
 		if (burstCount < 2) throw new IllegalArgumentException("app.knowledge.audit.burst-count는 2 이상이어야 한다: " + burstCount);
+		if (memoryUseCount < 1)
+			throw new IllegalArgumentException("app.knowledge.audit.memory-use-count는 1 이상이어야 한다: " + memoryUseCount);
 		this.jdbc = jdbc;
 		this.named = new NamedParameterJdbcTemplate(jdbc);
 		this.transactions = new TransactionTemplate(manager);
 		this.audits = audits;
 		this.verifier = verifier;
 		this.sources = sources;
+		this.reverts = reverts;
 		this.names = names;
 		this.grades = grades;
 		this.json = json;
 		this.burstCount = burstCount;
+		this.memoryUseCount = memoryUseCount;
 		this.burstWindow = burstWindow;
 		this.recheckAfter = recheckAfter;
 	}
@@ -204,7 +253,7 @@ public class KnowledgeAuditService {
 			if (filter.from() != null) condition(where, params, "created_at >= :from", "from", filter.from().atOffset(ZoneOffset.UTC));
 			if (filter.to() != null) condition(where, params, "created_at < :to", "to", filter.to().atOffset(ZoneOffset.UTC));
 			if (filter.before() != null) condition(where, params, "seq < :before", "before", filter.before());
-			if (filter.attention()) where.append(" and (wide or burst or lowered) and not exists (select 1 from knw_adt r where r.tnn_id = :tenant"
+			if (filter.attention()) where.append(" and (wide or burst or lowered or used or objected) and not exists (select 1 from knw_adt r where r.tnn_id = :tenant"
 					+ " and r.evt_kind = 'REVIEWED' and (r.aft_json ->> 'reviewedSeq')::bigint = knw_adt.seq)");
 			List<Row> rows = rows(tenant, where + " order by seq desc limit :limit", params);
 			boolean more = rows.size() > PAGE_SIZE;
@@ -233,8 +282,8 @@ public class KnowledgeAuditService {
 
 	private List<Row> rows(UUID tenant, String where, MapSqlParameterSource params) {
 		params.addValue("tenant", tenant).addValue("since", Instant.now().minus(SIGNAL_PERIOD).atOffset(ZoneOffset.UTC))
-				.addValue("burst", burstCount).addValue("window", burstWindow.toSeconds());
-		return named.query(SIGNALS + "select " + KnowledgeAuditEntry.COLUMNS + ", wide, burst, lowered"
+				.addValue("burst", burstCount).addValue("window", burstWindow.toSeconds()).addValue("uses", memoryUseCount);
+		return named.query(SIGNALS + "select " + KnowledgeAuditEntry.COLUMNS + ", wide, burst, lowered, used, objected"
 				+ " from knw_adt left join signals using (seq) where tnn_id = :tenant" + where, params,
 				(rs, row) -> new Row(KnowledgeAuditEntry.MAPPER.mapRow(rs, row), signals(rs)));
 	}
@@ -244,36 +293,49 @@ public class KnowledgeAuditService {
 		if (rs.getBoolean("wide")) signals.add(Signal.WIDE_SCOPE);
 		if (rs.getBoolean("burst")) signals.add(Signal.BURST);
 		if (rs.getBoolean("lowered")) signals.add(Signal.GRADE_LOWERED);
+		if (rs.getBoolean("used")) signals.add(Signal.WIDELY_USED);
+		if (rs.getBoolean("objected")) signals.add(Signal.OBJECTION_OPEN);
 		return signals;
 	}
 
-	/** 기록에 대상의 이름, 확인한 사람, 사람 이름을 붙인다. */
+	private record Found(Map<UUID, Target> targets, List<Reviewed> reviews, Map<Long, Revert> reverts) { }
+
+	/** 기록에 대상의 이름, 확인한 사람, 되돌릴 수 있는지, 사람 이름을 붙인다. */
 	private Mono<List<Change>> views(UUID tenant, CurrentActor actor, List<Row> rows) {
-		return blocking(() -> Map.entry(targets(tenant, rows), reviews(tenant, rows.stream().map(row -> row.entry().seq()).toList())))
-				.flatMap(found -> names.ofUsers(Stream.concat(rows.stream().map(row -> row.entry().actorUserId()),
-						found.getValue().stream().map(Reviewed::userId)).filter(Objects::nonNull).toList())
-						.map(known -> rows.stream().map(row -> view(row, found.getKey(), found.getValue(), known, actor)).toList()));
+		List<KnowledgeAuditEntry> entries = rows.stream().map(Row::entry).toList();
+		return blocking(() -> new Found(targets(tenant, rows), reviews(tenant, entries.stream().map(KnowledgeAuditEntry::seq).toList()),
+				reverts.states(tenant, entries)))
+				.flatMap(found -> names.ofUsers(Stream.concat(entries.stream().map(KnowledgeAuditEntry::actorUserId),
+						found.reviews().stream().map(Reviewed::userId)).filter(Objects::nonNull).toList())
+						.map(known -> rows.stream().map(row -> view(row, found, known, actor)).toList()));
 	}
 
-	private Change view(Row row, Map<UUID, Target> targets, List<Reviewed> reviews, Map<UUID, String> known, CurrentActor actor) {
+	private Change view(Row row, Found found, Map<UUID, String> known, CurrentActor actor) {
 		KnowledgeAuditEntry entry = row.entry();
-		List<Reviewed> own = reviews.stream().filter(review -> review.reviewedSeq() == entry.seq()).toList();
-		Target target = targets.get(entry.targetId());
+		List<Reviewed> own = found.reviews().stream().filter(review -> review.reviewedSeq() == entry.seq()).toList();
+		Target target = found.targets().get(entry.targetId());
 		boolean reasonShown = reasonByManager(entry);
 		return new Change(entry.seq(), entry.targetKind(), target == null ? null : target.title(),
 				target == null || !entry.targetKind().equals(KnowledgeTargetKind.GRADE.name()) ? null : target.kind(), entry.workspaceNodeId(),
 				entry.action(), known.get(entry.actorUserId()), entry.source(), reasonShown ? entry.reason() : null, !reasonShown && entry.reason() != null,
 				tree(entry.beforeJson()), tree(entry.afterJson()), entry.createdAt(), row.signals(),
-				own.stream().map(review -> new KnowledgeAuditView.Review(known.get(review.userId()), review.at())).toList(), state(entry, own, actor), openable(entry));
+				own.stream().map(review -> new KnowledgeAuditView.Review(known.get(review.userId()), review.at())).toList(), state(entry, own, actor), openable(entry),
+				found.reverts().get(entry.seq()), target == null ? null : target.memoryPlace());
 	}
 
 	/** 이유를 관리자가 썼는가. 방 문서의 등급과 기억의 이유는 방 참여자가 쓴 글이라, 관리자의 것으로 밝혀진 것만 보낸다. */
 	private boolean reasonByManager(KnowledgeAuditEntry entry) {
 		return switch (entry.targetKind()) {
 			case "GRADE" -> List.of(KnowledgeGrade.DOCUMENT, KnowledgeGrade.SKILL).contains(gradeOf(entry));
-			case "SKILL" -> entry.action().equals("REJECTED");
+			case "SKILL" -> entry.action().equals("REJECTED") || reverting(entry);
+			case "INSTRUCTION", "FOLDER" -> reverting(entry);
 			default -> false;
 		};
+	}
+
+	/** 다른 변경을 되돌린 기록인가. */
+	private boolean reverting(KnowledgeAuditEntry entry) {
+		return entry.afterJson() != null && json.readTree(entry.afterJson()).has(KnowledgeRevert.REVERTED_SEQ);
 	}
 
 	private ReviewState state(KnowledgeAuditEntry entry, List<Reviewed> reviews, CurrentActor actor) {
@@ -283,53 +345,61 @@ public class KnowledgeAuditService {
 				? ReviewState.REVIEWED : ReviewState.REVIEWABLE;
 	}
 
-	/** 서류철의 제목, 지침 칸의 이름, 스킬의 보이는 이름. 방 문서의 이름과 기억의 글은 방 참여자의 것이라 찾지 않는다. */
+	/** 서류철의 제목, 지침 칸의 이름, 스킬의 보이는 이름. 방 문서의 이름과 기억의 글은 방 참여자의 것이라 찾지 않는다. 기억은 어느 보기에 있는지만 본다. */
 	private Map<UUID, Target> targets(UUID tenant, List<Row> rows) {
 		Map<UUID, Target> targets = new HashMap<>();
 		UUID[] ids = rows.stream().map(row -> row.entry().targetId()).distinct().toArray(UUID[]::new);
 		jdbc.query("""
-				select id, title, 'FOLDER' as kind from knw_doc where tnn_id = ? and id = any(?)
-				union all select id, agn_key, 'INSTRUCTION' from agn_ins where tnn_id = ? and id = any(?)
-				union all select s.id, v.lbl, 'SKILL' from knw_skl s join knw_skl_ver v on v.skl_id = s.id and v.ver = s.cur_ver
-				where s.tnn_id = ? and s.id = any(?)""",
+				select id, title, 'FOLDER' as kind, null as memory_place from knw_doc where tnn_id = ? and id = any(?)
+				union all select id, agn_key, 'INSTRUCTION', null from agn_ins where tnn_id = ? and id = any(?)
+				union all select s.id, v.lbl, 'SKILL', null from knw_skl s join knw_skl_ver v on v.skl_id = s.id and v.ver = s.cur_ver
+				where s.tnn_id = ? and s.id = any(?)
+				union all select m.id, null, 'MEMORY', case when %s or exists (select 1 from knw_mem_obj o
+					where o.mem_id = m.id and o.status = 'OPEN') then 'WAITING' when %s then 'CONFIRMED' when m.fact is not null then 'ENDED' end
+				from knw_mem m where m.tnn_id = ? and m.id = any(?)""".formatted(ThreadMemoryService.WAITING, ThreadMemoryService.LIVE),
 				rs -> {
-					targets.put(rs.getObject("id", UUID.class),
-							new Target(rs.getString("title"), KnowledgeTargetKind.valueOf(rs.getString("kind"))));
-				}, tenant, ids, tenant, ids, tenant, ids);
+					String view = rs.getString("memory_place");
+					targets.put(rs.getObject("id", UUID.class), new Target(rs.getString("title"), KnowledgeTargetKind.valueOf(rs.getString("kind")),
+							view == null ? null : KnowledgeAuditView.MemoryPlace.valueOf(view)));
+				}, tenant, ids, tenant, ids, tenant, ids, tenant, ids);
 		return targets;
 	}
 
 	/** 그 기록들의 [확인함]. 먼저 한 것부터. */
 	private List<Reviewed> reviews(UUID tenant, List<Long> seqs) {
-		return jdbc.query("select " + REVIEWED_SEQ + " as reviewed, act_user_id, created_at from knw_adt"
+		return jdbc.query("select " + REVIEWED_SEQ + " as reviewed, act_user_id, created_at, aft_json ->> '" + TEXT_VISIBLE
+				+ "' = 'true' as text_visible from knw_adt"
 				+ " where tnn_id = ? and evt_kind = 'REVIEWED' and " + REVIEWED_SEQ + " = any(?) order by seq",
 				(rs, row) -> new Reviewed(rs.getLong("reviewed"), rs.getObject("act_user_id", UUID.class),
-						rs.getTimestamp("created_at").toInstant()), tenant, seqs.toArray(Long[]::new));
+						rs.getTimestamp("created_at").toInstant(), rs.getBoolean("text_visible")), tenant, seqs.toArray(Long[]::new));
 	}
 
 	// ------------------------------------------------------------------ 확인함
 
 	/**
 	 * 기록 하나를 확인했다고 남긴다. 자기가 한 변경이면 거절한다. 같은 사람이 다시 눌러도 하나만 남지만, 재확인 기간이 지났으면 새로
-	 * 남긴다 — 아니면 [재확인 필요]에 다시 나온 것을 같은 사람이 영영 확인할 수 없다.
+	 * 남긴다 — 아니면 [재확인 필요]에 다시 나온 것을 같은 사람이 영영 확인할 수 없다. 기억은 감사자도 변경을 확인할 수 있지만, 글을 볼 수 있는
+	 * 플랫폼 관리자(manages)의 확인만 재확인으로 친다.
 	 */
-	public Mono<Change> review(String tenantKey, CurrentActor actor, long seq) {
+	public Mono<Change> review(String tenantKey, CurrentActor actor, boolean manages, long seq) {
 		return blocking(() -> {
 			UUID tenant = tenant(tenantKey);
 			KnowledgeAuditEntry entry = entry(tenant, seq);
 			if (entry.action().equals(REVIEWED)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
 			if (actor.userId().equals(entry.actorUserId())) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
-			transactions.executeWithoutResult(tx -> recordReview(tenant, actor, entry));
+			transactions.executeWithoutResult(tx -> recordReview(tenant, actor, manages, entry));
 			return tenant;
 		}).flatMap(tenant -> blocking(() -> rows(tenant, " and seq = :seq", new MapSqlParameterSource("seq", seq)))
 				.flatMap(rows -> views(tenant, actor, rows)).map(changes -> changes.get(0)));
 	}
 
-	private void recordReview(UUID tenant, CurrentActor actor, KnowledgeAuditEntry entry) {
+	private void recordReview(UUID tenant, CurrentActor actor, boolean manages, KnowledgeAuditEntry entry) {
 		// 이 회사의 기록을 멈춰 두고 본다. 동시에 누른 요청이 먼저 남긴 확인을 놓치지 않는다.
 		jdbc.queryForList("select last_seq from knw_adt_tail where tnn_id = ? for update", tenant);
-		if (reviews(tenant, List.of(entry.seq())).stream().anyMatch(review -> review.userId().equals(actor.userId()) && fresh(review))) return;
-		Map<String, Object> values = Map.of("reviewedSeq", entry.seq());
+		boolean textVisible = manages && entry.targetKind().equals(KnowledgeTargetKind.MEMORY.name());
+		if (reviews(tenant, List.of(entry.seq())).stream().anyMatch(review -> review.userId().equals(actor.userId()) && fresh(review)
+				&& (!textVisible || review.textVisible()))) return;
+		Map<String, Object> values = textVisible ? Map.of("reviewedSeq", entry.seq(), TEXT_VISIBLE, true) : Map.of("reviewedSeq", entry.seq());
 		audits.record(new KnowledgeRequest(tenant, UUID.randomUUID(), KnowledgeActor.user(actor.userId()),
 				KnowledgeTargetKind.valueOf(entry.targetKind()), entry.targetId(), REVIEWED, null, values),
 				new KnowledgeChange(entry.targetId(), entry.workspaceNodeId(), null, values, null, null));
@@ -341,18 +411,21 @@ public class KnowledgeAuditService {
 
 	// ------------------------------------------------------------------ 재확인 필요
 
-	/** 기간이 지나도록 아무도 바꾸거나 확인하지 않은 서류철과 지침. 오래된 것부터. */
-	public Mono<KnowledgeAuditView.Recheck> recheck(String tenantKey, CurrentActor actor) {
+	/** 기간이 지나도록 아무도 바꾸거나 확인하지 않은 서류철, 스킬, 지침, 확정 기억. 보는 사람이 확인할 수 있는 것부터, 그 안에서 오래된 것부터. */
+	public Mono<KnowledgeAuditView.Recheck> recheck(String tenantKey, CurrentActor actor, boolean manages) {
 		return blocking(() -> named.query(RECHECK, new MapSqlParameterSource("tenant", tenant(tenantKey))
-				.addValue("due", Instant.now().minus(recheckAfter).atOffset(ZoneOffset.UTC)).addValue("limit", RECHECK_LIMIT),
+				.addValue("due", Instant.now().minus(recheckAfter).atOffset(ZoneOffset.UTC)).addValue("limit", RECHECK_LIMIT)
+				.addValue("actor", actor.userId()).addValue("manages", manages),
 				(rs, row) -> new Due(rs.getLong("total"), rs.getLong("seq"), rs.getString("kind"), rs.getString("title"),
 						rs.getObject("node", UUID.class), rs.getTimestamp("checked_at").toInstant(), rs.getObject("act_user_id", UUID.class),
-						rs.getString("src_kind"))))
+						rs.getString("src_kind"), rs.getString("agent") == null ? null : new KnowledgeAuditView.Memory(rs.getString("agent"),
+								rs.getTimestamp("saved_at").toInstant(), rs.getInt("uses")))))
 				.flatMap(due -> names.ofUsers(due.stream().map(Due::changedBy).filter(Objects::nonNull).toList())
 						.map(known -> new KnowledgeAuditView.Recheck(due.isEmpty() ? 0 : due.get(0).total(), due.stream()
 								.map(item -> new KnowledgeAuditView.RecheckItem(item.seq(), item.kind(), item.title(), item.node(),
 										item.checkedAt(), known.get(item.changedBy()), item.source(),
-										actor.userId().equals(item.changedBy()) ? ReviewState.OWN : ReviewState.REVIEWABLE))
+										item.memory() != null && !manages ? ReviewState.MANAGER
+												: actor.userId().equals(item.changedBy()) ? ReviewState.OWN : ReviewState.REVIEWABLE, item.memory()))
 								.toList())));
 	}
 
@@ -372,16 +445,11 @@ public class KnowledgeAuditService {
 			Integer before = grade ? null : version(entry.beforeJson());
 			Integer after = grade ? null : version(entry.afterJson());
 			Integer[] wanted = Stream.of(before, after, graded).filter(Objects::nonNull).toArray(Integer[]::new);
-			boolean folder = !entry.targetKind().equals(KnowledgeTargetKind.INSTRUCTION.name());
+			boolean skill = entry.targetKind().equals(KnowledgeTargetKind.SKILL.name()) || gradeOf(entry).equals(KnowledgeGrade.SKILL);
+			boolean folder = !skill && !entry.targetKind().equals(KnowledgeTargetKind.INSTRUCTION.name());
 			KnowledgeAuditView.Content content = folder && !live(tenant, entry.targetId()) ? new KnowledgeAuditView.Content(true, List.of())
-					: new KnowledgeAuditView.Content(false, jdbc.query(folder ? """
-							select v.ver_seq as ver, v.id = d.cur_ver_id is true as current, null as content, v.id, v.file_name, v.file_size
-							from knw_doc d join knw_doc_ver v on v.doc_id = d.id
-							where d.tnn_id = ? and d.id = ? and (v.id = d.cur_ver_id or v.ver_seq = any(?)) order by ver""" : """
-							select v.ver, v.ver = (select max(ver) from agn_ins_ver where agn_ins_id = i.id) as current, v.content
-							from agn_ins i join agn_ins_ver v on v.agn_ins_id = i.id
-							where i.tnn_id = ? and i.id = ? and (v.ver = any(?) or v.ver = (select max(ver) from agn_ins_ver where agn_ins_id = i.id))
-							order by v.ver""", (rs, row) -> {
+					: new KnowledgeAuditView.Content(false, jdbc.query(skill ? SKILL_VERSIONS : folder ? FOLDER_VERSIONS : INSTRUCTION_VERSIONS,
+							(rs, row) -> {
 						int version = rs.getInt("ver");
 						return new KnowledgeAuditView.Version(version, Objects.equals(version, before), Objects.equals(version, after),
 								Objects.equals(version, graded), rs.getBoolean("current"), rs.getString("content"),
@@ -423,12 +491,16 @@ public class KnowledgeAuditService {
 		return !jdbc.queryForList("select 1 from knw_doc where tnn_id = ? and id = ? and status = 'ACTIVE'", tenant, document).isEmpty();
 	}
 
-	/** 등급 기록은 서류철의 것만 연다. 방 문서는 회사 지식이 아니라 방의 것이고, 플랫폼 관리자에게도 방의 자료를 볼 권한은 없다. */
+	/**
+	 * 등급 기록은 서류철과 스킬의 것만 연다. 방 문서는 회사 지식이 아니라 방의 것이고, 플랫폼 관리자에게도 방의 자료를 볼 권한은 없다.
+	 * 승인하지 않은 초안의 글도 아직 회사 지식이 아니다.
+	 */
 	private boolean openable(KnowledgeAuditEntry entry) {
 		if (entry.action().equals(REVIEWED)) return false;
 		return switch (entry.targetKind()) {
 			case "FOLDER", "INSTRUCTION" -> true;
-			case "GRADE" -> gradeOf(entry).equals(KnowledgeGrade.DOCUMENT);
+			case "SKILL" -> !List.of("DRAFTED", "REJECTED").contains(entry.action());
+			case "GRADE" -> List.of(KnowledgeGrade.DOCUMENT, KnowledgeGrade.SKILL).contains(gradeOf(entry));
 			default -> false;
 		};
 	}

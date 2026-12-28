@@ -16,6 +16,7 @@ import com.onggijonggi.api.authz.DirectManageAuthorizer;
 import com.onggijonggi.api.authz.RbacPolicyRefresh;
 import com.onggijonggi.api.authz.WorkspaceAuthorizer;
 import com.onggijonggi.api.authz.WorkspaceManagementService;
+import com.onggijonggi.api.chat.KnowledgeAuditView.Revert;
 import com.onggijonggi.api.chat.ThreadMemoryService.Approval;
 import com.onggijonggi.api.rag.ChunkSearcher;
 import com.onggijonggi.api.rag.KnowledgeSearch;
@@ -46,6 +47,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -54,6 +56,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -77,7 +80,7 @@ import tools.jackson.databind.json.JsonMapper;
 /**
  * Class Name : KnowledgeMemoryPostgresTest.java
  * Description : 기억 관리(#542)를 최신 스키마(PostgreSQL 16)에서 확인한다 — 고쳐 승인·반려·고치기·취소·옮기기·완전 삭제, 이의 요청, 방 기억 목록,
- *               관리 화면의 조회와 지식 감사가 내보내는 범위, 겹친 요청. 저장과 답변에 쓰기는 ThreadMemoryPostgresTest가 본다.
+ *               되돌리기(#546), 관리 화면의 조회와 지식 감사가 내보내는 범위, 겹친 요청. 저장과 답변에 쓰기는 ThreadMemoryPostgresTest가 본다.
  */
 @SpringBootTest
 @ActiveProfiles("test")
@@ -104,6 +107,7 @@ class KnowledgeMemoryPostgresTest {
 	@Autowired ThreadMemoryService service;
 	@Autowired KnowledgeMemoryService reads;
 	@Autowired KnowledgeAuditService audits;
+	@Autowired KnowledgeRevertService reverts;
 	@Autowired WorkspaceManagementService workspaces;
 	@Autowired TenantRepository tenants;
 	@Autowired WorkspaceNodeRepository nodes;
@@ -385,6 +389,7 @@ class KnowledgeMemoryPostgresTest {
 		service.rewrite(tenant, candidate, UUID.randomUUID(), admin, finance, "비밀 제안", objection(candidate));
 		UUID next = successor(candidate);
 		service.move(tenant, next, UUID.randomUUID(), admin, finance, sales);
+		reverts.revert(tenantKey, admin, seq(next, "NODE_MOVED"), UUID.randomUUID(), "비밀 되돌린 이유");
 		service.purge(tenant, next, UUID.randomUUID(), admin, "CONFIRMED");
 
 		KnowledgeAuditView.Changes shown = audits.changes(tenantKey, manager,
@@ -402,6 +407,385 @@ class KnowledgeMemoryPostgresTest {
 		assertThat(shown.items()).filteredOn(change -> List.of("CREATED", "CONFIRMED").contains(change.action())).hasSize(4)
 				.allSatisfy(change -> assertThat(change.after().get("grade").asString()).isEqualTo("NORMAL"));
 		assertThat(new JsonMapper().writeValueAsString(shown)).doesNotContain("비밀", room.toString());
+		assertThat(audit()).as("되돌리며 보낸 이유도 저장하지 않는다").noneMatch(row -> row.contains("비밀"));
+	}
+
+	// ------------------------------------------------------------------ 이 변경 되돌리기(#546)
+
+	/** 대체는 저장 · 승인 · 고치기 어느 길이든 옛 기억의 기록 하나에서만 되돌린다. 다시 되돌리면 처음과 같다. */
+	@Test void aReplacementGoesBackHoweverItWasMade() {
+		for (String way : List.of("저장", "승인", "고치기")) {
+			company();
+			room = room(finance);
+			UUID old = save(manager, OLD);
+			UUID next = switch (way) {
+				case "저장" -> replacing(manager, NEW, old);
+				case "승인" -> replacing(member, NEW, old);
+				default -> {
+					object(member, old, "틀림", NEW);
+					service.rewrite(tenant, old, UUID.randomUUID(), admin, finance, NEW, null);
+					yield successor(old);
+				}
+			};
+			if (way.equals("승인")) {
+				assertThat(states(next)).as("아직 대체하지 않은 후보").containsExactly(Map.entry("CREATED", Revert.MEMORY));
+				approve(next);
+			}
+			assertThat(states(next)).as(way).containsEntry(way.equals("승인") ? "CONFIRMED" : "CREATED", Revert.TOGETHER);
+			assertThat(states(old)).containsEntry("REPLACED", Revert.AVAILABLE).containsEntry("CREATED", Revert.MEMORY);
+			if (way.equals("고치기")) assertThat(states(old)).containsEntry("OBJECTION_ACCEPTED", Revert.OBJECTION_CLOSED).containsEntry("OBJECTED", Revert.MEMORY);
+			UUID objection = object(member, next, "새것이 틀림", null);
+
+			revert(old, "REPLACED");
+
+			assertThat(row(old)).as(way).containsEntry("status", "CONFIRMED").containsEntry("vld_unt", null).containsEntry("fact", OLD);
+			assertThat(row(next)).containsEntry("status", "REPLACED");
+			assertThat(objectionRow(objection)).containsEntry("status", "ACCEPTED");
+			assertThat(usable(room)).containsExactly(OLD);
+			assertThat(states(old)).containsEntry("RESTORED", Revert.TOGETHER).containsEntry("REPLACED", Revert.CHANGED);
+			assertThat(changes(old).get(0).after().toString()).contains("\"revertedSeq\":" + changes(old).get(1).seq());
+
+			revert(next, "REPLACED");
+			assertThat(row(next)).containsEntry("status", "CONFIRMED").containsEntry("vld_unt", null);
+			assertThat(row(old)).containsEntry("status", "REPLACED");
+			assertThat(usable(room)).containsExactly(NEW);
+			assertThat(objectionRow(objection)).as("받아들인 이의 요청은 다시 열지 않는다").containsEntry("status", "ACCEPTED");
+			assertThat(states(old)).as("처음과 같다").containsEntry("REPLACED", Revert.AVAILABLE);
+		}
+	}
+
+	/** 등급은 저장할 때 정한 그대로다. 플랫폼 관리자가 되돌리므로 기밀이거나 등급이 없어도 승인을 다시 기다리지 않는다(#545). */
+	@Test void goingBackKeepsEachGradeAndAsksForNoApproval() {
+		UUID old = save(manager, OLD);
+		UUID next = saveSeeing(SeenGrade.knowledge(Map.of(UUID.randomUUID(), Grade.SECRET)), NEW, old);
+		assertThat(row(next)).as("기밀은 관리자가 저장해도 후보다").containsEntry("status", "CANDIDATE");
+		approve(next);
+		Object[] grades = { row(old).get("grd_json"), row(next).get("grd_json") };
+
+		revert(old, "REPLACED");
+		assertThat(row(old)).containsEntry("status", "CONFIRMED").containsEntry("grd", "NORMAL").containsEntry("grd_json", grades[0]);
+		assertThat(row(next)).containsEntry("status", "REPLACED").containsEntry("grd", "SECRET").containsEntry("grd_json", grades[1]);
+
+		revert(next, "REPLACED");
+		assertThat(row(next)).containsEntry("status", "CONFIRMED").containsEntry("grd", "SECRET").containsEntry("grd_json", grades[1]).containsEntry("exp_at", null);
+		assertThat(row(old)).containsEntry("status", "REPLACED").containsEntry("grd", "NORMAL");
+		assertThat(usable(room)).containsExactly(NEW);
+
+		UUID ungraded = save(manager, LATEST);
+		jdbc.update("update knw_mem set grd = null, grd_json = null where id = ?", ungraded);
+		service.withdraw(tenant, ungraded, UUID.randomUUID(), admin, finance, null);
+		revert(ungraded, "CANCELLED");
+		assertThat(row(ungraded)).containsEntry("status", "CONFIRMED").containsEntry("grd", null);
+		assertThat(reads.waiting(tenantKey).candidates()).isEmpty();
+	}
+
+	/** 새 기억이 그 뒤에 바뀌었으면 옛 기억만 되살릴 수 없다. */
+	@Test void aReplacementWhoseNewMemoryChangedDoesNotGoBack() {
+		List<Consumer<UUID>> later = List.of(next -> service.rewrite(tenant, next, UUID.randomUUID(), admin, finance, LATEST, null),
+				next -> service.move(tenant, next, UUID.randomUUID(), admin, finance, sales),
+				next -> service.withdraw(tenant, next, UUID.randomUUID(), admin, finance, null));
+		for (var change : later) {
+			UUID old = save(manager, OLD);
+			UUID next = replacing(manager, NEW, old);
+			change.accept(next);
+			String status = (String) row(old).get("status");
+			assertThat(states(old)).containsEntry("REPLACED", Revert.CHANGED);
+			notReverted("KNOWLEDGE_REVERT_CHANGED", () -> revert(old, "REPLACED"));
+			assertThat(row(old)).containsEntry("status", status);
+		}
+	}
+
+	@Test void aCancelledMemoryIsConfirmedAgainAndCanBeCancelledAgain() {
+		UUID memory = save(manager, OLD);
+		service.withdraw(tenant, memory, UUID.randomUUID(), admin, finance, null);
+
+		revert(memory, "CANCELLED");
+		assertThat(row(memory)).containsEntry("status", "CONFIRMED").containsEntry("vld_unt", null).containsEntry("apv_user_id", manager.userId());
+		assertThat(usable(room)).containsExactly(OLD);
+		assertThat(states(memory)).containsEntry("RESTORED", Revert.AVAILABLE).containsEntry("CANCELLED", Revert.CHANGED);
+
+		service.move(tenant, memory, UUID.randomUUID(), admin, finance, sales);
+		assertThat(states(memory)).as("옮긴 뒤").containsEntry("RESTORED", Revert.CHANGED);
+		notReverted("KNOWLEDGE_REVERT_CHANGED", () -> revert(memory, "RESTORED"));
+		revert(memory, "NODE_MOVED");
+
+		revert(memory, "RESTORED");
+		assertThat(row(memory)).containsEntry("status", "CANCELLED");
+		assertThat(states(memory)).containsEntry("RESTORED", Revert.CHANGED).containsEntry("CANCELLED", Revert.AVAILABLE);
+		assertThat(actions(memory)).containsExactly("CREATED", "CANCELLED", "RESTORED", "NODE_MOVED", "NODE_MOVED", "CANCELLED");
+	}
+
+	/** 처음 취소한 기록에서 되돌리면, 그 기록이 본 적 없는 조직에서 되살아난다. */
+	@Test void anOldCancellationDoesNotReviveAMemoryInAnotherNode() {
+		UUID memory = save(manager, OLD);
+		service.withdraw(tenant, memory, UUID.randomUUID(), admin, finance, null);
+		long first = seq(memory, "CANCELLED");
+		revert(memory, "CANCELLED");
+		service.move(tenant, memory, UUID.randomUUID(), admin, finance, sales);
+		service.withdraw(tenant, memory, UUID.randomUUID(), admin, sales, null);
+
+		assertThat(changes(memory)).filteredOn(change -> change.action().equals("CANCELLED")).extracting(KnowledgeAuditView.Change::revert)
+				.containsExactly(Revert.AVAILABLE, Revert.CHANGED);
+		notReverted("KNOWLEDGE_REVERT_CHANGED", () -> reverts.revert(tenantKey, admin, first, UUID.randomUUID(), null));
+	}
+
+	/** 승인을 거치지 않은 것이 되돌리기로 확정되면 안 된다. */
+	@Test void aRequestThatWasNeverApprovedDoesNotComeBack() {
+		UUID withdrawn = save(member, OLD);
+		service.cancel(room, withdrawn, UUID.randomUUID(), member, "CANDIDATE");
+		UUID rejected = save(member, NEW);
+		service.reject(tenant, rejected, UUID.randomUUID(), admin, "근거 없음");
+		UUID expired = save(member, LATEST);
+		jdbc.update("update knw_mem set exp_at = now() where id = ?", expired);
+		service.expire();
+
+		Map.of(withdrawn, "CANCELLED", rejected, "REJECTED", expired, "EXPIRED").forEach((memory, action) -> {
+			assertThat(states(memory)).containsEntry(action, Revert.REQUEST);
+			notReverted("KNOWLEDGE_REVERT_UNAVAILABLE", () -> revert(memory, action));
+			assertThat(row(memory)).containsEntry("status", action);
+		});
+	}
+
+	/** 취소하면 이전 기억이 되살아난다. 그것이나 그 뒤를 이은 것이 쓰이는 동안은, 다른 조직에 있어도 되살리지 않는다. */
+	@Test void aCancelledMemoryStaysOutWhileItsLineIsInUse() {
+		UUID first = save(manager, OLD);
+		UUID second = replacing(manager, NEW, first);
+		service.withdraw(tenant, second, UUID.randomUUID(), admin, finance, null);
+		assertThat(states(first)).containsEntry("RESTORED", Revert.REVIVED);
+		assertThat(states(second)).containsEntry("CANCELLED", Revert.SUCCEEDED);
+
+		UUID third = replacing(manager, LATEST, first);
+		service.move(tenant, third, UUID.randomUUID(), admin, finance, sales);
+		assertThat(states(second)).containsEntry("CANCELLED", Revert.SUCCEEDED);
+		notReverted("KNOWLEDGE_REVERT_CHANGED", () -> revert(second, "CANCELLED"));
+
+		service.withdraw(tenant, third, UUID.randomUUID(), admin, sales, null);
+		revert(second, "CANCELLED");
+		assertThat(usable(room)).containsExactly(NEW);
+
+		UUID objection = object(member, second, "틀림", null);
+		revert(second, "RESTORED");
+		assertThat(usable(room)).as("되돌리기 전처럼 이전 기억도 쓰지 않는다").isEmpty();
+		assertThat(row(first)).containsEntry("status", "REPLACED");
+		assertThat(objectionRow(objection)).containsEntry("status", "ACCEPTED");
+	}
+
+	/** 대체하려던 기억이 취소된 뒤 대체하지 않고 승인하면 둘의 연결이 끊긴다. 그래도 취소를 되돌려 둘이 함께 쓰이면 안 된다. */
+	@Test void aCancelledMemoryStaysOutWhileTheOneMeantToReplaceItIsInUse() {
+		UUID old = save(manager, OLD);
+		UUID next = replacing(member, NEW, old);
+		service.withdraw(tenant, old, UUID.randomUUID(), admin, finance, null);
+		service.confirm(tenant, next, UUID.randomUUID(), admin, new Approval(null, null, true));
+		assertThat(row(next)).containsEntry("prv_id", null);
+
+		assertThat(states(old)).containsEntry("CANCELLED", Revert.SUCCEEDED);
+		notReverted("KNOWLEDGE_REVERT_CHANGED", () -> revert(old, "CANCELLED"));
+		service.rewrite(tenant, next, UUID.randomUUID(), admin, finance, LATEST, null);
+		assertThat(states(old)).as("그 기억을 고친 뒤").containsEntry("CANCELLED", Revert.SUCCEEDED);
+
+		service.move(tenant, successor(next), UUID.randomUUID(), admin, finance, sales);
+		assertThat(states(old)).as("다른 조직으로 옮긴 뒤").containsEntry("CANCELLED", Revert.AVAILABLE);
+		revert(old, "CANCELLED");
+		assertThat(usable(room)).containsExactly(OLD);
+	}
+
+	/** 반대로, 대체하려던 쪽을 취소한 뒤 옛 기억을 되살렸어도 둘이 함께 쓰이면 안 된다. */
+	@Test void theOneMeantToReplaceStaysOutWhileTheOldMemoryIsInUse() {
+		UUID old = save(manager, OLD);
+		UUID next = replacing(member, NEW, old);
+		service.withdraw(tenant, old, UUID.randomUUID(), admin, finance, null);
+		service.confirm(tenant, next, UUID.randomUUID(), admin, new Approval(null, null, true));
+		service.withdraw(tenant, next, UUID.randomUUID(), admin, finance, null);
+		assertThat(states(next)).containsEntry("CANCELLED", Revert.AVAILABLE);
+
+		revert(old, "CANCELLED");
+		assertThat(states(next)).containsEntry("CANCELLED", Revert.SUCCEEDED);
+		notReverted("KNOWLEDGE_REVERT_CHANGED", () -> revert(next, "CANCELLED"));
+		service.rewrite(tenant, old, UUID.randomUUID(), admin, finance, LATEST, null);
+		assertThat(states(next)).as("옛 기억을 고친 뒤").containsEntry("CANCELLED", Revert.SUCCEEDED);
+		assertThat(usable(room)).containsExactly(LATEST);
+
+		service.move(tenant, successor(old), UUID.randomUUID(), admin, finance, sales);
+		assertThat(states(next)).as("다른 조직으로 옮긴 뒤").containsEntry("CANCELLED", Revert.AVAILABLE);
+	}
+
+	/** 대체됐어도 앞날까지 쓰이는 기억이 있으면 취소를 되돌리지 않는다. */
+	@Test void aCancelledMemoryStaysOutWhileAReplacedOneIsStillUsed() {
+		UUID first = save(manager, OLD);
+		UUID cancelled = replacing(manager, NEW, first);
+		service.withdraw(tenant, cancelled, UUID.randomUUID(), admin, finance, null);
+		UUID third = replacing(manager, LATEST, first);
+		UUID later = save(manager, "기준은 900만 원이다", UUID.randomUUID(), UUID.randomUUID(), LocalDate.now().plusMonths(1), third.toString());
+		service.move(tenant, later, UUID.randomUUID(), admin, finance, sales);
+		service.withdraw(tenant, later, UUID.randomUUID(), admin, sales, null);
+		assertThat(usable(room)).containsExactly(LATEST);
+
+		assertThat(states(cancelled)).containsEntry("CANCELLED", Revert.SUCCEEDED);
+		notReverted("KNOWLEDGE_REVERT_CHANGED", () -> revert(cancelled, "CANCELLED"));
+		assertThat(usable(room)).containsExactly(LATEST);
+	}
+
+	/** 앞선 날짜로 대체돼 시작과 함께 끝난 기억은 되돌려 끝난 것이 아니다. 건너뛰면 그것에 밀려난 옛 기억이 다시 쓰인다. */
+	@Test void aMemoryReplacedFromAnEarlierDateStillHidesTheOneBeforeIt() {
+		UUID oldest = save(manager, OLD);
+		UUID later = save(manager, NEW, UUID.randomUUID(), UUID.randomUUID(), LocalDate.now().plusMonths(1), oldest.toString());
+		UUID now = replacing(manager, LATEST, later);
+		UUID earlier = save(manager, "기준은 900만 원이다", UUID.randomUUID(), UUID.randomUUID(), LocalDate.now().minusDays(1), now.toString());
+		assertThat(row(now).get("vld_unt")).isEqualTo(row(now).get("vld_from"));
+		service.purge(tenant, now, UUID.randomUUID(), admin, "REPLACED");
+		service.withdraw(tenant, earlier, UUID.randomUUID(), admin, finance, null);
+
+		assertThat(usable(room)).isEmpty();
+	}
+
+	/** 관리 화면의 어느 보기에서 열지. */
+	@Test void aChangeSaysWhereItsMemoryIsNow() {
+		UUID memory = save(member, OLD);
+		assertThat(place(memory)).isEqualTo(KnowledgeAuditView.MemoryPlace.WAITING);
+		approve(memory);
+		assertThat(place(memory)).isEqualTo(KnowledgeAuditView.MemoryPlace.CONFIRMED);
+		UUID objection = object(member, memory, "틀림", null);
+		assertThat(place(memory)).as("이의 요청은 승인 대기에서 처리한다").isEqualTo(KnowledgeAuditView.MemoryPlace.WAITING);
+		service.rejectObjection(tenant, objection, UUID.randomUUID(), admin, "맞음");
+		assertThat(place(memory)).isEqualTo(KnowledgeAuditView.MemoryPlace.CONFIRMED);
+		service.withdraw(tenant, memory, UUID.randomUUID(), admin, finance, null);
+		assertThat(place(memory)).isEqualTo(KnowledgeAuditView.MemoryPlace.ENDED);
+		service.purge(tenant, memory, UUID.randomUUID(), admin, "CANCELLED");
+		assertThat(place(memory)).isNull();
+	}
+
+	private KnowledgeAuditView.MemoryPlace place(UUID memory) {
+		List<KnowledgeAuditView.Change> changes = changes(memory);
+		assertThat(changes).extracting(KnowledgeAuditView.Change::memoryPlace).as("모든 기록이 지금의 것을 가리킨다").containsOnly(changes.get(0).memoryPlace());
+		return changes.get(0).memoryPlace();
+	}
+
+	private boolean undone(UUID memory) {
+		return jdbc.queryForObject("select vld_unt < vld_from from knw_mem where id = ?", Boolean.class, memory);
+	}
+
+	@Test void aMovedMemoryGoesBackToItsNode() {
+		UUID memory = save(manager, OLD);
+		service.move(tenant, memory, UUID.randomUUID(), admin, finance, sales);
+		revert(memory, "NODE_MOVED");
+
+		assertThat(row(memory)).containsEntry("wrk_node_id", finance).containsEntry("status", "CONFIRMED");
+		assertThat(changes(memory)).extracting(KnowledgeAuditView.Change::action, KnowledgeAuditView.Change::revert).containsExactly(
+				tuple("NODE_MOVED", Revert.AVAILABLE), tuple("NODE_MOVED", Revert.CHANGED), tuple("CREATED", Revert.MEMORY));
+	}
+
+	@Test void aMemoryDoesNotGoBackToAClosedNode() {
+		UUID cancelled = save(manager, OLD);
+		UUID moved = save(manager, NEW);
+		service.withdraw(tenant, cancelled, UUID.randomUUID(), admin, finance, null);
+		service.move(tenant, moved, UUID.randomUUID(), admin, finance, sales);
+		jdbc.update("delete from thr where id = ?", room);
+		close(finance);
+
+		Map.of(cancelled, "CANCELLED", moved, "NODE_MOVED").forEach((memory, action) -> {
+			assertThat(states(memory)).containsEntry(action, Revert.NODE_CLOSED);
+			notReverted("KNOWLEDGE_REVERT_UNAVAILABLE", () -> revert(memory, action));
+		});
+		assertThat(row(moved)).containsEntry("wrk_node_id", sales);
+	}
+
+	@Test void aPurgedMemoryHasNothingToGoBackTo() {
+		UUID old = save(manager, OLD);
+		UUID next = replacing(manager, NEW, old);
+		service.purge(tenant, old, UUID.randomUUID(), admin, "REPLACED");
+		UUID cancelled = save(manager, LATEST);
+		service.withdraw(tenant, cancelled, UUID.randomUUID(), admin, finance, null);
+		service.purge(tenant, cancelled, UUID.randomUUID(), admin, "CANCELLED");
+
+		assertThat(states(old).values()).containsOnly(Revert.DELETED);
+		assertThat(states(cancelled).values()).containsOnly(Revert.DELETED);
+		notReverted("KNOWLEDGE_REVERT_UNAVAILABLE", () -> revert(old, "REPLACED"));
+		notReverted("KNOWLEDGE_REVERT_UNAVAILABLE", () -> revert(cancelled, "CANCELLED"));
+		assertThat(row(next)).containsEntry("status", "CONFIRMED");
+	}
+
+	/** 되돌려 끝난 기억은 쓰인 날이 없던 것이다. 뒤를 이은 것으로 세면, 옛 기억을 앞날부터 바꿀 때 그날까지 옛 기억이 빠진다. */
+	@Test void anUndoneReplacementDoesNotHideTheOldMemoryLater() {
+		UUID old = save(manager, OLD);
+		UUID wrong = save(manager, NEW, UUID.randomUUID(), UUID.randomUUID(), LocalDate.now().minusDays(30), old.toString());
+		revert(old, "REPLACED");
+		assertThat(undone(wrong)).isTrue();
+
+		save(manager, LATEST, UUID.randomUUID(), UUID.randomUUID(), LocalDate.now().plusMonths(1), old.toString());
+		assertThat(usable(room)).containsExactlyInAnyOrder(OLD, LATEST);
+	}
+
+	/** 앞날부터 바뀌는 대체를 되돌리면 새 기억은 그날이 와도 쓰이지 않는다. */
+	@Test void aReplacementThatHasNotStartedNeverStarts() {
+		UUID old = save(manager, OLD);
+		UUID next = save(manager, NEW, UUID.randomUUID(), UUID.randomUUID(), LocalDate.now().plusMonths(1), old.toString());
+		assertThat(usable(room)).containsExactlyInAnyOrder(OLD, NEW);
+		revert(old, "REPLACED");
+		assertThat(row(old)).containsEntry("vld_unt", null);
+		assertThat(undone(next)).isTrue();
+		assertThat(usable(room)).containsExactly(OLD);
+	}
+
+	@Test void pressingRevertTwiceChangesTheMemoryOnce() throws Exception {
+		UUID old = save(manager, OLD);
+		UUID next = replacing(manager, NEW, old);
+		long seq = seq(old, "REPLACED");
+		UUID request = UUID.randomUUID();
+		Runnable same = () -> reverts.revert(tenantKey, admin, seq, request, null);
+		assertThat(together(same, same)).containsOnly("끝");
+		assertThat(actions(old)).containsExactly("CREATED", "REPLACED", "RESTORED");
+
+		long back = seq(next, "REPLACED");
+		Runnable other = () -> reverts.revert(tenantKey, admin, back, UUID.randomUUID(), null);
+		assertThat(together(other, other)).filteredOn("끝"::equals).hasSize(1);
+		assertThat(actions(next)).containsExactly("CREATED", "REPLACED", "RESTORED");
+		same.run();
+		assertThat(row(old)).as("앞서 끝난 요청의 재전송은 아무것도 바꾸지 않는다").containsEntry("status", "REPLACED");
+	}
+
+	/** 이어진 두 기억이 서로 다른 조직에서 취소됐으면, 겹쳐 되살려도 하나만 살아난다. */
+	@Test void overlappingRevertsInDifferentNodesReviveOnlyOne() throws Exception {
+		UUID old = save(manager, OLD);
+		UUID next = replacing(manager, NEW, old);
+		service.withdraw(tenant, next, UUID.randomUUID(), admin, finance, null);
+		service.move(tenant, old, UUID.randomUUID(), admin, finance, sales);
+		service.withdraw(tenant, old, UUID.randomUUID(), admin, sales, null);
+		long first = seq(old, "CANCELLED");
+		long second = seq(next, "CANCELLED");
+
+		List<Object> results = together(() -> reverts.revert(tenantKey, admin, first, UUID.randomUUID(), null),
+				() -> reverts.revert(tenantKey, admin, second, UUID.randomUUID(), null));
+
+		assertThat(results).filteredOn("끝"::equals).hasSize(1);
+		assertThat(results).filteredOn(KnowledgeRevertException.class::isInstance).hasSize(1);
+		assertThat(List.of(row(old).get("status"), row(next).get("status"))).containsExactlyInAnyOrder("CONFIRMED", "CANCELLED");
+	}
+
+	/** 그 기억의 가장 최근 기록 가운데 그 동작인 것을 되돌린다. 기억은 이유가 없어도 된다. */
+	private void revert(UUID memory, String action) {
+		reverts.revert(tenantKey, admin, seq(memory, action), UUID.randomUUID(), null);
+	}
+
+	private long seq(UUID memory, String action) {
+		return jdbc.queryForObject("select max(seq) from knw_adt where trg_kind = 'MEMORY' and trg_id = ? and evt_kind = ?", Long.class, memory, action);
+	}
+
+	/** 감사 화면이 읽는 그 기억의 기록. 최근 것부터. */
+	private List<KnowledgeAuditView.Change> changes(UUID memory) {
+		List<Long> mine = jdbc.queryForList("select seq from knw_adt where trg_kind = 'MEMORY' and trg_id = ?", Long.class, memory);
+		return audits.changes(tenantKey, admin, new KnowledgeAuditService.Filter(false, KnowledgeTargetKind.MEMORY, null, null, null, null, true, null))
+				.block().items().stream().filter(change -> mine.contains(change.seq())).toList();
+	}
+
+	/** 동작마다 가장 최근 기록이 되돌릴 수 있는가. */
+	private Map<String, Revert> states(UUID memory) {
+		Map<String, Revert> states = new LinkedHashMap<>();
+		changes(memory).forEach(change -> states.putIfAbsent(change.action(), change.revert()));
+		return states;
+	}
+
+	private static void notReverted(String code, Runnable call) {
+		assertThatThrownBy(call::run).isInstanceOfSatisfying(KnowledgeRevertException.class, error -> assertThat(error.getCode()).isEqualTo(code));
 	}
 
 	// ------------------------------------------------------------------ 완전 삭제
@@ -1080,8 +1464,12 @@ class KnowledgeMemoryPostgresTest {
 	}
 
 	private UUID saveSeeing(SeenGrade seen, String fact) {
+		return saveSeeing(seen, fact, null);
+	}
+
+	private UUID saveSeeing(SeenGrade seen, String fact, UUID replaces) {
 		return service.save(new ThreadMemoryService.Save(room, manager, UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), Agent.FIN, false, fact, null,
-				null, true, id -> true, () -> false, seen)).saved().id();
+				replaces == null ? null : replaces.toString(), true, id -> true, () -> false, seen)).saved().id();
 	}
 
 	private UUID threadDocument(UUID thread, String name, Grade grade) {

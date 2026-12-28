@@ -1058,6 +1058,14 @@ describe('버전과 이력', () => {
     api.listKnowledgeHistory.mockResolvedValue([
       {
         ...event,
+        seq: 6,
+        action: 'RESTORED',
+        reason: '옛 규정이 맞음',
+        before: { version: 2 },
+        after: { version: 1, revertedSeq: 1 },
+      },
+      {
+        ...event,
         seq: 5,
         action: 'LOWERED',
         reason: '공개된 자료',
@@ -1116,6 +1124,9 @@ describe('버전과 이력', () => {
       expect.stringMatching(/^v1 · 규정1\.pdf · 황정민 대리 · .* · 이전 버전$/),
     ]);
     expect(lines('변경 이력')).toEqual([
+      expect.stringContaining(
+        '이전 버전으로 되돌림(v2 → v1) · 감사 기록 1번을 되돌림 · 이유: 옛 규정이 맞음',
+      ),
       expect.stringContaining(
         '전도연 과장 · 등급 낮춤(극비 → 공개) · 이유: 공개된 자료',
       ),

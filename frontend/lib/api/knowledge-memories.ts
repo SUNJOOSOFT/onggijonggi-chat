@@ -151,6 +151,8 @@ export interface MemoryEventValues {
   replaces?: string;
   withoutReplacing?: boolean;
   grade?: Grade;
+  /** 지식 감사 화면에서 되돌린 기록의 순번(이슈 #546). */
+  revertedSeq?: number;
 }
 
 export interface MemoryHistory {

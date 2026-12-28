@@ -76,12 +76,12 @@ public class KnowledgeAuditController {
 
 	@PostMapping("/{tenantKey}/changes/{seq}/review")
 	public Mono<KnowledgeAuditView.Change> review(@PathVariable String tenantKey, @PathVariable long seq) {
-		return as(actor -> audits.review(tenantKey, actor, seq));
+		return as(actor -> actors.isPlatformAdmin().flatMap(manages -> audits.review(tenantKey, actor, manages, seq)));
 	}
 
 	@GetMapping("/{tenantKey}/recheck")
 	public Mono<KnowledgeAuditView.Recheck> recheck(@PathVariable String tenantKey) {
-		return as(actor -> audits.recheck(tenantKey, actor));
+		return as(actor -> actors.isPlatformAdmin().flatMap(manages -> audits.recheck(tenantKey, actor, manages)));
 	}
 
 	@GetMapping("/{tenantKey}/verification")

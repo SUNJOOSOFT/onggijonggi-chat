@@ -2,6 +2,7 @@ package com.onggijonggi.api.chat;
 
 import com.onggijonggi.api.auth.CurrentActor;
 import com.onggijonggi.api.authz.DirectManageAuthorizer;
+import com.onggijonggi.api.chat.KnowledgeAuditView.Revert;
 import com.onggijonggi.api.rag.MemorySearcher;
 import com.onggijonggi.api.rag.RagUnavailableException;
 import com.onggijonggi.common.authz.WorkspaceNodeRepository;
@@ -29,6 +30,7 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -70,7 +72,7 @@ import tools.jackson.databind.ObjectMapper;
  *               관리 화면의 조회는 KnowledgeMemoryService다.
  */
 @Service
-public class ThreadMemoryService {
+public class ThreadMemoryService implements KnowledgeReverter {
 
 	private static final Logger log = LoggerFactory.getLogger(ThreadMemoryService.class);
 	private static final SecureRandom RANDOM = new SecureRandom();
@@ -91,15 +93,16 @@ public class ThreadMemoryService {
 	/**
 	 * 답변에 쓰는 범위. 앞날부터 바뀌는 대체면 그날까지는 이전 기억이 맞으므로, 끝난 기억이라도 유효 종료 전이면 함께 쓴다. 이전 기억을 대체한 것이 다시
 	 * 더 이른 날짜로 대체됐으면 유효 종료가 남아 있어도 이미 낡은 값이다. 그래서 뒤를 이은 기억 가운데 시작한 것이 있는지도 본다. 시작하기 전에
-	 * 대체된 기억(유효 종료 = 시작)은 쓰일 날이 없다. 저장·취소·노드 끄기는 LIVE만 본다.
+	 * 대체된 기억(유효 종료 = 시작)은 쓰일 날이 없다. 되돌려 끝난 기억(#546)은 유효 종료가 시작보다 앞서고(replace), 뒤를 이은 것으로 세지
+	 * 않는다. 저장·취소·노드 끄기는 LIVE만 본다.
 	 */
 	static final String USABLE = """
 			(%s or (m.status = 'REPLACED' and m.fact is not null and m.vld_unt > greatest(now(), m.vld_from) and not exists (
 				with recursive successor as (
-					select id, vld_from from knw_mem where prv_id = m.id and status in ('CONFIRMED', 'REPLACED')
+					select id, vld_from, vld_unt from knw_mem where prv_id = m.id and status in ('CONFIRMED', 'REPLACED')
 					union all
-					select s.id, s.vld_from from knw_mem s join successor p on s.prv_id = p.id where s.status in ('CONFIRMED', 'REPLACED')
-				) select 1 from successor where vld_from <= now())))""".formatted(LIVE);
+					select s.id, s.vld_from, s.vld_unt from knw_mem s join successor p on s.prv_id = p.id where s.status in ('CONFIRMED', 'REPLACED')
+				) select 1 from successor where vld_from <= now() and (vld_unt is null or vld_unt >= vld_from))))""".formatted(LIVE);
 	static final String WAITING = "(m.status = 'CANDIDATE' and m.exp_at > now())";
 	private static final String SELECT = "select m.*, " + LIVE + " as live, " + WAITING + " as waiting from knw_mem m where ";
 
@@ -570,12 +573,15 @@ public class ThreadMemoryService {
 					Map.of("nodeId", to.toString(), "expectedNodeId", from.toString()));
 			if (audits.replayed(request).isPresent()) return null;
 			if (!memory.live() || !memory.node().equals(from) || from.equals(to)) throw ThreadDocumentException.memoryConflict();
-			requireAttachable(to);
-			jdbc.update("update knw_mem set wrk_node_id = ?, edt = true where id = ?", to, id);
-			record(request, new KnowledgeChange(id, to, Map.of("nodeId", from.toString()), Map.of("nodeId", to.toString()), memory.hash(), memory.hash()),
-					List.of());
+			record(request, moved(memory, to), List.of());
 			return null;
 		});
+	}
+
+	private KnowledgeChange moved(Memory memory, UUID to) {
+		requireAttachable(to);
+		jdbc.update("update knw_mem set wrk_node_id = ?, edt = true where id = ?", to, memory.id());
+		return new KnowledgeChange(memory.id(), to, Map.of("nodeId", memory.node().toString()), Map.of("nodeId", to.toString()), memory.hash(), memory.hash());
 	}
 
 	/**
@@ -602,6 +608,148 @@ public class ThreadMemoryService {
 			jdbc.update("update knw_mem_obj set rsn = null, fact = null, salt = null, prc_rsn = null where id = any(?)",
 					(Object) objections.toArray(UUID[]::new));
 			record(request, new KnowledgeChange(id, memory.node(), values(memory), Map.of("status", status, "purged", true), memory.hash(), null), related);
+			return null;
+		});
+	}
+
+	// ------------------------------------------------------------------ 되돌리기
+
+	/** 대체로 이어진 기억 하나. 되돌리면 이 가운데 둘이 함께 쓰이게 되는지 본다. usable은 앞날에 끝나는 것도 센다(USABLE). */
+	private record Kin(UUID id, UUID node, boolean live, boolean usable) {
+	}
+
+	/**
+	 * 기억마다 대체로 이어진 기억 모두(자신도 든다). 가장 앞의 것까지 올라간 뒤 그 뒤를 이은 것을 모두 찾는다. 취소된 기억이면, 대체하지
+	 * 않고 승인해 연결이 끊긴 상대(confirm)와 그 뒤를 이은 것도 같은 노드에 있을 때 함께 찾는다. 어느 쪽이 취소됐든 본다. 무엇을 대체하려 했는지는 저장한 기록에만 남아 있다.
+	 */
+	private Map<UUID, List<Kin>> families(UUID tenant, Collection<UUID> ids) {
+		Map<UUID, List<Kin>> families = new HashMap<>();
+		jdbc.query("""
+				with recursive earlier as (
+					select id as start, id, prv_id from knw_mem where tnn_id = ? and id = any(?)
+					union all select e.start, p.id, p.prv_id from knw_mem p join earlier e on p.id = e.prv_id
+				), family as (
+					select start, id from earlier where prv_id is null
+					union all select f.start, s.id from knw_mem s join family f on s.prv_id = f.id
+				), apart as (
+					select c.id as start, k.id, c.wrk_node_id as node from knw_mem c join knw_mem k on k.tnn_id = c.tnn_id and k.prv_id is null
+					join knw_adt a on a.tnn_id = k.tnn_id and a.trg_id = k.id and a.trg_kind = 'MEMORY' and a.evt_kind = 'CREATED'
+						and a.aft_json ->> 'replaces' = c.id::text
+					where c.tnn_id = ? and c.id = any(?) and c.status = 'CANCELLED'
+					union all
+					select k.id, c.id, k.wrk_node_id from knw_mem k join knw_adt a on a.tnn_id = k.tnn_id and a.trg_id = k.id and a.trg_kind = 'MEMORY'
+						and a.evt_kind = 'CREATED' join knw_mem c on c.tnn_id = k.tnn_id and c.id::text = a.aft_json ->> 'replaces'
+					where k.tnn_id = ? and k.id = any(?) and k.status = 'CANCELLED' and k.prv_id is null
+					union all select p.start, s.id, p.node from knw_mem s join apart p on s.prv_id = p.id
+				) select f.start, m.id, m.wrk_node_id, %s as live, %s as usable
+				from (select start, id, null::uuid as node from family union all select start, id, node from apart) f
+				join knw_mem m on m.id = f.id and (f.node is null or m.wrk_node_id = f.node)""".formatted(LIVE, USABLE),
+				rs -> {
+					families.computeIfAbsent(rs.getObject("start", UUID.class), id -> new ArrayList<>())
+							.add(new Kin(rs.getObject("id", UUID.class), rs.getObject("wrk_node_id", UUID.class), rs.getBoolean("live"),
+									rs.getBoolean("usable")));
+				}, tenant, ids.toArray(UUID[]::new), tenant, ids.toArray(UUID[]::new), tenant, ids.toArray(UUID[]::new));
+		return families;
+	}
+
+	@Override
+	public Map<Long, Revert> revertStates(UUID tenant, List<RecordedChange> changes) {
+		List<UUID> ids = changes.stream().map(change -> change.entry().targetId()).distinct().toList();
+		Map<UUID, Memory> memories = jdbc.query(SELECT + "m.tnn_id = ? and m.id = any(?)", ThreadMemoryService::memory, tenant, ids.toArray(UUID[]::new))
+				.stream().collect(Collectors.toMap(Memory::id, Function.identity()));
+		Map<UUID, List<Kin>> families = families(tenant, ids);
+		Set<UUID> attachable = new HashSet<>(jdbc.queryForList(
+				"select id from wrk_node where tnn_id = ? and status = 'ACTIVE' and kind not in ('ROOT', 'COMMON')", UUID.class, tenant));
+		Map<Long, Revert> states = new HashMap<>();
+		for (RecordedChange change : changes) {
+			UUID id = change.entry().targetId();
+			states.put(change.entry().seq(), revertState(change, memories.get(id), families.getOrDefault(id, List.of()), attachable::contains));
+		}
+		return states;
+	}
+
+	private static Revert revertState(RecordedChange change, Memory memory, List<Kin> family, Predicate<UUID> attachable) {
+		// 완전 삭제했다. 상태만 남아 있어 다시 쓸 문장이 없다.
+		if (memory == null || memory.fact() == null) return Revert.DELETED;
+		Revert refused = neverReverted(change, memory);
+		if (refused != null) return refused;
+		List<Kin> others = family.stream().filter(kin -> !kin.id().equals(memory.id())).toList();
+		List<Kin> live = others.stream().filter(Kin::live).toList();
+		// 취소하거나 되살린 뒤에 옮겼으면 그 기록이 본 조직이 아니다.
+		boolean sameNode = memory.node().equals(change.entry().workspaceNodeId());
+		Revert state = switch (change.action()) {
+			case "NODE_MOVED" -> memory.live() ? change.nodeState(memory.node()) : Revert.CHANGED;
+			case "RESTORED" -> RecordedChange.state(memory.live() && sameNode);
+			case "REPLACED" -> RecordedChange.state(memory.status().equals("REPLACED") && live.size() == 1 && live.get(0).node().equals(memory.node())
+					&& live.get(0).id().toString().equals(RecordedChange.text(change.after(), "replacedBy")));
+			default -> !memory.status().equals("CANCELLED") || !sameNode ? Revert.CHANGED : others.stream().anyMatch(Kin::usable) ? Revert.SUCCEEDED
+					: Revert.AVAILABLE;
+		};
+		if (state != Revert.AVAILABLE || change.action().equals("RESTORED")) return state;
+		return attachable.test(change.action().equals("NODE_MOVED") ? change.nodeBefore() : memory.node()) ? state : Revert.NODE_CLOSED;
+	}
+
+	/**
+	 * 되돌리는 길이 없는 기록이면 그 이유, 있으면 null이다. 대체는 저장 · 승인 · 고치기 어느 길이든 옛 기억에 REPLACED를 남기므로 그 줄에서만
+	 * 되돌린다. 승인을 거두는 것은 취소이고, 반려했거나 거두었거나 만료된 요청은 다시 받으면 된다.
+	 */
+	private static Revert neverReverted(RecordedChange change, Memory memory) {
+		String before = RecordedChange.text(change.before(), "status");
+		return switch (change.action()) {
+			case "NODE_MOVED", "REPLACED" -> null;
+			case "CANCELLED" -> "CONFIRMED".equals(before) ? null : Revert.REQUEST;
+			case "REJECTED", "EXPIRED" -> Revert.REQUEST;
+			// 되돌리기로 다시 확정한 것이면 다시 취소한다. 그 밖은 대체를 되돌렸거나, 대체했던 기억이 취소돼 되살아난 것이다.
+			case "RESTORED" -> "CANCELLED".equals(before) ? null : change.after().has(KnowledgeRevert.REVERTED_SEQ) ? Revert.TOGETHER : Revert.REVIVED;
+			case "CREATED" -> "CONFIRMED".equals(RecordedChange.text(change.after(), "status")) && change.after().has("replaces") ? Revert.TOGETHER : Revert.MEMORY;
+			// 대체하지 않고 승인했으면 이전 기억과의 연결이 끊겨 있다.
+			case "CONFIRMED" -> memory.previous() != null ? Revert.TOGETHER : Revert.MEMORY;
+			case "OBJECTION_ACCEPTED" -> Revert.OBJECTION_CLOSED;
+			case "OBJECTED", "OBJECTION_REJECTED" -> Revert.MEMORY;
+			case "DELETED" -> Revert.DELETED;
+			default -> Revert.UNSUPPORTED;
+		};
+	}
+
+	/**
+	 * 대체, 취소, 옮기기를 되돌린다. 행을 새로 만들지 않고 상태나 노드만 바꾸므로 등급(#545)은 그대로다. 받아들인 이의 요청은 다시 열지 않는다.
+	 * 이어진 기억이 있는 노드를 모두 잠근다 — 옮긴 기억은 노드가 달라, 자기 노드만 잠그면 겹친 요청이 둘을 함께 되살릴 수 있다.
+	 */
+	@Override
+	public void revert(KnowledgeRevert revert) {
+		RecordedChange change = revert.change();
+		UUID tenant = change.entry().tenantId();
+		UUID id = change.entry().targetId();
+		UUID to = change.action().equals("NODE_MOVED") ? change.nodeBefore() : null;
+		applied(() -> {
+			Set<UUID> nodes = new HashSet<>();
+			if (to != null) nodes.add(to);
+			families(tenant, List.of(id)).getOrDefault(id, List.of()).forEach(kin -> nodes.add(kin.node()));
+			Memory memory = lockAll(tenant, id, nodes);
+			KnowledgeRequest request = revert.request(switch (change.action()) {
+				case "NODE_MOVED" -> "NODE_MOVED";
+				case "RESTORED" -> "CANCELLED";
+				default -> "RESTORED";
+			});
+			if (audits.replayed(request).isPresent()) return null;
+			List<Kin> family = families(tenant, List.of(id)).get(id);
+			if (family.stream().anyMatch(kin -> !nodes.contains(kin.node()))) throw new NodeChanged();
+			KnowledgeRevert.require(revertState(change, memory, family, node -> lockNode(node).attachable()));
+			switch (change.action()) {
+				case "NODE_MOVED" -> record(request, revert.mark(moved(memory, to)), List.of());
+				case "RESTORED" -> {
+					// 이어진 기억이 하나도 쓰이지 않던 때로 돌아간다. 취소(withdrawn)와 달리 이전 기억을 되살리지 않는다.
+					jdbc.update("update knw_mem set status = 'CANCELLED' where id = ?", id);
+					record(request, revert.mark(changed(memory, "CANCELLED")), closeObjections(memory, revert.actor(), null));
+				}
+				default -> {
+					jdbc.update("update knw_mem set status = 'CONFIRMED', vld_unt = null where id = ?", id);
+					List<Related> related = new ArrayList<>();
+					if (change.action().equals("REPLACED")) family.stream().filter(kin -> kin.live() && !kin.id().equals(id))
+							.forEach(next -> related.addAll(replace(find(next.id()), memory, revert.actor())));
+					record(request, revert.mark(changed(memory, "CONFIRMED")), related);
+				}
+			}
 			return null;
 		});
 	}
@@ -935,10 +1083,14 @@ public class ThreadMemoryService {
 		}
 	}
 
-	/** 옛 기억을 끝내고 열린 이의 요청을 닫는다. 유효 종료는 새 기억의 유효 시작이되 옛 기억의 시작보다 앞서지 않는다. */
+	/**
+	 * 옛 기억을 끝내고 열린 이의 요청을 닫는다. 유효 종료는 새 기억의 유효 시작이되 옛 기억의 시작보다 앞서지 않는다. 대체를 되돌려 앞의 기억에
+	 * 자리를 내주는 것이면 시작보다 앞서 끝낸다. 보통의 대체는 그렇게 끝나지 않으므로, 이것으로 되돌려 끝난 것을 가린다(USABLE).
+	 */
 	private List<Related> replace(Memory old, Memory next, CurrentActor actor) {
 		List<Related> related = new ArrayList<>(closeObjections(old, actor, next.id()));
-		Instant until = next.validFrom().isAfter(old.validFrom()) ? next.validFrom() : old.validFrom();
+		boolean undone = next.id().equals(old.previous());
+		Instant until = undone ? old.validFrom().minusMillis(1) : next.validFrom().isAfter(old.validFrom()) ? next.validFrom() : old.validFrom();
 		jdbc.update("update knw_mem set status = 'REPLACED', vld_unt = ? where id = ?", OffsetDateTime.ofInstant(until, ZoneOffset.UTC), old.id());
 		KnowledgeChange change = changed(old, "REPLACED");
 		change.after().put("validUntil", until.toString());
@@ -988,15 +1140,20 @@ public class ThreadMemoryService {
 	}
 
 	/**
-	 * 고객사를 잠그고, 기억이 붙은 노드와 옮길 노드(없으면 null)를 id 순서로 잠근 뒤 기억을 잠근다. 두 요청이 서로 반대로 옮겨도 멈추지 않는다.
+	 * 고객사를 잠그고, 기억이 붙은 노드와 함께 잠글 노드(옮길 곳 등)를 id 순서로 잠근 뒤 기억을 잠근다. 두 요청이 서로 반대로 옮겨도 멈추지 않는다.
 	 * 그사이 노드가 바뀌었으면 처음부터 다시 한다(applied).
 	 */
 	private Memory lock(UUID tenant, UUID id, UUID target) {
+		return lockAll(tenant, id, target == null ? Set.of() : Set.of(target));
+	}
+
+	private Memory lockAll(UUID tenant, UUID id, Set<UUID> targets) {
 		if (jdbc.queryForList("select id from tnn where id = ? and status = 'ACTIVE' for share", tenant).isEmpty()) throw notFound();
 		UUID node = jdbc.queryForList("select wrk_node_id from knw_mem where id = ? and tnn_id = ?", UUID.class, id, tenant).stream().findFirst()
 				.orElseThrow(ThreadMemoryService::notFound);
-		if (target != null && jdbc.queryForList("select 1 from wrk_node where id = ? and tnn_id = ?", target, tenant).isEmpty()) throw notFound();
-		Stream.of(node, target == null ? node : target).distinct().sorted().forEach(this::lockNode);
+		for (UUID target : targets)
+			if (jdbc.queryForList("select 1 from wrk_node where id = ? and tnn_id = ?", target, tenant).isEmpty()) throw notFound();
+		Stream.concat(Stream.of(node), targets.stream()).distinct().sorted().forEach(this::lockNode);
 		Memory memory = jdbc.queryForObject(SELECT + "m.id = ? for update of m", ThreadMemoryService::memory, id);
 		if (!memory.node().equals(node)) throw new NodeChanged();
 		return memory;

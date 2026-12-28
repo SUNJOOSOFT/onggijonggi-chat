@@ -141,6 +141,27 @@ class KnowledgeRunStoreTest {
 		assertThat(runs.stale(100, Duration.ZERO)).extracting(RunStore.Stale::runSeq).containsExactly(2);
 	}
 
+	/** 버전 교체를 되돌리면(#546) 앞 버전을 다시 처리한다. 끝나야 그 버전이 현재가 되고, 실패하면 지금 버전이 그대로다. */
+	@Test
+	void processingAnEarlierVersionAgainMakesItCurrentOnlyWhenItCompletes() {
+		var doc = fixtures.document();
+		UUID first = ready(doc);
+		UUID second = ready(doc);
+
+		fixtures.reprocess(doc, first);
+		RunStore.Job failing = runs.claim(LEASE, 5);
+		assertThat(fixtures.current(doc)).isEqualTo(second);
+		runs.fail(failing, "SOURCE_MISSING");
+		assertThat(fixtures.current(doc)).isEqualTo(second);
+		assertThat(fixtures.status(second)).isEqualTo("READY");
+		assertThat(fixtures.status(first)).isEqualTo("FAILED");
+
+		fixtures.reprocess(doc, first);
+		assertThat(complete(runs.claim(LEASE, 5))).isTrue();
+		assertThat(fixtures.current(doc)).isEqualTo(first);
+		assertThat(fixtures.status(first)).isEqualTo("READY");
+	}
+
 	@Test
 	void reprocessingTheCurrentVersionReplacesItsOwnOldRun() {
 		var doc = fixtures.document();

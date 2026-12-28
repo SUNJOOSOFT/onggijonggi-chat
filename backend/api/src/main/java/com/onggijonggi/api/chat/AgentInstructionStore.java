@@ -14,8 +14,11 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.function.Function;
+import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 import java.util.stream.Stream;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -31,12 +34,14 @@ import org.springframework.web.server.ResponseStatusException;
  *               칸을 가리키는 Agent가 null이면 공통 칸이다.
  */
 @Component
-class AgentInstructionStore {
+class AgentInstructionStore implements KnowledgeReverter {
 
 	/** 칸마다의 글자 수 상한. 이모지도 한 글자로 센다(코드 포인트). */
 	static final int MAX_LENGTH = 2000;
 
 	private static final String COMMON = "common";
+	private static final String RESTORED = "RESTORED";
+	private static final String ROLE_CHANGED = "ROLE_CHANGED";
 
 	/** 모든 칸. 여러 칸을 잠글 때는 이 순서로 잠근다. */
 	private static final List<Agent> SLOTS = Stream.concat(Stream.of((Agent) null), Arrays.stream(Agent.values())).toList();
@@ -114,7 +119,8 @@ class AgentInstructionStore {
 	 */
 	int saveBlocking(UUID tenantId, Agent agent, String content, KnowledgeActor actor, UUID requestKey, int expectedVersion) {
 		String text = normalize(keyOf(agent), content);
-		return change(tenantId, agent, expectedVersion, slot -> request(tenantId, requestKey, actor, slot, text), slot -> new Text(text, null));
+		return change(tenantId, agent, expectedVersion, AgentInstructionException::versionConflict,
+				slot -> request(tenantId, requestKey, actor, slot, text), slot -> new Text(text, null), UnaryOperator.identity());
 	}
 
 	/**
@@ -122,14 +128,23 @@ class AgentInstructionStore {
 	 * 재전송과 expectedVersion은 saveBlocking과 같다.
 	 */
 	int restoreBlocking(UUID tenantId, Agent agent, int version, KnowledgeActor actor, UUID requestKey, int expectedVersion) {
-		return change(tenantId, agent, expectedVersion,
-				slot -> new KnowledgeRequest(tenantId, requestKey, actor, KnowledgeTargetKind.INSTRUCTION, slot, "RESTORED", null,
+		return change(tenantId, agent, expectedVersion, AgentInstructionException::versionConflict,
+				slot -> new KnowledgeRequest(tenantId, requestKey, actor, KnowledgeTargetKind.INSTRUCTION, slot, RESTORED, null,
 						Map.of("version", version)),
-				slot -> new Text(jdbc.queryForList("select content from agn_ins_ver where agn_ins_id = ? and ver = ?", String.class, slot, version)
-						.stream().findFirst().orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND)), version));
+				slot -> restored(slot, version), UnaryOperator.identity());
 	}
 
-	private int change(UUID tenantId, Agent agent, int expectedVersion, Function<UUID, KnowledgeRequest> requestOf, Function<UUID, Text> textOf) {
+	private Text restored(UUID slot, int version) {
+		return new Text(jdbc.queryForList("select content from agn_ins_ver where agn_ins_id = ? and ver = ?", String.class, slot, version)
+				.stream().findFirst().orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND)), version);
+	}
+
+	/**
+	 * @param conflict 지금 버전이 expectedVersion이 아닐 때 낼 예외
+	 * @param marked 기록하기 전에 전후 값에 더할 것
+	 */
+	private int change(UUID tenantId, Agent agent, int expectedVersion, Supplier<RuntimeException> conflict,
+			Function<UUID, KnowledgeRequest> requestOf, Function<UUID, Text> textOf, UnaryOperator<KnowledgeChange> marked) {
 		return transactions.execute(tx -> {
 			UUID slot = lockSlot(tenantId, agent);
 			KnowledgeRequest request = requestOf.apply(slot);
@@ -137,8 +152,8 @@ class AgentInstructionStore {
 			var done = audits.replayed(request);
 			if (done.isPresent()) return jdbc.queryForObject("select (?::json ->> 'version')::int", Integer.class, done.get().afterJson());
 			int current = jdbc.queryForObject("select coalesce(max(ver), 0) from agn_ins_ver where agn_ins_id = ?", Integer.class, slot);
-			if (current != expectedVersion) throw AgentInstructionException.versionConflict();
-			audits.record(request, addVersion(slot, agent, textOf.apply(slot), request.actor()));
+			if (current != expectedVersion) throw conflict.get();
+			audits.record(request, marked.apply(addVersion(slot, agent, textOf.apply(slot), request.actor())));
 			return current + 1;
 		});
 	}
@@ -151,12 +166,77 @@ class AgentInstructionStore {
 		transactions.executeWithoutResult(tx -> {
 			UUID slot = lockSlot(tenantId, agent);
 			KnowledgeRequest request = new KnowledgeRequest(tenantId, requestKey, actor, KnowledgeTargetKind.INSTRUCTION, slot,
-					"ROLE_CHANGED", null, roleValues(agent, role));
+					ROLE_CHANGED, null, roleValues(agent, role));
 			if (audits.replayed(request).isPresent()) return;
-			String before = jdbc.queryForObject("select role from agn_ins where id = ?", String.class, slot);
-			jdbc.update("update agn_ins set role = ? where id = ?", role, slot);
-			audits.record(request, new KnowledgeChange(slot, null, roleValues(agent, before), roleValues(agent, role), null, null));
+			audits.record(request, setRole(slot, agent, role(slot), role));
 		});
+	}
+
+	private String role(UUID slot) {
+		return jdbc.queryForObject("select role from agn_ins where id = ?", String.class, slot);
+	}
+
+	private KnowledgeChange setRole(UUID slot, Agent agent, String before, String role) {
+		jdbc.update("update agn_ins set role = ? where id = ?", role, slot);
+		return new KnowledgeChange(slot, null, roleValues(agent, before), roleValues(agent, role), null, null);
+	}
+
+	/** 지금 버전(저장한 적이 없으면 0)과 역할 설명으로 되돌릴 수 있는지 본다. */
+	private static KnowledgeAuditView.Revert revertState(RecordedChange change, int version, String role) {
+		return switch (change.action()) {
+			case ROLE_CHANGED -> RecordedChange.state(Objects.equals(role, RecordedChange.text(change.after(), "role")));
+			case "SAVED", RESTORED -> RecordedChange.version(change.before()) == null ? KnowledgeAuditView.Revert.FIRST
+					: RecordedChange.state(Objects.equals(version, RecordedChange.version(change.after())));
+			default -> KnowledgeAuditView.Revert.UNSUPPORTED;
+		};
+	}
+
+	@Override
+	public Map<Long, KnowledgeAuditView.Revert> revertStates(UUID tenant, List<RecordedChange> changes) {
+		Map<Long, KnowledgeAuditView.Revert> states = new HashMap<>();
+		jdbc.query("""
+				select i.id, i.role, (select coalesce(max(ver), 0) from agn_ins_ver where agn_ins_id = i.id) as ver
+				  from agn_ins i where i.tnn_id = ? and i.id = any(?)
+				""", rs -> {
+			UUID slot = rs.getObject("id", UUID.class);
+			int version = rs.getInt("ver");
+			String role = rs.getString("role");
+			changes.stream().filter(change -> change.entry().targetId().equals(slot))
+					.forEach(change -> states.put(change.entry().seq(), revertState(change, version, role)));
+		}, tenant, changes.stream().map(change -> change.entry().targetId()).distinct().toArray(UUID[]::new));
+		return states;
+	}
+
+	/** 글은 앞 버전의 글로 새 버전을 쌓고, 역할 설명은 앞의 글로 바꾼다. */
+	@Override
+	public void revert(KnowledgeRevert revert) {
+		RecordedChange change = revert.change();
+		UUID tenant = change.entry().tenantId();
+		Agent agent = agentOf(change.entry().targetId());
+		Integer before = RecordedChange.version(change.before());
+		Integer after = RecordedChange.version(change.after());
+		if (change.action().equals(ROLE_CHANGED)) {
+			transactions.executeWithoutResult(tx -> {
+				UUID slot = lockSlot(tenant, agent);
+				KnowledgeRequest request = revert.request(ROLE_CHANGED);
+				if (audits.replayed(request).isPresent()) return;
+				String now = role(slot);
+				KnowledgeRevert.require(revertState(change, 0, now));
+				audits.record(request, revert.mark(setRole(slot, agent, now, RecordedChange.text(change.before(), "role"))));
+			});
+		} else if (List.of("SAVED", RESTORED).contains(change.action()) && before != null && after != null) {
+			change(tenant, agent, after, KnowledgeRevertException::changed, slot -> revert.request(RESTORED), slot -> restored(slot, before),
+					revert::mark);
+		} else {
+			throw KnowledgeRevertException.unavailable();
+		}
+	}
+
+	/** 그 칸의 전문가. 공통 칸이면 null이고, 없어진 전문가의 칸이면 되돌릴 수 없다. */
+	private Agent agentOf(UUID slot) {
+		String key = jdbc.queryForObject("select agn_key from agn_ins where id = ?", String.class, slot);
+		if (!keys().contains(key)) throw KnowledgeRevertException.unavailable();
+		return Arrays.stream(Agent.values()).filter(agent -> agent.key().equals(key)).findFirst().orElse(null);
 	}
 
 	private static Map<String, Object> roleValues(Agent agent, String role) {

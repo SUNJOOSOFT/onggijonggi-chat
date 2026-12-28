@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /********************************************************
  파일명 : knowledge-audit.test.tsx (components/permissions)
- 설 명 : 지식 감사 화면(이슈 #546) — 거르기와 이어 읽기, 먼저 볼 것, [확인함], 내용 보기, [재확인 필요], 무결성 검사의 경고.
+ 설 명 : 지식 감사 화면(이슈 #546) — 거르기와 이어 읽기, 먼저 볼 것, [확인함], [이 변경 되돌리기], 내용 보기, [재확인 필요], 무결성 검사의 경고.
  *********************************************************/
 
 import {
@@ -26,6 +26,7 @@ const api = vi.hoisted(() => ({
   fetchAuditContent: vi.fn(),
   downloadAuditOriginal: vi.fn(),
   reviewAuditChange: vi.fn(),
+  revertAuditChange: vi.fn(),
   fetchAuditRecheck: vi.fn(),
   fetchAuditVerification: vi.fn(),
   startAuditVerification: vi.fn(),
@@ -51,6 +52,8 @@ const change = (seq: number, more: Partial<AuditChange> = {}): AuditChange => ({
   reviews: [],
   review: 'REVIEWABLE',
   openable: true,
+  revert: 'AVAILABLE',
+  memoryPlace: null,
   ...more,
 });
 const clean: AuditVerification = {
@@ -411,6 +414,140 @@ it('내용은 열 때만 읽고, 고치는 화면으로 가는 길은 관리자�
   );
 });
 
+const asAdministrator = () =>
+  api.fetchAuditTenants.mockResolvedValue({
+    manages: true,
+    tenants: [{ key: 'acme', name: '에이스' }],
+  });
+
+it('이유를 적어 되돌리면 두 목록을 다시 읽고, 되돌렸다고 알린다', async () => {
+  asAdministrator();
+  const moved = change(3, {
+    action: 'NODE_MOVED',
+    before: { nodeId: 'top' },
+    after: { nodeId: 'gone', revertedSeq: 1 },
+    signals: ['BURST'],
+  });
+  pages([moved], [moved]);
+  api.revertAuditChange.mockResolvedValue(undefined);
+  render(<KnowledgeAudit />);
+  await screen.findAllByText('짧은 시간에 많이 바꿈');
+  const button = within(list('먼저 볼 것')).getByRole('button', {
+    name: '기록 3번 서류철 "문서3" 옮김 되돌리기',
+  });
+  button.focus();
+  fireEvent.click(button);
+  const dialog = within(await screen.findByRole('alertdialog'));
+  dialog.getByText('알 수 없는 조직 → 경영본부');
+  expect(dialog.queryByText('되돌린 기록')).toBeNull();
+  const submit = dialog.getByRole<HTMLButtonElement>('button', {
+    name: '되돌리기',
+  });
+  expect(submit.disabled).toBe(true);
+  fireEvent.change(dialog.getByLabelText('이유(필수)'), {
+    target: { value: ' 잘못 옮김 ' },
+  });
+  api.fetchAuditChanges.mockClear();
+  pages([], [change(4, { action: 'NODE_MOVED' })]);
+  fireEvent.click(submit);
+
+  await screen.findByText('먼저 볼 것이 없습니다.');
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+  expect(api.fetchAuditChanges).toHaveBeenCalledTimes(2);
+  expect(api.revertAuditChange).toHaveBeenCalledWith(
+    'acme',
+    3,
+    expect.any(String),
+    '잘못 옮김',
+  );
+  const section = screen.getByRole('region', { name: '먼저 볼 것 목록' });
+  expect(within(section).getByRole('status').textContent).toBe(
+    '되돌렸어요: 기록 3번',
+  );
+  await waitFor(() => expect(document.activeElement).toBe(section));
+});
+
+it('답을 못 받으면 같은 요청으로 다시 보내고, 그 뒤에 바뀌었으면 알린다', async () => {
+  asAdministrator();
+  pages([], [change(3, { action: 'VERSION_REPLACED' })]);
+  api.revertAuditChange
+    .mockRejectedValueOnce(new TypeError('끊김'))
+    .mockRejectedValueOnce(
+      new RbacApiError(409, '그 뒤에 다시 바뀜 (추적 ID: t1)'),
+    );
+  render(<KnowledgeAudit />);
+  fireEvent.click(await screen.findByRole('button', { name: /되돌리기$/ }));
+  const dialog = within(await screen.findByRole('alertdialog'));
+  dialog.getByText(/끝날 때까지 지금 버전을 씁니다/);
+  fireEvent.change(dialog.getByLabelText('이유(필수)'), {
+    target: { value: '이유' },
+  });
+  const submit = dialog.getByRole('button', { name: '되돌리기' });
+  fireEvent.click(submit);
+  await dialog.findByText(/되돌렸는지 알 수 없어요/);
+  fireEvent.click(submit);
+  await dialog.findByText('그 뒤에 다시 바뀜 (추적 ID: t1)');
+  const [first, second] = api.revertAuditChange.mock.calls;
+  expect(second).toEqual(first);
+
+  // 보이던 목록이 옛것이므로 창을 닫으면 다시 읽는다.
+  pages([], [change(3, { revert: 'CHANGED' })]);
+  fireEvent.click(dialog.getByRole('button', { name: '취소' }));
+  await screen.findByText('그 뒤에 다시 바뀌어 되돌릴 수 없습니다.');
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+  const section = screen.getByRole('region', { name: '모든 변경 목록' });
+  expect(within(section).getByRole('status').textContent).toBe(
+    '목록을 다시 읽었어요.',
+  );
+  await waitFor(() => expect(document.activeElement).toBe(section));
+});
+
+it('되돌릴 수 없으면 단추 대신 이유를 보이고, 감사자에게는 둘 다 없다', async () => {
+  const rows = [
+    change(4, { revert: 'DELETED' }),
+    change(3, { revert: 'NONE', action: 'REVIEWED' }),
+    change(2, { revert: 'LATER' as never }),
+  ];
+  pages([], [change(5), ...rows]);
+  render(<KnowledgeAudit />);
+  await screen.findAllByRole('button', { name: /확인함$/ });
+  expect(screen.queryByRole('button', { name: /되돌리기$/ })).toBeNull();
+  expect(screen.queryByText(/되돌릴 수 없/)).toBeNull();
+  cleanup();
+
+  asAdministrator();
+  pages([], rows);
+  render(<KnowledgeAudit />);
+  await screen.findByText('삭제되어 되돌릴 수 없습니다.');
+  screen.getByText('여기서 되돌릴 수 없는 변경입니다.');
+  expect(screen.getAllByText(/되돌릴 수 없/)).toHaveLength(2);
+  expect(screen.queryByRole('button', { name: /되돌리기$/ })).toBeNull();
+});
+
+it('스킬은 스킬 탭으로 이어지고, 승인하지 않은 초안은 글이 없다고 보인다', async () => {
+  asAdministrator();
+  pages(
+    [],
+    [
+      change(4, { kind: 'GRADE', gradeOf: 'SKILL', title: '주간 보고' }),
+      change(3, { kind: 'SKILL', title: '주간 보고', action: 'NODE_MOVED' }),
+    ],
+  );
+  api.fetchAuditContent.mockResolvedValue({ deleted: false, versions: [] });
+  render(<KnowledgeAudit />);
+  const links = await screen.findAllByRole('link', {
+    name: '관리 화면에서 열기',
+  });
+  expect(links.map((link) => link.getAttribute('href'))).toEqual(
+    Array(2).fill('/admin/knowledge?tab=skills&tenant=acme'),
+  );
+  for (const open of screen.getAllByRole('button', { name: /내용 보기/ }))
+    fireEvent.click(open);
+  expect(
+    await screen.findAllByText('승인하지 않은 초안이라 글을 보이지 않습니다.'),
+  ).toHaveLength(2);
+});
+
 it('서류철의 등급을 바꾼 기록은 이름을 보이고 서류철 탭으로 이어진다', async () => {
   api.fetchAuditTenants.mockResolvedValue({
     manages: true,
@@ -585,6 +722,114 @@ it('재확인이 필요한 것을 확인하면 목록에서 빠진다', async ()
   expect(
     screen.queryByRole('button', { name: '서류철 "출장" 확인함' }),
   ).toBeNull();
+});
+
+it('기억은 글 없이 어느 기억인지 보이고, 확인은 관리자만 한다', async () => {
+  const item = {
+    kind: 'MEMORY',
+    title: null,
+    nodeId: 'top',
+    seq: 7,
+    checkedAt: '2025-01-01T00:00:00Z',
+    changedBy: '황정민 대리',
+    source: null,
+    memory: { agent: 'fin', savedAt: '2024-05-01T00:00:00Z', uses: 12 },
+  };
+  api.fetchAuditRecheck.mockResolvedValue({
+    total: 103,
+    items: [{ ...item, review: 'MANAGER' }],
+  });
+  render(<KnowledgeAudit />);
+  fireEvent.click(await screen.findByRole('tab', { name: '재확인 필요' }));
+  const row = within(await screen.findByRole('list', { name: '재확인 필요' }));
+  await row.findByText(/^기억 · 경영본부 · .+ 저장$/);
+  screen.getByText(/103건 가운데 1건입니다. 내가 확인할 수 있는 것부터/);
+  row.getByText(/답변에 12번 쓰임/);
+  row.getByText('내용은 회사 관리자가 [기억] 탭에서 확인합니다.');
+  expect(row.queryAllByRole('button')).toEqual([]);
+  expect(row.queryByRole('link')).toBeNull();
+  cleanup();
+
+  api.fetchAuditTenants.mockResolvedValue({
+    manages: true,
+    tenants: [{ key: 'acme', name: '에이스' }],
+  });
+  api.fetchAuditRecheck.mockResolvedValue({
+    total: 1,
+    items: [{ ...item, review: 'REVIEWABLE' }],
+  });
+  render(<KnowledgeAudit />);
+  fireEvent.click(await screen.findByRole('tab', { name: '재확인 필요' }));
+  await screen.findByRole('button', { name: /^기억 · 경영본부.*확인함$/ });
+  expect(screen.queryByRole('button', { name: /내용 보기/ })).toBeNull();
+  expect(
+    screen
+      .getByRole('link', { name: '관리 화면에서 열기' })
+      .getAttribute('href'),
+  ).toBe('/admin/knowledge?tab=memories&tenant=acme&view=confirmed');
+});
+
+it('기억은 이유를 묻지 않고, 무엇이 바뀌는지 알린 뒤 바로 되돌린다', async () => {
+  api.fetchAuditTenants.mockResolvedValue({
+    manages: true,
+    tenants: [{ key: 'acme', name: '에이스' }],
+  });
+  const memory = { kind: 'MEMORY', title: null, openable: false } as const;
+  pages(
+    [],
+    [
+      change(9, {
+        ...memory,
+        action: 'REPLACED',
+        before: { status: 'CONFIRMED' },
+        after: { status: 'REPLACED', replacedBy: '12345678-aaaa' },
+        signals: ['WIDELY_USED', 'OBJECTION_OPEN'],
+      }),
+      change(8, {
+        ...memory,
+        action: 'CREATED',
+        revert: 'TOGETHER',
+        memoryPlace: 'CONFIRMED',
+      }),
+      change(7, {
+        ...memory,
+        action: 'OBJECTION_ACCEPTED',
+        revert: 'OBJECTION_CLOSED',
+        memoryPlace: 'ENDED',
+      }),
+      change(6, { ...memory, action: 'RESTORED', revert: 'REVIVED' }),
+    ],
+  );
+  render(<KnowledgeAudit />);
+  await screen.findByText('기억이 많이 쓰임');
+  screen.getByText('이의 요청이 열려 있음');
+  screen.getByText(/함께 바뀐 기록입니다/);
+  screen.getByText(/같은 기억의 “취소” 또는 “다른 기억으로 대체” 기록에서/);
+  screen.getByText(/취소되거나 삭제되어 다시 쓰인 기록입니다/);
+  const link = '/admin/knowledge?tab=memories&tenant=acme';
+  expect(
+    screen
+      .getAllByRole('link', { name: '관리 화면에서 열기' })
+      .map((each) => each.getAttribute('href')),
+  ).toEqual([link, `${link}&view=confirmed`, `${link}&view=ended`, link]);
+  fireEvent.click(
+    screen.getByRole('button', { name: /다른 기억으로 대체 되돌리기/ }),
+  );
+  const dialog = within(await screen.findByRole('alertdialog'));
+  dialog.getByText('대체됨 → 확정');
+  dialog.getByText(/지금 대신 쓰는 기억은 쓰지 않습니다/);
+  dialog.getByText(/기억은 되돌린 이유를 기록에 남기지 않아요/);
+  expect(dialog.queryByRole('textbox')).toBeNull();
+  expect(dialog.queryByText(/새 버전을 만듭니다/)).toBeNull();
+  fireEvent.click(dialog.getByRole('button', { name: '되돌리기' }));
+  await waitFor(() =>
+    expect(api.revertAuditChange).toHaveBeenCalledExactlyOnceWith(
+      'acme',
+      9,
+      expect.any(String),
+      undefined,
+    ),
+  );
 });
 
 it('기록이 어긋났으면 탭을 바꿔도 경고가 남고, 회사를 바꾸면 그 회사의 결과를 보인다', async () => {

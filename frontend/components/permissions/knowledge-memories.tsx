@@ -100,13 +100,18 @@ interface Shared {
 export function KnowledgeMemories({
   tenant,
   counts,
+  initialView,
   reloadCounts,
 }: {
   tenant: AgentTenant;
   counts: MemoryCounts | null;
+  /** 다른 화면의 링크가 고른 보기(이슈 #546). 처음 열 때만 쓴다. */
+  initialView?: string | null;
   reloadCounts: () => Promise<void>;
 }) {
-  const [view, setView] = useState<View>('waiting');
+  const [view, setView] = useState<View>(
+    VIEWS.find(({ key }) => key === initialView)?.key ?? 'waiting',
+  );
   const [nodes, setNodes] = useState<KnowledgeNode[]>([]);
   const [grades, setGrades] = useState(NO_GRADES);
   const [nodesError, setNodesError] = useState('');
