@@ -64,7 +64,7 @@ function memory(change: Partial<SavedMemory> = {}): SavedMemory {
   };
 }
 
-function open(memories: SavedMemory[]) {
+function open(memories: SavedMemory[], change: Partial<RoomMessage> = {}) {
   const answer: RoomMessage = {
     id: 'a1',
     seq: 1,
@@ -81,6 +81,7 @@ function open(memories: SavedMemory[]) {
     attachments: [],
     createdAt: null,
     memories,
+    ...change,
   };
   vi.mocked(useCollabRoom).mockReturnValue({
     state: { ...initialRoomState, messages: [answer] },
@@ -179,5 +180,18 @@ describe('CollabRoom — 저장한 기억(이슈 #541)', () => {
   it('저장한 기억이 없는 답변에는 아무것도 붙이지 않는다', () => {
     open([]);
     expect(screen.queryByRole('list', { name: '저장한 기억' })).toBeNull();
+  });
+
+  it('부탁받고 저장한 것이 없으면 그렇게 알린다. 저장한 기억이 있으면 그것만 보인다', () => {
+    const nothing = '이 답변에서 저장한 기억은 없어요.';
+    open([], { nothingSaved: true });
+    expect(screen.getByText(nothing)).toBeTruthy();
+    cleanup();
+    open([]);
+    expect(screen.queryByText(nothing)).toBeNull();
+    cleanup();
+    open([memory()], { nothingSaved: true });
+    expect(screen.queryByText(nothing)).toBeNull();
+    expect(line().textContent).toContain('저장했어요');
   });
 });

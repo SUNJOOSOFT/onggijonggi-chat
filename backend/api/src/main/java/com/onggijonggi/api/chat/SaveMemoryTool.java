@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.UnaryOperator;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -28,6 +29,9 @@ public class SaveMemoryTool {
 
 	private static final Logger log = LoggerFactory.getLogger(SaveMemoryTool.class);
 	private static final String NOT_SAVED = "저장하지 못했습니다. ";
+	/** 저장하지 않는 부탁의 종류. 거절하는 문구를 도구 설명에 적어 두면 모델이 도구를 부르지 않고 사실 앞에서도 그 문구를 따라 써서, 결과로만 준다. */
+	private static final String STYLE = "STYLE";
+	private static final String PERSONAL = "PERSONAL";
 
 	private final ThreadMemoryService memories;
 	private final UUID thread;
@@ -39,13 +43,15 @@ public class SaveMemoryTool {
 	private final BooleanSupplier ended;
 	/** 대화를 읽은 턴의 글에 섞이는 메시지 번호 표시([[12]])를 지운다. */
 	private final UnaryOperator<String> withoutMarks;
+	/** 모델에 보일 비슷한 기억을 턴에 알린다. 다른 방에서 나온 문장일 수 있어, 답변에 쓴 기억과 똑같이 다룬다. */
+	private final Consumer<List<ThreadMemoryService.Similar>> onSimilar;
 
 	/** 문장 → 이 턴에서 몇 번째 문장인가. 겹쳐 불리거나 다시 불려도 같은 문장은 요청 키가 같다. */
 	private final Map<String, Integer> ordinals = new HashMap<>();
 	private final Map<String, MemoryView> savedByFact = new HashMap<>();
 	/** 이 턴에서 비슷한 기억이 있다고 처음 알렸는가. 그러면 사용자의 답을 받기 전이므로 대체·따로 저장을 받지 않는다. */
 	private boolean asked;
-	/** 앞 답변에서 이미 물은 기억(id → 문장). 사용자가 이번 메시지로 답했을 수 있어 이것은 대체를 받는다. 첫 호출 때 읽는다. */
+	/** 앞 답변에서 이미 물은 기억(id → 문장). 사용자가 이번 메시지로 답했을 수 있어 이것만 대체를 받는다. 물은 적이 없으면 따로 남기기도 받지 않는다. 첫 호출 때 읽는다. */
 	private Map<UUID, String> askedEarlier;
 	/** 이 턴에서 보인 비슷한 기억. 다음 메시지가 답이 될 수 있어 방에 남긴다. */
 	private final Map<UUID, String> shown = new HashMap<>();
@@ -53,7 +59,7 @@ public class SaveMemoryTool {
 	private volatile List<MemoryView> saved = List.of();
 
 	SaveMemoryTool(ThreadMemoryService memories, UUID thread, CurrentActor actor, UUID originMsg, UUID answerMsg, Agent called,
-			BooleanSupplier ended, UnaryOperator<String> withoutMarks) {
+			BooleanSupplier ended, UnaryOperator<String> withoutMarks, Consumer<List<ThreadMemoryService.Similar>> onSimilar) {
 		this.memories = memories;
 		this.thread = thread;
 		this.actor = actor;
@@ -62,6 +68,7 @@ public class SaveMemoryTool {
 		this.called = called;
 		this.ended = ended;
 		this.withoutMarks = withoutMarks;
+		this.onSimilar = onSimilar;
 	}
 
 	/** 이 턴에 저장한 기억. 저장한 순서다. */
@@ -71,10 +78,9 @@ public class SaveMemoryTool {
 
 	@Tool(name = NAME, description = "정정이나 결정을 이 방의 워크스페이스 기억으로 저장해 다른 방의 답변에도 쓰이게 한다. "
 			+ "사용자가 이번 메시지에서 '기억해줘'처럼 저장을 분명히 부탁했거나, 앞 답변에서 물은 대체 여부에 이번 메시지로 답했을 때만 부른다. 스스로 판단해 저장하지 않는다. "
+			+ "저장을 부탁받았으면 저장하면 안 될 것 같은 내용이어도 늘 부른다. 저장할지는 이 도구가 kind를 보고 정해 알려 준다. "
 			+ "한 번에 사실 문장 하나만 넘긴다. '이것', '아까 그 기준'처럼 이 대화를 봐야 아는 말 없이 다른 방에서 읽어도 뜻이 통하게 쓴다. "
 			+ "'이 대화를 기억해줘'처럼 넓은 부탁이면 정정과 결정만 골라 3개까지 저장한다. "
-			+ "답변 방식·말투·형식에 대한 요청은 저장하지 않고 '답변 방식에 대한 요청은 기억으로 남기지 않아요. 바꾸려면 회사 관리자에게 전문가 지침 변경을 요청해 주세요.'라고 안내한다. "
-			+ "특정한 사람의 연락처·건강·평가 같은 개인정보는 저장하지 않는다. "
 			+ "결과가 '저장했습니다'나 '승인 요청을 남겼습니다'로 시작할 때만 그렇게 말한다. 저장한 문장과 범위는 화면이 답변 아래에 따로 보여 주므로 길게 되풀이하지 않는다. "
 			+ "결과가 '비슷한 기억이 있습니다'로 시작하면 저장되지 않은 것이다. 답변에 그 기억의 문장을 그대로 적고, 대체할지 따로 남길지 사용자에게 묻는다.")
 	public String saveMemory(
@@ -82,7 +88,12 @@ public class SaveMemoryTool {
 			@ToolParam(required = false, description = "모든 전문가가 함께 쓸 내용이라고 사용자가 말했으면 true. 아니면 비운다.") Boolean common,
 			@ToolParam(required = false, description = "사용자가 언제부터라고 시점을 말했을 때만 그 날짜(YYYY-MM-DD). 말하지 않았으면 비운다.") String validFrom,
 			@ToolParam(required = false, description = "사용자가 있던 기억을 대체하라고 답했을 때만, 앞 답변에 적힌 그 기억의 문장을 그대로 넣는다. id를 알면 id를 넣어도 된다.") String replaces,
-			@ToolParam(required = false, description = "비슷한 기억이 있어도 따로 남기라고 사용자가 답했을 때만 true.") Boolean keepBoth) {
+			@ToolParam(required = false, description = "비슷한 기억이 있어도 따로 남기라고 사용자가 답했을 때만 true.") Boolean keepBoth,
+			@ToolParam(description = "내용의 종류. FACT(업무 사실·기준·결정), STYLE(AI의 답변 방식·말투·형식에 대한 요청), PERSONAL(특정한 사람의 연락처·건강·평가 같은 개인정보) 중 하나.") String kind) {
+		if (kind != null && kind.strip().equalsIgnoreCase(STYLE))
+			return NOT_SAVED + "답변에는 다음 문장만 적습니다: 답변 방식에 대한 요청은 기억으로 남기지 않아요. 바꾸려면 회사 관리자에게 전문가 지침 변경을 요청해 주세요.";
+		if (kind != null && kind.strip().equalsIgnoreCase(PERSONAL))
+			return NOT_SAVED + "특정한 사람의 개인정보는 기억으로 남기지 않는다고 알립니다.";
 		try {
 			return save(withoutMarks.apply(fact), Boolean.TRUE.equals(common), date(validFrom),
 					replaces == null || replaces.isBlank() ? null : withoutMarks.apply(replaces), Boolean.TRUE.equals(keepBoth));
@@ -108,8 +119,9 @@ public class SaveMemoryTool {
 		Integer ordinal = ordinals.computeIfAbsent(fact, added -> ordinals.size() + 1);
 		UUID key = UUID.nameUUIDFromBytes(("memory:" + answerMsg + ":" + ordinal).getBytes(StandardCharsets.UTF_8));
 		ThreadMemoryService.Outcome outcome = memories.save(new ThreadMemoryService.Save(thread, actor, key, originMsg, answerMsg, called, common,
-				fact, validFrom, replaces, keepBoth, ended));
+				fact, validFrom, replaces, keepBoth && !askedEarlier.isEmpty(), askedEarlier::containsKey, ended));
 		if (outcome.saved() == null) {
+			onSimilar.accept(outcome.similar());
 			List<ThreadMemoryService.Similar> replaceable = outcome.similar().stream().filter(memory -> !memory.waiting()).toList();
 			boolean answered = !replaceable.isEmpty() && replaceable.stream().allMatch(memory -> askedEarlier.containsKey(memory.id()));
 			asked |= !replaceable.isEmpty() && !answered;
@@ -145,7 +157,7 @@ public class SaveMemoryTool {
 		if (allWaiting) return message.append("\n같은 내용이 이미 승인을 기다리고 있으니 대체할지 묻지 말고 그렇게만 알립니다.").toString();
 		if (answered) return message.append("\n앞 답변에서 이미 물은 기억입니다. 사용자가 이번 메시지에서 대체하라고 했으면 replaces에 위 id를, 따로 남기라고 했으면 ")
 				.append("keepBoth를 넣어 다시 부릅니다. 답하지 않았으면 한 번 더 묻습니다.").toString();
-		return message.append("\n답변에 위 문장을 그대로 적고, 대체할지 따로 남길지 사용자에게 묻습니다. 이번 답변에서는 다시 저장하지 않습니다.").toString();
+		return message.append("\n답변에 위 문장을 id 없이 그대로 적고, 대체할지 따로 남길지 사용자에게 묻습니다. 이번 답변에서는 다시 저장하지 않습니다.").toString();
 	}
 
 	private static LocalDate date(String text) {

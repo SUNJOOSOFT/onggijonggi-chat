@@ -74,6 +74,8 @@ export interface ThreadMessageItem {
   citations?: Citation[];
   /** AGENT 답변이 저장한 기억(이슈 #541). 상태는 지금 값이다. 없으면 빈 배열이고, 옛 서버의 응답에는 칸이 없다. */
   memories?: SavedMemory[];
+  /** 기억을 저장해 달라는 부탁에 답했는데 저장한 것이 없으면 true(이슈 #541). 옛 서버의 응답에는 칸이 없다. */
+  nothingSaved?: boolean;
 }
 
 export async function fetchThreadMessages(

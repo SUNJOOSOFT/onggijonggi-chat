@@ -41,6 +41,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 import org.slf4j.Logger;
@@ -849,7 +850,7 @@ public class ThreadMessageDispatcher {
 			frames.add(new ChatAnswerFrame(threadId, activeTurn.msgId, turn.turnId(), modelIdFor(turn), activeTurn.seq, "",
 					List.of(), false, ChatAnswerStatus.STREAMING, activeTurn.groundingNotice, turn.agent(), null,
 					activeTurn.content.toString(), mine, null, turn.askedMsgId(), activeTurn.startedAt,
-					mine ? activeTurn.savedMemories() : activeTurn.savedMemories().stream().map(MemoryView::notCancellable).toList()));
+					mine ? activeTurn.savedMemories() : activeTurn.savedMemories().stream().map(MemoryView::notCancellable).toList(), false));
 		}
 		ToolActivity activity = activeTurn.currentActivity.get();
 		if (activity != null) {
@@ -997,7 +998,7 @@ public class ThreadMessageDispatcher {
 		return new ChatAnswerFrame(activeTurn.turn.threadId(), activeTurn.msgId, activeTurn.turn.turnId(),
 				modelIdFor(activeTurn.turn), activeTurn.seq, "", citations, false, status, activeTurn.groundingNotice,
 				activeTurn.turn.agent(), null, content, null, activeTurn.turn.fromSubject(),
-				activeTurn.turn.askedMsgId(), activeTurn.startedAt, activeTurn.savedMemories());
+				activeTurn.turn.askedMsgId(), activeTurn.startedAt, activeTurn.savedMemories(), activeTurn.nothingSaved());
 	}
 
 	/**
@@ -1094,6 +1095,9 @@ public class ThreadMessageDispatcher {
 	private void startTurn(RoomAiState state, ActiveTurn activeTurn) {
 		activeTurn.pendingMsgId.subscribe();
 		logConcurrentTurns(state, activeTurn);
+		// 기억은 질문만 있으면 찾을 수 있어, 문맥을 읽는 동안 함께 찾는다(이슈 #541).
+		Mono<MemoryRecall> recall = recall(activeTurn.turn).cache();
+		recall.subscribe();
 
 		// 턴 제한은 LLM 호출 앞 단계(문맥 조회·문서 목록)까지 덮는다 — 연결이 끊겨도 턴이 끝나지 않으므로(이슈 #413)
 		// 앞 단계가 멈추면 이 방의 다음 턴과 상태 정리가 영영 막힌다. 예전엔 방이 비면 세대를 닫아 끊겼다.
@@ -1105,11 +1109,12 @@ public class ThreadMessageDispatcher {
 							List<Msg> seen = withMessages(withHandoff(context, activeTurn.turn.handoff()), activeTurn.turn.answers());
 							return promptMessages(activeTurn, seen)
 									.map(messages -> withSummary(messages, background.summary()))
-									.flatMap(messages -> withDocumentTools(activeTurn, messages))
+									.flatMap(messages -> withDocumentTools(activeTurn, messages, recall))
 									.map(prompt -> withLagGuide(prompt, background.lagGuide()))
 									.flatMap(prompt -> withConversationTool(activeTurn, context, seen, prompt))
 									.map(prompt -> withHandoffGuide(activeTurn.turn, context, seen, prompt))
-									.map(prompt -> withTurnOrderGuide(activeTurn.turn, seen, prompt));
+									.map(prompt -> withTurnOrderGuide(activeTurn.turn, seen, prompt))
+									.map(prompt -> withMemoryGuide(activeTurn, prompt));
 						}))
 				.flatMapMany(prompt -> {
 					if (abandoned(activeTurn)) {
@@ -1316,6 +1321,31 @@ public class ThreadMessageDispatcher {
 		return new TurnPrompt(withSystem(prompt.messages(), guide.toString()), prompt.documentTool());
 	}
 
+	/**
+	* 기억 저장을 부탁받은 턴(이슈 #541)에 도구를 먼저 부르라고 이번 발화 바로 앞에 알린다. 문맥에 저장한 답변이 있으면 모델이 도구를 부르지 않고
+	* 그 문구만 따라 쓴다. 저장 도구가 붙은 턴에만 넣는다.
+	*/
+	private static TurnPrompt withMemoryGuide(ActiveTurn activeTurn, TurnPrompt prompt) {
+		if (activeTurn.memory == null) {
+			return prompt;
+		}
+		List<String> guides = new ArrayList<>();
+		if (MemoryRequest.asks(activeTurn.turn.prompt())) {
+			guides.add("이번 메시지는 저장 부탁입니다. 앞 답변의 문구를 따라 쓰지 말고 " + SaveMemoryTool.NAME + "를 먼저 부르세요. "
+					+ "저장할 수 있는지는 도구가 정합니다. 앞에서 거절한 부탁이 있었어도 이번 메시지는 따로 보고, 도구 결과대로만 답하세요.");
+		}
+		if (activeTurn.memoryAsked) {
+			guides.add("앞에서 비슷한 기억을 대체할지 따로 남길지 물었습니다. " + (MemoryRequest.decides(activeTurn.turn.prompt())
+					? "이번 메시지는 그 답으로 보입니다. 앞에서 저장하려던 문장으로 " + SaveMemoryTool.NAME + "를 먼저 부르세요. 대체하라면 replaces에 있던 기억의 문장을, 따로 남기라면 keepBoth에 true를 넣습니다."
+					: "이번 메시지가 그 답이면 " + SaveMemoryTool.NAME + "를 부르세요."));
+		}
+		if (guides.isEmpty()) {
+			return prompt;
+		}
+		guides.add("이번 답변에서 도구 결과를 받지 않았으면 저장했다거나 승인 요청을 남겼다고 말하지 마세요.");
+		return new TurnPrompt(withSystem(prompt.messages(), String.join(" ", guides)), prompt.documentTool());
+	}
+
 	private static String mentions(List<Agent> agents) {
 		return agents.stream().map(agent -> "@" + SpeakerLabels.nameOf(agent)).collect(Collectors.joining(", "));
 	}
@@ -1356,12 +1386,24 @@ public class ThreadMessageDispatcher {
 					log.error("문맥 첨부 조회 실패 threadId={} traceId={}", turn.threadId(), turn.traceId(), e);
 					return Mono.just(Map.of());
 				});
-		return Mono.zip(attachments, speakerNames(turn, context), companyInstructions(activeTurn), organizationSkills(turn))
+		return Mono.zip(attachments, speakerNames(turn, context), companyInstructions(activeTurn), organizationSkills(turn),
+				savedByAnswer(turn, context))
 				.doOnNext(found -> {
 					guardPromptTexts(activeTurn.webGuard, context, found.getT1(), turn);
 					activeTurn.skills = skillTool(activeTurn, found.getT4());
 				})
-				.map(found -> buildPromptMessages(context, found.getT1(), found.getT2(), found.getT3(), activeTurn));
+				.map(found -> buildPromptMessages(context, found.getT1(), found.getT2(), found.getT3(), found.getT5(), activeTurn));
+	}
+
+	/** 문맥에 실을 앞 답변들이 저장한 기억과 지금 상태(이슈 #541). 읽지 못하면 표시 없이 답한다. */
+	private Mono<Map<UUID, List<MemoryView>>> savedByAnswer(PendingTurn turn, List<Msg> context) {
+		List<UUID> answers = context.stream().filter(msg -> msg.getAthKind() == AthKind.AGENT).map(Msg::getId).toList();
+		if (memories == null || turn.labels() == null || answers.isEmpty()) return Mono.just(Map.of());
+		return Mono.fromCallable(() -> memories.byAnswer(answers, null)).subscribeOn(Schedulers.boundedElastic())
+				.onErrorResume(e -> {
+					log.error("앞 답변이 저장한 기억 조회 실패 threadId={} traceId={}", turn.threadId(), turn.traceId(), e);
+					return Mono.just(Map.of());
+				});
 	}
 
 	/**
@@ -1448,9 +1490,10 @@ public class ThreadMessageDispatcher {
 	* 때만 한다 — 예전에는 매 턴 미리 검색해, 문서가 필요 없는 질문(첨부 요약·현재 시각)에도 관련 없는 청크가 출처로 붙었다.
 	* 목록을 읽지 못하면 그 도구 없이 검색 실패와 같은 지시·안내(UNAVAILABLE)로 답한다 — 장애를 조용히 넘기지 않는다. 두 조회는 서로
 	* 독립이라 한쪽이 비거나 실패해도 다른 쪽은 붙는다. 둘 다 없는 방은 도구도 지시도 없다(안내 대상도 아니다, 이슈 #353).
+	* 질문과 관련된 저장된 기억(이슈 #541)도 같은 system 메시지의 맨 뒤에 싣는다. 도구 없이 처음부터 보이고, 문서 구획과 서로 영향을 주지 않는다.
 	*/
-	private Mono<TurnPrompt> withDocumentTools(ActiveTurn activeTurn, List<ChatMessage> messages) {
-		return Mono.zip(roomDocuments(activeTurn), knowledgeDocuments(activeTurn)).map(found -> {
+	private Mono<TurnPrompt> withDocumentTools(ActiveTurn activeTurn, List<ChatMessage> messages, Mono<MemoryRecall> recalling) {
+		return Mono.zip(roomDocuments(activeTurn), knowledgeDocuments(activeTurn), recalling).map(found -> {
 			List<SearchableDocument> documents = found.getT1().orElse(List.of());
 			List<KnowledgeScope.Target> knowledge = found.getT2().orElse(List.of());
 			List<String> sections = new ArrayList<>();
@@ -1467,6 +1510,11 @@ public class ThreadMessageDispatcher {
 			if (!documents.isEmpty() && !knowledge.isEmpty()) {
 				sections.add(BOTH_DOCUMENTS_RULE);
 			}
+			MemoryRecall recall = found.getT3();
+			activeTurn.recalled(recall);
+			if (!recall.memories().isEmpty()) {
+				sections.add(recall.prompt(!documents.isEmpty() || !knowledge.isEmpty()));
+			}
 			if (!knowledge.isEmpty()) {
 				activeTurn.knowledge = new KnowledgeTool(query -> searchKnowledge(activeTurn, query));
 			}
@@ -1474,6 +1522,12 @@ public class ThreadMessageDispatcher {
 					documents.isEmpty() ? null : new ThreadDocumentTool(query -> searchDocuments(activeTurn, query),
 							(fileName, edits) -> reviseDocument(activeTurn, fileName, edits)));
 		});
+	}
+
+	/** 이 턴의 전문가가 쓸 수 있는 기억 가운데 질문과 관련된 것(이슈 #541). 1:1은 찾지 않는다. */
+	private Mono<MemoryRecall> recall(PendingTurn turn) {
+		return memories == null || turn.labels() == null ? Mono.just(MemoryRecall.NONE)
+				: memories.recall(turn.threadId(), actorOf(turn), turn.agent(), turn.prompt());
 	}
 
 	/** 이 방의 검색할 수 있는 고정 문서. 읽지 못했으면 비어 있는 Optional이다. */
@@ -1574,7 +1628,7 @@ public class ThreadMessageDispatcher {
 			if (result != null && result.status() == SearchResult.Status.FOUND) {
 				activeTurn.cite(result.chunks().stream().map(chunk -> toCitation(chunk, grades.get(chunk.documentId()))).toList());
 				result.chunks().forEach(chunk -> activeTurn.webGuard.addEvidence(chunk.content()));
-				return groundingPrompt(result, webEnabled);
+				return activeTurn.withDifferenceRule(groundingPrompt(result, webEnabled));
 			}
 			boolean unavailable = result == null || result.status() == SearchResult.Status.UNAVAILABLE;
 			activeTurn.foundNothing(ThreadDocumentTool.NAME, unavailable ? GroundingNotice.UNAVAILABLE : GroundingNotice.NO_EVIDENCE);
@@ -1610,7 +1664,7 @@ public class ThreadMessageDispatcher {
 					activeTurn.webGuard.addTitle(found.document().title());
 					activeTurn.webGuard.addEvidence(found.chunk().content());
 				});
-				return knowledgeGroundingPrompt(result.found(), webEnabled);
+				return activeTurn.withDifferenceRule(knowledgeGroundingPrompt(result.found(), webEnabled));
 			}
 			boolean unavailable = result == null || result.status() == SearchResult.Status.UNAVAILABLE;
 			activeTurn.foundNothing(KnowledgeTool.NAME, unavailable ? GroundingNotice.UNAVAILABLE : GroundingNotice.NO_EVIDENCE);
@@ -1717,10 +1771,11 @@ public class ThreadMessageDispatcher {
 	 * 이 턴의 기억 저장 도구(이슈 #541). 협업방에만 붙고, 한 메시지로 여러 전문가를 부르면 첫 전문가에게만 붙는다 — 같은 기억이 여러 번 저장되지
 	 * 않게 한다. 기억을 찾을 수 없는 배포에는 붙이지 않는다.
 	 */
-	private SaveMemoryTool memoryTool(PendingTurn turn, UUID answerMsgId, BooleanSupplier ended, UnaryOperator<String> withoutMarks) {
+	private SaveMemoryTool memoryTool(PendingTurn turn, UUID answerMsgId, BooleanSupplier ended, UnaryOperator<String> withoutMarks,
+			Consumer<List<ThreadMemoryService.Similar>> onSimilar) {
 		if (memories == null || turn.labels() == null || !turn.earlierAgents().isEmpty() || !memories.enabled()) return null;
 		return new SaveMemoryTool(memories, turn.threadId(), actorOf(turn), turn.humanMsgId(), answerMsgId, turn.agent(), ended,
-				withoutMarks);
+				withoutMarks, onSimilar);
 	}
 
 	/** 조직 스킬은 회사 내부 글이다. 웹 검색어·주소로 나가지 않게, 본문은 모델에 돌려주기 전에 검사 대상에 넣는다. */
@@ -1878,7 +1933,8 @@ public class ThreadMessageDispatcher {
 	* 실제로 실은 앞 답변과 첨부 글의 등급을 이 답변이 물려받는다(이슈 #544).
 	*/
 	private List<ChatMessage> buildPromptMessages(List<Msg> context, Map<UUID, List<MsgFile>> files,
-			Map<UUID, String> names, AgentInstructions instructions, ActiveTurn activeTurn) {
+			Map<UUID, String> names, AgentInstructions instructions, Map<UUID, List<MemoryView>> saved,
+			ActiveTurn activeTurn) {
 		PendingTurn turn = activeTurn.turn;
 		SpeakerLabels labels = turn.labels();
 		List<ChatMessage> messages = new ArrayList<>(context.size() + 2);
@@ -1921,6 +1977,10 @@ public class ThreadMessageDispatcher {
 			if (labels == null) {
 				messages.add(new ChatMessage("assistant", answer));
 				continue;
+			}
+			String mark = SpeakerLabels.saved(saved.getOrDefault(msg.getId(), List.of()), AnswerTrace.nothingSaved(json, msg.getPylJson()));
+			if (mark != null) {
+				answer = mark + "\n" + answer;
 			}
 			Agent author = Agent.fromPylJson(json, msg.getPylJson());
 			messages.add(author == turn.agent()
@@ -2333,9 +2393,14 @@ public class ThreadMessageDispatcher {
 		}
 		String citationsJson = citationsJson(citations);
 		String traceJson = traceJson(activeTurn);
+		List<UUID> used = citationsJson == null ? List.of() : citations.stream().filter(citation -> Citation.MEMORY.equals(citation.kind()))
+				.map(citation -> UUID.fromString(citation.chunkId())).toList();
 		activeTurn.pendingMsgId
 				.flatMap(msgId -> Mono
-						.fromRunnable(() -> msgPersistenceService.completeBlocking(msgId, content, citationsJson, traceJson, gradeJson(seen)))
+						.fromRunnable(() -> {
+							if (used.isEmpty()) msgPersistenceService.completeBlocking(msgId, content, citationsJson, traceJson, gradeJson(seen));
+							else msgPersistenceService.completeBlocking(msgId, content, citationsJson, traceJson, gradeJson(seen), used);
+						})
 						.subscribeOn(Schedulers.boundedElastic())
 						.doOnError(e -> log.error("agent 메시지 완료 저장 실패 msgId={}", msgId, e)))
 				.onErrorComplete()
@@ -2343,8 +2408,8 @@ public class ThreadMessageDispatcher {
 	}
 
 	/**
-	* 답변에 남길 근거 — 방 문서·서류철 근거 뒤에 이 턴의 웹 출처(이슈 #401)와 방 대화 출처(이슈 #531)를 붙인다. 방 대화 출처는 "문서 근거
-	* 없음" 안내에 영향을 주지 않게 activeTurn.citations에 섞지 않고 여기서만 더한다. 완료 프레임과 저장이 같은 값을 쓴다.
+	* 답변에 남길 근거 — 방 문서·서류철 근거 뒤에 이 턴의 웹 출처(이슈 #401)와 방 대화 출처(이슈 #531), 저장된 기억(이슈 #541)을 붙인다. 방 대화
+	* 출처와 기억은 "문서 근거 없음" 안내에 영향을 주지 않게 activeTurn.citations에 섞지 않고 여기서만 더한다. 완료 프레임과 저장이 같은 값을 쓴다.
 	* 웹 출처는 답변이 끝날 때 한 번에 싣는다 — 방 문서 근거처럼 STREAMING·취소 프레임에는 없다. 턴이 끝날 때 한 번만 만들어
 	* 프레임과 저장에 같이 넘긴다 — 그 사이 늦게 끝난 도구가 출처를 더해도 둘이 어긋나지 않는다.
 	* 웹 출처가 있으면 개수만 로그에 남긴다(주소·검색어는 남기지 않는다) — "새로고침하니 출처가 없다"를 진단할 때
@@ -2354,7 +2419,8 @@ public class ThreadMessageDispatcher {
 		List<WebSources.Source> web = activeTurn.webSources.sources();
 		List<Citation> conversation = activeTurn.conversation == null ? List.of()
 				: activeTurn.conversation.citations(activeTurn.citedNumbers());
-		if (web.isEmpty() && conversation.isEmpty()) return activeTurn.citations;
+		List<MemoryRecall.Memory> memories = activeTurn.recall.memories();
+		if (web.isEmpty() && conversation.isEmpty() && memories.isEmpty()) return activeTurn.citations;
 		if (!web.isEmpty()) {
 			log.info("웹 출처 threadId={} traceId={} collected={} kept={} read={}", activeTurn.turn.threadId(),
 					activeTurn.turn.traceId(), activeTurn.webSources.collected(), web.size(),
@@ -2365,6 +2431,7 @@ public class ThreadMessageDispatcher {
 			citations.add(Citation.web(source.url(), source.title(), source.snippet(), source.query(), source.read()));
 		}
 		citations.addAll(conversation);
+		memories.forEach(memory -> citations.add(Citation.memory(memory)));
 		return List.copyOf(citations);
 	}
 
@@ -2374,7 +2441,8 @@ public class ThreadMessageDispatcher {
 		AgentInstructions instructions = activeTurn.instructions;
 		return new AnswerTrace(agent, modelIdFor(activeTurn.turn), agent == null ? null : agentDefinitions.get(agent).version(),
 				instructions == null ? null : instructions.versions(agent),
-				activeTurn.skills == null ? Map.of() : activeTurn.skills.loaded()).toPylJson(json);
+				activeTurn.skills == null ? Map.of() : activeTurn.skills.loaded(), activeTurn.recall.missed() ? true : null,
+				activeTurn.nothingSaved() ? true : null).toPylJson(json);
 	}
 
 	/** 이 답변에 남길 등급(이슈 #544). 답하는 사이 판정이 끝난 문서를 저장 직전에 한 번 더 푼다. DB를 읽는다. */
@@ -2582,6 +2650,12 @@ public class ThreadMessageDispatcher {
 		/** 이 턴의 기억 저장 도구(이슈 #541). 끝 프레임이 저장한 기억을 여기서 읽는다. 붙이지 않는 턴이면 null이다. */
 		private final SaveMemoryTool memory;
 
+		/** 이 턴이 시작할 때, 앞 답변이 비슷한 기억을 어떻게 할지 물어 둔 채였는가(이슈 #541). */
+		private final boolean memoryAsked;
+
+		/** 이 턴의 답변에 넣은 저장된 기억(이슈 #541). 모델을 부르기 전에 정한다. */
+		private volatile MemoryRecall recall = MemoryRecall.NONE;
+
 		/** 이 턴에 들어간 회사 지침(이슈 #534). 읽지 못했거나 읽기 전에 끝났으면 null이다. 중지·실패를 저장하는 스레드도 읽는다. */
 		private volatile AgentInstructions instructions;
 
@@ -2627,6 +2701,24 @@ public class ThreadMessageDispatcher {
 
 		/** 이 턴이 낸 끝 프레임(완료·중지·실패). 다음 턴으로 넘어가기 전에 들어온 연결·1:1 재전송에 다시 준다(이슈 #413). */
 		private volatile ChatAnswerFrame endFrame;
+
+		/** 저장된 기억을 이 답변이 본 것으로 남긴다. 도구가 아니라 프롬프트로 들어가 cite()로 넣지 않는다 — 문서 근거를 찾은 것으로 읽힌다. */
+		void recalled(MemoryRecall found) {
+			recall = found;
+			remember(found.memories().stream().collect(Collectors.toMap(MemoryRecall.Memory::id, MemoryRecall.Memory::fact)));
+		}
+
+		/** 모델에 문장(id → 문장)을 보인 기억. 웹 검색어로 나가지 않게 하고 이 답변의 등급에 넣는다. 모델에 넘기기 전에 부른다. */
+		private void remember(Map<UUID, String> facts) {
+			if (facts.isEmpty()) return;
+			see(SeenGrade.memories(facts.keySet()));
+			facts.values().forEach(webGuard::addEvidence);
+		}
+
+		/** 문서 근거를 우선하라는 지시가 저장된 기억과 다르다는 사실을 감추지 않게 한다. 기억이 없는 턴의 문구는 그대로다. */
+		String withDifferenceRule(String grounding) {
+			return recall.memories().isEmpty() ? grounding : grounding + MemoryRecall.DIFFERENCE_RULE;
+		}
 
 		/** 찾은 근거를 더한다. 이미 있는 청크는 두 번 넣지 않는다. 근거를 하나라도 찾은 턴에는 안내가 없다. */
 		synchronized void cite(List<Citation> found) {
@@ -2812,8 +2904,16 @@ public class ThreadMessageDispatcher {
 						})
 						.cache();
 			}
-			this.memory = memoryTool(turn, msgId, terminalClaimed::get, this::withoutMarks);
+			this.memory = memoryTool(turn, msgId, terminalClaimed::get, this::withoutMarks, similar ->
+					remember(similar.stream().collect(Collectors.toMap(ThreadMemoryService.Similar::id, ThreadMemoryService.Similar::fact))));
+			this.memoryAsked = memory != null && memories.asked(turn.threadId());
 			this.answer = Msg.pendingAgent(this.msgId, turn.threadId(), this.seq, turn.humanMsgId());
+		}
+
+		/** 저장을 부탁받았거나 앞에서 물은 대체 여부의 답을 받았는데 저장한 것이 없는가. 모델의 말이 아니라 도구가 한 일로 정한다. */
+		private boolean nothingSaved() {
+			return memory != null && memory.saved().isEmpty()
+					&& (MemoryRequest.asks(turn.prompt()) || (memoryAsked && MemoryRequest.decides(turn.prompt())));
 		}
 
 		/** 이 턴에서 지금까지 저장한 기억. */

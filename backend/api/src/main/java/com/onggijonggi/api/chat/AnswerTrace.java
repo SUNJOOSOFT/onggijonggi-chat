@@ -8,7 +8,7 @@ import tools.jackson.databind.ObjectMapper;
 
 /**
  * Class Name : AnswerTrace.java
- * Description : AI 답변이 무엇으로 만들어졌는지(이슈 #534). 답변 메시지의 msg.pyl_json에 남고, 화면에는 agent만 나간다(MsgItem). 없는 값은
+ * Description : AI 답변이 무엇으로 만들어졌는지(이슈 #534). 답변 메시지의 msg.pyl_json에 남고, 화면에는 agent와 nothingSaved만 나간다(MsgItem). 없는 값은
  *               칸을 뺀다. agent는 Agent.fromPylJson이 읽는다.
  *
  * @param agent        답한 전문가. `@AI`와 1:1은 null이다.
@@ -17,10 +17,12 @@ import tools.jackson.databind.ObjectMapper;
  * @param instructions 들어간 회사 지침의 칸별 버전. 지침이 없었으면 빈 값이고, 읽지 못했거나 읽기 전에 끝났으면 null이다.
  * @param skills       불러온 스킬의 이름과 버전, 부른 순서대로(이슈 #539). 내장 스킬의 버전은 본문 SHA-256이고,
  *                     조직 스킬(이슈 #540)은 `<스킬 id>:<버전 번호>`다. 하나도 없으면 칸을 뺀다.
+ * @param memoryMissed 저장된 기억을 제때 다 찾지 못했으면 true다(이슈 #541). 그 밖에는 칸을 뺀다.
+ * @param nothingSaved 기억을 저장해 달라는 부탁이었는데 저장한 것이 없으면 true다(이슈 #541). 그 밖에는 칸을 뺀다. 화면이 답변 아래에 알린다.
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
 record AnswerTrace(Agent agent, String model, String baseVersion, Map<String, Integer> instructions,
-		@JsonInclude(JsonInclude.Include.NON_EMPTY) Map<String, String> skills) {
+		@JsonInclude(JsonInclude.Include.NON_EMPTY) Map<String, String> skills, Boolean memoryMissed, Boolean nothingSaved) {
 
 	private static final Logger log = LoggerFactory.getLogger(AnswerTrace.class);
 
@@ -33,7 +35,7 @@ record AnswerTrace(Agent agent, String model, String baseVersion, Map<String, In
 
 	/** 스킬을 불러오지 않은 답변. */
 	AnswerTrace(Agent agent, String model, String baseVersion, Map<String, Integer> instructions) {
-		this(agent, model, baseVersion, instructions, Map.of());
+		this(agent, model, baseVersion, instructions, Map.of(), null, null);
 	}
 
 	/** 답변을 끝내는 길에서 부르므로 예외를 던지지 않는다. */
@@ -43,6 +45,16 @@ record AnswerTrace(Agent agent, String model, String baseVersion, Map<String, In
 		} catch (RuntimeException e) {
 			log.error("답변 추적 직렬화 실패", e);
 			return null;
+		}
+	}
+
+	static boolean nothingSaved(ObjectMapper objectMapper, String pylJson) {
+		if (pylJson == null) return false;
+		try {
+			return objectMapper.readTree(pylJson).path("nothingSaved").asBoolean(false);
+		} catch (RuntimeException unreadable) {
+			log.error("답변 추적 역직렬화 실패", unreadable);
+			return false;
 		}
 	}
 }

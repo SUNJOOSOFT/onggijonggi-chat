@@ -18,6 +18,7 @@
  http·https 주소만 새 탭 링크로 열고, 점수는 없어 보이지 않는다. 모르는 종류의 근거는 보이지 않는다.
  방 대화 출처(kind CONVERSATION, 이슈 #531)도 "💬 방 대화" 버튼을 따로 두고, 항목을 누르면 그 메시지로 이동한다.
  서류철 근거(kind KNOWLEDGE, 이슈 #537)는 "📁 서류철" 버튼을 따로 두고, 항목에 답할 때의 노드 · 이름 · 버전과 발췌를 보인다.
+ 저장된 기억(kind MEMORY, 이슈 #541)은 하나마다 따로 접고 펴는 줄이다(memory-citations.tsx).
  *********************************************************/
 
 import { AnimatePresence, motion } from 'framer-motion';
@@ -29,6 +30,7 @@ import {
   CONVERSATION_CITATION,
   DOCUMENT_CITATION,
   KNOWLEDGE_CITATION,
+  MEMORY_CITATION,
   WEB_CITATION,
   citationKey,
   citationKind,
@@ -49,6 +51,7 @@ import {
   LockIcon,
   MessageIcon,
 } from './icons';
+import { MemoryCitations } from './memory-citations';
 
 /** groundingNotice 값을 사람이 읽는 안내 문구로 바꾼다. */
 function groundingNoticeText(
@@ -96,11 +99,14 @@ export interface CitationsState {
  * 소프트 필터링도 없으면 빈 패널로 화면을 차지하지 않도록 아무것도 표시하지 않는다. */
 export function CitationsPanel({
   state,
+  threadId,
   align = 'start',
   onJumpToMessage,
   seekingMessageId = null,
 }: {
   state: CitationsState;
+  /** 지금 보는 방. 기억을 누가 어디서 남겼는지 묻는 데 쓴다(이슈 #541). */
+  threadId?: string;
   /** end면 패널과 버튼 줄을 오른쪽에 붙인다 — 사용자 말풍선 아래에서 목록을 펼쳐도 버튼이 말풍선을 따라 움직이지 않게 한다(이슈 #443). */
   align?: 'start' | 'end';
   /** 방 대화 출처를 누르면 그 메시지로 이동한다(이슈 #531). 없으면 항목을 누를 수 없다. */
@@ -142,12 +148,16 @@ export function CitationsPanel({
   const conversation = citations.filter(
     (citation) => citationKind(citation) === CONVERSATION_CITATION,
   );
+  const memories = citations.filter(
+    (citation) => citationKind(citation) === MEMORY_CITATION,
+  );
   const noticeText = groundingNoticeText(state.groundingNotice ?? null);
   if (
     documents.length === 0 &&
     knowledge.length === 0 &&
     web.length === 0 &&
     conversation.length === 0 &&
+    memories.length === 0 &&
     !state.restrictedResultsOmitted &&
     noticeText === null
   ) {
@@ -318,6 +328,10 @@ export function CitationsPanel({
           </motion.div>
         )}
       </AnimatePresence>
+
+      {memories.length > 0 && (
+        <MemoryCitations threadId={threadId} citations={memories} />
+      )}
 
       {state.restrictedResultsOmitted && (
         <div className="flex items-center gap-1.5 text-muted-foreground px-2 py-1">

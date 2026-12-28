@@ -3,6 +3,7 @@ package com.onggijonggi.api.chat;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.onggijonggi.common.document.Grade;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
@@ -88,5 +89,17 @@ class CitationTest {
 		assertThat(knowledge.grade()).isEqualTo("INTERNAL");
 		assertThat(Citation.fromSrcJson(objectMapper, "[{\"title\":\"규정.pdf\",\"snippet\":\"발췌\",\"score\":0.9}]")).singleElement()
 				.satisfies(past -> assertThat(past).extracting(Citation::node, Citation::version).containsOnlyNulls());
+	}
+
+	/** 저장된 기억(이슈 #541)은 방 문서로 읽히지 않게 docId를 비우고, 저장했다 읽어도 같다. */
+	@Test
+	void aMemoryKeepsWhatItSaidThenAndIsNotADocument() {
+		var memory = new MemoryRecall.Memory(UUID.randomUUID(), "품의 기준은 500만 원이다", "fin", "재무팀", LocalDate.of(2026, 7, 2), null, 0.7);
+		Citation cited = Citation.memory(memory);
+
+		assertThat(Citation.fromSrcJson(objectMapper, objectMapper.writeValueAsString(List.of(cited)))).containsExactly(cited);
+		assertThat(cited).extracting(Citation::kind, Citation::docId, Citation::chunkId, Citation::snippet, Citation::agent, Citation::node, Citation::savedOn)
+				.containsExactly("MEMORY", null, memory.id().toString(), "품의 기준은 500만 원이다", "fin", "재무팀", "2026-07-02");
+		assertThat(SeenGrade.of(objectMapper, null, objectMapper.writeValueAsString(List.of(cited)))).isEqualTo(SeenGrade.NONE);
 	}
 }

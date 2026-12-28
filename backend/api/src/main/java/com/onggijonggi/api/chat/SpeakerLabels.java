@@ -4,6 +4,8 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.List;
+import java.util.stream.Collectors;
 
 /**
  * Class Name : SpeakerLabels.java
@@ -18,6 +20,9 @@ record SpeakerLabels(ZoneId zone, Instant now) {
 
 	/** 시스템 메시지 맨 앞에 두는 형식 안내. */
 	static final String GUIDE = "메시지 앞 [ ]는 보낸 사람과 시각 표시이며, 답변에는 붙이지 않는다.";
+
+	/** 저장 표시의 첫머리. */
+	static final String SAVE_MARK = SaveMemoryTool.NAME;
 
 	static final String UNKNOWN = "알 수 없는 참여자";
 
@@ -69,4 +74,25 @@ record SpeakerLabels(ZoneId zone, Instant now) {
 		return agent == null ? "AI" : agent.name();
 	}
 
+	/**
+	 * 앞 답변이 기억을 저장했는지(이슈 #541) 이름표 아래 줄에 적는 표시. 도구로 저장한 것과 말만 한 것을 모델이 가릴 수 있게 한다. 적을 것이 없으면
+	 * null이다. 모델이 흉내 내면 이름표처럼 ModelOutputFilter가 지운다.
+	 */
+	static String saved(List<MemoryView> memories, boolean nothingSaved) {
+		if (memories.isEmpty()) return nothingSaved ? "[" + SAVE_MARK + "로 저장한 기억 없음]" : null;
+		return memories.stream().map(SpeakerLabels::saved).collect(Collectors.joining("; ", "[" + SAVE_MARK + "로 저장: ", "]"));
+	}
+
+	private static String saved(MemoryView memory) {
+		// 취소·반려·만료된 문장은 다시 보이지 않는다 — 맞는 사실로 읽힐 수 있다.
+		String state = switch (memory.status()) {
+			case "CONFIRMED" -> "확정";
+			case "CANDIDATE" -> "승인 요청";
+			case "REPLACED" -> "새 기억으로 대체됨";
+			default -> null;
+		};
+		if (state == null) return memory.status().equals("CANCELLED") ? "(취소된 기억)" : "(쓰지 않는 기억)";
+		String fact = memory.fact().replaceAll("[\\[\\]\\p{C}\\p{Zl}\\p{Zp}]", " ").replace('"', '\'');
+		return "\"" + fact + "\" (" + state + ")";
+	}
 }

@@ -22,7 +22,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 /**
  * Class Name : MemoryIndexing.java
- * Description : 확정된 기억(knw_mem, #541)을 검색 색인에 넣고, 확정이 아니게 된 것을 뺀다. DB가 정본이라 색인이 지워지거나 임베딩 모델이
+ * Description : 답변에 쓰일 기억(knw_mem, #541)을 검색 색인에 넣고, 끝난 것을 뺀다. DB가 정본이라 색인이 지워지거나 임베딩 모델이
  *               바뀌면 다시 채운다. 쓰기 전에 idx_status를 WRITING으로 바꾸므로, 쓰는 도중 멈추거나 취소돼도 다음 주기가 마저 처리한다.
  *               로그에 문장을 남기지 않는다.
  */
@@ -33,6 +33,8 @@ public class MemoryIndexing {
 	private static final String INDEX = "knw_mem_v1";
 	/** 한 주기에 넣거나 빼는 수. */
 	private static final int BATCH = 100;
+	/** 색인에 둘 기억. 앞날부터 바뀌는 대체면 이전 기억도 유효 종료까지는 답변에 쓰인다(ThreadMemoryService.USABLE). */
+	private static final String INDEXED = "(status = 'CONFIRMED' or (status = 'REPLACED' and fact is not null and coalesce(vld_unt > now(), false)))";
 
 	private final JdbcTemplate jdbc;
 	private final EmbeddingClient embeddings;
@@ -68,8 +70,8 @@ public class MemoryIndexing {
 			client.get().uri("/_alias/{alias}", MemoryIndexContract.ALIAS).retrieve().toBodilessEntity();
 			return;
 		} catch (HttpClientErrorException.NotFound missing) {
-			// 확정이 아니게 된 것은 두어 remove()가 지우게 한다. 별칭만 사라졌으면 색인에 문장이 남아 있다.
-			jdbc.update("update knw_mem set idx_status = 'NONE' where status = 'CONFIRMED' and idx_status <> 'NONE'");
+			// 끝난 것은 두어 remove()가 지우게 한다. 별칭만 사라졌으면 색인에 문장이 남아 있다.
+			jdbc.update("update knw_mem set idx_status = 'NONE' where " + INDEXED + " and idx_status <> 'NONE'");
 		} catch (RuntimeException error) {
 			throw HttpCalls.classify("MEMORY_INDEX", error);
 		}
@@ -97,9 +99,9 @@ public class MemoryIndexing {
 		}
 	}
 
-	/** 확정이 아니게 된 것(취소·대체)을 뺀다. 쓰다 만 것(WRITING)도 색인에 있을 수 있어 함께 지운다. */
+	/** 끝난 것(취소·대체)을 뺀다. 쓰다 만 것(WRITING)도 색인에 있을 수 있어 함께 지운다. */
 	private void remove() {
-		for (UUID id : jdbc.queryForList("select id from knw_mem where status <> 'CONFIRMED' and idx_status <> 'NONE' limit ?", UUID.class, BATCH)) {
+		for (UUID id : jdbc.queryForList("select id from knw_mem where not " + INDEXED + " and idx_status <> 'NONE' limit ?", UUID.class, BATCH)) {
 			try {
 				client.delete().uri("/{alias}/_doc/{id}", MemoryIndexContract.ALIAS, id).retrieve().toBodilessEntity();
 			} catch (HttpClientErrorException.NotFound gone) {
@@ -113,14 +115,14 @@ public class MemoryIndexing {
 	}
 
 	/**
-	 * 아직 들어가지 않았거나 다른 모델로 들어간 확정 기억을 넣는다. 앞서 실패한 것은 뒤로 미루고 그 안의 순서는 섞는다 — 일시 실패에서 멈추므로,
+	 * 아직 들어가지 않았거나 다른 모델로 들어간 기억을 넣는다. 앞서 실패한 것은 뒤로 미루고 그 안의 순서는 섞는다 — 일시 실패에서 멈추므로,
 	 * 순서가 같으면 늘 실패하는 하나가 뒤의 것을 계속 막는다.
 	 */
 	private void index() {
 		List<Memory> due = jdbc.query("""
 				select id, tnn_id, fact from knw_mem
-				where status = 'CONFIRMED' and (idx_status <> 'DONE' or emb_mdl is distinct from ?)
-				order by idx_status = 'WRITING', case when idx_status = 'WRITING' then random() end, created_at limit ?""",
+				where %s and (idx_status <> 'DONE' or emb_mdl is distinct from ?)
+				order by idx_status = 'WRITING', case when idx_status = 'WRITING' then random() end, created_at limit ?""".formatted(INDEXED),
 				(rs, row) -> new Memory(rs.getObject("id", UUID.class), rs.getObject("tnn_id", UUID.class), rs.getString("fact")),
 				embeddings.model(), BATCH);
 		int failed = 0;
@@ -139,7 +141,7 @@ public class MemoryIndexing {
 	}
 
 	private void write(Memory memory) {
-		if (jdbc.update("update knw_mem set idx_status = 'WRITING' where id = ? and status = 'CONFIRMED'", memory.id()) == 0) return;
+		if (jdbc.update("update knw_mem set idx_status = 'WRITING' where id = ? and " + INDEXED, memory.id()) == 0) return;
 		float[] vector = embeddings.embed(List.of(memory.fact()), () -> { }).get(0);
 		Map<String, Object> document = Map.of(MemoryIndexContract.MEM_ID, memory.id().toString(), ChunkIndexContract.TNN_ID, memory.tenant().toString(),
 				MemoryIndexContract.FACT, memory.fact(), ChunkIndexContract.EMB, vector, ChunkIndexContract.EMB_MDL, embeddings.model());
@@ -153,7 +155,7 @@ public class MemoryIndexing {
 			throw HttpCalls.classify("MEMORY_INDEX", error);
 		}
 		// 넣는 사이에 취소됐으면 WRITING으로 남겨 다음 주기에 뺀다.
-		jdbc.update("update knw_mem set idx_status = case when status = 'CONFIRMED' then 'DONE' else 'WRITING' end, emb_mdl = ? where id = ?",
+		jdbc.update("update knw_mem set idx_status = case when " + INDEXED + " then 'DONE' else 'WRITING' end, emb_mdl = ? where id = ?",
 				embeddings.model(), memory.id());
 	}
 

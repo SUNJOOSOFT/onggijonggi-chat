@@ -18,6 +18,7 @@ import tools.jackson.databind.json.JsonMapper;
  *               - 흉내 낸 이름표(이슈 #530) — 협업방 문맥의 이름표(SpeakerLabels)를 따라 답변 첫머리에 `[12/21 14:05 @FIN]`을 붙인 것. 지운다.
  *                 다른 전문가를 가리키는 `[@LAW의 답변]`은 답을 나눠 정리한 제목일 수 있고, 사람 이름의 이름표는 회의록 제목
  *                 (`[12/22 14:00 주간 회의]`)과 구별할 수 없어 둘 다 건드리지 않는다.
+ *                 이름표 아래에 붙는 기억 저장 표시(`[saveMemory로 저장: …]`, 이슈 #541)도 첫머리에 있으면 지운다.
  *               - 대화 구간 읽기 도구를 쓴 답변의 메시지 번호 표시 `[[12]]`(이슈 #531). 지우고 번호는 출처로 바꾼다(ConversationMarks).
  *               스트리밍 조각 경계에 걸리지 않게 누적된 본문 전체를 보고 판정한다. 표지나 호출문일 수 있는 끝부분은 스트리밍 중에는 내보내지 않고
  *               기다린다 — 확정되면(또는 끝나면) 그때 판단한다. 판정이 앞으로만 늘어나므로(앞서 내보낸 글자를 되돌리지 않는다) 화면은 이어 붙이기만 한다.
@@ -44,6 +45,8 @@ final class ModelOutputFilter {
 			+ Stream.concat(Stream.of(SpeakerLabels.nameOf(null)), Arrays.stream(Agent.values()).map(SpeakerLabels::nameOf))
 					.collect(Collectors.joining("|"))
 			+ ")(의 답변)?](?=\\s|\\z)");
+	/** SpeakerLabels.saved가 이름표 아래에 붙이는 저장 표시(이슈 #541). */
+	private static final Pattern SAVE_MARK = Pattern.compile("\\[" + SpeakerLabels.SAVE_MARK + "로 저장[^\\[\\]\\r\\n]*](?=\\s|\\z)");
 	private static final JsonMapper JSON = JsonMapper.builder().build();
 
 	private ModelOutputFilter() {
@@ -106,7 +109,7 @@ final class ModelOutputFilter {
 	}
 
 	/**
-	 * 첫머리의 이름표(잇달아 여럿이어도)와 그 뒤 공백을 지운다. 스트리밍 중에 이름표가 될 수 있는 글은 확정될 때까지 내보내지 않는다.
+	 * 첫머리의 이름표와 저장 표시(잇달아 여럿이어도), 그리고 그 뒤 공백을 지운다. 스트리밍 중에 이름표가 될 수 있는 글은 확정될 때까지 내보내지 않는다.
 	 * 이름표 앞의 공백은 이미 내보냈을 수 있어 그대로 둔다 — 지우면 내보낸 글이 되돌려진다.
 	 */
 	private static String withoutLeadingLabel(String text, boolean finished, String ownName) {
@@ -115,9 +118,12 @@ final class ModelOutputFilter {
 		while (true) {
 			Matcher label = AGENT_LABEL.matcher(text).region(from, text.length());
 			boolean found = label.lookingAt();
+			Matcher mark = SAVE_MARK.matcher(text).region(from, text.length());
 			if (found && isMimicked(label, ownName)) {
 				from = skipWhitespace(text, label.end());
-			} else if (!found && !finished && label.hitEnd()) {
+			} else if (mark.lookingAt()) {
+				from = skipWhitespace(text, mark.end());
+			} else if (!found && !finished && (label.hitEnd() || mark.hitEnd())) {
 				return text.substring(0, start);
 			} else {
 				return from == start ? text : text.substring(0, start) + text.substring(from);

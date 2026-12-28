@@ -7,6 +7,7 @@ import static org.assertj.core.api.Assertions.within;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.verify;
@@ -37,12 +38,14 @@ import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -71,11 +74,12 @@ import org.springframework.web.server.ResponseStatusException;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * Class Name : ThreadMemoryPostgresTest.java
  * Description : 방에서 남긴 기억(#541)을 최신 스키마(PostgreSQL 16)에서 확인한다 — 권한에 따른 확정·후보, 비슷한 기억, 대체, 취소와 되살리기,
- *               만료, 변경 기록, 노드 비활성화, 겹친 요청. 벡터 검색은 찾은 id만 흉내 낸다. 기록은 지울 수 없어 테스트마다 새 회사를 만든다.
+ *               만료, 답변에 쓰기, 변경 기록, 노드 비활성화, 겹친 요청. 벡터 검색은 찾은 id만 흉내 낸다. 기록은 지울 수 없어 테스트마다 새 회사를 만든다.
  */
 @SpringBootTest
 @ActiveProfiles("test")
@@ -100,6 +104,7 @@ class ThreadMemoryPostgresTest {
 
 	@Autowired ThreadMemoryService service;
 	@Autowired ThreadMessageQueryService history;
+	@Autowired MsgPersistenceService messages;
 	@Autowired WorkspaceManagementService workspaces;
 	@Autowired TenantRepository tenants;
 	@Autowired WorkspaceNodeRepository nodes;
@@ -205,6 +210,25 @@ class ThreadMemoryPostgresTest {
 		assertThat(outcome.similar()).containsExactly(new ThreadMemoryService.Similar(old, LIMIT_300, LocalDate.now(ZoneId.of("Asia/Seoul")), false));
 		assertThat(memories()).isEqualTo(1);
 		assertThat(service.save(command(manager, Agent.FIN, LIMIT_500, false, null, null, true)).saved()).as("따로 남기기").isNotNull();
+	}
+
+	/** 답변에 쓴 기억을 보고 모델이 대체할 것을 먼저 대도, 사용자에게 물은 적이 없으면 바꾸지 않고 돌려준다. 뜻이 비슷하지 않아 검색에 걸리지 않아도 같다. */
+	@Test void aReplacementTheUserWasNeverAskedAboutIsReturnedFirst() {
+		UUID old = indexed(save(manager, Agent.FIN, LIMIT_300).saved().id());
+		List<UUID> asked = new ArrayList<>();
+		for (String target : List.of(old.toString(), LIMIT_300)) {
+			var command = new ThreadMemoryService.Save(room, manager, UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), Agent.FIN, false,
+					LIMIT_500, null, target, false, asked::contains, () -> false);
+			var outcome = service.save(command);
+			assertThat(outcome.saved()).isNull();
+			assertThat(outcome.similar()).extracting(ThreadMemoryService.Similar::id).containsExactly(old);
+			assertThat(memories()).isEqualTo(1);
+			assertThat(jdbc.queryForObject("select status from knw_mem where id = ?", String.class, old)).isEqualTo("CONFIRMED");
+		}
+		asked.add(old);
+		assertThat(service.save(new ThreadMemoryService.Save(room, manager, UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), Agent.FIN, false,
+				LIMIT_500, null, LIMIT_300, false, asked::contains, () -> false)).saved()).isNotNull();
+		assertThat(jdbc.queryForObject("select status from knw_mem where id = ?", String.class, old)).isEqualTo("REPLACED");
 	}
 
 	/** 다른 표시·다른 노드·끝난 기억은 비교하지 않는다. 비교할 것이 없으면 색인을 부르지 않는다. */
@@ -481,6 +505,236 @@ class ThreadMemoryPostgresTest {
 				tuple(question, List.of()));
 	}
 
+	/** 대체할지 물어 둔 방인지 보기만 해서는 물은 것이 지워지지 않는다. 도구가 읽어 가면 끝난다. */
+	@Test void lookingAtAnAskedQuestionKeepsIt() {
+		assertThat(service.asked(room)).isFalse();
+		service.ask(room, Map.of());
+		assertThat(service.asked(room)).as("대체할 수 있는 기억이 없던 물음").isFalse();
+		UUID memory = UUID.randomUUID();
+		service.ask(room, Map.of(memory, LIMIT_300));
+
+		assertThat(service.asked(room)).isTrue();
+		assertThat(service.asked(room)).isTrue();
+		assertThat(service.asked(UUID.randomUUID())).isFalse();
+		assertThat(service.takeAsked(room)).containsOnlyKeys(memory);
+		assertThat(service.asked(room)).isFalse();
+	}
+
+	// ------------------------------------------------------------------ 답변에 쓰기
+
+	/** 방의 노드와 그 위 노드의 기억만 쓴다. 아래·다른 가지·다른 회사의 것은 색인에 묻지도 않는다. */
+	@Test void onlyMemoriesOnThePathToTheRootReachARoom() {
+		WorkspaceNode division = child(root, "본부");
+		WorkspaceNode team = child(division, "팀");
+		WorkspaceNode part = child(team, "파트");
+		UUID onTeam = savedAt(team.getId(), Agent.FIN, "팀 사실");
+		UUID onDivision = savedAt(division.getId(), Agent.FIN, "본부 사실");
+		savedAt(part.getId(), Agent.FIN, "파트 사실");
+		savedAt(finance, Agent.FIN, "다른 가지 사실");
+		WorkspaceNode home = root;
+		UUID mine = tenant;
+		tenant = tenants.saveAndFlush(new Tenant("t-" + UUID.randomUUID(), "다른 회사", TenantStatus.ACTIVE)).getId();
+		root = nodes.saveAndFlush(WorkspaceNode.root(tenant, "다른 회사"));
+		savedAt(node("팀"), Agent.FIN, "다른 회사 사실");
+		root = home;
+		tenant = mine;
+		room = room(team.getId());
+
+		assertThat(candidates(Agent.FIN)).containsExactlyInAnyOrder(onTeam, onDivision);
+		verify(searcher).relevant(eq(mine), any(), eq("품의 기준 알려줘"));
+	}
+
+	@Test void anExpertUsesItsOwnAndCommonMemoriesAndPlainAiOnlyCommon() {
+		UUID fin = savedAt(finance, Agent.FIN, "재무 사실");
+		UUID law = savedAt(finance, Agent.LAW, "법률 사실");
+		UUID common = savedAt(finance, null, "공통 사실");
+
+		assertThat(candidates(Agent.FIN)).containsExactlyInAnyOrder(fin, common);
+		assertThat(candidates(Agent.LAW)).containsExactlyInAnyOrder(law, common);
+		assertThat(candidates(null)).containsExactly(common);
+	}
+
+	/** 후보·취소·대체·만료, 유효 기간이 끝난 것, 아직 색인되지 않은 것은 쓰지 않는다. 쓸 것이 없으면 색인을 부르지 않는다. */
+	@Test void onlyLiveIndexedMemoriesAreUsed() {
+		assertThat(recall(Agent.FIN)).isEqualTo(MemoryRecall.NONE);
+		indexed(save(member, Agent.FIN, "후보").saved().id());
+		UUID expired = indexed(save(member, Agent.FIN, "만료").saved().id());
+		jdbc.update("update knw_mem set status = 'EXPIRED' where id = ?", expired);
+		service.cancel(room, savedAt(finance, Agent.FIN, "취소"), UUID.randomUUID(), manager);
+		UUID old = savedAt(finance, Agent.FIN, LIMIT_300);
+		UUID next = indexed(replace(manager, LIMIT_500, old.toString()).saved().id());
+		service.cancel(room, next, UUID.randomUUID(), manager);
+		assertThat(row(old)).containsEntry("status", "CONFIRMED");
+		next = indexed(replace(manager, LIMIT_500, old.toString()).saved().id());
+		jdbc.update("update knw_mem set vld_unt = now() - interval '1 second' where id = ?", savedAt(finance, Agent.FIN, "기간 끝"));
+		save(manager, Agent.FIN, "막 저장한 것");
+
+		assertThat(candidates(Agent.FIN)).containsExactly(next);
+
+		jdbc.update("update knw_mem set status = 'CANCELLED' where tnn_id = ?", tenant);
+		reset(searcher);
+		when(searcher.model()).thenReturn("model");
+		when(searcher.configured()).thenReturn(true);
+		assertThat(recall(Agent.FIN)).isEqualTo(MemoryRecall.NONE);
+		verify(searcher, never()).relevant(any(), any(), any());
+	}
+
+	/** 앞날부터 바뀌는 대체는 그날까지 이전 값과 "적용 예정" 새 값을 함께 쓰고, 그날부터 새 값만 쓴다. */
+	@Test void theOldMemoryIsUsedUntilItsReplacementStarts() {
+		LocalDate today = LocalDate.now(ZoneId.of("Asia/Seoul"));
+		UUID old = savedAt(finance, Agent.FIN, LIMIT_300);
+		UUID next = replacedFrom(today.plusMonths(1), LIMIT_500, old);
+		when(searcher.configured()).thenReturn(true);
+		when(searcher.relevant(any(), any(), any())).thenReturn(List.of(new MemorySearcher.Relevant(old, 0.8), new MemorySearcher.Relevant(next, 0.7)));
+		assertThat(recall(Agent.FIN).memories()).extracting(MemoryRecall.Memory::fact, MemoryRecall.Memory::startsOn)
+				.containsExactly(tuple(LIMIT_300, null), tuple(LIMIT_500, today.plusMonths(1)));
+
+		jdbc.update("update knw_mem set vld_unt = now() where id = ?", old);
+		jdbc.update("update knw_mem set vld_from = now() where id = ?", next);
+
+		assertThat(candidates(Agent.FIN)).containsExactly(next);
+		assertThat(recall(Agent.FIN).missed()).isFalse();
+	}
+
+	/** 적용 예정이던 것이 시작하기 전에 다시 대체되면 그것은 쓰지 않는다. 맨 처음 값은 뒤를 이은 것이 시작할 때까지만 쓴다. */
+	@Test void aReplacedReplacementDoesNotKeepOutdatedMemories() {
+		LocalDate today = LocalDate.now(ZoneId.of("Asia/Seoul"));
+		UUID first = savedAt(finance, Agent.FIN, LIMIT_300);
+		UUID second = replacedFrom(today.plusMonths(2), LIMIT_500, first);
+		UUID third = replacedFrom(today.plusMonths(1), "품의 기준은 700만 원이다", second);
+		assertThat(candidates(Agent.FIN)).containsExactlyInAnyOrder(first, third);
+
+		jdbc.update("update knw_mem set vld_from = now() where id = ?", third);
+		assertThat(candidates(Agent.FIN)).containsExactly(third);
+
+		service.cancel(room, third, UUID.randomUUID(), manager);
+		assertThat(candidates(Agent.FIN)).as("취소하면 그 전으로 돌아간다").containsExactlyInAnyOrder(first, second);
+
+		service.cancel(room, second, UUID.randomUUID(), manager);
+		assertThat(candidates(Agent.FIN)).containsExactly(first);
+		assertThat(time(first, "vld_from")).isBeforeOrEqualTo(Instant.now());
+		assertThat(row(first)).containsEntry("status", "CONFIRMED").containsEntry("vld_unt", null);
+	}
+
+	/** 유효 종료 전이라도 대체된 기억은 저장·취소·노드 끄기에서는 끝난 것이다. 문장을 지웠으면 답변에도 쓰지 않는다. */
+	@Test void aReplacedMemoryIsOverForEverythingButAnswers() {
+		UUID old = savedAt(finance, Agent.FIN, LIMIT_300);
+		UUID next = replacedFrom(LocalDate.now().plusMonths(1), LIMIT_500, old);
+
+		assertThat(save(manager, Agent.FIN, LIMIT_300).similar()).isEmpty();
+		conflict(() -> service.cancel(room, old, UUID.randomUUID(), manager));
+		jdbc.update("update knw_mem set fact = null, salt = null where id = ?", old);
+		assertThat(candidates(Agent.FIN)).containsExactly(next);
+	}
+
+	/** 문장·노드·저장일은 DB의 값이고 순서와 점수는 검색을 따른다. 색인이 준 범위 밖 id는 버린다. 적용 시작이 앞날이면 그 날짜가 붙는다. */
+	@Test void whatTheModelReadsComesFromTheDatabase() {
+		LocalDate today = LocalDate.now(ZoneId.of("Asia/Seoul"));
+		UUID now = savedAt(finance, Agent.FIN, LIMIT_300);
+		UUID later = indexed(service.save(command(manager, null, LIMIT_500, false, today.plusMonths(1), null, true)).saved().id());
+		when(searcher.configured()).thenReturn(true);
+		when(searcher.relevant(any(), any(), any())).thenReturn(List.of(new MemorySearcher.Relevant(later, 0.8),
+				new MemorySearcher.Relevant(UUID.randomUUID(), 0.7), new MemorySearcher.Relevant(now, 0)));
+
+		assertThat(recall(Agent.FIN)).isEqualTo(new MemoryRecall(List.of(
+				new MemoryRecall.Memory(later, LIMIT_500, "common", "재무팀", today, today.plusMonths(1), 0.8),
+				new MemoryRecall.Memory(now, LIMIT_300, "fin", "재무팀", today, null, 0)), false));
+	}
+
+	/** 찾다가 늦거나 실패하거나 방에 들어올 수 없으면 기억 없이 답하고 빠졌다고 남긴다. 늦게 끝난 결과는 버린다. */
+	@Test void aSlowOrBrokenSearchIsMissedWithoutHoldingTheAnswer() {
+		savedAt(finance, Agent.FIN, LIMIT_500);
+		when(searcher.configured()).thenReturn(true);
+		when(searcher.relevant(any(), any(), any())).thenThrow(new RagUnavailableException("끊김"));
+		assertThat(recall(Agent.FIN)).isEqualTo(MemoryRecall.MISSED);
+
+		reset(searcher);
+		when(searcher.model()).thenReturn("model");
+		when(searcher.configured()).thenReturn(true);
+		when(searcher.relevant(any(), any(), any())).thenAnswer(call -> {
+			Thread.sleep(20_000);
+			return List.of();
+		});
+		long started = System.nanoTime();
+		assertThat(recall(Agent.FIN)).isEqualTo(MemoryRecall.MISSED);
+		assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofSeconds(10));
+
+		when(view.canViewBlocking(anyString(), any())).thenReturn(false);
+		assertThat(recall(Agent.FIN)).isEqualTo(MemoryRecall.MISSED);
+	}
+
+	/** 확정한 지 한참 된 기억이 색인에 없으면 찾은 것은 쓰되 빠졌다고 남긴다. */
+	@Test void aMemoryThatNeverReachedTheIndexIsCountedAsMissed() {
+		UUID found = savedAt(finance, Agent.FIN, LIMIT_500);
+		UUID missing = save(manager, Agent.FIN, "출장비는 월말에 정산한다").saved().id();
+		when(searcher.configured()).thenReturn(true);
+		when(searcher.relevant(any(), any(), any())).thenReturn(List.of(new MemorySearcher.Relevant(found, 0.9)));
+		assertThat(recall(Agent.FIN).missed()).as("막 저장한 것은 곧 색인된다").isFalse();
+
+		jdbc.update("update knw_mem set apv_at = now() - interval '3 minutes' where id = ?", missing);
+
+		assertThat(recall(Agent.FIN)).satisfies(recall -> {
+			assertThat(recall.missed()).isTrue();
+			assertThat(recall.memories()).extracting(MemoryRecall.Memory::id).containsExactly(found);
+		});
+	}
+
+	@Test void aDeploymentWithoutSearchNeverLooks() {
+		savedAt(finance, Agent.FIN, LIMIT_500);
+		assertThat(recall(Agent.FIN)).isEqualTo(MemoryRecall.NONE);
+		verify(searcher, never()).relevant(any(), any(), any());
+	}
+
+	/** 쓰인 기록은 답변과 함께 남거나 함께 남지 않는다. 방이 지워져도 남는다. 새로고침한 이력의 근거는 저장한 그대로다. */
+	@Test void theUsageIsWrittenWithTheAnswerAndOutlivesTheRoom() {
+		UUID memory = savedAt(finance, Agent.FIN, LIMIT_500);
+		UUID answer = answered(room, 1, memory);
+
+		assertThat(used(memory)).containsExactly(answer);
+		assertThat(history.listMessagesForParticipant(room, null, true, member.subject()).collectList().block()).singleElement()
+				.satisfies(item -> assertThat(item.citations()).containsExactly(cited(memory)));
+
+		UUID pending = pending(room, 2);
+		assertThatThrownBy(() -> messages.completeBlocking(pending, "답", null, null, null, List.of(memory, memory)))
+				.isInstanceOf(DataAccessException.class);
+		assertThat(used(memory)).containsExactly(answer);
+		assertThat(jdbc.queryForObject("select status from msg where id = ?", String.class, pending)).isEqualTo("PENDING");
+
+		jdbc.update("delete from thr where id = ?", room);
+		assertThat(used(memory)).containsExactly(answer);
+		messages.completeBlocking(UUID.randomUUID(), "답", null, null, null, List.of(memory));
+		assertThat(used(memory)).as("없는 답변").containsExactly(answer);
+	}
+
+	/** 기억이 나온 방은 보는 사람이 그 방을 볼 수 있을 때만 제목이 나간다. 지워졌으면 지워졌다고 한다. */
+	@Test void theOriginRoomIsNamedOnlyForThoseWhoCanSeeIt() {
+		UUID origin = room;
+		UUID memory = savedAt(finance, Agent.FIN, LIMIT_500);
+		room = room(finance);
+		answered(room, 1, memory);
+		CurrentActor outsider = join(actor());
+
+		assertThat(service.origin(room, memory, member))
+				.isEqualTo(new ThreadMemoryService.Origin(manager.subject(), MemorySource.RoomState.VISIBLE, origin, "방"));
+		assertThat(service.origin(room, memory, outsider))
+				.isEqualTo(new ThreadMemoryService.Origin(manager.subject(), MemorySource.RoomState.HIDDEN, null, null));
+		jdbc.update("delete from thr where id = ?", origin);
+		assertThat(service.origin(room, memory, outsider))
+				.isEqualTo(new ThreadMemoryService.Origin(manager.subject(), MemorySource.RoomState.DELETED, null, null));
+	}
+
+	/** 지금 보는 방의 답변에 쓰이지 않은 기억은, 그 기억이 나온 방에서 물어도 없는 것과 같다. 방에 들어올 수 없는 사람에게도 그렇다. */
+	@Test void onlyMemoriesCitedInTheViewedRoomAreExplained() {
+		UUID memory = savedAt(finance, Agent.FIN, LIMIT_500);
+		UUID origin = room;
+		UUID citing = room(finance);
+		answered(citing, 1, memory);
+
+		status(HttpStatus.NOT_FOUND, () -> service.origin(origin, memory, manager));
+		status(HttpStatus.NOT_FOUND, () -> service.origin(citing, UUID.randomUUID(), manager));
+		status(HttpStatus.NOT_FOUND, () -> service.origin(citing, memory, actor()));
+	}
+
 	// ------------------------------------------------------------------ 겹친 요청
 
 	@Test void theSameRequestTwiceAtOnceSavesOneAndADifferentSentenceConflicts() throws Exception {
@@ -491,7 +745,7 @@ class ThreadMemoryPostgresTest {
 		assertThat(results).extracting(result -> ((ThreadMemoryService.Outcome) result).saved().id()).containsOnly(
 				jdbc.queryForObject("select id from knw_mem where tnn_id = ?", UUID.class, tenant));
 		assertThatThrownBy(() -> service.save(new ThreadMemoryService.Save(command.thread(), command.actor(), command.key(), command.originMsg(),
-				command.answerMsg(), command.called(), false, LIMIT_300, null, null, false, () -> false))).isInstanceOf(KnowledgeRequestConflictException.class);
+				command.answerMsg(), command.called(), false, LIMIT_300, null, null, false, id -> true, () -> false))).isInstanceOf(KnowledgeRequestConflictException.class);
 	}
 
 	/** 서로 다른 답변이 같은 문장을 동시에 저장해도 둘째는 비슷한 기억으로 걸린다. */
@@ -612,11 +866,11 @@ class ThreadMemoryPostgresTest {
 	private ThreadMemoryService.Save command(CurrentActor actor, Agent agent, String fact, boolean common, LocalDate validFrom, String replaces,
 			boolean keepBoth, BooleanSupplier ended) {
 		return new ThreadMemoryService.Save(room, actor, UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), agent, common, fact, validFrom,
-				replaces, keepBoth, ended);
+				replaces, keepBoth, id -> true, ended);
 	}
 
 	private ThreadMemoryService.Save command(CurrentActor actor, UUID answer, String fact) {
-		return new ThreadMemoryService.Save(room, actor, UUID.randomUUID(), UUID.randomUUID(), answer, Agent.FIN, false, fact, null, null, false, () -> false);
+		return new ThreadMemoryService.Save(room, actor, UUID.randomUUID(), UUID.randomUUID(), answer, Agent.FIN, false, fact, null, null, false, id -> true, () -> false);
 	}
 
 	private UUID message(int seq, String kind, UUID author) {
@@ -630,6 +884,57 @@ class ThreadMemoryPostgresTest {
 	private UUID indexed(UUID memory) {
 		jdbc.update("update knw_mem set idx_status = 'DONE', emb_mdl = 'model' where id = ?", memory);
 		return memory;
+	}
+
+	/** 이 노드의 방에서 저장해 색인까지 끝난 확정 기억. */
+	private UUID savedAt(UUID node, Agent agent, String fact) {
+		UUID here = room;
+		if (!node.equals(finance)) room = room(node);
+		try {
+			return indexed(service.save(command(manager, agent, fact, false, null, null, true)).saved().id());
+		} finally {
+			room = here;
+		}
+	}
+
+	/** 이날부터 바뀌는 대체. 색인까지 끝났다. */
+	private UUID replacedFrom(LocalDate from, String fact, UUID old) {
+		return indexed(service.save(command(manager, Agent.FIN, fact, false, from, old.toString(), false)).saved().id());
+	}
+
+	private MemoryRecall recall(Agent agent) {
+		return service.recall(room, member, agent, "@FIN 품의 기준  알려줘").block();
+	}
+
+	/** 색인에 물어본 기억들. */
+	private Collection<UUID> candidates(Agent agent) {
+		when(searcher.configured()).thenReturn(true);
+		List<Collection<UUID>> asked = new ArrayList<>();
+		doAnswer(call -> {
+			asked.add(List.copyOf(call.<Collection<UUID>>getArgument(1)));
+			return List.of();
+		}).when(searcher).relevant(any(), any(), any());
+		assertThat(recall(agent)).isEqualTo(MemoryRecall.NONE);
+		assertThat(asked).hasSize(1);
+		return asked.get(0);
+	}
+
+	private static Citation cited(UUID memory) {
+		return Citation.memory(new MemoryRecall.Memory(memory, LIMIT_500, "fin", "재무팀", LocalDate.of(2026, 7, 2), null, 0.8));
+	}
+
+	private UUID pending(UUID room, int seq) {
+		return messages.createPendingAgentMessageBlocking(UUID.randomUUID(), seq, room, null).getId();
+	}
+
+	private UUID answered(UUID room, int seq, UUID memory) {
+		UUID answer = pending(room, seq);
+		messages.completeBlocking(answer, "답", new ObjectMapper().writeValueAsString(List.of(cited(memory))), null, null, List.of(memory));
+		return answer;
+	}
+
+	private List<UUID> used(UUID memory) {
+		return jdbc.queryForList("select msg_id from knw_mem_use where mem_id = ?", UUID.class, memory);
 	}
 
 	private Map<String, Object> row(UUID memory) {
@@ -650,8 +955,12 @@ class ThreadMemoryPostgresTest {
 	}
 
 	private UUID node(String name) {
-		return nodes.saveAndFlush(WorkspaceNode.child(tenant, root.getId(), root.getPath(), "n-" + UUID.randomUUID(), WorkspaceNodeKind.ORG, name,
-				WorkspaceNodeStatus.ACTIVE)).getId();
+		return child(root, name).getId();
+	}
+
+	private WorkspaceNode child(WorkspaceNode parent, String name) {
+		return nodes.saveAndFlush(WorkspaceNode.child(tenant, parent.getId(), parent.getPath(), "n-" + UUID.randomUUID(), WorkspaceNodeKind.ORG, name,
+				WorkspaceNodeStatus.ACTIVE));
 	}
 
 	private UUID room(UUID node) {
