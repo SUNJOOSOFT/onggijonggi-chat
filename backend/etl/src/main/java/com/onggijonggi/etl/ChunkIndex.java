@@ -3,6 +3,7 @@ package com.onggijonggi.etl;
 import static com.onggijonggi.common.document.ChunkIndexContract.*;
 
 import com.onggijonggi.common.document.Chunker;
+import com.onggijonggi.common.document.KnowledgeChunkIndexContract;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -14,6 +15,7 @@ import java.util.Map;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
@@ -42,19 +44,34 @@ public class ChunkIndex {
 	/** 문자셋을 붙인다 — 붙이지 않으면 문자열 본문이 ISO-8859-1로 인코딩돼 한글 청크가 "??"로 저장된다. */
 	private static final MediaType NDJSON = MediaType.parseMediaType("application/x-ndjson;charset=UTF-8");
 
+	/** 색인마다 다른 것. parentField에는 Job.thread, documentField에는 Job.document가 들어가고, 세고 지울 때는 documentField로 찾는다. */
+	record Layout(String mapping, String parentField, String documentField) {
+		static final Layout THREAD = new Layout(MAPPING, THR_ID, DOC_ID);
+		/** 서류철(#536). Job.thread가 서류철 문서, Job.document가 버전이다(KnowledgeRunStore). */
+		static final Layout KNOWLEDGE = new Layout(KnowledgeChunkIndexContract.MAPPING, DOC_ID, KnowledgeChunkIndexContract.VER_ID);
+	}
+
 	private final RestClient client;
 	private final ObjectMapper json;
 	private final EtlProperties.Elasticsearch settings;
+	private final Layout layout;
 	private volatile boolean ensured;
 	/** 인덱스 준비·이전 잠금. 정리 작업의 삭제도 이 잠금으로 이전이 끝나기를 기다린다. */
 	private final Object preparing = new Object();
 	/** 기다리던 이전 작업. 상태 조회가 끊겨 이전이 일시 실패로 끝나도 다음 시도는 새로 복사하지 않고 이 작업을 이어서 기다린다. */
 	private volatile String pendingTask;
 
+	/** 방 문서 색인. */
+	@Autowired
 	public ChunkIndex(EtlProperties properties, ObjectMapper json) {
+		this(properties, json, Layout.THREAD);
+	}
+
+	ChunkIndex(EtlProperties properties, ObjectMapper json, Layout layout) {
 		this.settings = properties.elasticsearch();
 		this.client = HttpCalls.client(settings.url(), properties.requestTimeout());
 		this.json = json;
+		this.layout = layout;
 	}
 
 	/**
@@ -235,8 +252,8 @@ public class ChunkIndex {
 			Chunker.Chunk chunk = chunks.get(i);
 			Map<String, Object> source = new LinkedHashMap<>();
 			source.put(CHUNK_ID, chunk.id());
-			source.put(DOC_ID, job.document().toString());
-			source.put(THR_ID, job.thread().toString());
+			source.put(layout.documentField(), job.document().toString());
+			source.put(layout.parentField(), job.thread().toString());
 			source.put(TNN_ID, job.tenant().toString());
 			source.put(RUN_SEQ, job.runSeq());
 			source.put(SEQ, chunk.seq());
@@ -294,6 +311,7 @@ public class ChunkIndex {
 	/**
 	 * 문서마다 지정한 회차(현재 회차)에 적재된 청크 수(자동 복구의 대조용). 정리 전 지난 회차의 청크는 세지 않는다 — 회차별로 묶으면
 	 * 남은 회차가 많을 때 현재 회차가 집계 상위에서 잘려 멀쩡한 문서가 빠진 것으로 보인다. 하나도 없는 문서는 키가 없다(0건).
+	 * 방 문서 색인에서만 부른다.
 	 * 별칭이 없으면(인덱스가 지워짐) 다음 준비 때 다시 만들도록 표시하고 일시 실패로 끝낸다 — 호출자는 그 주기를 건너뛴다.
 	 */
 	public Map<UUID, Long> runCounts(Map<UUID, Integer> runs) {
@@ -356,17 +374,17 @@ public class ChunkIndex {
 		return body.getBytes(StandardCharsets.UTF_8);
 	}
 
-	private static Map<String, Object> runQuery(UUID document, int runSeq) {
+	private Map<String, Object> runQuery(UUID document, int runSeq) {
 		return Map.of("query", Map.of("bool", Map.of("filter", List.of(
-				Map.of("term", Map.of(DOC_ID, document.toString())),
+				Map.of("term", Map.of(layout.documentField(), document.toString())),
 				Map.of("term", Map.of(RUN_SEQ, runSeq))))));
 	}
 
 	private JsonNode mapping() {
-		try (InputStream in = new ClassPathResource(MAPPING).getInputStream()) {
+		try (InputStream in = new ClassPathResource(layout.mapping()).getInputStream()) {
 			return json.readTree(in);
 		} catch (IOException error) {
-			throw new IllegalStateException("인덱스 매핑 리소스를 읽지 못했다: " + MAPPING, error);
+			throw new IllegalStateException("인덱스 매핑 리소스를 읽지 못했다: " + layout.mapping(), error);
 		}
 	}
 }

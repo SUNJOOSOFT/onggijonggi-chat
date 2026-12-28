@@ -187,6 +187,32 @@ class ChunkIndexTest {
 		assertThat(index.prepared()).as("다음 준비 때 인덱스를 다시 만든다").isFalse();
 	}
 
+	/** 서류철 색인(#536): 쓰고 세고 지울 때 모두 버전(ver_id)으로 찾는다. 하나라도 doc_id로 물으면 0건이 나와 처리가 실패하거나 청크가 남는다. */
+	@Test
+	void knowledgeChunksAreWrittenCountedAndDeletedByVersion() {
+		var properties = new EtlProperties(null, new EtlProperties.Elasticsearch(es.url(), "knw_doc_chunk", "knw_doc_chunk_v1", 200, "thr_doc_tag", "thr_doc_tag_v1"),
+				null, new EtlProperties.Chunk(800, 1200, 100), 1, Duration.ofSeconds(1), Duration.ofMinutes(1), List.of(), Duration.ofSeconds(5));
+		var json = JsonMapper.builder().build();
+		var knowledge = new ChunkIndex(properties, json, ChunkIndex.Layout.KNOWLEDGE);
+		es.reply("/_alias/", 200, "{\"knw_doc_chunk_v1\":{\"aliases\":{\"knw_doc_chunk\":{}}}}")
+				.reply("/knw_doc_chunk/_bulk", 200, "{\"errors\":false,\"items\":[]}")
+				.reply("/knw_doc_chunk/_count", 200, "{\"count\":1}")
+				.reply("/knw_doc_chunk/_delete_by_query", 200, "{\"timed_out\":false,\"failures\":[]}");
+
+		knowledge.write(job, chunks, vectors, "bge-m3");
+		var written = json.readTree(es.requests.get(es.requests.size() - 1).body().split("\n")[1]);
+		assertThat(written.path("doc_id").asString()).isEqualTo(job.thread().toString());
+		assertThat(written.path("ver_id").asString()).isEqualTo(job.document().toString());
+		assertThat(written.has("thr_id")).isFalse();
+
+		assertThat(knowledge.count(job.document(), 1)).isEqualTo(1);
+		knowledge.delete(job.document(), 1);
+		for (var request : es.requests.subList(es.requests.size() - 2, es.requests.size())) {
+			assertThat(request.path()).startsWith("/knw_doc_chunk/");
+			assertThat(request.body()).contains("\"ver_id\":\"" + job.document() + "\"").doesNotContain("doc_id");
+		}
+	}
+
 	@Test
 	void partialOrTimedOutDeletionIsNotTreatedAsDone() {
 		es.reply("/thr_doc_chunk/_delete_by_query", 200, "{\"timed_out\":false,\"failures\":[{\"cause\":\"shard\"}]}");

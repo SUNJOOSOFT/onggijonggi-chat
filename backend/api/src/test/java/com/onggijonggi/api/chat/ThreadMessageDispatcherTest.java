@@ -622,7 +622,7 @@ class ThreadMessageDispatcherTest {
 		dispatcher.dispatch(command(room, content, "client-1", UUID.randomUUID(), null));
 
 		eventually(() -> assertThat(saves).hasValue(2));
-		assertThat(contents(room)).filteredOn(content::equals).hasSize(2);
+		eventually(() -> assertThat(contents(room)).filteredOn(content::equals).hasSize(2));
 		assertThat(dispatcher.shownMessage(room.threadId, room.participant.subject(), "client-1")).isPresent();
 	}
 
@@ -1175,7 +1175,7 @@ class ThreadMessageDispatcherTest {
 
 		verify(agents.persistence, timeout(1000)).persistHumanMessageBlocking(any(), anyLong(), any(), any(), eq(content), anyList(),
 				any(), any());
-		assertThat(contents(agents.room)).containsExactly(content);
+		eventually(() -> assertThat(contents(agents.room)).containsExactly(content));
 		verify(agents.llm, after(100).never()).streamChat(any());
 	}
 
@@ -4764,8 +4764,8 @@ class ThreadMessageDispatcherTest {
 
 		verify(agents.persistence, timeout(1000)).markRequestEndedBlocking(any(), any(), eq(MsgStatus.CANCELLED));
 		verify(agents.persistence, after(200).times(1)).markRequestEndedBlocking(any(), any(), any());
-		assertThat(agents.queued()).extracting(ChatQueuedFrame::turnId, ChatQueuedFrame::status)
-				.containsExactly(tuple(turnId, ChatQueuedStatus.CANCELLED));
+		eventually(() -> assertThat(agents.queued()).extracting(ChatQueuedFrame::turnId, ChatQueuedFrame::status)
+				.containsExactly(tuple(turnId, ChatQueuedStatus.CANCELLED)));
 		assertThat(agents.requests).isEmpty();
 	}
 

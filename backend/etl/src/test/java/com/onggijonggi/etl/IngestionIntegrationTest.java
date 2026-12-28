@@ -35,7 +35,7 @@ import tools.jackson.databind.ObjectMapper;
  * Class Name : IngestionIntegrationTest.java
  * Description : 실제 최신 Flyway 스키마(PostgreSQL)와 nori를 넣은 실제 Elasticsearch, 가짜 문서 워커·임베딩 서버로 ETL 워커를
  *               끝까지 돌린다 — 등록 → READY, 글자 없음·계약 불일치 FAILED, 일시 장애 재시도, 재시도 소진, 처리 중 삭제,
- *               재처리로 이전 회차 정리, 죽은 워커의 회차 재개. 방·사용자 FK는 ETL과 무관해 픽스처 연결에서만 건너뛴다.
+ *               재처리로 이전 회차 정리, 죽은 워커의 회차 재개, 서류철(#536)의 버전 교체·다시 처리·삭제. 방·사용자 FK는 ETL과 무관해 픽스처 연결에서만 건너뛴다.
  */
 @SpringBootTest
 @Testcontainers(disabledWithoutDocker = true)
@@ -104,8 +104,8 @@ class IngestionIntegrationTest {
 		FAKE.embeddingCalls.set(0);
 		FAKE.wrongDimensions = false;
 		FAKE.chatFailures.set(0);
-		await("진행 중 회차가 모두 끝남", () -> jdbc.queryForObject(
-				"select count(*) from thr_doc_run where status in ('PENDING', 'RUNNING')", Integer.class) == 0);
+		await("진행 중 회차가 모두 끝남", () -> jdbc.queryForObject("select (select count(*) from thr_doc_run where status in ('PENDING', 'RUNNING'))"
+				+ " + (select count(*) from knw_doc_run where status in ('PENDING', 'RUNNING'))", Integer.class) == 0);
 		FAKE.sources.clear();
 	}
 
@@ -360,6 +360,159 @@ class IngestionIntegrationTest {
 		assertThat(found).as("태그 색인 문서도 지운다").isEqualTo(404);
 	}
 
+	/** #536: 등록한 서류철이 전용 색인에만 들어간다. 방 문서와 함께 넣어도 섞이지 않고, 노드와 전문가 표시는 색인에 없다. */
+	@Test
+	void knowledgeAndThreadDocumentsAreIndexedOnlyInTheirOwnIndex() {
+		var doc = knowledge().document();
+		UUID version = knowledgeVersion(doc, "규정.txt", "출장비는 다음 달 5일까지 정산한다. ".repeat(60));
+		Fixture thread = register("방문서.txt", "방에 올린 문서다.");
+
+		await("서류철 처리", () -> "READY".equals(knowledge().status(version)));
+		await(() -> "READY".equals(status(thread)));
+
+		assertThat(knowledge().current(doc)).isEqualTo(version);
+		int chunks = jdbc.queryForObject("select chunk_cnt from knw_doc_run where doc_id = ?", Integer.class, doc.id());
+		assertThat(chunks).isGreaterThan(1);
+		assertThat(countBy("knw_doc_chunk", "ver_id", version)).isEqualTo(chunks);
+		JsonNode chunk = es().get().uri("/knw_doc_chunk/_doc/{id}", version + ":1:1").retrieve().body(JsonNode.class).path("_source");
+		assertThat(chunk.path("doc_id").asString()).isEqualTo(doc.id().toString());
+		assertThat(chunk.path("ver_id").asString()).isEqualTo(version.toString());
+		assertThat(chunk.path("tnn_id").asString()).isEqualTo(doc.tenant().toString());
+		assertThat(chunk.path("content").asString()).startsWith("출장비는");
+		assertThat(chunk.toString()).as("노드를 넣지 않는다").doesNotContain(doc.node().toString());
+		assertThat(FAKE.sourcePaths).as("원본은 문서/버전 아래에서 읽는다")
+				.anySatisfy(path -> assertThat(path).contains("/" + doc.id() + "/" + version + "/"));
+
+		for (UUID id : java.util.List.of(doc.id(), version)) assertThat(countBy("thr_doc_chunk", "doc_id", id)).isZero();
+		assertThat(count(thread)).isPositive();
+		assertThat(countBy("knw_doc_chunk", "doc_id", thread.id)).isZero();
+		assertThat(countBy("knw_doc_chunk", "ver_id", thread.id)).isZero();
+	}
+
+	/** #536: 새 버전은 처리가 끝난 뒤에만 현재 버전이 되고, 그 뒤에 이전 버전의 청크가 빠진다. 처리 중에 옮겨도 영향이 없다. */
+	@Test
+	void aNewKnowledgeVersionTakesOverOnlyAfterItIsIndexed() {
+		var doc = knowledge().document();
+		UUID first = readyKnowledge(doc, "규정1.txt", "예전 규정이다. ".repeat(60));
+		long before = countBy("knw_doc_chunk", "ver_id", first);
+		FAKE.embeddingGate = new CountDownLatch(1);
+		int calls = FAKE.embeddingCalls.get();
+		UUID second = knowledgeVersion(doc, "규정2.txt", "새 규정이다. ".repeat(60));
+		await("새 버전이 임베딩에서 멈춤", () -> FAKE.embeddingCalls.get() > calls);
+
+		UUID moved = UUID.randomUUID();
+		knowledge().node(doc, moved, "team", "WORK");
+		jdbc.update("update knw_doc set wrk_node_id = ? where id = ?", moved, doc.id());
+		assertThat(knowledge().current(doc)).isEqualTo(first);
+		assertThat(countBy("knw_doc_chunk", "ver_id", first)).isEqualTo(before);
+		openGate();
+
+		await("새 버전으로 바뀜", () -> second.equals(knowledge().current(doc)));
+		await("이전 버전 정리", () -> "PURGED".equals(knowledge().runStatus(doc, 1)));
+		assertThat(countBy("knw_doc_chunk", "ver_id", first)).isZero();
+		assertThat(countBy("knw_doc_chunk", "ver_id", second)).isPositive();
+		assertThat(knowledge().status(first)).as("이전 버전의 기록은 남는다").isEqualTo("READY");
+		assertThat(jdbc.queryForObject("select count(*) from knw_doc_end where doc_id = ?", Integer.class, doc.id()))
+				.as("처리는 원본을 지우려 하지 않는다").isZero();
+		assertThat(jdbc.queryForObject("select wrk_node_id from knw_doc where id = ?", UUID.class, doc.id())).isEqualTo(moved);
+	}
+
+	/** #536: 새 버전이 실패하면 이전 버전이 계속 쓰이고, 다시 처리하면 새 버전으로 바뀐다. */
+	@Test
+	void aFailedKnowledgeVersionKeepsTheCurrentOneUntilItIsReprocessed() {
+		var doc = knowledge().document();
+		UUID first = readyKnowledge(doc, "규정1.txt", "예전 규정이다.");
+		FAKE.wrongDimensions = true;
+		UUID second = knowledgeVersion(doc, "규정2.txt", "새 규정이다.");
+		await("실패", () -> "FAILED".equals(knowledge().status(second)));
+		await("실패한 회차 정리", () -> "PURGED".equals(knowledge().runStatus(doc, 2)));
+		assertThat(knowledge().runError(doc, 2)).isEqualTo("EMBEDDING_CONTRACT");
+		assertThat(knowledge().current(doc)).isEqualTo(first);
+		assertThat(countBy("knw_doc_chunk", "ver_id", first)).isPositive();
+		FAKE.wrongDimensions = false;
+
+		knowledge().reprocess(doc, second);
+
+		await("다시 처리해 바뀜", () -> second.equals(knowledge().current(doc)));
+		await("이전 버전 정리", () -> "PURGED".equals(knowledge().runStatus(doc, 1)));
+		assertThat(countBy("knw_doc_chunk", "ver_id", first)).isZero();
+		assertThat(countBy("knw_doc_chunk", "ver_id", second)).isPositive();
+	}
+
+	/** #536: 처리가 끝난 현재 버전을 다시 처리한다(색인 유실·모델 변경). 도는 동안과 실패한 뒤에도 이전 청크가 남는다. */
+	@Test
+	void reprocessingTheCurrentKnowledgeVersionNeverLeavesItWithoutChunks() {
+		var doc = knowledge().document();
+		UUID version = readyKnowledge(doc, "규정.txt", "다시 처리할 규정이다. ".repeat(60));
+		long before = countBy("knw_doc_chunk", "ver_id", version);
+
+		FAKE.wrongDimensions = true;
+		FAKE.embeddingGate = new CountDownLatch(1);
+		int calls = FAKE.embeddingCalls.get();
+		knowledge().reprocess(doc, version);
+		await("다시 처리가 임베딩에서 멈춤", () -> FAKE.embeddingCalls.get() > calls);
+		assertThat(knowledge().current(doc)).isEqualTo(version);
+		assertThat(countBy("knw_doc_chunk", "ver_id", version)).isEqualTo(before);
+		openGate();
+		await("실패한 회차 정리", () -> "PURGED".equals(knowledge().runStatus(doc, 2)));
+		assertThat(knowledge().status(version)).isEqualTo("READY");
+		assertThat(knowledge().current(doc)).isEqualTo(version);
+		assertThat(countBy("knw_doc_chunk", "ver_id", version)).isEqualTo(before);
+		FAKE.wrongDimensions = false;
+
+		// 색인이 통째로 지워져도 다시 처리하면 살아난다.
+		es().delete().uri("/knw_doc_chunk_v1").retrieve().toBodilessEntity();
+		knowledge().reprocess(doc, version);
+		await("다시 처리 완료", () -> "DONE".equals(knowledge().runStatus(doc, 3)));
+		await("이전 회차 정리", () -> "PURGED".equals(knowledge().runStatus(doc, 1)));
+		assertThat(countBy("knw_doc_chunk", "ver_id", version)).isEqualTo(before);
+	}
+
+	/** #536: 처리 중에 지우든 처리가 끝난 뒤에 지우든 청크가 남지 않는다. */
+	@Test
+	void aDeletedKnowledgeDocumentLeavesNoChunks() {
+		var done = knowledge().document();
+		UUID indexed = readyKnowledge(done, "완료.txt", "처리가 끝난 뒤 지운다.");
+		knowledge().delete(done);
+		await("완료된 회차 정리", () -> "PURGED".equals(knowledge().runStatus(done, 1)));
+		assertThat(countBy("knw_doc_chunk", "ver_id", indexed)).isZero();
+
+		var doc = knowledge().document();
+		FAKE.embeddingGate = new CountDownLatch(1);
+		int calls = FAKE.embeddingCalls.get();
+		UUID version = knowledgeVersion(doc, "처리중.txt", "처리 중에 지운다.");
+		await("임베딩에서 멈춤", () -> FAKE.embeddingCalls.get() > calls);
+		knowledge().delete(doc);
+		openGate();
+		await("취소된 회차 정리", () -> "PURGED".equals(knowledge().runStatus(doc, 1)));
+		assertThat(knowledge().status(version)).isEqualTo("CANCELLED");
+		assertThat(knowledge().current(doc)).isNull();
+		assertThat(countBy("knw_doc_chunk", "ver_id", version)).isZero();
+	}
+
+	private KnowledgeFixtures knowledge() {
+		return new KnowledgeFixtures(jdbc);
+	}
+
+	private UUID knowledgeVersion(KnowledgeFixtures.Doc doc, String fileName, String text) {
+		byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
+		String digest = SourceReader.sha256(bytes);
+		FAKE.sources.put(digest, bytes);
+		return knowledge().version(doc, fileName, digest);
+	}
+
+	private UUID readyKnowledge(KnowledgeFixtures.Doc doc, String fileName, String text) {
+		UUID version = knowledgeVersion(doc, fileName, text);
+		await("서류철 처리", () -> "READY".equals(knowledge().status(version)));
+		return version;
+	}
+
+	private void openGate() {
+		CountDownLatch gate = FAKE.embeddingGate;
+		FAKE.embeddingGate = null;
+		gate.countDown();
+	}
+
 	private String tagStatus(Fixture doc) {
 		var rows = jdbc.queryForList("select status from thr_doc_tag where doc_id=? and run_seq=1", String.class, doc.id);
 		return rows.isEmpty() ? null : rows.get(0);
@@ -417,10 +570,14 @@ class IngestionIntegrationTest {
 
 	/** 인덱스가 아직 없으면(한 번도 적재하지 않음) 0건이다. */
 	private long count(Fixture doc) {
+		return countBy("thr_doc_chunk", "doc_id", doc.id);
+	}
+
+	private long countBy(String alias, String field, UUID id) {
 		try {
-			es().post().uri("/thr_doc_chunk/_refresh").retrieve().toBodilessEntity();
-			return es().post().uri("/thr_doc_chunk/_count").header("Content-Type", "application/json")
-					.body("{\"query\":{\"term\":{\"doc_id\":\"" + doc.id + "\"}}}").retrieve().body(JsonNode.class).path("count").asLong();
+			es().post().uri("/{alias}/_refresh", alias).retrieve().toBodilessEntity();
+			return es().post().uri("/{alias}/_count", alias).header("Content-Type", "application/json")
+					.body("{\"query\":{\"term\":{\"" + field + "\":\"" + id + "\"}}}").retrieve().body(JsonNode.class).path("count").asLong();
 		} catch (org.springframework.web.client.HttpClientErrorException.NotFound noIndex) {
 			return 0;
 		}

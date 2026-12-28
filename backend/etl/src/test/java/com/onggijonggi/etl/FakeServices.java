@@ -26,6 +26,8 @@ final class FakeServices implements AutoCloseable {
 	static final int DIMENSIONS = 1024;
 
 	final Map<String, byte[]> sources = new ConcurrentHashMap<>();
+	/** 읽어 간 원본의 경로. */
+	final java.util.Set<String> sourcePaths = ConcurrentHashMap.newKeySet();
 	/** 0보다 크면 그만큼 임베딩 요청에 503을 준다. */
 	final AtomicInteger embeddingFailures = new AtomicInteger();
 	volatile boolean wrongDimensions;
@@ -61,6 +63,7 @@ final class FakeServices implements AutoCloseable {
 			return;
 		}
 		String path = exchange.getRequestURI().getPath();
+		sourcePaths.add(path);
 		byte[] bytes = sources.get(path.substring(path.lastIndexOf('/') + 1));
 		if (bytes == null) {
 			respond(exchange, 404, "{}");

@@ -20,7 +20,7 @@ import org.springframework.transaction.support.TransactionTemplate;
  *               선점 시한·재시도 시각은 DB 시계(now())로 계산한다 — 비교도 now()로 하므로 앱과 DB의 시계 차이가 끼지 않는다.
  */
 @Component
-public class RunStore {
+public class RunStore implements RunQueue {
 
 	// 회차 종류(thr_doc_run.run_kind). SQL·마이그레이션에도 같은 글자가 리터럴로 있다(RebuildStore, 선점 인덱스).
 	/** 문서 상태를 PENDING → PROCESSING → READY|FAILED로 바꾸는 처리(최초 처리·사용자 재처리). */
