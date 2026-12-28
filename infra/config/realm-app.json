@@ -15,6 +15,10 @@
       {
         "name": "PLATFORM_ADMIN",
         "description": "control plane 운영 권한. 권한 관리 화면(팀·직급 조회), bootstrap 재시도, 절체 사전 검증(/api/platform/**)을 부른다. 채팅·워크스페이스 데이터 접근권은 주지 않는다."
+      },
+      {
+        "name": "KNOWLEDGE_AUDITOR",
+        "description": "지식 감사자. 지식 감사 화면(/api/platform/knowledge-audit/**)에서 지식 변경을 읽고 확인했다고 남기고 무결성 검사를 돌린다. 지식을 고치거나 다른 관리 API를 부를 수는 없다."
       }
     ]
   },

@@ -72,8 +72,19 @@ public record KnowledgeGrade(Grade judged, Grade picked, Grade checked, boolean 
 		return new KnowledgeGrade(grade, picked, checked, tagging, common);
 	}
 
-	/** 지식 변경 기록의 전후 값. 최종 등급이 그대로여도 고른 등급은 바뀔 수 있어 함께 남긴다. grade가 null이면 판정 전이다. */
-	public static Map<String, Object> recorded(Grade grade, Grade picked) {
+	/**
+	 * 지식 변경 기록의 전후 값. 최종 등급이 그대로여도 고른 등급은 바뀔 수 있어 함께 남긴다. grade가 null이면 판정 전이다.
+	 *
+	 * @param version 그때의 현재 버전 번호. 뒤에 새 버전이 올라와도 어느 파일의 등급이었는지 알 수 있다. 쓰는 버전이 없었으면 null이다
+	 */
+	public static Map<String, Object> recorded(Grade grade, Grade picked, Integer version) {
+		Map<String, Object> values = requested(grade, picked);
+		if (version != null) values.put("version", version);
+		return values;
+	}
+
+	/** 등급을 바꾸는 요청의 값. 요청 지문에 들어가므로, 서버가 정하는 버전 번호는 넣지 않고 모양도 바꾸지 않는다(KnowledgeRequest). */
+	public static Map<String, Object> requested(Grade grade, Grade picked) {
 		Map<String, Object> values = new HashMap<>(Map.of("of", "KNOWLEDGE_DOCUMENT", "grade", DocumentGrade.name(grade)));
 		if (picked != null) values.put("picked", picked.name());
 		return values;

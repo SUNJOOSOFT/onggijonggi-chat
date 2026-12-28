@@ -3,11 +3,17 @@ package com.onggijonggi.api.chat;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.sun.net.httpserver.HttpServer;
+import java.io.IOException;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.Test;
+import org.springframework.core.io.buffer.DataBufferLimitException;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.reactive.function.client.ClientRequest;
 import org.springframework.web.reactive.function.client.ClientResponse;
@@ -68,6 +74,34 @@ class ThreadSourceStorageTest {
 					assertThat(error.getCode()).isEqualTo("DOCUMENT_STORAGE_UNAVAILABLE");
 					assertThat(error.getCause()).isInstanceOf(WebClientResponseException.BadRequest.class);
 				});
+	}
+
+	/** 서류철의 크기 상한을 올려도 방 문서의 상한은 그대로다. 상한은 실제 응답을 읽을 때 걸려 진짜 서버로 본다. */
+	@Test
+	void knowledgeFilesFollowTheirOwnSizeLimit() throws Exception {
+		int size = ThreadDocumentService.MAX_FILE_BYTES + 2048;
+		HttpServer server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+		server.createContext("/", exchange -> {
+			exchange.getResponseHeaders().set("Content-Type", "application/octet-stream");
+			exchange.sendResponseHeaders(200, size);
+			// 한 번에 쓰면 이 서버가 크기의 몇 배를 메모리에 잡는다. 여러 테스트가 함께 도는 JVM에서 모자라면 응답이 도중에 끊긴다.
+			byte[] part = new byte[64 * 1024];
+			try (exchange) {
+				for (int left = size; left > 0; left -= part.length) exchange.getResponseBody().write(part, 0, Math.min(left, part.length));
+			} catch (IOException closed) {
+				// 상한을 넘으면 읽는 쪽이 먼저 끊는다.
+			}
+		});
+		server.start();
+		try {
+			ThreadSourceStorage storage = new ThreadSourceStorage(WebClient.builder(), "http://localhost:" + server.getAddress().getPort(), "key");
+			assertThat(storage.readKnowledge(tenant, thread, document, digest, size)).hasSize(size);
+			for (ThrowingCallable refused : List.<ThrowingCallable>of(() -> storage.readKnowledge(tenant, thread, document, digest, size - 1),
+					() -> storage.read(tenant, thread, document, digest, null)))
+				assertThatThrownBy(refused).isInstanceOf(ThreadDocumentException.class).hasRootCauseInstanceOf(DataBufferLimitException.class);
+		} finally {
+			server.stop(0);
+		}
 	}
 
 	/** 내부 key가 비면 워커에 요청하지 않고 실패한다 — 빈 key로 보내 401을 받는 것보다 원인이 분명하다. */

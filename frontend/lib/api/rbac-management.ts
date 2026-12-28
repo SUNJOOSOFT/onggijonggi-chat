@@ -85,12 +85,8 @@ export class RbacApiError extends Error {
   }
 }
 
-/** body가 FormData면 파일 전송이라 그대로 보낸다. 형식(boundary)은 브라우저가 붙인다. */
-export async function rbacRequest<T>(
-  path: string,
-  method = 'GET',
-  body?: unknown,
-): Promise<T> {
+/** 거절되면 RbacApiError. body가 FormData면 파일 전송이라 그대로 보낸다. 형식(boundary)은 브라우저가 붙인다. */
+async function send(path: string, method = 'GET', body?: unknown) {
   const response = await authFetch(bffUrl(path), {
     method,
     ...(body === undefined
@@ -110,10 +106,20 @@ export async function rbacRequest<T>(
       error?.code,
     );
   }
+  return response;
+}
+export async function rbacRequest<T>(
+  path: string,
+  method?: string,
+  body?: unknown,
+): Promise<T> {
+  const response = await send(path, method, body);
   return response.status === 204
     ? (undefined as T)
     : (response.json() as Promise<T>);
 }
+/** 파일을 받는다. */
+export const rbacDownload = async (path: string) => (await send(path)).blob();
 const key = encodeURIComponent;
 export const workspacePath = (id: string) => `/api/rbac/workspaces/${key(id)}`;
 export const platformOrgPath = (tenantKey: string) =>

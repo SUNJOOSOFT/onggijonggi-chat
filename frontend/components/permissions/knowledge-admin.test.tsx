@@ -194,3 +194,13 @@ it('예전 주소는 지침 탭으로 보낸다', () => {
   AgentsPage();
   expect(redirect).toHaveBeenCalledWith('/admin/knowledge?tab=instructions');
 });
+
+it('지식 감사에서 넘어오면 보던 회사로 열고, 모르는 회사면 첫 회사를 연다', async () => {
+  address.query = 'tab=documents&tenant=beta';
+  render(<KnowledgeAdmin />);
+  await screen.findByText('서류철 화면 베타');
+  cleanup();
+  address.query = 'tab=documents&tenant=gone';
+  render(<KnowledgeAdmin />);
+  await screen.findByText('서류철 화면 에이스');
+});

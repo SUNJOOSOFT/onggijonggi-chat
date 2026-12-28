@@ -244,7 +244,7 @@ public class KnowledgeDocumentService {
 		int direction = seen == null ? 0 : change.grade().compareTo(seen);
 		String reason = ThreadDocumentService.gradeReason(change.reason(), direction < 0);
 		String action = direction < 0 ? "LOWERED" : change.expectedPicked() == null ? "PICKED" : direction > 0 ? "RAISED" : "ACCEPTED";
-		Map<String, Object> values = new HashMap<>(KnowledgeGrade.recorded(change.grade(), change.expectedPicked()));
+		Map<String, Object> values = KnowledgeGrade.requested(change.grade(), change.expectedPicked());
 		values.put("version", change.version() == null ? null : change.version().toString());
 		values.put("expected", change.expected());
 		values.put("expectedJudged", change.expectedJudged());
@@ -260,8 +260,9 @@ public class KnowledgeDocumentService {
 			jdbc.update("update knw_doc set hmn_grd = ?, hmn_grd_user_id = ?, chc_grd = ?, chc_ver_id = ?, updated_at = now() where id = ?",
 					next.picked().name(), actor.userId(), next.checked() == null ? null : next.checked().name(),
 					next.checked() == null ? null : version, document);
-			return new KnowledgeChange(document, locked.node().id(), KnowledgeGrade.recorded(now.settled(), now.picked()),
-					KnowledgeGrade.recorded(next.settled(), next.picked()), null, null);
+			Integer seq = versionsOf(document).stream().filter(each -> each.id().equals(version)).map(Version::seq).findFirst().orElse(null);
+			return new KnowledgeChange(document, locked.node().id(), KnowledgeGrade.recorded(now.settled(), now.picked(), seq),
+					KnowledgeGrade.recorded(next.settled(), next.picked(), seq), null, null);
 		});
 	}
 

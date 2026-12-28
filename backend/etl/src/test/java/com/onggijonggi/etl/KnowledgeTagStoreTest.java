@@ -228,8 +228,8 @@ class KnowledgeTagStoreTest {
 		assertThat(audits(doc.id())).singleElement().satisfies(entry -> assertThat(entry).containsEntry("trg_kind", "GRADE")
 				.containsEntry("evt_kind", "RAISED").containsEntry("act_kind", "SYSTEM").containsEntry("src_kind", "ETL")
 				.containsEntry("wrk_node_id", doc.node()).containsEntry("rsn", null)
-				.containsEntry("bfr", "{\"grade\":\"NORMAL\",\"of\":\"KNOWLEDGE_DOCUMENT\",\"picked\":\"NORMAL\"}")
-				.containsEntry("aft", "{\"grade\":\"SECRET\",\"of\":\"KNOWLEDGE_DOCUMENT\",\"picked\":\"NORMAL\"}"));
+				.containsEntry("bfr", "{\"grade\":\"NORMAL\",\"of\":\"KNOWLEDGE_DOCUMENT\",\"picked\":\"NORMAL\",\"version\":1}")
+				.containsEntry("aft", "{\"grade\":\"SECRET\",\"of\":\"KNOWLEDGE_DOCUMENT\",\"picked\":\"NORMAL\",\"version\":1}"));
 		judge(version, Grade.SECRET);
 		judge(version, Grade.INTERNAL);
 		assertThat(audits(doc.id())).as("그대로이거나 내려간 판정").hasSize(1);
