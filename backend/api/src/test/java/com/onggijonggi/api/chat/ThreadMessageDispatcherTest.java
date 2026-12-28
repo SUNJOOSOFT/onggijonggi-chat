@@ -825,6 +825,8 @@ class ThreadMessageDispatcherTest {
 		// 취소가 먼저면 CANCELLED, 방 정리가 먼저면 FAILED로 적힌다 — 어느 쪽이든 한 번이고, 늦은 쪽이 덧붙이지 않는다.
 		verify(msgPersistenceService, timeout(1000)).markRequestEndedBlocking(eq(room.threadId), eq(askedMsgId), any());
 		verify(msgPersistenceService, after(200).times(1)).markRequestEndedBlocking(any(), any(), any());
+		// 방 전달은 다른 스레드에서 돈다 — 보낼 것이 다 나간 뒤에 본다.
+		awaitIdle(room.registry, room.threadId);
 		assertThat(queuedStatuses(room, turnId)).containsExactly(ChatQueuedStatus.CANCELLED);
 		verify(llm, never()).streamChat(any());
 	}
@@ -1078,6 +1080,8 @@ class ThreadMessageDispatcherTest {
 		dispatcher.dispatch(command(room, "@AI one"));
 		dispatcher.dispatch(command(room, "@AI two"));
 		verify(llm, timeout(1000)).streamChat(any());
+		// 두 번째 질문이 줄을 선 것을 본 뒤에 첫 답변을 끝낸다 — 먼저 끝나면 기다릴 일이 없어 대기 알림도 없다.
+		eventually(() -> assertThat(room.frames).anyMatch(ChatQueuedFrame.class::isInstance));
 		firstResponse.tryEmitValue("first");
 
 		ArgumentCaptor<ChatStreamRequest> requests = ArgumentCaptor.forClass(ChatStreamRequest.class);
@@ -2923,6 +2927,9 @@ class ThreadMessageDispatcherTest {
 		dispatcher.dispatch(command(room, "@AI second"));
 
 		verify(msgPersistenceService, timeout(1000)).markRequestEndedBlocking(eq(room.threadId), any(), eq(MsgStatus.DENIED));
+		// 방 전달은 다른 스레드에서 돈다 — 기록이 적혔어도 방에 보인 메시지는 조금 늦을 수 있다.
+		eventually(() -> assertThat(room.frames).filteredOn(ChatMessageFrame.class::isInstance)
+				.extracting(frame -> ((ChatMessageFrame) frame).content()).contains("@AI second"));
 		UUID second = messageId(room, "@AI second");
 		// 메시지를 먼저 저장하고 기록한다 — 기록은 메시지 행이 있어야 남는다.
 		InOrder order = inOrder(msgPersistenceService);
