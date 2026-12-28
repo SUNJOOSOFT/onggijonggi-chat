@@ -135,6 +135,8 @@ class KnowledgeGradePostgresTest {
 		judge(document, INTERNAL);
 		assertThat(grading(document)).isEqualTo(new KnowledgeDocumentView.Grading("INTERNAL", NORMAL, "INTERNAL", "AI의 이유", null, null, null));
 		assertThat(scope()).containsExactly(Map.entry(document, INTERNAL));
+		// 관리 화면이 기억과 견줄 서류철(#542)도 같은 규칙을 따른다.
+		assertThat(scopes.scope(tenant, sales, List.of("common", "sol"))).isEqualTo(scopes.scope(room, admin, Agent.SOL));
 
 		// 새 버전이 끝나면 그 버전의 판정이 나올 때까지 다시 빠진다.
 		replace(document);

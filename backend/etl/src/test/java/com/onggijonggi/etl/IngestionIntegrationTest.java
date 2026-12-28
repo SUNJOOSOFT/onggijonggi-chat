@@ -543,6 +543,22 @@ class IngestionIntegrationTest {
 		assertThat(countBy("knw_mem", "mem_id", confirmed)).isZero();
 	}
 
+	/** #542: 완전 삭제하면 문장이 색인에서도 빠진다. 대체된 기억은 유효 종료 전이라 색인에 남아 있던 것이다. */
+	@Test
+	void purgedMemoriesLeaveTheIndex() {
+		var team = knowledge().document();
+		UUID confirmed = memory(team, "CONFIRMED", "지울 문장이다");
+		UUID replaced = memory(team, "CONFIRMED", "대체됐지만 아직 쓰이는 문장이다");
+		jdbc.update("update knw_mem set status = 'REPLACED', vld_unt = now() + interval '1 month' where id = ?", replaced);
+		await("기억 색인", () -> "DONE".equals(memoryIndex(confirmed)) && "DONE".equals(memoryIndex(replaced)));
+
+		jdbc.update("update knw_mem set status = 'CANCELLED', fact = null, salt = null where id = ?", confirmed);
+		jdbc.update("update knw_mem set fact = null, salt = null where id = ?", replaced);
+
+		await("완전 삭제한 기억 제거", () -> "NONE".equals(memoryIndex(confirmed)) && "NONE".equals(memoryIndex(replaced)));
+		assertThat(countBy("knw_mem", "mem_id", confirmed) + countBy("knw_mem", "mem_id", replaced)).isZero();
+	}
+
 	/** #541: 임베딩하는 사이에 취소되면 쓰기가 늦게 끝나도 색인에 남지 않는다. */
 	@Test
 	void aMemoryCancelledWhileBeingIndexedLeavesNothingInTheIndex() {

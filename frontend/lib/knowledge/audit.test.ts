@@ -116,6 +116,47 @@ describe('바뀐 칸', () => {
         options,
       ),
     ).toEqual([{ field: '상태', label: '사용 중 → 사용 안 함' }]);
+    expect(
+      changedFields(
+        {
+          before: { status: 'CANDIDATE' },
+          after: { status: 'REJECTED', reasonHash: 'ab12' },
+        },
+        options,
+      ),
+    ).toEqual([{ field: '상태', label: '승인 대기 → 반려됨' }]);
+  });
+
+  it('기억의 이의 요청과 삭제는 식별자와 해시 없이 보인다', () => {
+    const objectionId = '0b9f7c1e-0000-4000-8000-000000000001';
+    const shown = (
+      before: Record<string, unknown> | null,
+      after: Record<string, unknown>,
+    ) => changedFields({ before, after }, options);
+    expect(
+      shown(null, { objectionId, objection: 'OPEN', proposed: true }),
+    ).toEqual([{ field: '제안한 문장', label: '있음' }]);
+    expect(
+      shown(
+        { objectionId, objection: 'OPEN' },
+        { objectionId, objection: 'REJECTED', reasonHash: 'ab12' },
+      ),
+    ).toEqual([]);
+    expect(
+      shown({ status: 'CONFIRMED' }, { status: 'CANCELLED', purged: true }),
+    ).toEqual([
+      { field: '상태', label: '확정 → 취소됨' },
+      { field: '기억의 글', label: '완전히 지움' },
+    ]);
+    expect(
+      shown(
+        { status: 'CANDIDATE' },
+        { status: 'CONFIRMED', withoutReplacing: true },
+      ),
+    ).toEqual([
+      { field: '상태', label: '승인 대기 → 확정' },
+      { field: '이전 기억', label: '대체하지 않음' },
+    ]);
   });
 
   it('역할 설명을 비우면 기본 설명으로 보인다', () => {
@@ -153,6 +194,12 @@ it('무엇을 누가 어떻게 바꿨는지 보인다', () => {
   expect(label('SKILL', 'APPROVED')).toBe('초안을 승인함');
   expect(label('SKILL', 'REJECTED')).toBe('초안을 반려함');
   expect(label('MEMORY', 'RESTORED')).toBe('다시 확정');
+  expect(label('MEMORY', 'REJECTED')).toBe('저장 요청을 반려함');
+  expect(label('MEMORY', 'OBJECTED')).toBe('이의 요청이 들어옴');
+  expect(label('MEMORY', 'OBJECTION_ACCEPTED')).toBe('이의 요청을 받아들임');
+  expect(label('MEMORY', 'OBJECTION_REJECTED')).toBe(
+    '이의 요청을 받아들이지 않음',
+  );
   expect(label('MEMORY', 'NEW_ACTION')).toBe('NEW_ACTION');
 
   expect(actorLabel({ actorName: null, source: 'ETL' })).toBe(

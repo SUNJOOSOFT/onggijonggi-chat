@@ -43,6 +43,9 @@ const ACTIONS: Readonly<Record<string, string>> = {
   REPLACED: '새 기억으로 대체',
   CANCELLED: '취소',
   EXPIRED: '기한이 지나 만료',
+  OBJECTED: '이의 요청이 들어옴',
+  OBJECTION_ACCEPTED: '이의 요청을 받아들임',
+  OBJECTION_REJECTED: '이의 요청을 받아들이지 않음',
   REVIEWED: '확인함',
 };
 
@@ -54,6 +57,7 @@ const STATUSES: Readonly<Record<string, string>> = {
   CANDIDATE: '승인 대기',
   CONFIRMED: '확정',
   REPLACED: '대체됨',
+  REJECTED: '반려됨',
   CANCELLED: '취소됨',
   EXPIRED: '만료됨',
 };
@@ -119,6 +123,7 @@ export function actionLabel({
 }: Pick<AuditChange, 'kind' | 'action' | 'after'>) {
   // 새 기억을 취소하면 대체됐던 기억이 되살아난다. 버전은 없다.
   if (kind === 'MEMORY' && action === 'RESTORED') return '다시 확정';
+  if (kind === 'MEMORY' && action === 'REJECTED') return '저장 요청을 반려함';
   const label = known(ACTIONS, action);
   return action === 'REVIEWED' && typeof after?.reviewedSeq === 'number'
     ? `${label}(기록 ${after.reviewedSeq}번)`
@@ -155,9 +160,18 @@ const FIELDS: Readonly<Record<string, string>> = {
   validUntil: '유효 종료',
   replaces: '대체한 기억',
   replacedBy: '대신하는 기억',
+  withoutReplacing: '이전 기억',
+  purged: '기억의 글',
+  proposed: '제안한 문장',
 };
-/** 다른 말로 이미 보이는 칸. */
-const HIDDEN = ['reviewedSeq'];
+/** 다른 말로 이미 보이거나 사람이 읽을 수 없는 칸. */
+const HIDDEN = ['reviewedSeq', 'objection', 'objectionId', 'reasonHash'];
+/** 참과 거짓으로 남는 칸의 말. */
+const FLAGS: Readonly<Record<string, readonly [yes: string, no: string]>> = {
+  withoutReplacing: ['대체하지 않음', '대체함'],
+  purged: ['완전히 지움', '남아 있음'],
+  proposed: ['있음', '없음'],
+};
 
 function valueLabel(
   field: string,
@@ -166,6 +180,8 @@ function valueLabel(
 ): string {
   if (field === 'role' && value === null) return '기본 설명';
   if (value === null) return '없음';
+  if (typeof value === 'boolean' && Object.hasOwn(FLAGS, field))
+    return FLAGS[field][value ? 0 : 1];
   if (typeof value === 'string')
     switch (field) {
       case 'nodeId':
