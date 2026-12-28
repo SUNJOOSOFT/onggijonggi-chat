@@ -25,6 +25,7 @@
 | `actor` | 행위자 |
 | `after` | 이후 |
 | `reference` | 참조 |
+| `base` | 기본판 |
 | `before` | 이전 |
 | `category` | 카테고리 |
 | `configuration` | 구성 |
@@ -76,6 +77,7 @@
 | `inactive` | 비활성 |
 | `indexed` | 색인됨 |
 | `indexing` | 색인 실행 |
+| `instruction` | 지침 |
 | `invitation` | 초대 |
 | `json` | JSON |
 | `key` | 키 |

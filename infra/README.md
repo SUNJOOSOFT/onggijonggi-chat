@@ -13,6 +13,7 @@
 - `config/realm-app.json` — Keycloak realm·client·역할·계정 최초 기동 시 자동 임포트
 - `config/workspace-setup.default.yml` — 기본 조직 구조. 고객사(`ogjg`) 하나만 만든다. 모든 대화가 놓일 곳이 있어야 해서 권한 기능을 켜지 않은 기본 배포도 bff가 기동 때 읽는다. `casbin` 프로필을 켜지 않으면 이 파일을 읽는다.
 - `config/workspace-setup.yml` — 조직 구조(고객사·팀·워크스페이스·팀 규칙·직급 규칙). `SPRING_PROFILE=prod,casbin`으로 권한 기능을 켜면 이 파일을 읽는다(두 파일 모두 bff에 읽기 전용으로 마운트된다). 구조를 바꿀 때는 `reconcile.dpl_id`를 새 값으로 바꾼다(같은 값은 한 번만 적용된다)
+- `config/agent-instructions.yml` — 회사 지침(공통 · SOL · FIN · LAW 칸). 그 회사의 지침 이력이 DB에 없을 때 bff가 뜨면서 한 번만 들여온다. 저장소의 파일은 네 칸이 비어 있어 아무것도 들여오지 않는다. 쓰는 법은 루트 [`INSTALL.md`](../INSTALL.md)의 「회사 지침 넣기」에 있다
 - `config/members/members.csv` — 사람의 팀·직급(`username,team,rank`). 시험 계정 `demo1`~`demo6`과 테스트 계정 `appuser`가 적혀 있다. `casbin` 프로필에서 bff가 읽어 casbin-server에 적재한다 — 우리 DB에는 두지 않는다. 폴더째 bff에 읽기 전용으로 마운트되고, 고친 뒤 casbin을 재시작하면 반영된다
 
 서비스끼리는 compose가 만드는 `app-net`(bridge)으로 통신한다. `proxy-net`(`external: true`)은 **caddy 프로필에만** 걸려 있다 — 다른 compose 스택을 이 caddy 뒤에 붙이기 위한 공용 네트워크라, caddy를 켤 때만 `docker network create proxy-net`이 한 번 필요하다.

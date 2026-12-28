@@ -64,6 +64,7 @@ spec:
           volumeMounts:
             - {name: workspace, mountPath: /config/workspace-setup.yml, subPath: workspace-setup.yml, readOnly: true}
             - {name: workspace, mountPath: /config/workspace-setup.default.yml, subPath: workspace-setup.default.yml, readOnly: true}
+            - {name: workspace, mountPath: /config/agent-instructions.yml, subPath: agent-instructions.yml, readOnly: true}
             - {name: members, mountPath: /config/members, readOnly: true}
           readinessProbe:
             httpGet: {path: /actuator/health, port: 8090}
