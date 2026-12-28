@@ -22,16 +22,16 @@ export async function fetchChatSessions(): Promise<ChatSessionSummary[]> {
 }
 
 /** 와이어 메시지 모양. */
-/** 인용 응답. 방 문서 근거·웹 출처(이슈 #401)·방 대화 출처(이슈 #531)를 kind로 나눠 한 배열에 담는다. */
+/** 인용 응답. 방 문서 근거·웹 출처(이슈 #401)·방 대화 출처(이슈 #531)·서류철 근거(이슈 #537)를 kind로 나눠 한 배열에 담는다. */
 export interface Citation {
-  /** 근거 종류 — 'DOCUMENT'(방 문서), 'WEB'(웹 출처), 'CONVERSATION'(방 대화). 이 필드가 없던 과거 메시지는 DOCUMENT로
-   * 본다(lib/chat/citations.ts citationKind). 나중에 종류가 늘 수 있어 string으로 둔다. */
+  /** 근거 종류 — 'DOCUMENT'(방 문서), 'WEB'(웹 출처), 'CONVERSATION'(방 대화), 'KNOWLEDGE'(서류철). 이 필드가 없던 과거
+   * 메시지는 DOCUMENT로 본다(lib/chat/citations.ts citationKind). 나중에 종류가 늘 수 있어 string으로 둔다. */
   kind?: string;
-  /** 방 문서 id. 웹 출처는 null이다. */
+  /** 방 문서 id. 서류철이면 서류철 문서 id다 — 방 문서를 찾을 때는 kind를 먼저 본다. 웹 출처는 null이다. */
   docId?: string | null;
   title: string;
   snippet: string;
-  /** 방 문서 검색 점수. 웹 출처는 0이고 화면에 보이지 않는다. */
+  /** 방 문서·서류철 검색 점수. 웹 출처는 0이고 화면에 보이지 않는다. */
   score: number;
   /** 이 근거가 나온 청크의 식별자(이슈 #352). 같은 문서에서 청크 여러 개가 근거로 쓰이면
    * docId가 같아지므로, 화면이 항목을 구분하는 키로 쓴다. 위치 필드가 없던 과거 메시지의
@@ -51,6 +51,9 @@ export interface Citation {
   /** 답할 때 이 방 문서의 보안 등급(이슈 #544) — 'NORMAL'·'INTERNAL'·'SECRET', 판정 전이면 'PENDING'. 등급을 싣기 전의 답변과 다른
    * 종류의 근거는 없거나 null이다. 화면은 citationGrade(lib/chat/citations.ts)로 읽는다. */
   grade?: string | null;
+  /** 답할 때 서류철이 붙어 있던 노드의 이름과 버전 번호(이슈 #537). 다른 종류는 없거나 null이다. */
+  node?: string | null;
+  version?: number | null;
 }
 
 export interface CitationsResponse {

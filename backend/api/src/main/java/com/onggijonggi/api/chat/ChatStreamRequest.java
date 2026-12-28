@@ -21,10 +21,19 @@ import java.util.UUID;
  * @param createTool 이 턴의 새 문서 만들기 도구(이슈 #415). 고정 문서가 없는 방에도 붙는다. null이면 도구를 붙이지 않는다
  * @param conversationTool 이 턴의 대화 구간 읽기 도구(이슈 #531). 협업방에만 붙는다. null이면 도구를 붙이지 않는다
  * @param skillTool 이 턴의 스킬 불러오기 도구(이슈 #539). 협업방에만 붙는다. null이면 도구를 붙이지 않는다
+ * @param knowledgeTool 이 턴의 서류철 검색 도구(이슈 #537). 협업방에 쓸 수 있는 서류철이 있을 때만 붙는다. null이면 도구를 붙이지 않는다
  */
 public record ChatStreamRequest(UUID sessionId, String modelId, List<ChatMessage> messages, String timeZone,
 		ThreadDocumentTool documentTool, TurnToolExecutions toolExecutions, WebSources webSources,
-		ThreadDocumentCreateTool createTool, ThreadConversationTool conversationTool, LoadSkillTool skillTool) {
+		ThreadDocumentCreateTool createTool, ThreadConversationTool conversationTool, LoadSkillTool skillTool,
+		KnowledgeTool knowledgeTool) {
+
+	/** 서류철 검색 도구는 붙이지 않는다. */
+	public ChatStreamRequest(UUID sessionId, String modelId, List<ChatMessage> messages, String timeZone,
+			ThreadDocumentTool documentTool, TurnToolExecutions toolExecutions, WebSources webSources,
+			ThreadDocumentCreateTool createTool, ThreadConversationTool conversationTool, LoadSkillTool skillTool) {
+		this(sessionId, modelId, messages, timeZone, documentTool, toolExecutions, webSources, createTool, conversationTool, skillTool, null);
+	}
 
 	/** 스킬 불러오기 도구는 붙이지 않는다. */
 	public ChatStreamRequest(UUID sessionId, String modelId, List<ChatMessage> messages, String timeZone,

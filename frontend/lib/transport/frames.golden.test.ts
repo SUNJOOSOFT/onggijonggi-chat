@@ -11,15 +11,16 @@
  tsc가, 서버에 타입을 더하거나 빼면 목록 비교가 깨진다.
  *********************************************************/
 
-import { readdirSync, readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
 import {
   CONVERSATION_CITATION,
   DOCUMENT_CITATION,
+  KNOWLEDGE_CITATION,
   WEB_CITATION,
 } from '@/lib/chat/citations';
 import { aiTurnFrames, errorFrame, parseInboundMessage } from '@/mocks/rooms';
+import { describe, expect, it } from 'vitest';
 import type { ClientFrame, WsFrameType } from './frames';
 import { parseFrame } from './parse-frame';
 
@@ -114,6 +115,7 @@ describe('서버 → 클라이언트 골든 파일', () => {
       DOCUMENT_CITATION,
       WEB_CITATION,
       CONVERSATION_CITATION,
+      KNOWLEDGE_CITATION,
     ]);
   });
 });

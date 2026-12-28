@@ -535,9 +535,7 @@ describe('CitationsPanel', () => {
       );
 
       // 대화 출처가 있어도 문서 근거가 없다는 안내는 그대로 보인다.
-      expect(
-        screen.getByText('이 방에 고정된 문서에서 근거를 찾지 못했습니다.'),
-      ).toBeTruthy();
+      expect(screen.getByText('문서에서 근거를 찾지 못했습니다.')).toBeTruthy();
       const toggle = screen.getByRole('button', { name: '방 대화 (1건)' });
       fireEvent.click(toggle);
       const item = screen.getByRole('button', {
@@ -577,6 +575,86 @@ describe('CitationsPanel', () => {
 
       expect(screen.getAllByRole('button')).toHaveLength(1);
       expect(screen.getByText(/A사로 합시다/)).toBeTruthy();
+    });
+  });
+
+  describe('서류철 근거(이슈 #537)', () => {
+    const rule: Citation = {
+      kind: 'KNOWLEDGE',
+      docId: 'k-1',
+      title: '예산 편성 규정',
+      snippet: '예산은 11월까지 편성한다.',
+      score: 0.82,
+      chunkId: 'k-1:4:0',
+      loc: 'page=4',
+      node: '재무팀',
+      version: 3,
+    };
+
+    it('서류철 근거만 있어도 버튼을 따로 두고, 누르면 노드·이름·버전·쪽과 발췌를 보인다', () => {
+      render(
+        <CitationsPanel state={{ status: 'success', citations: [rule] }} />,
+      );
+
+      expect(screen.queryByRole('button', { name: /근거 검색됨/ })).toBeNull();
+      expect(screen.queryByText('예산은 11월까지 편성한다.')).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: '서류철 (1건)' }));
+
+      expect(screen.getByText('재무팀 · 예산 편성 규정 (v3)')).toBeTruthy();
+      expect(screen.getByText(/4쪽 · 관련도 82%/)).toBeTruthy();
+      expect(screen.getByText('예산은 11월까지 편성한다.')).toBeTruthy();
+      expect(screen.queryByRole('link')).toBeNull();
+    });
+
+    it('유사도가 없는 근거에는 관련도를 보이지 않는다', () => {
+      render(
+        <CitationsPanel
+          state={{ status: 'success', citations: [{ ...rule, score: 0 }] }}
+        />,
+      );
+      fireEvent.click(screen.getByRole('button', { name: '서류철 (1건)' }));
+
+      expect(screen.getByText('4쪽')).toBeTruthy();
+      expect(screen.queryByText(/관련도/)).toBeNull();
+    });
+
+    it('방 문서 근거와 건수·목록을 섞지 않는다', () => {
+      render(
+        <CitationsPanel
+          state={{
+            status: 'success',
+            citations: [
+              {
+                docId: 'd-1',
+                title: '회의록.pdf',
+                snippet: '회의',
+                score: 0.5,
+              },
+              rule,
+            ],
+          }}
+        />,
+      );
+
+      fireEvent.click(
+        screen.getByRole('button', { name: '근거 검색됨 (1건)' }),
+      );
+      expect(screen.getByText('회의록.pdf')).toBeTruthy();
+      expect(screen.queryByText(/예산 편성 규정/)).toBeNull();
+    });
+
+    it('노드나 버전이 없으면 이름만 보인다', () => {
+      render(
+        <CitationsPanel
+          state={{
+            status: 'success',
+            citations: [{ ...rule, node: null, version: null }],
+          }}
+        />,
+      );
+      fireEvent.click(screen.getByRole('button', { name: '서류철 (1건)' }));
+
+      expect(screen.getByText('예산 편성 규정')).toBeTruthy();
     });
   });
 

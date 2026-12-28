@@ -17,15 +17,18 @@
  근거를 못 찾고 웹으로 답했을 때 "근거 N건"과 "근거를 찾지 못했다"가 함께 보이지 않게 한다. 웹 항목은
  http·https 주소만 새 탭 링크로 열고, 점수는 없어 보이지 않는다. 모르는 종류의 근거는 보이지 않는다.
  방 대화 출처(kind CONVERSATION, 이슈 #531)도 "💬 방 대화" 버튼을 따로 두고, 항목을 누르면 그 메시지로 이동한다.
+ 서류철 근거(kind KNOWLEDGE, 이슈 #537)는 "📁 서류철" 버튼을 따로 두고, 항목에 답할 때의 노드 · 이름 · 버전과 발췌를 보인다.
  *********************************************************/
 
 import { AnimatePresence, motion } from 'framer-motion';
+import { Folder } from 'lucide-react';
 import { type ReactNode, useId, useState } from 'react';
 
 import type { Citation } from '@/lib/api/chat';
 import {
   CONVERSATION_CITATION,
   DOCUMENT_CITATION,
+  KNOWLEDGE_CITATION,
   WEB_CITATION,
   citationKey,
   citationKind,
@@ -51,8 +54,7 @@ import {
 function groundingNoticeText(
   notice: ChatAnswerFrame['groundingNotice'],
 ): string | null {
-  if (notice === 'no_evidence')
-    return '이 방에 고정된 문서에서 근거를 찾지 못했습니다.';
+  if (notice === 'no_evidence') return '문서에서 근거를 찾지 못했습니다.';
   if (notice === 'unavailable') return '문서 검색을 하지 못했습니다.';
   return null;
 }
@@ -107,9 +109,11 @@ export function CitationsPanel({
   seekingMessageId?: string | null;
 }) {
   const [documentsExpanded, setDocumentsExpanded] = useState(false);
+  const [knowledgeExpanded, setKnowledgeExpanded] = useState(false);
   const [webExpanded, setWebExpanded] = useState(false);
   const [conversationExpanded, setConversationExpanded] = useState(false);
   const documentsListId = useId();
+  const knowledgeListId = useId();
   const webListId = useId();
   const conversationListId = useId();
 
@@ -129,6 +133,9 @@ export function CitationsPanel({
   const documents = citations.filter(
     (citation) => citationKind(citation) === DOCUMENT_CITATION,
   );
+  const knowledge = citations.filter(
+    (citation) => citationKind(citation) === KNOWLEDGE_CITATION,
+  );
   const web = citations.filter(
     (citation) => citationKind(citation) === WEB_CITATION,
   );
@@ -138,6 +145,7 @@ export function CitationsPanel({
   const noticeText = groundingNoticeText(state.groundingNotice ?? null);
   if (
     documents.length === 0 &&
+    knowledge.length === 0 &&
     web.length === 0 &&
     conversation.length === 0 &&
     !state.restrictedResultsOmitted &&
@@ -153,7 +161,10 @@ export function CitationsPanel({
     <div
       className={`relative text-xs w-fit max-w-full ${align === 'end' ? 'self-end' : ''}`}
     >
-      {(documents.length > 0 || web.length > 0 || conversation.length > 0) && (
+      {(documents.length > 0 ||
+        knowledge.length > 0 ||
+        web.length > 0 ||
+        conversation.length > 0) && (
         <div
           className={`flex flex-wrap items-center ${align === 'end' ? 'justify-end' : ''}`}
         >
@@ -165,6 +176,16 @@ export function CitationsPanel({
               icon={<FileIcon size={12} />}
             >
               근거 검색됨 ({documents.length}건)
+            </PanelToggle>
+          )}
+          {knowledge.length > 0 && (
+            <PanelToggle
+              expanded={knowledgeExpanded}
+              onToggle={() => setKnowledgeExpanded((prev) => !prev)}
+              controls={knowledgeListId}
+              icon={<Folder size={12} />}
+            >
+              서류철 ({knowledge.length}건)
             </PanelToggle>
           )}
           {web.length > 0 && (
@@ -203,33 +224,41 @@ export function CitationsPanel({
             <p className={SECTION_HEADING}>방 문서 근거</p>
             <div className="min-w-0">
               <ul className={`${LIST_SCROLL} flex min-w-0 flex-col gap-2`}>
-                {documents.map((citation, index) => {
-                  const loc = formatLoc(citation.loc);
-                  // 위치와 관련도에는 이름표를 붙인다 — "(66%)"만으로는 무엇인지 알 수 없다(이슈 #443).
-                  const meta = [
-                    loc,
-                    `관련도 ${Math.round(citation.score * 100)}%`,
-                  ]
-                    .filter(Boolean)
-                    .join(' · ');
-                  return (
-                    <li
-                      key={citationKey(citation) ?? `document-${index}`}
-                      className="min-w-0 rounded-md border border-l-2 border-l-sky-500/70 bg-muted/40 p-2 text-muted-foreground [overflow-wrap:anywhere]"
-                    >
-                      <div className="font-medium text-foreground">
-                        {citation.title}
-                      </div>
-                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px]">
-                        {meta}
-                        <CitationGrade citation={citation} />
-                      </div>
-                      <Snippet text={plainSnippet(citation.snippet)} />
-                    </li>
-                  );
-                })}
+                {documents.map((citation, index) => (
+                  <DocumentSourceItem
+                    key={citationKey(citation) ?? `document-${index}`}
+                    citation={citation}
+                    title={citation.title}
+                    accent="border-l-sky-500/70"
+                  />
+                ))}
               </ul>
             </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence initial={false}>
+        {knowledgeExpanded && knowledge.length > 0 && (
+          <motion.div
+            id={knowledgeListId}
+            initial={{ height: 0, opacity: 0 }}
+            animate={{ height: 'auto', opacity: 1 }}
+            exit={{ height: 0, opacity: 0 }}
+            transition={{ duration: 0.15 }}
+            className="flex flex-col gap-2 px-2 pb-2 max-w-md overflow-hidden"
+          >
+            <p className={SECTION_HEADING}>서류철</p>
+            <ul className={`${LIST_SCROLL} flex min-w-0 flex-col gap-2`}>
+              {knowledge.map((citation, index) => (
+                <DocumentSourceItem
+                  key={citationKey(citation) ?? `knowledge-${index}`}
+                  citation={citation}
+                  title={knowledgeTitle(citation)}
+                  accent="border-l-amber-500/70"
+                />
+              ))}
+            </ul>
           </motion.div>
         )}
       </AnimatePresence>
@@ -318,7 +347,43 @@ const LIST_SCROLL = 'max-h-80 overflow-y-auto';
 const SNIPPET_LONG_CHARS = 140;
 const SNIPPET_LONG_LINES = 3;
 
-/** 방 문서 발췌. 길면 3줄까지만 보이고 "더 보기"로 펼친다 — 청크 본문 전체가 한 항목으로 화면 절반을 차지하지 않게 한다. */
+/** 방 문서나 서류철에서 찾은 근거 한 건. 위치와 관련도에는 이름표를 붙인다 — "(66%)"만으로는 무엇인지 알 수 없다(이슈 #443). */
+function DocumentSourceItem({
+  citation,
+  title,
+  accent,
+}: {
+  citation: Citation;
+  title: string;
+  /** 왼쪽 줄의 색. 종류마다 다르다. */
+  accent: string;
+}) {
+  const meta = [
+    formatLoc(citation.loc),
+    citation.score > 0 && `관련도 ${Math.round(citation.score * 100)}%`,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  return (
+    <li
+      className={`min-w-0 rounded-md border border-l-2 ${accent} bg-muted/40 p-2 text-muted-foreground [overflow-wrap:anywhere]`}
+    >
+      <div className="font-medium text-foreground">{title}</div>
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px]">
+        {meta}
+        <CitationGrade citation={citation} />
+      </div>
+      <Snippet text={plainSnippet(citation.snippet)} />
+    </li>
+  );
+}
+
+/** 서류철의 `재무팀 · 예산 편성 규정 (v3)`. 노드와 버전은 답할 때의 값이다(이슈 #537). */
+function knowledgeTitle({ node, title, version }: Citation): string {
+  return `${node ? `${node} · ` : ''}${title}${version ? ` (v${version})` : ''}`;
+}
+
+/** 방 문서·서류철 발췌. 길면 3줄까지만 보이고 "더 보기"로 펼친다 — 청크 본문 전체가 한 항목으로 화면 절반을 차지하지 않게 한다. */
 function Snippet({ text }: { text: string }) {
   const [expanded, setExpanded] = useState(false);
   if (text === '') return null;

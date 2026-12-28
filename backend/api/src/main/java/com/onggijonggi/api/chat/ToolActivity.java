@@ -43,6 +43,7 @@ record ToolActivity(String kind, String target) {
 				Optional.of(new ToolActivity("WEB_FETCH", shorten(withoutQuery(argument(input, "url", json)))));
 			case ThreadDocumentTool.NAME ->
 				Optional.of(new ToolActivity("DOCUMENT_SEARCH", shorten(argument(input, "query", json))));
+			case KnowledgeTool.NAME -> Optional.of(new ToolActivity("KNOWLEDGE_SEARCH", shorten(argument(input, "query", json))));
 			case ThreadDocumentTool.REVISE_NAME ->
 				Optional.of(new ToolActivity("DOCUMENT_REVISE", shorten(argument(input, "fileName", json))));
 			case ThreadDocumentCreateTool.NAME ->

@@ -3,7 +3,9 @@ package com.onggijonggi.api.rag;
 import static com.onggijonggi.common.document.ChunkIndexContract.*;
 
 import com.onggijonggi.api.authz.ThreadScopeFilter;
+import com.onggijonggi.api.chat.KnowledgeScope;
 import com.onggijonggi.api.chat.ThreadDocumentScope;
+import com.onggijonggi.common.document.KnowledgeChunkIndexContract;
 import com.onggijonggi.common.document.TagIndexContract;
 import java.time.Clock;
 import java.time.Duration;
@@ -14,6 +16,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.TreeMap;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -37,8 +40,8 @@ import tools.jackson.databind.ObjectMapper;
 @Component
 public class ChunkSearcher {
 
-	/** 검색 결과 청크 하나. 점수는 그 채널에서 기준을 통과했을 때만 있다(벡터는 코사인 유사도, 키워드는 BM25 — 순위에만 쓴다). */
-	public record Hit(String chunkId, String document, int runSeq, int seq, String loc, String content, Double vectorScore, Double keywordScore) { }
+	/** 검색 결과 청크 하나. version은 서류철의 버전 id이고 방 문서면 null이다. 점수는 그 채널에서 기준을 통과했을 때만 있다(벡터는 코사인 유사도, 키워드는 BM25 — 순위에만 쓴다). */
+	public record Hit(String chunkId, String document, String version, int runSeq, int seq, String loc, String content, Double vectorScore, Double keywordScore) { }
 
 	private static final Logger log = LoggerFactory.getLogger(ChunkSearcher.class);
 	/** 태그 채널이 실패하면 이만큼 건너뛴다 — 태그 색인이 없을 때(태깅 꺼짐) 검색마다 실패 요청·경고가 쌓이지 않게. */
@@ -47,6 +50,7 @@ public class ChunkSearcher {
 	/** ES 응답 버퍼. 후보 수 × 청크 최대 길이(약 1300자, UTF-8 약 4KB)에 넉넉한 여유를 둔다. */
 	private static final int MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 	private static final List<String> SOURCE = List.of(CHUNK_ID, DOC_ID, RUN_SEQ, SEQ, LOC, CONTENT);
+	private static final List<String> KNOWLEDGE_SOURCE = List.of(CHUNK_ID, DOC_ID, KnowledgeChunkIndexContract.VER_ID, RUN_SEQ, SEQ, LOC, CONTENT);
 
 	private final RagProperties.Elasticsearch settings;
 	private final RagProperties.Search search;
@@ -81,12 +85,26 @@ public class ChunkSearcher {
 	public List<Hit> search(ThreadDocumentScope scope, String query, float[] vector) {
 		if (scope.targets().isEmpty()) return List.of();
 		List<Object> filter = filter(scope);
-		List<Hit> keyword = keyword(filter, query);
-		List<Hit> semantic = vector(filter, vector);
+		List<Hit> keyword = keyword(settings.alias(), SOURCE, filter, query);
+		List<Hit> semantic = vector(settings.alias(), SOURCE, filter, vector);
 		// 채널 순서가 동점일 때의 우선이다: 벡터 → 키워드 → 태그. 태그 채널이 꺼졌거나 실패 뒤 쉬는 중이면 두 채널만 합친다.
 		boolean tagging = tags.enabled() && clock.millis() >= tagRetryAt;
 		if (!tagging) return fuse(List.of(semantic, keyword));
 		return fuse(List.of(semantic, keyword, tagged(scope, filter, query, vector, semantic)));
+	}
+
+	/** 서류철 검색(#537). 방 문서와 색인·범위 조건만 다르고 기준과 결합은 같다. 태그 채널은 쓰지 않는다. */
+	public List<Hit> search(KnowledgeScope scope, String query, float[] vector) {
+		if (scope.targets().isEmpty()) return List.of();
+		List<Object> filter = filter(scope);
+		List<Hit> keyword = keyword(KnowledgeChunkIndexContract.ALIAS, KNOWLEDGE_SOURCE, filter, query);
+		return fuse(List.of(vector(KnowledgeChunkIndexContract.ALIAS, KNOWLEDGE_SOURCE, filter, vector), keyword));
+	}
+
+	/** 범위 안의 서류철 조각이 색인에 하나라도 있는가. 처리가 끝난 버전에는 조각이 꼭 있으므로, 없으면 색인이 유실된 것이다. */
+	public boolean indexed(KnowledgeScope scope) {
+		return call(KnowledgeChunkIndexContract.ALIAS, Map.of("size", 1, "_source", false, "query", Map.of("bool", Map.of("filter", filter(scope)))))
+				.iterator().hasNext();
 	}
 
 	/**
@@ -180,17 +198,29 @@ public class ChunkSearcher {
 				Map.of("bool", Map.of("should", documents, "minimum_should_match", 1)));
 	}
 
-	private List<Hit> keyword(List<Object> filter, String query) {
+	/** 고객사·(버전, 회차) 쌍. 서류철이 많아도 조건이 커지지 않게 같은 회차끼리 묶는다. 다시 처리한 직후 앞 회차의 청크가 남아 있어 회차까지 건다. */
+	static List<Object> filter(KnowledgeScope scope) {
+		Map<Integer, List<String>> versions = new TreeMap<>();
+		for (KnowledgeScope.Target target : scope.targets())
+			versions.computeIfAbsent(target.runSeq(), run -> new ArrayList<>()).add(target.version().toString());
+		List<Object> documents = versions.entrySet().stream().<Object>map(run -> Map.of("bool", Map.of("filter", List.of(
+				Map.of("term", Map.of(RUN_SEQ, run.getKey())),
+				Map.of("terms", Map.of(KnowledgeChunkIndexContract.VER_ID, run.getValue())))))).toList();
+		return List.of(Map.of("term", Map.of(TNN_ID, scope.tenant().toString())),
+				Map.of("bool", Map.of("should", documents, "minimum_should_match", 1)));
+	}
+
+	private List<Hit> keyword(String alias, List<String> source, List<Object> filter, String query) {
 		Map<String, Object> body = new LinkedHashMap<>();
 		body.put("size", search.candidates());
-		body.put("_source", SOURCE);
+		body.put("_source", source);
 		body.put("query", Map.of("bool", Map.of("must", List.of(Map.of("match", Map.of(CONTENT, Map.of("query", query, "minimum_should_match", search.keywordMinimumShouldMatch())))), "filter", filter)));
 		List<Hit> hits = new ArrayList<>();
-		for (JsonNode hit : call(body)) hits.add(hit(hit, null, hit.path("_score").asDouble()));
+		for (JsonNode hit : call(alias, body)) hits.add(hit(hit, null, hit.path("_score").asDouble()));
 		return hits;
 	}
 
-	private List<Hit> vector(List<Object> filter, float[] vector) {
+	private List<Hit> vector(String alias, List<String> source, List<Object> filter, float[] vector) {
 		Map<String, Object> knn = new LinkedHashMap<>();
 		knn.put("field", EMB);
 		knn.put("query_vector", vector);
@@ -201,10 +231,10 @@ public class ChunkSearcher {
 		knn.put("filter", filter);
 		Map<String, Object> body = new LinkedHashMap<>();
 		body.put("size", search.candidates());
-		body.put("_source", SOURCE);
+		body.put("_source", source);
 		body.put("knn", knn);
 		List<Hit> hits = new ArrayList<>();
-		for (JsonNode hit : call(body)) hits.add(hit(hit, cosine(hit), null));
+		for (JsonNode hit : call(alias, body)) hits.add(hit(hit, cosine(hit), null));
 		return hits;
 	}
 
@@ -226,7 +256,7 @@ public class ChunkSearcher {
 			for (int rank = 0; rank < channel.size(); rank++) {
 				Hit hit = channel.get(rank);
 				String key = hit.chunkId();
-				merged.merge(key, hit, (a, b) -> new Hit(a.chunkId(), a.document(), a.runSeq(), a.seq(), a.loc(), a.content(),
+				merged.merge(key, hit, (a, b) -> new Hit(a.chunkId(), a.document(), a.version(), a.runSeq(), a.seq(), a.loc(), a.content(),
 						a.vectorScore() != null ? a.vectorScore() : b.vectorScore(),
 						a.keywordScore() != null ? a.keywordScore() : b.keywordScore()));
 				scores.merge(key, 1.0 / (search.rrfK() + rank + 1), Double::sum);
@@ -242,10 +272,6 @@ public class ChunkSearcher {
 					result.add(entry.getValue());
 				});
 		return result;
-	}
-
-	private Iterable<JsonNode> call(Map<String, Object> body) {
-		return call(settings.alias(), body);
 	}
 
 	/**
@@ -315,10 +341,11 @@ public class ChunkSearcher {
 		JsonNode source = hit.path("_source");
 		// chunk_id는 적재 때 정한 색인 문서 ID다. 다시 조립하지 않고 그대로 내보낸다(E가 출처로 저장하는 값).
 		String document = source.path(DOC_ID).asString("");
+		String version = source.path(KnowledgeChunkIndexContract.VER_ID).asString(null);
 		int runSeq = source.path(RUN_SEQ).asInt(), seq = source.path(SEQ).asInt();
 		String chunkId = source.path(CHUNK_ID).asString("");
 		// 비어 있으면(손으로 넣은 문서 등) 서로 다른 청크가 같은 키로 합쳐지지 않게 계약 규칙으로 만든다.
-		if (chunkId.isEmpty() && !document.isEmpty()) chunkId = chunkId(UUID.fromString(document), runSeq, seq);
-		return new Hit(chunkId, document, runSeq, seq, source.path(LOC).asString(""), source.path(CONTENT).asString(""), vectorScore, keywordScore);
+		if (chunkId.isEmpty() && !document.isEmpty()) chunkId = chunkId(UUID.fromString(version == null ? document : version), runSeq, seq);
+		return new Hit(chunkId, document, version, runSeq, seq, source.path(LOC).asString(""), source.path(CONTENT).asString(""), vectorScore, keywordScore);
 	}
 }

@@ -1,6 +1,6 @@
 /********************************************************
  파일명 : citations.ts (lib/chat)
- 설 명 : 근거(citations) 한 건을 다루는 작은 규칙들(이슈 #401). 방 문서 근거·웹 출처·방 대화 출처(이슈 #531)가 한 배열로 오므로
+ 설 명 : 근거(citations) 한 건을 다루는 작은 규칙들(이슈 #401). 방 문서 근거·웹 출처·방 대화 출처(이슈 #531)·서류철 근거(이슈 #537)가 한 배열로 오므로
  종류를 가리고(kind가 없던 과거 근거는 방 문서), 같은 근거를 합치는 키를 고르고, 웹 주소를 링크로 열어도
  되는지 판단한다. 방 문서 근거의 보안 등급(이슈 #544)도 여기서 고른다.
  *********************************************************/
@@ -11,6 +11,7 @@ import type { DocumentGrade } from '@/lib/api/thread-documents';
 export const DOCUMENT_CITATION = 'DOCUMENT';
 export const WEB_CITATION = 'WEB';
 export const CONVERSATION_CITATION = 'CONVERSATION';
+export const KNOWLEDGE_CITATION = 'KNOWLEDGE';
 
 /** 근거 종류. kind가 없던 과거 근거는 방 문서다. */
 export function citationKind(citation: Citation): string {
@@ -18,7 +19,7 @@ export function citationKind(citation: Citation): string {
 }
 
 /**
- * 같은 근거를 가리는 키. 방 문서는 청크(없으면 문서), 웹은 주소, 방 대화는 메시지다 — 같은 문서의 청크 여러 개가 하나로 뭉치지
+ * 같은 근거를 가리는 키. 방 문서와 서류철은 청크(없으면 문서), 웹은 주소, 방 대화는 메시지다 — 같은 문서의 청크 여러 개가 하나로 뭉치지
  * 않고, 웹 출처끼리도 docId가 없어 뭉치지 않게 한다. 둘 다 없으면 null이다.
  */
 export function citationKey(citation: Citation): string | null {

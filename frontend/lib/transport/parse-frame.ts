@@ -28,6 +28,8 @@ const citationSchema = z.object({
   read: z.boolean().nullable().optional(),
   msgId: z.string().nullable().optional(),
   grade: z.string().nullable().optional(),
+  node: z.string().nullable().optional(),
+  version: z.number().nullable().optional(),
 });
 
 /** 이슈 #10 코멘트에서 확정된 통합 답변 패킷 — chat.token/chat.done/(제안했던)chat.citation을

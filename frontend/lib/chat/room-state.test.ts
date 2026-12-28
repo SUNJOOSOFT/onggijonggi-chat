@@ -670,15 +670,19 @@ describe('applyFrame - chat.answer의 groundingNotice(이슈 #353)', () => {
     expect(chats(state)[0]).toMatchObject({ groundingNotice: 'unavailable' });
   });
 
-  it('한 번 정해진 안내는 이후 패킷이 null을 보내도 지워지지 않는다', () => {
-    const state = fold([
-      answer('', 'streaming', { groundingNotice: 'no_evidence' }),
-      answer('답변', 'done'),
-    ]);
-    expect(chats(state)[0]).toMatchObject({
-      content: '답변',
+  // 방 문서에서 못 찾은 뒤 서류철에서 찾는 일이 있다(이슈 #537). 서버는 프레임마다 지금의 안내를 싣는다.
+  it('안내는 나중에 온 프레임의 것을 따른다', () => {
+    const looking = answer('서류철도 찾아볼게요. ', 'streaming', {
       groundingNotice: 'no_evidence',
     });
+    expect(
+      chats(fold([looking, answer('기준은 500만 원이다', 'done')]))[0],
+    ).toMatchObject({ groundingNotice: null });
+    expect(
+      chats(
+        fold([looking, answer('', 'done', { groundingNotice: 'unavailable' })]),
+      )[0],
+    ).toMatchObject({ groundingNotice: 'unavailable' });
   });
 
   it('근거를 찾은 답변은 안내가 없다', () => {

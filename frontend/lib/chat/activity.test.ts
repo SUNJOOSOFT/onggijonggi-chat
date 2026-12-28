@@ -21,6 +21,9 @@ describe('activityLabel', () => {
     expect(activityLabel('WEB_SEARCH', '서울 날씨')).toBe(
       '웹 검색 중… 서울 날씨',
     );
+    expect(activityLabel('KNOWLEDGE_SEARCH', '연차')).toBe(
+      '서류철 찾는 중… 연차',
+    );
     expect(activityLabel('WEB_FETCH', 'https://example.org')).toBe(
       '페이지 읽는 중… https://example.org',
     );

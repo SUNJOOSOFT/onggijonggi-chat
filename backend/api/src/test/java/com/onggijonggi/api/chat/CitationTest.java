@@ -75,4 +75,17 @@ class CitationTest {
 		assertThat(conversation.msgId()).isEqualTo(msgId.toString());
 	}
 
+	/** 서류철 근거(이슈 #537)는 답할 때의 노드·버전을 갖는다. 그 칸이 없던 과거 근거는 null로 읽는다. */
+	@Test
+	void roundTripsKnowledgeCitations() {
+		UUID document = UUID.randomUUID();
+		Citation knowledge = Citation.knowledge(document, "예산 편성 규정", "발췌", 0.8, "v:1:0", "page=4", "재무팀", 3);
+
+		assertThat(Citation.fromSrcJson(objectMapper, objectMapper.writeValueAsString(List.of(knowledge)))).containsExactly(knowledge);
+		assertThat(knowledge.kind()).isEqualTo(Citation.KNOWLEDGE);
+		assertThat(knowledge.docId()).isEqualTo(document.toString());
+		assertThat(knowledge.grade()).isNull();
+		assertThat(Citation.fromSrcJson(objectMapper, "[{\"title\":\"규정.pdf\",\"snippet\":\"발췌\",\"score\":0.9}]")).singleElement()
+				.satisfies(past -> assertThat(past).extracting(Citation::node, Citation::version).containsOnlyNulls());
+	}
 }
