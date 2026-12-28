@@ -2,7 +2,7 @@
 
 /********************************************************
  파일명 : knowledge-admin.tsx (components/permissions)
- 설 명 : 전문가 지식 관리 화면(/admin/knowledge, 이슈 #538)의 틀. 회사를 한 번 고르면 [지침], [서류철], [스킬] 탭이 그 회사를 함께 쓴다.
+ 설 명 : 전문가 지식 관리 화면(/admin/knowledge, 이슈 #538)의 틀. 회사를 한 번 고르면 [지침], [서류철], [스킬], [기억] 탭이 그 회사를 함께 쓴다.
  탭은 주소(?tab=)에 담는다. 저장하지 않은 글이 있으면 회사나 탭을 바꾸거나 화면을 떠나기 전에 묻는다.
  *********************************************************/
 
@@ -14,6 +14,7 @@ import { Button } from '@/components/ui/button';
 import { type AgentTenant, listAgentTenants } from '@/lib/api/agents';
 import { AgentInstructions, type MarkDirty } from './agent-instructions-admin';
 import { KnowledgeDocuments } from './knowledge-documents';
+import { KnowledgeMemories, useMemoryCounts } from './knowledge-memories';
 import { KnowledgeSkills } from './knowledge-skills';
 import { messageOf } from './management-controls';
 import { TabList, tabPanel } from './tab-list';
@@ -27,6 +28,7 @@ const TABS = [
   { key: 'instructions', label: '지침' },
   { key: 'documents', label: '서류철' },
   { key: 'skills', label: '스킬' },
+  { key: 'memories', label: '기억' },
 ] as const;
 type Tab = (typeof TABS)[number]['key'];
 
@@ -35,6 +37,7 @@ export function KnowledgeAdmin() {
   const [tenantKey, setTenantKey] = useState('');
   const [error, setError] = useState('');
   const [retry, setRetry] = useState(0);
+  const [memoryCounts, reloadMemoryCounts] = useMemoryCounts(tenantKey);
   const [dirty, markDirty] = useDirtySlots();
   useLeaveGuard(dirty);
   const router = useRouter();
@@ -106,7 +109,13 @@ export function KnowledgeAdmin() {
             <TabList
               id="knowledge"
               label="전문가 지식 구분"
-              tabs={TABS}
+              tabs={TABS.map(({ key, label }) => ({
+                key,
+                label:
+                  key === 'memories' && memoryCounts?.waiting
+                    ? `${label} ${memoryCounts.waiting}`
+                    : label,
+              }))}
               selected={tab}
               onOpen={open}
             />
@@ -130,6 +139,14 @@ export function KnowledgeAdmin() {
                   tenant={tenant}
                   onDirty={markDirty}
                   mayLeave={mayLeave}
+                />
+              )}
+              {tab === 'memories' && (
+                <KnowledgeMemories
+                  key={tenantKey}
+                  tenant={tenant}
+                  counts={memoryCounts}
+                  reloadCounts={reloadMemoryCounts}
                 />
               )}
             </div>

@@ -235,7 +235,7 @@ class ThreadMemoryPostgresTest {
 	@Test void onlyLiveMemoriesOfTheSameNodeAndMarkAreCompared() {
 		indexed(save(manager, Agent.LAW, LIMIT_300).saved().id());
 		UUID cancelled = indexed(save(manager, Agent.FIN, LIMIT_300).saved().id());
-		service.cancel(room, cancelled, UUID.randomUUID(), manager);
+		service.cancel(room, cancelled, UUID.randomUUID(), manager, "CONFIRMED");
 		UUID here = room;
 		room = room(node("다른 팀"));
 		indexed(save(manager, Agent.FIN, LIMIT_300).saved().id());
@@ -371,8 +371,8 @@ class ThreadMemoryPostgresTest {
 		assertThat(row(old)).containsEntry("status", "CONFIRMED").containsEntry("vld_unt", null);
 
 		UUID request = UUID.randomUUID();
-		service.confirm(tenant, candidate, request, manager);
-		service.confirm(tenant, candidate, request, manager);
+		service.confirm(tenant, candidate, request, manager, ThreadMemoryService.Approval.AS_IS);
+		service.confirm(tenant, candidate, request, manager, ThreadMemoryService.Approval.AS_IS);
 
 		assertThat(row(old)).containsEntry("status", "REPLACED");
 		assertThat(row(candidate)).containsEntry("status", "CONFIRMED").containsEntry("apv_user_id", manager.userId()).containsEntry("exp_at", null);
@@ -382,18 +382,18 @@ class ThreadMemoryPostgresTest {
 	@Test void aCandidateIsNotConfirmedOnceItExpiredOrItsTargetEndedOrTheNodeClosed() {
 		UUID expired = save(member, Agent.FIN, "하나").saved().id();
 		jdbc.update("update knw_mem set exp_at = now() where id = ?", expired);
-		conflict(() -> service.confirm(tenant, expired, UUID.randomUUID(), manager));
+		conflict(() -> service.confirm(tenant, expired, UUID.randomUUID(), manager, ThreadMemoryService.Approval.AS_IS));
 
 		UUID old = save(manager, Agent.FIN, LIMIT_300).saved().id();
 		UUID replacing = replace(member, LIMIT_500, old.toString()).saved().id();
-		service.cancel(room, old, UUID.randomUUID(), manager);
-		conflict(() -> service.confirm(tenant, replacing, UUID.randomUUID(), manager));
+		service.cancel(room, old, UUID.randomUUID(), manager, "CONFIRMED");
+		refused("MEMORY_REPLACEMENT_GONE", () -> service.confirm(tenant, replacing, UUID.randomUUID(), manager, ThreadMemoryService.Approval.AS_IS));
 
 		UUID orphan = save(member, Agent.FIN, "둘").saved().id();
 		jdbc.update("delete from thr where id = ?", room);
 		jdbc.update("update wrk_node set status = 'INACTIVE', inactive_at = now() where id = ?", finance);
-		conflict(() -> service.confirm(tenant, orphan, UUID.randomUUID(), manager));
-		status(HttpStatus.NOT_FOUND, () -> service.confirm(tenant, UUID.randomUUID(), UUID.randomUUID(), manager));
+		refused("MEMORY_NODE_NOT_ATTACHABLE", () -> service.confirm(tenant, orphan, UUID.randomUUID(), manager, ThreadMemoryService.Approval.AS_IS));
+		status(HttpStatus.NOT_FOUND, () -> service.confirm(tenant, UUID.randomUUID(), UUID.randomUUID(), manager, ThreadMemoryService.Approval.AS_IS));
 	}
 
 	// ------------------------------------------------------------------ 취소와 만료
@@ -404,24 +404,24 @@ class ThreadMemoryPostgresTest {
 		CurrentActor other = join(actor());
 
 		for (UUID id : List.of(mine, managers))
-			status(HttpStatus.FORBIDDEN, () -> service.cancel(room, id, UUID.randomUUID(), other));
-		status(HttpStatus.FORBIDDEN, () -> service.cancel(room, managers, UUID.randomUUID(), member));
-		status(HttpStatus.NOT_FOUND, () -> service.cancel(room, mine, UUID.randomUUID(), actor()));
+			status(HttpStatus.FORBIDDEN, () -> service.cancel(room, id, UUID.randomUUID(), other, "CONFIRMED"));
+		status(HttpStatus.FORBIDDEN, () -> service.cancel(room, managers, UUID.randomUUID(), member, "CONFIRMED"));
+		status(HttpStatus.NOT_FOUND, () -> service.cancel(room, mine, UUID.randomUUID(), actor(), "CANDIDATE"));
 
 		UUID request = UUID.randomUUID();
-		service.cancel(room, mine, request, member);
-		service.cancel(room, mine, request, member);
-		service.cancel(room, managers, UUID.randomUUID(), manager);
+		service.cancel(room, mine, request, member, "CANDIDATE");
+		service.cancel(room, mine, request, member, "CANDIDATE");
+		service.cancel(room, managers, UUID.randomUUID(), manager, "CONFIRMED");
 
 		assertThat(row(mine)).containsEntry("status", "CANCELLED");
 		assertThat(audits(mine)).extracting(audit -> audit.get("evt_kind")).containsExactly("CREATED", "CANCELLED");
-		conflict(() -> service.cancel(room, mine, UUID.randomUUID(), member));
+		conflict(() -> service.cancel(room, mine, UUID.randomUUID(), member, "CANDIDATE"));
 	}
 
 	@Test void aMemoryOfAnotherRoomIsNotFound() {
 		UUID memory = save(manager, Agent.FIN, LIMIT_500).saved().id();
 		UUID other = room(finance);
-		status(HttpStatus.NOT_FOUND, () -> service.cancel(other, memory, UUID.randomUUID(), manager));
+		status(HttpStatus.NOT_FOUND, () -> service.cancel(other, memory, UUID.randomUUID(), manager, "CONFIRMED"));
 		assertThat(row(memory)).containsEntry("status", "CONFIRMED");
 	}
 
@@ -429,7 +429,7 @@ class ThreadMemoryPostgresTest {
 		UUID old = save(manager, Agent.FIN, LIMIT_300).saved().id();
 		UUID next = replace(manager, LIMIT_500, old.toString()).saved().id();
 
-		service.cancel(room, next, UUID.randomUUID(), manager);
+		service.cancel(room, next, UUID.randomUUID(), manager, "CONFIRMED");
 
 		assertThat(row(next)).containsEntry("status", "CANCELLED");
 		assertThat(row(old)).containsEntry("status", "CONFIRMED").containsEntry("vld_unt", null);
@@ -463,7 +463,7 @@ class ThreadMemoryPostgresTest {
 	@Test void theRecordKeepsAHashAndNeverTheSentence() {
 		UUID old = save(manager, Agent.FIN, LIMIT_300).saved().id();
 		UUID next = replace(manager, LIMIT_500, LIMIT_300).saved().id();
-		service.cancel(room, next, UUID.randomUUID(), manager);
+		service.cancel(room, next, UUID.randomUUID(), manager, "CONFIRMED");
 
 		assertThat(audits(next).get(0)).containsEntry("aft_content_hash",
 				ThreadDocumentService.digest((row(next).get("salt") + ":" + LIMIT_500).getBytes(StandardCharsets.UTF_8)));
@@ -483,7 +483,7 @@ class ThreadMemoryPostgresTest {
 		UUID answer = UUID.randomUUID();
 		var first = service.save(command(member, answer, "하나")).saved();
 		var second = service.save(command(member, answer, "둘")).saved();
-		service.cancel(room, first.id(), UUID.randomUUID(), member);
+		service.cancel(room, first.id(), UUID.randomUUID(), member, "CANDIDATE");
 
 		assertThat(service.byAnswer(List.of(answer, UUID.randomUUID()), member.subject())).containsOnlyKeys(answer).extractingByKey(answer)
 				.isEqualTo(List.of(new MemoryView(first.id(), "fin", "재무팀", "하나", "CANCELLED", false), second));
@@ -560,10 +560,10 @@ class ThreadMemoryPostgresTest {
 		indexed(save(member, Agent.FIN, "후보").saved().id());
 		UUID expired = indexed(save(member, Agent.FIN, "만료").saved().id());
 		jdbc.update("update knw_mem set status = 'EXPIRED' where id = ?", expired);
-		service.cancel(room, savedAt(finance, Agent.FIN, "취소"), UUID.randomUUID(), manager);
+		service.cancel(room, savedAt(finance, Agent.FIN, "취소"), UUID.randomUUID(), manager, "CONFIRMED");
 		UUID old = savedAt(finance, Agent.FIN, LIMIT_300);
 		UUID next = indexed(replace(manager, LIMIT_500, old.toString()).saved().id());
-		service.cancel(room, next, UUID.randomUUID(), manager);
+		service.cancel(room, next, UUID.randomUUID(), manager, "CONFIRMED");
 		assertThat(row(old)).containsEntry("status", "CONFIRMED");
 		next = indexed(replace(manager, LIMIT_500, old.toString()).saved().id());
 		jdbc.update("update knw_mem set vld_unt = now() - interval '1 second' where id = ?", savedAt(finance, Agent.FIN, "기간 끝"));
@@ -607,10 +607,10 @@ class ThreadMemoryPostgresTest {
 		jdbc.update("update knw_mem set vld_from = now() where id = ?", third);
 		assertThat(candidates(Agent.FIN)).containsExactly(third);
 
-		service.cancel(room, third, UUID.randomUUID(), manager);
+		service.cancel(room, third, UUID.randomUUID(), manager, "CONFIRMED");
 		assertThat(candidates(Agent.FIN)).as("취소하면 그 전으로 돌아간다").containsExactlyInAnyOrder(first, second);
 
-		service.cancel(room, second, UUID.randomUUID(), manager);
+		service.cancel(room, second, UUID.randomUUID(), manager, "CONFIRMED");
 		assertThat(candidates(Agent.FIN)).containsExactly(first);
 		assertThat(time(first, "vld_from")).isBeforeOrEqualTo(Instant.now());
 		assertThat(row(first)).containsEntry("status", "CONFIRMED").containsEntry("vld_unt", null);
@@ -622,7 +622,7 @@ class ThreadMemoryPostgresTest {
 		UUID next = replacedFrom(LocalDate.now().plusMonths(1), LIMIT_500, old);
 
 		assertThat(save(manager, Agent.FIN, LIMIT_300).similar()).isEmpty();
-		conflict(() -> service.cancel(room, old, UUID.randomUUID(), manager));
+		conflict(() -> service.cancel(room, old, UUID.randomUUID(), manager, "CONFIRMED"));
 		jdbc.update("update knw_mem set fact = null, salt = null where id = ?", old);
 		assertThat(candidates(Agent.FIN)).containsExactly(next);
 	}
@@ -723,16 +723,21 @@ class ThreadMemoryPostgresTest {
 				.isEqualTo(new ThreadMemoryService.Origin(manager.subject(), MemorySource.RoomState.DELETED, null, null));
 	}
 
-	/** 지금 보는 방의 답변에 쓰이지 않은 기억은, 그 기억이 나온 방에서 물어도 없는 것과 같다. 방에 들어올 수 없는 사람에게도 그렇다. */
-	@Test void onlyMemoriesCitedInTheViewedRoomAreExplained() {
+	/** 지금 보는 방의 답변에 쓰였거나 쓰일 수 있는 기억만 알려준다. 끝난 기억은 쓰인 방에서만 묻는다. 방에 들어올 수 없는 사람에게는 없는 것과 같다. */
+	@Test void onlyMemoriesCitedOrUsableInTheViewedRoomAreExplained() {
 		UUID memory = savedAt(finance, Agent.FIN, LIMIT_500);
 		UUID origin = room;
 		UUID citing = room(finance);
 		answered(citing, 1, memory);
 
-		status(HttpStatus.NOT_FOUND, () -> service.origin(origin, memory, manager));
+		status(HttpStatus.NOT_FOUND, () -> service.origin(room(node("다른 팀")), memory, manager));
 		status(HttpStatus.NOT_FOUND, () -> service.origin(citing, UUID.randomUUID(), manager));
 		status(HttpStatus.NOT_FOUND, () -> service.origin(citing, memory, actor()));
+		assertThat(service.origin(origin, memory, manager).roomState()).as("방 기억 목록에서").isEqualTo(MemorySource.RoomState.VISIBLE);
+
+		service.cancel(origin, memory, UUID.randomUUID(), manager, "CONFIRMED");
+		status(HttpStatus.NOT_FOUND, () -> service.origin(origin, memory, manager));
+		assertThat(service.origin(citing, memory, manager).roomState()).isEqualTo(MemorySource.RoomState.VISIBLE);
 	}
 
 	// ------------------------------------------------------------------ 겹친 요청
@@ -779,7 +784,7 @@ class ThreadMemoryPostgresTest {
 		try (Connection held = connect()) {
 			// 기록의 사슬 끝을 잡아 두면 확정이 상태를 바꾼 뒤 커밋 직전에 멈춘다.
 			execute(held, "select 1 from knw_adt_tail where tnn_id = '" + tenant + "' for update");
-			var confirming = threads.submit(() -> service.confirm(tenant, candidate, UUID.randomUUID(), manager));
+			var confirming = threads.submit(() -> service.confirm(tenant, candidate, UUID.randomUUID(), manager, ThreadMemoryService.Approval.AS_IS));
 			awaitLockWaits(1);
 			var deactivation = threads.submit(() -> workspaces.deactivateSubtree(
 					new WorkspaceManagementService.Actor(manager.userId(), manager.subject(), List.of("USER"), "req-" + UUID.randomUUID()), finance));
@@ -1008,7 +1013,10 @@ class ThreadMemoryPostgresTest {
 	}
 
 	private static void conflict(Runnable call) {
-		assertThatThrownBy(call::run).isInstanceOfSatisfying(ThreadDocumentException.class,
-				error -> assertThat(error.getCode()).isEqualTo("MEMORY_STATE_CONFLICT"));
+		refused("MEMORY_STATE_CONFLICT", call);
+	}
+
+	private static void refused(String code, Runnable call) {
+		assertThatThrownBy(call::run).isInstanceOfSatisfying(ThreadDocumentException.class, error -> assertThat(error.getCode()).isEqualTo(code));
 	}
 }

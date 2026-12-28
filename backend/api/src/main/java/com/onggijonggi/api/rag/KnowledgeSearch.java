@@ -8,6 +8,7 @@ import java.text.Normalizer;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.Callable;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -56,17 +57,26 @@ public class KnowledgeSearch {
 
 	/** 범위는 부를 때마다 다시 읽는다 — 턴이 시작된 뒤 지워지거나 바뀐 서류철을 쓰지 않는다. */
 	public Mono<Result> search(UUID thread, CurrentActor actor, Agent agent, String question) {
-		return Mono.fromCallable(() -> scopes.scope(thread, actor, agent))
+		return search("thread=" + thread, () -> scopes.scope(thread, actor, agent), question);
+	}
+
+	/** 방 없이 노드에서 볼 수 있는 서류철에서 찾는다. 관리 화면만 쓴다(#542). */
+	public Mono<Result> searchFrom(UUID tenant, UUID node, List<String> marks, String question) {
+		return search("node=" + node, () -> scopes.scope(tenant, node, marks), question);
+	}
+
+	private Mono<Result> search(String where, Callable<KnowledgeScope> range, String question) {
+		return Mono.fromCallable(range)
 				.subscribeOn(Schedulers.boundedElastic())
-				.flatMap(scope -> Mono.fromCallable(() -> run(thread, scope, question))
+				.flatMap(scope -> Mono.fromCallable(() -> run(where, scope, question))
 						.subscribeOn(scheduler)
 						.onErrorResume(RejectedExecutionException.class, full -> {
-							log.warn("서류철 검색 대기열이 가득 찼다: thread={}", thread);
+							log.warn("서류철 검색 대기열이 가득 찼다: {}", where);
 							return Mono.just(unavailable(SearchResult.Reason.OVERLOADED));
 						}));
 	}
 
-	private Result run(UUID thread, KnowledgeScope scope, String question) {
+	private Result run(String where, KnowledgeScope scope, String question) {
 		if (scope.targets().isEmpty()) return new Result(SearchResult.Status.NO_EVIDENCE, SearchResult.Reason.NO_MATCH, List.of());
 		try {
 			if (!embedder.configured()) throw new RagUnavailableException(SearchResult.Reason.NOT_CONFIGURED, "임베딩 주소(app.rag.embedding.url)가 비어 있다");
@@ -93,7 +103,7 @@ public class KnowledgeSearch {
 			return found.isEmpty() ? new Result(SearchResult.Status.NO_EVIDENCE, SearchResult.Reason.NO_MATCH, List.of())
 					: new Result(SearchResult.Status.FOUND, null, found);
 		} catch (RagUnavailableException unavailable) {
-			log.warn("서류철 검색을 끝내지 못했다: thread={} reason={} {}", thread, unavailable.reason(), unavailable.getMessage(),
+			log.warn("서류철 검색을 끝내지 못했다: {} reason={} {}", where, unavailable.reason(), unavailable.getMessage(),
 					unavailable.getCause());
 			return unavailable(unavailable.reason());
 		}

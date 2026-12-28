@@ -181,7 +181,7 @@ public class WorkspaceManagementService {
 			for (WorkspaceNode current : subtree) {
 				manage.require(actor.subject(), current);
 				undeclaredNode(declared, current);
-				// 방보다 먼저 알린다. 기억은 저장한 방에서 취소하므로, 방부터 지우면 취소할 길이 없어진다(#541).
+				// 방보다 먼저 알린다. 방부터 지우면 저장한 사람이 기억을 취소할 길이 없어지고 관리 화면만 남는다(#541·#542).
 				if (knowledge.attachedTo(current.getId())) throw RbacStateConflictException.knowledgeAttached();
 				if (knowledge.skillAttachedTo(current.getId())) throw RbacStateConflictException.skillAttached();
 				if (threads.existsByWorkspaceNodeId(current.getId())) throw conflict();

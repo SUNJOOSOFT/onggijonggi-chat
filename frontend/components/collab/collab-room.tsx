@@ -108,6 +108,7 @@ import {
 } from './message-time';
 import { ParticipantActionDialog } from './participant-action-dialog';
 import { PresenceAvatars } from './presence-avatars';
+import { RoomMemoriesButton } from './room-memories';
 import { SavedMemories } from './saved-memories';
 import { SkillDraftNote } from './skill-draft-note';
 import { extendSpeakerOrder, speakerColor } from './speaker-color';
@@ -700,6 +701,7 @@ export function CollabRoom({ threadId }: { threadId: string }) {
             canCall={connection === 'open'}
             onAfterClose={() => inputRef.current?.focus()}
           />
+          <RoomMemoriesButton threadId={threadId} />
           <ThreadDocumentsButton className="md:hidden" />
         </header>
 

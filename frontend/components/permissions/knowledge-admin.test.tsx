@@ -83,6 +83,15 @@ vi.mock('./knowledge-skills', () => ({
     </>
   ),
 }));
+vi.mock('./knowledge-memories', () => ({
+  useMemoryCounts: (tenantKey: string) => [
+    tenantKey === 'beta' ? { waiting: 3, nodes: {} } : null,
+    vi.fn(),
+  ],
+  KnowledgeMemories: ({ tenant }: { tenant: { name: string } }) => (
+    <p>기억 화면 {tenant.name}</p>
+  ),
+}));
 
 const tab = (name: string) => screen.getByRole('tab', { name });
 
@@ -129,6 +138,9 @@ it('기본은 지침이고, 탭을 바꾸면 주소가 바뀌며 고른 회사�
   fireEvent.keyDown(tab('서류철'), { key: 'ArrowRight' });
   await screen.findByText('스킬 화면 베타');
   fireEvent.keyDown(tab('스킬'), { key: 'ArrowRight' });
+  await screen.findByText('기억 화면 베타');
+  // 처리할 것의 수가 탭 이름에 붙는다.
+  fireEvent.keyDown(tab('기억 3'), { key: 'ArrowRight' });
   await screen.findByText('지침 화면 beta');
 });
 
@@ -151,7 +163,12 @@ it('주소의 탭으로 열고, 모르는 탭이면 지침을 연다', async () 
   render(<KnowledgeAdmin />);
   await screen.findByText('스킬 화면 에이스');
   cleanup();
-  address.query = 'tab=memory';
+  address.query = 'tab=memories';
+  render(<KnowledgeAdmin />);
+  await screen.findByText('기억 화면 에이스');
+  tab('기억');
+  cleanup();
+  address.query = 'tab=unknown';
   render(<KnowledgeAdmin />);
   await screen.findByText('지침 화면 acme');
 });

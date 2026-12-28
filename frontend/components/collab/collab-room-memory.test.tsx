@@ -165,6 +165,7 @@ describe('CollabRoom — 저장한 기억(이슈 #541)', () => {
       'room-1',
       'mem-1',
       expect.any(String),
+      'CONFIRMED',
     );
   });
 

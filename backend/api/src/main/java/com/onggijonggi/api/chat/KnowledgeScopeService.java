@@ -39,31 +39,35 @@ public class KnowledgeScopeService {
 	public KnowledgeScope scope(UUID thread, CurrentActor actor, Agent agent) {
 		return transactions.execute(tx -> {
 			Thr room = rooms.access(thread, actor);
-			return new KnowledgeScope(room.getTenantId(), targets(thread, agent));
+			List<String> marks = agent == null ? List.of("common") : List.of("common", agent.key());
+			return new KnowledgeScope(room.getTenantId(), targets(room.getWorkspaceNodeId(), marks));
 		});
+	}
+
+	/** 방 없이 노드에서 본 범위. 관리 화면이 기억과 견줄 서류철을 찾는 데 쓴다(#542). 부르는 쪽이 회사 관리자인지 확인한다. */
+	public KnowledgeScope scope(UUID tenant, UUID node, List<String> marks) {
+		return new KnowledgeScope(tenant, targets(node, marks));
 	}
 
 	/**
 	 * 현재 버전의 가장 큰 DONE 회차를 고른다. 버전의 상태는 보지 않는다 — 다시 처리하는 동안 PROCESSING이 되지만 앞 회차의 청크를 그대로 쓴다.
 	 */
-	private List<KnowledgeScope.Target> targets(UUID thread, Agent agent) {
-		String[] marks = agent == null ? new String[] {"common"} : new String[] {"common", agent.key()};
+	private List<KnowledgeScope.Target> targets(UUID node, List<String> marks) {
 		return jdbc.query("select " + KnowledgeGrade.COLUMNS + """
 				, d.id, d.title, v.id as ver_id, v.ver_seq, n.name as node_name, nullif(t.ctg, ?) as ctg, r.run_seq, r.emb_mdl, r.emb_dim
-				from thr h
-				join wrk_node room on room.id = h.wrk_node_id
-				join knw_doc d on d.tnn_id = h.tnn_id and d.status = 'ACTIVE' and d.agn && ?
+				from wrk_node room
+				join knw_doc d on d.tnn_id = room.tnn_id and d.status = 'ACTIVE' and d.agn && ?
 				join wrk_node n on n.id = d.wrk_node_id and (n.id = any(room.path) or n.kind = 'COMMON')
 				join knw_doc_ver v on v.id = d.cur_ver_id
 				join lateral (select run_seq, emb_mdl, emb_dim from knw_doc_run where doc_id = d.id and ver_id = d.cur_ver_id and status = 'DONE'
 				    order by run_seq desc limit 1) r on true
 				left join knw_doc_tag t on t.ver_id = v.id
-				where h.id = ?
+				where room.id = ?
 				order by array_position(room.path, n.id) desc nulls last, d.updated_at desc, d.id""",
 				statement -> {
 					statement.setString(1, TagPrompt.UNCLASSIFIED);
-					statement.setArray(2, statement.getConnection().createArrayOf("text", marks));
-					statement.setObject(3, thread);
+					statement.setArray(2, statement.getConnection().createArrayOf("text", marks.toArray()));
+					statement.setObject(3, node);
 				},
 				(rs, row) -> {
 					KnowledgeGrade grade = KnowledgeGrade.read(rs, grades.taggingEnabled());

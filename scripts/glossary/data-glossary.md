@@ -47,6 +47,7 @@ DB 테이블·컬럼과 ES 필드 이름은 **snake_case**로 쓰고, `_`로 분
 | `drc` | `direct` | 1:1 | 알고리즘 | - |
 | `doc` | `document` | 문서 | 예외 | 관용어 — 알고리즘은 `dcm` |
 | `drf` | `draft` | 초안 | 알고리즘 | - |
+| `edt` | `edited` | 고침 | 알고리즘 | - |
 | `emb` | `embedding` | 임베딩 | 알고리즘 | - |
 | `end` | `end` | 종료 | 알고리즘 | - |
 | `ended` | `ended` | 종료됨 | 예외 | 알고리즘 결과가 `end`(원형)와 충돌. `ended_at` 대칭, 기존 `created`/`updated`/`deleted`/`locked`/`archived`와 동일 패턴 |
@@ -88,6 +89,7 @@ DB 테이블·컬럼과 ES 필드 이름은 **snake_case**로 쓰고, `_`로 분
 | `name` | `name` | 이름 | 알고리즘 | - |
 | `next` | `next` | 다음 | 알고리즘 | - |
 | `node` | `node` | 노드 | 알고리즘 | - |
+| `obj` | `objection` | 이의 요청 | 알고리즘 | - |
 | `org` | `original` | 원본 | 알고리즘 | - |
 | `otc` | `outcome` | 결과 | 알고리즘 | - |
 | `out` | `output` | 출력 | 예외 | 알고리즘 결과 `otp`는 일회용 비밀번호(OTP)와 혼동 |
@@ -99,6 +101,7 @@ DB 테이블·컬럼과 ES 필드 이름은 **snake_case**로 쓰고, `_`로 분
 | `pnd` | `pending` | 대기 중 | 알고리즘 | - |
 | `pnn` | `pinned` | 고정됨 | 알고리즘 | - |
 | `prv` | `previous` | 직전 | 알고리즘 | - |
+| `prc` | `process` | 처리 | 알고리즘 | - |
 | `qst` | `question` | 질문 | 알고리즘 | - |
 | `rank` | `rank` | 직급 | 알고리즘 | - |
 | `read` | `read` | 읽음 | 알고리즘 | - |

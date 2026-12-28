@@ -1,0 +1,1091 @@
+package com.onggijonggi.api.chat;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.tuple;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.reset;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import com.onggijonggi.api.auth.CurrentActor;
+import com.onggijonggi.api.authz.DirectManageAuthorizer;
+import com.onggijonggi.api.authz.RbacPolicyRefresh;
+import com.onggijonggi.api.authz.WorkspaceAuthorizer;
+import com.onggijonggi.api.authz.WorkspaceManagementService;
+import com.onggijonggi.api.chat.ThreadMemoryService.Approval;
+import com.onggijonggi.api.rag.ChunkSearcher;
+import com.onggijonggi.api.rag.KnowledgeSearch;
+import com.onggijonggi.api.rag.MemorySearcher;
+import com.onggijonggi.api.rag.RagUnavailableException;
+import com.onggijonggi.api.rag.SearchResult;
+import com.onggijonggi.common.authz.Tenant;
+import com.onggijonggi.common.authz.TenantRepository;
+import com.onggijonggi.common.authz.TenantStatus;
+import com.onggijonggi.common.authz.WorkspaceNode;
+import com.onggijonggi.common.authz.WorkspaceNodeKind;
+import com.onggijonggi.common.authz.WorkspaceNodeRepository;
+import com.onggijonggi.common.authz.WorkspaceNodeStatus;
+import com.onggijonggi.common.chat.domain.Thr;
+import com.onggijonggi.common.chat.domain.ThrMbr;
+import com.onggijonggi.common.chat.domain.ThrMbrRole;
+import com.onggijonggi.common.chat.persistence.ThrMbrRepository;
+import com.onggijonggi.common.chat.persistence.ThrRepository;
+import com.onggijonggi.common.knowledge.KnowledgeRequestConflictException;
+import com.onggijonggi.common.knowledge.KnowledgeTargetKind;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.SQLException;
+import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.annotation.Import;
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.web.server.ResponseStatusException;
+import org.testcontainers.containers.PostgreSQLContainer;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+import reactor.core.publisher.Mono;
+import tools.jackson.databind.json.JsonMapper;
+
+/**
+ * Class Name : KnowledgeMemoryPostgresTest.java
+ * Description : 기억 관리(#542)를 최신 스키마(PostgreSQL 16)에서 확인한다 — 고쳐 승인·반려·고치기·취소·옮기기·완전 삭제, 이의 요청, 방 기억 목록,
+ *               관리 화면의 조회와 지식 감사가 내보내는 범위, 겹친 요청. 저장과 답변에 쓰기는 ThreadMemoryPostgresTest가 본다.
+ */
+@SpringBootTest
+@ActiveProfiles("test")
+@Import({FakeChatModelConfig.class, FakeJwtDecoderConfig.class, FakeKeycloakAdminConfig.class})
+@Testcontainers(disabledWithoutDocker = true)
+class KnowledgeMemoryPostgresTest {
+
+	@Container static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>("postgres:16-alpine")
+			.withDatabaseName("knowledge_memories").withUsername("test").withPassword("test");
+
+	@DynamicPropertySource static void properties(DynamicPropertyRegistry registry) {
+		registry.add("spring.datasource.url", POSTGRES::getJdbcUrl);
+		registry.add("spring.datasource.username", POSTGRES::getUsername);
+		registry.add("spring.datasource.password", POSTGRES::getPassword);
+		registry.add("spring.datasource.driver-class-name", () -> "org.postgresql.Driver");
+		registry.add("spring.flyway.enabled", () -> "true");
+		registry.add("spring.jpa.hibernate.ddl-auto", () -> "validate");
+	}
+
+	private static final String OLD = "품의 기준은 300만 원이다";
+	private static final String NEW = "품의 기준은 500만 원이다";
+	private static final String LATEST = "품의 기준은 700만 원이다";
+
+	@Autowired ThreadMemoryService service;
+	@Autowired KnowledgeMemoryService reads;
+	@Autowired KnowledgeAuditService audits;
+	@Autowired WorkspaceManagementService workspaces;
+	@Autowired TenantRepository tenants;
+	@Autowired WorkspaceNodeRepository nodes;
+	@Autowired ThrRepository rooms;
+	@Autowired ThrMbrRepository members;
+	@Autowired JdbcTemplate jdbc;
+	@MockitoBean DirectManageAuthorizer manage;
+	@MockitoBean WorkspaceAuthorizer view;
+	@MockitoBean MemorySearcher searcher;
+	@MockitoBean KnowledgeSearch documents;
+	@MockitoBean RbacPolicyRefresh refresh;
+
+	private final ExecutorService threads = Executors.newFixedThreadPool(4);
+	private String tenantKey;
+	private UUID tenant;
+	private WorkspaceNode root;
+	private UUID common;
+	private UUID finance;
+	private UUID sales;
+	private UUID room;
+	/** 방의 노드를 관리한다. */
+	private CurrentActor manager;
+	private CurrentActor member;
+	/** 회사 관리자. 어느 방에도 없고 노드의 관리자도 아니다. */
+	private CurrentActor admin;
+
+	@BeforeEach void setUp() {
+		reset(manage, view, searcher, documents);
+		when(view.canViewBlocking(anyString(), any())).thenReturn(true);
+		when(searcher.model()).thenReturn("model");
+		company();
+		manager = actor();
+		member = actor();
+		admin = actor();
+		when(manage.hasDirectManage(eq(manager.subject()), any())).thenReturn(true);
+		room = room(finance);
+	}
+
+	@AfterEach void tearDown() {
+		threads.shutdownNow();
+	}
+
+	// ------------------------------------------------------------------ 승인과 반려
+
+	@Test void anAdministratorEditsAndMovesACandidateWhileApprovingIt() {
+		UUID candidate = save(member, OLD);
+		UUID request = UUID.randomUUID();
+		Approval edited = new Approval("  품의 기준은  500만 원이다 ", sales, false);
+
+		service.confirm(tenant, candidate, request, admin, edited);
+		service.confirm(tenant, candidate, request, admin, edited);
+
+		assertThat(row(candidate)).containsEntry("status", "CONFIRMED").containsEntry("fact", NEW).containsEntry("wrk_node_id", sales)
+				.containsEntry("apv_user_id", admin.userId()).containsEntry("user_id", member.userId());
+		assertThat(actions(candidate)).containsExactly("CREATED", "CONFIRMED");
+		assertThatThrownBy(() -> service.confirm(tenant, candidate, request, admin, new Approval(LATEST, sales, false)))
+				.isInstanceOf(KnowledgeRequestConflictException.class);
+	}
+
+	/** 승인하면서 바꾼 글과 노드는 관리자가 정한 것이다. 요청한 사람이 끝내지 못하고, 원래 방의 다른 참여자에게 보이지 않는다. */
+	@Test void whatAnAdministratorChangedWhileApprovingIsNoLongerTheRequesters() {
+		for (Approval approval : List.of(new Approval(NEW, null, false), new Approval(null, sales, false))) {
+			UUID answer = UUID.randomUUID();
+			UUID candidate = save(member, OLD, UUID.randomUUID(), answer, null, null);
+			assertThat(service.byAnswer(List.of(answer), member.subject())).containsKey(answer);
+			service.confirm(tenant, candidate, UUID.randomUUID(), admin, approval);
+
+			status(HttpStatus.FORBIDDEN, () -> service.cancel(room, candidate, UUID.randomUUID(), member, "CONFIRMED"));
+			assertThat(service.byAnswer(List.of(answer), member.subject())).isEmpty();
+			assertThat(service.inRoom(room, member).requests()).filteredOn(mine -> mine.id().equals(candidate)).singleElement()
+					.satisfies(mine -> assertThat(mine.status()).isEqualTo("CONFIRMED"));
+			if (approval.node() == null) object(member, candidate, "틀림", null);
+			assertThat(row(candidate)).containsEntry("status", "CONFIRMED");
+		}
+
+		UUID answer = UUID.randomUUID();
+		UUID asIs = save(member, LATEST, UUID.randomUUID(), answer, null, null);
+		service.confirm(tenant, asIs, UUID.randomUUID(), admin, new Approval(LATEST, finance, false));
+		assertThat(service.byAnswer(List.of(answer), member.subject()).get(answer)).extracting(MemoryView::cancellable).containsExactly(true);
+		service.cancel(room, asIs, UUID.randomUUID(), member, "CONFIRMED");
+		assertThat(row(asIs)).containsEntry("status", "CANCELLED");
+	}
+
+	/** 승인 요청으로 보이는 화면에서 누른 취소가, 그사이 확정된 기억을 끝내지 않는다. */
+	@Test void aStaleScreenDoesNotEndAMemoryThatWasJustApproved() {
+		for (Approval approval : List.of(Approval.AS_IS, new Approval(LATEST, null, false))) {
+			UUID candidate = save(member, NEW);
+			service.confirm(tenant, candidate, UUID.randomUUID(), admin, approval);
+			refused("MEMORY_STATE_CONFLICT", () -> service.cancel(room, candidate, UUID.randomUUID(), member, "CANDIDATE"));
+			refused("MEMORY_STATE_CONFLICT", () -> service.correct(room, candidate, UUID.randomUUID(), manager, "CANDIDATE", finance, null));
+			assertThat(row(candidate)).containsEntry("status", "CONFIRMED");
+		}
+		UUID request = UUID.randomUUID();
+		UUID waiting = save(member, OLD);
+		service.cancel(room, waiting, request, member, "CANDIDATE");
+		service.cancel(room, waiting, request, member, "CANDIDATE");
+		assertThat(actions(waiting)).containsExactly("CREATED", "CANCELLED");
+	}
+
+	@Test void aCandidateOfAClosedNodeIsApprovedOnlyByMovingIt() {
+		UUID candidate = save(member, NEW);
+		jdbc.update("delete from thr where id = ?", room);
+		close(finance);
+
+		refused("MEMORY_NODE_NOT_ATTACHABLE", () -> approve(candidate));
+		for (UUID node : List.of(common, root.getId()))
+			refused("MEMORY_NODE_NOT_ATTACHABLE", () -> service.confirm(tenant, candidate, UUID.randomUUID(), admin, new Approval(null, node, false)));
+		assertThat(reads.waiting(tenantKey).candidates()).singleElement().satisfies(item -> assertThat(item.nodeActive()).isFalse());
+
+		service.confirm(tenant, candidate, UUID.randomUUID(), admin, new Approval(null, sales, false));
+		assertThat(row(candidate)).containsEntry("status", "CONFIRMED").containsEntry("wrk_node_id", sales);
+	}
+
+	/** 대체하려던 기억이 끝났으면 알고서 확정하게 한다. 그렇게 확정한 것을 취소해도 상관없는 옛 기억이 되살아나지 않는다. */
+	@Test void approvingWithoutReplacingCutsTheTieToTheOldMemory() {
+		UUID old = save(manager, OLD);
+		UUID candidate = replacing(member, NEW, old);
+		assertThat(reads.waiting(tenantKey).candidates()).extracting(KnowledgeMemoriesView.Item::previousNodeId).containsExactly(finance);
+		refused("MEMORY_STATE_CONFLICT", () -> service.confirm(tenant, candidate, UUID.randomUUID(), admin, new Approval(null, null, true)));
+		UUID winner = replacing(manager, LATEST, old);
+		refused("MEMORY_REPLACEMENT_GONE", () -> approve(candidate));
+		assertThat(reads.waiting(tenantKey).candidates()).singleElement().satisfies(item -> {
+			assertThat(item.previousFact()).isEqualTo(OLD);
+			assertThat(item.replaces()).isTrue();
+			assertThat(item.previousNodeId()).as("이미 끝난 기억").isNull();
+		});
+
+		service.confirm(tenant, candidate, UUID.randomUUID(), admin, new Approval(null, null, true));
+		assertThat(row(candidate)).containsEntry("status", "CONFIRMED").containsEntry("prv_id", null);
+		service.withdraw(tenant, candidate, UUID.randomUUID(), admin, finance, null);
+		assertThat(row(old)).containsEntry("status", "REPLACED");
+		assertThat(row(winner)).containsEntry("status", "CONFIRMED");
+	}
+
+	@Test void aRejectedCandidateKeepsTheReasonForTheRequester() {
+		UUID candidate = save(member, NEW);
+		UUID request = UUID.randomUUID();
+		service.reject(tenant, candidate, request, admin, "근거가  없습니다");
+		service.reject(tenant, candidate, request, admin, "근거가 없습니다");
+
+		assertThat(service.inRoom(room, member).requests()).singleElement().satisfies(mine -> {
+			assertThat(mine.status()).isEqualTo("REJECTED");
+			assertThat(mine.reason()).isEqualTo("근거가 없습니다");
+		});
+		assertThatThrownBy(() -> service.reject(tenant, candidate, request, admin, "다른 이유")).isInstanceOf(KnowledgeRequestConflictException.class);
+		refused("MEMORY_STATE_CONFLICT", () -> service.reject(tenant, candidate, UUID.randomUUID(), admin, "이유"));
+		for (String bad : new String[] { null, " ", "가".repeat(301) })
+			refused("MEMORY_TEXT_INVALID", () -> service.reject(tenant, candidate, UUID.randomUUID(), admin, bad));
+		assertThat(audit()).noneMatch(line -> line.contains("근거가"));
+	}
+
+	// ------------------------------------------------------------------ 고치기와 취소
+
+	/** 고친 기억은 고친 사람의 것이다. 원래 요청한 사람이 정정을 취소하거나, 옛 답변 아래에 새 문장이 나타나지 않는다. */
+	@Test void aCorrectionBelongsToTheAdministratorAndKeepsItsOrigin() {
+		UUID answer = UUID.randomUUID();
+		UUID origin = UUID.randomUUID();
+		UUID old = save(member, OLD, origin, answer, null, null);
+		approve(old);
+		UUID request = UUID.randomUUID();
+		service.rewrite(tenant, old, request, admin, finance, NEW, null);
+		service.rewrite(tenant, old, request, admin, finance, NEW, null);
+
+		UUID next = successor(old);
+		assertThat(row(old)).containsEntry("status", "REPLACED");
+		assertThat(row(next)).containsEntry("status", "CONFIRMED").containsEntry("fact", NEW).containsEntry("user_id", admin.userId())
+				.containsEntry("thr_id", room).containsEntry("msg_id", origin).containsEntry("ans_msg_id", answer).containsEntry("call_agn", "fin");
+		assertThat(row(next).get("salt")).isNotEqualTo(row(old).get("salt"));
+		status(HttpStatus.FORBIDDEN, () -> service.cancel(room, next, UUID.randomUUID(), member, "CONFIRMED"));
+		assertThat(service.byAnswer(List.of(answer), member.subject()).get(answer)).extracting(MemoryView::id).containsExactly(old);
+		assertThat(service.inRoom(room, member).requests()).as("끝난 요청").isEmpty();
+		assertThatThrownBy(() -> service.rewrite(tenant, old, request, admin, finance, LATEST, null)).isInstanceOf(KnowledgeRequestConflictException.class);
+		refused("MEMORY_STATE_CONFLICT", () -> service.rewrite(tenant, next, UUID.randomUUID(), admin, finance, NEW, null));
+		refused("MEMORY_STATE_CONFLICT", () -> service.rewrite(tenant, old, UUID.randomUUID(), admin, finance, LATEST, null));
+	}
+
+	@Test void correctingAFactThatHasNotStartedKeepsItsStart() {
+		UUID old = save(manager, OLD, UUID.randomUUID(), UUID.randomUUID(), LocalDate.now().plusMonths(1), null);
+		service.rewrite(tenant, old, UUID.randomUUID(), admin, finance, NEW, null);
+		assertThat(row(successor(old)).get("vld_from")).isEqualTo(row(old).get("vld_from"));
+		assertThat(usable(room)).containsExactly(NEW);
+	}
+
+	/** 방을 지운 뒤에도 거둘 길이 있어야 노드를 정리할 수 있다. */
+	@Test void aMemoryIsCancelledAfterItsRoomIsGoneAndThenTheNodeCloses() {
+		UUID memory = save(manager, NEW);
+		jdbc.update("delete from thr where id = ?", room);
+		var actor = new WorkspaceManagementService.Actor(admin.userId(), admin.subject(), List.of("PLATFORM_ADMIN"), "req-" + UUID.randomUUID());
+		assertThatThrownBy(() -> workspaces.deactivateSubtree(actor, finance)).hasFieldOrPropertyWithValue("code", "WORKSPACE_HAS_KNOWLEDGE");
+
+		service.withdraw(tenant, memory, UUID.randomUUID(), admin, finance, null);
+
+		assertThat(row(memory)).containsEntry("status", "CANCELLED");
+		workspaces.deactivateSubtree(actor, finance);
+		assertThat(jdbc.queryForObject("select status from wrk_node where id = ?", String.class, finance)).isEqualTo("INACTIVE");
+	}
+
+	@Test void aCandidateIsRejectedRatherThanCancelledByAnAdministrator() {
+		UUID candidate = save(member, NEW);
+		refused("MEMORY_STATE_CONFLICT", () -> service.withdraw(tenant, candidate, UUID.randomUUID(), admin, finance, null));
+	}
+
+	// ------------------------------------------------------------------ 옮기기
+
+	@Test void movingChangesWhereAMemoryIsUsedAndCancellingItThenRestoresNothing() {
+		UUID old = save(manager, OLD);
+		UUID next = replacing(manager, NEW, old);
+		assertThat(item(next).revives()).isTrue();
+		UUID request = UUID.randomUUID();
+		service.move(tenant, next, request, admin, finance, sales);
+		service.move(tenant, next, request, admin, finance, sales);
+
+		assertThat(usable(room)).isEmpty();
+		assertThat(usable(room(sales))).containsExactly(NEW);
+		assertThat(reads.confirmed(tenantKey, sales)).singleElement().satisfies(item -> assertThat(item.revives()).isFalse());
+		refused("MEMORY_STATE_CONFLICT", () -> service.move(tenant, next, UUID.randomUUID(), admin, finance, sales));
+		for (UUID node : List.of(common, root.getId()))
+			refused("MEMORY_NODE_NOT_ATTACHABLE", () -> service.move(tenant, next, UUID.randomUUID(), admin, sales, node));
+
+		service.withdraw(tenant, next, UUID.randomUUID(), admin, sales, null);
+		assertThat(row(old)).as("다른 노드의 옛 기억은 그대로").containsEntry("status", "REPLACED");
+	}
+
+	/** 옮긴 범위는 관리자가 정한 것이라 옮겨 승인한 것과 같다. 방의 노드 경로 안이면 이의 요청은 남길 수 있다. */
+	@Test void aMovedMemoryIsNoLongerTheRequesters() {
+		WorkspaceNode team = child(nodes.findById(finance).orElseThrow(), "팀");
+		room = room(team.getId());
+		UUID answer = UUID.randomUUID();
+		UUID memory = save(member, OLD, UUID.randomUUID(), answer, null, null);
+		approve(memory);
+		assertThat(service.byAnswer(List.of(answer), member.subject())).containsKey(answer);
+
+		service.move(tenant, memory, UUID.randomUUID(), admin, team.getId(), finance);
+
+		assertThat(service.byAnswer(List.of(answer), member.subject())).isEmpty();
+		status(HttpStatus.FORBIDDEN, () -> service.cancel(room, memory, UUID.randomUUID(), member, "CONFIRMED"));
+		object(member, memory, "틀림", null);
+		assertThat(row(memory)).containsEntry("status", "CONFIRMED");
+	}
+
+	/** 옮겨진 기억을 낡은 창에서 끝내면 두 조직 모두에서 사라진다. 옮긴 쪽을 보고 누른 것만 받고, 앞서 끝난 요청의 재전송은 앞 결과다. */
+	@Test void aStaleScreenDoesNotEndAMemoryThatWasMoved() {
+		WorkspaceNode team = child(nodes.findById(finance).orElseThrow(), "팀");
+		room = room(team.getId());
+		UUID memory = save(manager, OLD);
+		service.move(tenant, memory, UUID.randomUUID(), admin, team.getId(), finance);
+
+		for (Runnable stale : List.<Runnable>of(
+				() -> service.withdraw(tenant, memory, UUID.randomUUID(), admin, team.getId(), null),
+				() -> service.rewrite(tenant, memory, UUID.randomUUID(), admin, team.getId(), NEW, null),
+				() -> service.correct(room, memory, UUID.randomUUID(), manager, "CONFIRMED", team.getId(), null),
+				() -> service.correct(room, memory, UUID.randomUUID(), manager, "CONFIRMED", team.getId(), NEW),
+				() -> service.cancel(room, memory, UUID.randomUUID(), manager, "CONFIRMED")))
+			refused("MEMORY_STATE_CONFLICT", stale);
+		assertThat(row(memory)).containsEntry("status", "CONFIRMED");
+		assertThat(service.inRoom(room, manager).memories()).extracting(RoomMemoriesView.Usable::nodeId).containsExactly(finance);
+
+		UUID request = UUID.randomUUID();
+		service.rewrite(tenant, memory, request, admin, finance, NEW, null);
+		UUID next = successor(memory);
+		service.move(tenant, next, UUID.randomUUID(), admin, finance, sales);
+		service.rewrite(tenant, memory, request, admin, finance, NEW, null);
+		service.withdraw(tenant, next, UUID.randomUUID(), admin, sales, null);
+		assertThat(row(next)).containsEntry("status", "CANCELLED");
+	}
+
+	// ------------------------------------------------------------------ 지식 감사(#546)
+
+	/** 감사자는 방 참여자가 아니다. 기억을 바꾸는 모든 길의 기록에서 글과 이유, 방을 알 수 없어야 한다. */
+	@Test void theAuditShowsWhatHappenedButNoTextReasonOrRoom() {
+		UUID rejected = save(member, "비밀 후보");
+		service.reject(tenant, rejected, UUID.randomUUID(), admin, "비밀 반려 이유");
+		UUID candidate = save(member, "비밀 초안");
+		service.confirm(tenant, candidate, UUID.randomUUID(), admin, new Approval("비밀 기억", null, false));
+		object(member, candidate, "비밀 이의", "비밀 제안");
+		service.rejectObjection(tenant, objection(candidate), UUID.randomUUID(), admin, "비밀 답");
+		object(member, candidate, "비밀 이의", "비밀 제안");
+		service.rewrite(tenant, candidate, UUID.randomUUID(), admin, finance, "비밀 제안", objection(candidate));
+		UUID next = successor(candidate);
+		service.move(tenant, next, UUID.randomUUID(), admin, finance, sales);
+		service.purge(tenant, next, UUID.randomUUID(), admin, "CONFIRMED");
+
+		KnowledgeAuditView.Changes shown = audits.changes(tenantKey, manager,
+				new KnowledgeAuditService.Filter(false, KnowledgeTargetKind.MEMORY, null, null, null, null, true, null)).block();
+
+		assertThat(shown.next()).isNull();
+		assertThat(shown.items()).hasSize(audit().size());
+		assertThat(shown.items()).extracting(KnowledgeAuditView.Change::action).contains("CREATED", "REJECTED", "CONFIRMED", "OBJECTED",
+				"OBJECTION_REJECTED", "OBJECTION_ACCEPTED", "REPLACED", "NODE_MOVED", "DELETED");
+		assertThat(shown.items()).allSatisfy(change -> {
+			assertThat(change.title()).isNull();
+			assertThat(change.reason()).isNull();
+			assertThat(change.openable()).isFalse();
+		});
+		assertThat(new JsonMapper().writeValueAsString(shown)).doesNotContain("비밀", room.toString());
+	}
+
+	// ------------------------------------------------------------------ 완전 삭제
+
+	@Test void purgingLeavesTheSentenceNowhere() {
+		UUID old = save(manager, OLD);
+		object(member, old, "기준이 바뀌었습니다", NEW);
+		UUID next = replacing(manager, NEW, old);
+		object(member, next, "비밀 이유", LATEST);
+		service.rejectObjection(tenant, objection(next), UUID.randomUUID(), admin, "비밀 답");
+		UUID request = UUID.randomUUID();
+
+		service.purge(tenant, next, request, admin, "CONFIRMED");
+		service.purge(tenant, next, request, admin, "CONFIRMED");
+
+		assertThat(row(next)).containsEntry("status", "CANCELLED").containsEntry("fact", null).containsEntry("salt", null);
+		assertThat(row(old)).as("쓰이던 기억을 지우면 취소처럼 이전 것이 살아난다").containsEntry("status", "CONFIRMED");
+		List<String> everything = new ArrayList<>(audit());
+		for (String table : List.of("knw_mem", "knw_mem_obj"))
+			everything.addAll(jdbc.queryForList("select row_to_json(t)::text from " + table + " t where tnn_id = ?", String.class, tenant));
+		assertThat(everything).noneMatch(line -> line.contains("500만") || line.contains("700만") || line.contains("비밀"));
+		assertThat(actions(next)).contains("DELETED");
+		refused("MEMORY_STATE_CONFLICT", () -> service.purge(tenant, next, UUID.randomUUID(), admin, "CANCELLED"));
+		assertThat(reads.ended(tenantKey, null)).as("이미 지운 것").isEmpty();
+		assertThat(service.inRoom(room, member).objections()).extracting(RoomMemoriesView.Objection::fact).containsExactly(null, OLD);
+	}
+
+	/** 지운 문장이나 거기서 다듬은 제안은 다른 기억에 달린 이의 요청에도 남지 않는다. salt가 남으면 변경 기록의 해시로 맞춰 볼 수 있다. */
+	@Test void purgingErasesObjectionsOnOtherMemoriesThatCarryTheSentence() {
+		// 뒤를 이은 기억에 옛 문장으로 되돌려 달라고 한 것
+		UUID first = save(manager, OLD);
+		UUID second = replacing(manager, NEW, first);
+		UUID back = object(member, second, "되돌려 주세요", "  품의 기준은   300만 원이다");
+		// 관계없는 기억에 같은 문장을 제안한 것. 아직 열려 있다
+		UUID other = save(manager, "다른 사실");
+		UUID open = object(member, other, "이게 맞습니다", OLD);
+		UUID unrelated = object(join(actor()), other, "그대로 둘 이유", "그대로 둘 문장");
+		service.rejectObjection(tenant, back, UUID.randomUUID(), admin, "아닙니다");
+
+		service.purge(tenant, first, UUID.randomUUID(), admin, "REPLACED");
+
+		for (UUID erased : List.of(back, open)) assertErased(erased);
+		assertThat(objectionRow(unrelated)).containsEntry("rsn", "그대로 둘 이유").containsEntry("fact", "그대로 둘 문장").doesNotContainEntry("salt", null);
+		assertThat(reads.waiting(tenantKey).objections()).extracting(KnowledgeMemoriesView.Objection::id, KnowledgeMemoriesView.Objection::reason)
+				.containsExactly(tuple(open, null), tuple(unrelated, "그대로 둘 이유"));
+		service.rejectObjection(tenant, open, UUID.randomUUID(), admin, "맞는 기억입니다");
+		assertThat(objectionRow(open)).containsEntry("status", "REJECTED");
+	}
+
+	/** 관리자가 제안을 다듬어 받아들였으면 문장이 서로 다르다. 되살아난 뒤 따로 받아들인 요청은 다른 기억의 것이다. */
+	@Test void purgingErasesTheProposalTheMemoryCameFromAndNoOther() {
+		UUID memory = save(manager, OLD);
+		UUID earlier = object(member, memory, "앞 이유", "앞 제안");
+		service.rewrite(tenant, memory, UUID.randomUUID(), admin, finance, "앞 제안을 다듬음", earlier);
+		UUID result = successor(memory);
+		service.withdraw(tenant, result, UUID.randomUUID(), admin, finance, null);
+		UUID later = object(member, memory, "뒤 이유", "뒤 제안");
+		service.rewrite(tenant, memory, UUID.randomUUID(), admin, finance, "뒤 제안을 다듬음", later);
+
+		service.purge(tenant, result, UUID.randomUUID(), admin, "CANCELLED");
+
+		assertErased(earlier);
+		assertThat(objectionRow(later)).containsEntry("fact", "뒤 제안").containsEntry("rsn", "뒤 이유");
+	}
+
+	/** 대체하지 않고 확정하면 이전 기억과의 연결이 끊긴다. 그래도 이전 기억에 남긴 같은 문장을 찾아 지운다. */
+	@Test void purgingReachesTheOldMemoryEvenAfterTheTieWasCut() {
+		UUID old = save(manager, OLD);
+		UUID proposal = object(member, old, "올랐습니다", NEW);
+		UUID candidate = replacing(member, NEW, old);
+		service.withdraw(tenant, old, UUID.randomUUID(), admin, finance, null);
+		service.confirm(tenant, candidate, UUID.randomUUID(), admin, new Approval(null, null, true));
+
+		service.purge(tenant, candidate, UUID.randomUUID(), admin, "CONFIRMED");
+
+		assertErased(proposal);
+	}
+
+	/** 연결을 끊으면서 문장도 고쳐 승인했으면, 고치기 전과 같은 문장을 제안한 요청을 승인 기록의 해시로 찾는다. */
+	@Test void purgingAlsoErasesObjectionsThatCarryTheWordingBeforeApproval() {
+		UUID old = save(manager, OLD);
+		UUID proposal = object(member, old, "올랐습니다", NEW);
+		UUID unrelated = object(join(actor()), old, "그대로 둘 이유", LATEST);
+		UUID candidate = replacing(member, NEW, old);
+		service.withdraw(tenant, old, UUID.randomUUID(), admin, finance, null);
+		service.confirm(tenant, candidate, UUID.randomUUID(), admin, new Approval("품의 기준은 오백만 원이다", null, true));
+
+		service.purge(tenant, candidate, UUID.randomUUID(), admin, "CONFIRMED");
+
+		assertErased(proposal);
+		assertThat(objectionRow(unrelated)).containsEntry("fact", LATEST);
+	}
+
+	/** 대체된 가운데 것을 지워도 상태가 남아야 맨 처음 것이 다시 쓰이지 않는다. */
+	@Test void purgingTheMiddleOfAChainDoesNotBringBackTheFirst() {
+		UUID first = save(manager, OLD);
+		UUID second = save(manager, NEW, UUID.randomUUID(), UUID.randomUUID(), LocalDate.now().plusMonths(2), first.toString());
+		UUID third = replacing(manager, LATEST, second);
+		assertThat(usable(room)).containsExactly(LATEST);
+
+		refused("MEMORY_STATE_CONFLICT", () -> service.purge(tenant, second, UUID.randomUUID(), admin, "CONFIRMED"));
+		service.purge(tenant, second, UUID.randomUUID(), admin, "REPLACED");
+
+		assertThat(row(second)).containsEntry("status", "REPLACED").containsEntry("fact", null);
+		assertThat(usable(room)).containsExactly(LATEST);
+		assertThat(reads.history(tenantKey, third).lineage()).extracting(KnowledgeMemoriesView.Version::id, KnowledgeMemoriesView.Version::fact)
+				.containsExactly(tuple(first, OLD), tuple(second, null), tuple(third, LATEST));
+		service.withdraw(tenant, third, UUID.randomUUID(), admin, finance, null);
+		assertThat(row(second)).as("지운 것은 되살리지 않는다").containsEntry("status", "REPLACED");
+	}
+
+	// ------------------------------------------------------------------ 이의 요청
+
+	@Test void aMemberObjectsAndSeesHowItWasHandled() {
+		UUID memory = save(manager, OLD);
+		assertThat(service.inRoom(room, member).memories()).singleElement().satisfies(each -> {
+			assertThat(each.action()).isEqualTo(RoomMemoriesView.Action.OBJECT);
+			assertThat(each.objected()).isFalse();
+		});
+		status(HttpStatus.FORBIDDEN, () -> service.correct(room, memory, UUID.randomUUID(), member, "CONFIRMED", finance, null));
+		UUID request = UUID.randomUUID();
+		service.object(room, memory, request, member, "올랐습니다", NEW);
+		service.object(room, memory, request, member, "올랐습니다", NEW);
+		assertThatThrownBy(() -> service.object(room, memory, request, member, "올랐습니다", null)).isInstanceOf(KnowledgeRequestConflictException.class);
+		refused("MEMORY_OBJECTION_OPEN", () -> object(member, memory, "또", null));
+		assertThat(usable(room)).as("처리될 때까지 쓰인다").containsExactly(OLD);
+
+		service.rejectObjection(tenant, objection(memory), UUID.randomUUID(), admin, "아직 300만 원입니다");
+		assertThat(service.inRoom(room, member).objections()).singleElement().satisfies(mine -> {
+			assertThat(mine.status()).isEqualTo("REJECTED");
+			assertThat(mine.answer()).isEqualTo("아직 300만 원입니다");
+		});
+
+		object(member, memory, "정말 올랐습니다", NEW);
+		service.rewrite(tenant, memory, UUID.randomUUID(), admin, finance, NEW, objection(memory));
+		assertThat(service.inRoom(room, member).objections()).extracting(RoomMemoriesView.Objection::status).containsExactly("ACCEPTED", "REJECTED");
+		assertThat(actions(memory)).containsExactly("CREATED", "OBJECTED", "OBJECTION_REJECTED", "OBJECTED", "OBJECTION_ACCEPTED", "REPLACED");
+		assertThat(audit()).noneMatch(line -> line.contains("올랐습니다") || line.contains("만 원"));
+		// 관리자가 모르던 방이 이력으로 드러나지 않는다.
+		assertThat(reads.history(tenantKey, memory).events()).isNotEmpty().noneMatch(event -> event.toString().contains(room.toString()));
+		for (UUID each : List.of(memory, successor(memory)))
+			assertThat(reads.history(tenantKey, each).events()).allSatisfy(event -> {
+				if (event.before() != null) assertThat(event.before().propertyNames()).isSubsetOf("status", "nodeId", "replaces", "withoutReplacing");
+				if (event.after() != null) assertThat(event.after().propertyNames()).isSubsetOf("status", "nodeId", "replaces", "withoutReplacing");
+			});
+		assertThat(reads.history(tenantKey, successor(memory)).events().get(0).after().get("replaces").asString()).isEqualTo(memory.toString());
+	}
+
+	@Test void everyOpenObjectionClosesWhenTheMemoryEnds() {
+		UUID memory = save(manager, OLD);
+		CurrentActor other = join(actor());
+		object(member, memory, "하나", null);
+		object(other, memory, "둘", null);
+		assertThat(reads.waiting(tenantKey).objections()).extracting(KnowledgeMemoriesView.Objection::reason).containsExactly("하나", "둘");
+
+		service.cancel(room, memory, UUID.randomUUID(), manager, "CONFIRMED");
+
+		assertThat(jdbc.queryForList("select status from knw_mem_obj where mem_id = ?", String.class, memory)).containsExactly("ACCEPTED", "ACCEPTED");
+		assertThat(reads.waiting(tenantKey).objections()).isEmpty();
+		assertThat(service.inRoom(room, other).objections()).as("내 것만").singleElement().satisfies(mine -> assertThat(mine.reason()).isEqualTo("둘"));
+	}
+
+	@Test void theNodesManagerCorrectsOrWithdrawsAtOnce() {
+		UUID memory = save(manager, OLD);
+		assertThat(service.inRoom(room, manager).memories()).extracting(RoomMemoriesView.Usable::action).containsExactly(RoomMemoriesView.Action.DIRECT);
+		service.correct(room, memory, UUID.randomUUID(), manager, "CONFIRMED", finance, NEW);
+		assertThat(usable(room)).containsExactly(NEW);
+		assertThat(service.inRoom(room, manager).memories()).extracting(RoomMemoriesView.Usable::revives).as("거두면 되살아날 문장").containsExactly(OLD);
+		assertThat(service.inRoom(room, member).memories()).extracting(RoomMemoriesView.Usable::revives).as("거둘 수 없는 사람").containsOnlyNulls();
+		service.correct(room, successor(memory), UUID.randomUUID(), manager, "CONFIRMED", finance, null);
+		assertThat(usable(room)).containsExactly(OLD);
+	}
+
+	// ------------------------------------------------------------------ 방 기억 목록
+
+	@Test void onlyRoomsThatCanKeepMemoriesSaySo() {
+		assertThat(service.inRoom(room, member).savable()).as("임베딩이 없는 배포").isFalse();
+		when(searcher.configured()).thenReturn(true);
+		assertThat(service.inRoom(room, member).savable()).isTrue();
+		assertThat(service.inRoom(room(common), member).savable()).as("모든 협업방이 쓰는 노드").isFalse();
+	}
+
+	/** 다른 사람의 후보, 방의 노드 경로 밖 기억, 1:1 방은 있는지도 알리지 않는다. */
+	@Test void theRoomListShowsOnlyWhatReachesTheRoomAndMyOwnRequests() {
+		UUID mine = save(member, "내 요청");
+		UUID theirs = save(join(actor()), "남의 요청");
+		UUID here = save(manager, NEW);
+		UUID elsewhere = saveAt(sales, "다른 가지");
+
+		RoomMemoriesView list = service.inRoom(room, member);
+		assertThat(list.memories()).extracting(RoomMemoriesView.Usable::id).containsExactly(here);
+		assertThat(list.requests()).extracting(RoomMemoriesView.Request::id).containsExactly(mine);
+		for (UUID hidden : List.of(theirs, elsewhere, UUID.randomUUID())) {
+			status(HttpStatus.NOT_FOUND, () -> object(member, hidden, "이유", null));
+			status(HttpStatus.NOT_FOUND, () -> service.correct(room, hidden, UUID.randomUUID(), manager, "CONFIRMED", finance, null));
+		}
+		status(HttpStatus.NOT_FOUND, () -> service.inRoom(room, actor()));
+
+		Thr alone = Thr.direct(UUID.randomUUID(), member.userId(), "혼자");
+		alone.placeIn(tenant, finance);
+		UUID direct = rooms.saveAndFlush(alone).getId();
+		members.saveAndFlush(new ThrMbr(direct, member.userId(), ThrMbrRole.OWNER, member.userId()));
+		status(HttpStatus.NOT_FOUND, () -> service.inRoom(direct, member));
+	}
+
+	// ------------------------------------------------------------------ 관리 화면의 조회
+
+	@Test void theListsSeparateConfirmedWaitingStaleAndEnded() {
+		UUID fresh = save(manager, "새것");
+		UUID stale = save(manager, "묵은 것");
+		UUID used = save(manager, "묵었지만 쓰인 것");
+		UUID soon = save(member, "곧 만료");
+		UUID later = save(member, "나중 만료");
+		UUID expired = save(member, "만료");
+		jdbc.update("update knw_mem set apv_at = now() - interval '181 days' where id in (?, ?)", stale, used);
+		jdbc.update("insert into knw_mem_use(msg_id, mem_id) values (?, ?)", UUID.randomUUID(), used);
+		jdbc.update("update knw_mem set exp_at = now() + interval '6 days' where id = ?", soon);
+		jdbc.update("update knw_mem set exp_at = now() - interval '1 minute' where id = ?", expired);
+		object(member, fresh, "틀림", null);
+
+		assertThat(reads.confirmed(tenantKey, finance)).extracting(KnowledgeMemoriesView.Item::id).containsExactlyInAnyOrder(fresh, stale, used);
+		assertThat(reads.waiting(tenantKey).candidates()).extracting(KnowledgeMemoriesView.Item::id, KnowledgeMemoriesView.Item::expiring)
+				.containsExactly(tuple(soon, true), tuple(later, false));
+		assertThat(reads.counts(tenantKey)).isEqualTo(new KnowledgeMemoriesView.Counts(3, Map.of(finance, 3)));
+		assertThat(reads.stale(tenantKey)).extracting(KnowledgeMemoriesView.Item::id).containsExactly(stale);
+		assertThat(reads.ended(tenantKey, null)).extracting(KnowledgeMemoriesView.Item::id).containsExactly(expired);
+		assertThat(reads.ended(tenantKey, expired)).isEmpty();
+
+		jdbc.update("update knw_mem_use set created_at = now() - interval '181 days' where mem_id = ?", used);
+		assertThat(reads.stale(tenantKey)).extracting(KnowledgeMemoriesView.Item::id).containsExactlyInAnyOrder(stale, used);
+	}
+
+	/** 앞날부터 바뀌는 대체면 옛 기억은 끝난 것으로 보이지만 그날까지 답변에 쓰인다. */
+	@Test void aReplacedMemoryStillInUseSaysSo() {
+		UUID old = save(manager, OLD);
+		save(manager, NEW, UUID.randomUUID(), UUID.randomUUID(), LocalDate.now().plusMonths(1), old.toString());
+		UUID gone = save(manager, "끝난 사실");
+		service.withdraw(tenant, gone, UUID.randomUUID(), admin, finance, null);
+		assertThat(reads.ended(tenantKey, null)).extracting(KnowledgeMemoriesView.Item::id, KnowledgeMemoriesView.Item::usable)
+				.containsExactly(tuple(gone, false), tuple(old, true));
+	}
+
+	@Test void endedMemoriesArePagedWithoutGapsOrRepeats() {
+		List<UUID> all = new ArrayList<>();
+		for (int index = 0; index < KnowledgeMemoryService.PAGE + 2; index++) {
+			UUID id = save(member, "문장 " + index);
+			all.add(id);
+		}
+		// 같은 때 만들어진 것이 페이지 경계에 걸려도 빠지지 않는다.
+		jdbc.update("update knw_mem set status = 'EXPIRED', created_at = date_trunc('day', now()) where tnn_id = ?", tenant);
+		List<KnowledgeMemoriesView.Item> first = reads.ended(tenantKey, null);
+		List<KnowledgeMemoriesView.Item> second = reads.ended(tenantKey, first.get(first.size() - 1).id());
+		assertThat(first).hasSize(KnowledgeMemoryService.PAGE);
+		assertThat(java.util.stream.Stream.concat(first.stream(), second.stream()).map(KnowledgeMemoriesView.Item::id)).containsExactlyInAnyOrderElementsOf(all);
+	}
+
+	/** 원문은 그 기억이 나온 방의 앞 5개와 뒤 5개뿐이다. 같은 회사의 다른 방 글과 섞이지 않고, 처리가 끝나면 닫힌다. */
+	@Test void theSourceShowsOnlyTheMessagesAroundTheOrigin() {
+		UUID other = room(finance);
+		for (int seq = 1; seq <= 20; seq++) message(other, seq, "HUMAN", "다른 방 " + seq, "COMPLETE");
+		UUID origin = null;
+		for (int seq = 1; seq <= 16; seq++) {
+			UUID id = message(room, seq, seq == 9 ? "AGENT" : "HUMAN", "글 " + seq, "COMPLETE");
+			if (seq == 8) origin = id;
+		}
+		message(room, 17, "AGENT", "", "PENDING");
+		UUID candidate = save(member, NEW, origin, UUID.randomUUID(), null, null);
+
+		KnowledgeMemoriesView.Source source = reads.source(tenantKey, candidate, admin);
+		assertThat(source.deleted()).isFalse();
+		assertThat(source.messages()).extracting(KnowledgeMemoriesView.Message::content)
+				.containsExactly("글 3", "글 4", "글 5", "글 6", "글 7", "글 8", "글 9", "글 10", "글 11", "글 12", "글 13");
+		assertThat(source.messages()).filteredOn(KnowledgeMemoriesView.Message::origin).extracting(KnowledgeMemoriesView.Message::content)
+				.containsExactly("글 8");
+		assertThat(source.messages().get(6)).extracting(KnowledgeMemoriesView.Message::agent, KnowledgeMemoriesView.Message::userId)
+				.containsExactly("ai", null);
+
+		approve(candidate);
+		status(HttpStatus.NOT_FOUND, () -> reads.source(tenantKey, candidate, admin));
+		object(member, candidate, "틀림", null);
+		assertThat(reads.source(tenantKey, candidate, admin).messages()).hasSize(11);
+		service.rejectObjection(tenant, objection(candidate), UUID.randomUUID(), admin, "맞음");
+		status(HttpStatus.NOT_FOUND, () -> reads.source(tenantKey, candidate, admin));
+	}
+
+	@Test void aSourceThatIsGoneOrPointsOutsideItsRoomIsDeleted() {
+		UUID other = room(finance);
+		UUID outside = message(other, 1, "HUMAN", "다른 방의 글", "COMPLETE");
+		UUID mismatched = save(member, OLD, outside, UUID.randomUUID(), null, null);
+		UUID inside = save(member, NEW, message(room, 1, "HUMAN", "글", "COMPLETE"), UUID.randomUUID(), null, null);
+		assertThat(reads.source(tenantKey, mismatched, admin)).isEqualTo(new KnowledgeMemoriesView.Source(true, List.of()));
+
+		jdbc.update("delete from thr where id = ?", room);
+		assertThat(reads.source(tenantKey, inside, admin)).isEqualTo(new KnowledgeMemoriesView.Source(true, List.of()));
+	}
+
+	@Test void aMemoryOfAnotherCompanyIsNotFoundAnywhere() {
+		UUID memory = save(manager, NEW, message(room, 1, "HUMAN", "글", "COMPLETE"), UUID.randomUUID(), null, null);
+		UUID node = finance;
+		object(member, memory, "틀림", null);
+		UUID objection = objection(memory);
+		company();
+		UUID request = UUID.randomUUID();
+		for (Runnable call : List.<Runnable>of(
+				() -> reads.confirmed(tenantKey, node), () -> reads.source(tenantKey, memory, admin), () -> reads.similar(tenantKey, memory),
+				() -> reads.documents(tenantKey, memory).block(), () -> reads.uses(tenantKey, memory, admin), () -> reads.history(tenantKey, memory),
+				() -> service.confirm(tenant, memory, request, admin, Approval.AS_IS), () -> service.reject(tenant, memory, request, admin, "이유"),
+				() -> service.rewrite(tenant, memory, request, admin, finance, LATEST, null), () -> service.withdraw(tenant, memory, request, admin, finance, null),
+				() -> service.move(tenant, memory, request, admin, node, sales), () -> service.purge(tenant, memory, request, admin, "CONFIRMED"),
+				() -> service.rejectObjection(tenant, objection, request, admin, "이유")))
+			status(HttpStatus.NOT_FOUND, call);
+		assertThat(reads.waiting(tenantKey).objections()).isEmpty();
+		assertThat(reads.ended(tenantKey, null)).isEmpty();
+		assertThat(reads.counts(tenantKey)).isEqualTo(new KnowledgeMemoriesView.Counts(0, Map.of()));
+		UUID mine = saveAt(finance, OLD);
+		status(HttpStatus.NOT_FOUND, () -> service.move(tenant, mine, UUID.randomUUID(), admin, finance, node));
+	}
+
+	/** 색인이 덜 됐거나 검색이 실패하면 없다고 단정하지 않는다. 다른 가지의 기억은 견주지 않는다. */
+	@Test void similarMemoriesComeFromTheNodeAndAboveAndSayWhenUnchecked() {
+		WorkspaceNode team = child(nodes.findById(finance).orElseThrow(), "팀");
+		UUID above = indexed(save(manager, OLD));
+		saveAt(sales, NEW);
+		UUID here = room;
+		room = room(team.getId());
+		UUID candidate = save(member, NEW);
+		room = here;
+		when(searcher.configured()).thenReturn(true);
+		when(searcher.similar(tenant, List.of(above), NEW)).thenReturn(List.of(above));
+
+		KnowledgeMemoriesView.SimilarMemories found = reads.similar(tenantKey, candidate);
+		assertThat(found.checked()).isTrue();
+		assertThat(found.memories()).extracting(KnowledgeMemoriesView.Item::id).containsExactly(above);
+
+		UUID same = save(manager, NEW);
+		found = reads.similar(tenantKey, candidate);
+		assertThat(found.checked()).as("아직 색인되지 않은 것이 있다").isFalse();
+		assertThat(found.memories()).extracting(KnowledgeMemoriesView.Item::id).containsExactly(same, above);
+
+		when(searcher.similar(any(), any(), any())).thenThrow(new RagUnavailableException("끊김"));
+		indexed(same);
+		assertThat(reads.similar(tenantKey, candidate)).satisfies(broken -> {
+			assertThat(broken.checked()).isFalse();
+			assertThat(broken.memories()).extracting(KnowledgeMemoriesView.Item::id).containsExactly(same);
+		});
+		reset(searcher);
+		assertThat(reads.similar(tenantKey, candidate).checked()).isFalse();
+		verify(searcher, never()).similar(any(), any(), any());
+	}
+
+	@Test void relatedDocumentsAreTheBestPartOfThreeDocuments() {
+		UUID candidate = save(member, NEW);
+		List<KnowledgeSearch.Found> found = new ArrayList<>();
+		for (int index = 0; index < 5; index++) {
+			var target = new KnowledgeScope.Target(UUID.randomUUID(), UUID.randomUUID(), 2, "규정 " + index, "재무팀", null, 1, "model", 3, null);
+			found.add(new KnowledgeSearch.Found(hit("첫 부분 " + index), target));
+			found.add(new KnowledgeSearch.Found(hit("다음 부분 " + index), target));
+		}
+		when(documents.searchFrom(tenant, finance, List.of("common", "fin"), NEW)).thenReturn(
+				Mono.just(new KnowledgeSearch.Result(SearchResult.Status.FOUND, null, found)),
+				Mono.just(new KnowledgeSearch.Result(SearchResult.Status.UNAVAILABLE, SearchResult.Reason.NOT_CONFIGURED, List.of())));
+
+		KnowledgeMemoriesView.RelatedDocuments related = reads.documents(tenantKey, candidate).block();
+		assertThat(related.checked()).isTrue();
+		assertThat(related.documents()).extracting(KnowledgeMemoriesView.Excerpt::content).containsExactly("첫 부분 0", "첫 부분 1", "첫 부분 2");
+		assertThat(reads.documents(tenantKey, candidate).block()).isEqualTo(new KnowledgeMemoriesView.RelatedDocuments(false, List.of()));
+	}
+
+	/** 관리자가 볼 수 없는 방의 제목은 나가지 않는다. 답변이나 방이 지워졌어도 센다. */
+	@Test void usesCountEveryAnswerButNameOnlyVisibleRooms() {
+		UUID memory = save(manager, NEW);
+		UUID hidden = message(room, 1, "AGENT", "답", "COMPLETE");
+		UUID here = room;
+		room = room(finance);
+		join(admin);
+		UUID visible = message(room, 1, "AGENT", "답", "COMPLETE");
+		int age = 0;
+		for (UUID answer : List.of(visible, hidden, UUID.randomUUID()))
+			jdbc.update("insert into knw_mem_use(msg_id, mem_id, created_at) values (?, ?, now() - make_interval(days => ?))", answer, memory, age++);
+
+		KnowledgeMemoriesView.Uses uses = reads.uses(tenantKey, memory, admin);
+		assertThat(uses.total()).isEqualTo(3);
+		assertThat(uses.answers()).extracting(KnowledgeMemoriesView.Use::roomState, KnowledgeMemoriesView.Use::threadId, KnowledgeMemoriesView.Use::title)
+				.containsExactly(tuple(MemorySource.RoomState.VISIBLE, room, "방"), tuple(MemorySource.RoomState.HIDDEN, null, null),
+						tuple(MemorySource.RoomState.DELETED, null, null));
+		assertThat(here).isNotEqualTo(room);
+	}
+
+	@Test void theHistoryFollowsReplacementsButNotUnapprovedCandidates() {
+		UUID first = save(manager, OLD);
+		UUID waiting = replacing(member, "승인 전 문장", first);
+		UUID second = replacing(manager, NEW, first);
+
+		KnowledgeMemoriesView.History history = reads.history(tenantKey, first);
+		assertThat(history.lineage()).extracting(KnowledgeMemoriesView.Version::id).containsExactly(first, second).doesNotContain(waiting);
+		assertThat(history.lineage()).extracting(KnowledgeMemoriesView.Version::usable).containsExactly(false, true);
+		assertThat(reads.history(tenantKey, waiting).lineage()).extracting(version -> version.expiresAt() != null).containsExactly(false, true);
+		assertThat(history.events()).extracting(KnowledgeDocumentView.Event::action).containsExactly("REPLACED", "CREATED");
+	}
+
+	// ------------------------------------------------------------------ 겹친 요청
+
+	@Test void approvalAndRejectionAtOnceLetOneWin() throws Exception {
+		UUID candidate = save(member, NEW);
+		oneWins(together(() -> approve(candidate), () -> service.reject(tenant, candidate, UUID.randomUUID(), admin, "이유")));
+		assertThat(actions(candidate)).hasSize(2);
+	}
+
+	/** 만료가 행을 먼저 잡으면 승인은 409다. */
+	@Test void approvalWaitsForAnExpiryAndIsRefused() throws Exception {
+		UUID candidate = save(member, NEW);
+		try (Connection held = connect()) {
+			execute(held, "select 1 from knw_mem where id = '" + candidate + "' for update");
+			execute(held, "update knw_mem set exp_at = now() - interval '1 minute' where id = '" + candidate + "'");
+			Future<?> approving = threads.submit(() -> approve(candidate));
+			awaitLockWaits(1);
+			held.commit();
+			assertThatThrownBy(() -> approving.get(20, TimeUnit.SECONDS)).cause().hasFieldOrPropertyWithValue("code", "MEMORY_STATE_CONFLICT");
+		}
+		service.expire();
+		assertThat(row(candidate)).containsEntry("status", "EXPIRED");
+		assertThat(actions(candidate)).containsExactly("CREATED", "EXPIRED");
+	}
+
+	@Test void expiryAndApprovalAtOnceLeaveOneOutcome() throws Exception {
+		UUID candidate = save(member, NEW);
+		jdbc.update("update knw_mem set exp_at = now() + interval '300 milliseconds' where id = ?", candidate);
+		try (Connection held = connect()) {
+			execute(held, "select 1 from knw_mem where id = '" + candidate + "' for update");
+			Future<?> approving = threads.submit(() -> approve(candidate));
+			awaitLockWaits(1);
+			Thread.sleep(400);
+			Future<?> expiring = threads.submit(service::expire);
+			awaitLockWaits(2);
+			held.commit();
+			expiring.get(20, TimeUnit.SECONDS);
+			try {
+				approving.get(20, TimeUnit.SECONDS);
+			} catch (ExecutionException refused) {
+				assertThat(refused.getCause()).hasFieldOrPropertyWithValue("code", "MEMORY_STATE_CONFLICT");
+			}
+		}
+		assertThat(actions(candidate)).hasSize(2).last().isIn("CONFIRMED", "EXPIRED");
+	}
+
+	@Test void rejectingAnObjectionAndCancellingTheMemoryAtOnceProcessItOnce() throws Exception {
+		UUID memory = save(manager, OLD);
+		object(member, memory, "틀림", null);
+		UUID objection = objection(memory);
+		List<Object> results = together(() -> service.rejectObjection(tenant, objection, UUID.randomUUID(), admin, "맞음"),
+				() -> service.withdraw(tenant, memory, UUID.randomUUID(), admin, finance, objection));
+
+		oneWins(results);
+		assertThat(actions(memory)).filteredOn(action -> action.startsWith("OBJECTION_")).hasSize(1);
+	}
+
+	/** 응답이 늦어 같은 요청을 다시 보냈는데 앞 시도가 그사이 끝났으면, 노드가 달라졌어도 거절이 아니라 앞 결과다. */
+	@Test void aResentMoveThatOverlapsTheFirstSucceeds() throws Exception {
+		UUID memory = save(manager, OLD);
+		UUID request = UUID.randomUUID();
+		Runnable move = () -> service.move(tenant, memory, request, admin, finance, sales);
+		assertThat(together(move, move)).containsOnly("끝");
+		assertThat(actions(memory)).containsExactly("CREATED", "NODE_MOVED");
+
+		UUID candidate = save(member, NEW);
+		UUID approval = UUID.randomUUID();
+		Runnable approve = () -> service.confirm(tenant, candidate, approval, admin, new Approval(null, sales, false));
+		assertThat(together(approve, approve)).containsOnly("끝");
+		assertThat(actions(candidate)).containsExactly("CREATED", "CONFIRMED");
+	}
+
+	/** 같은 문장을 담은 이의 요청을 함께 지우는 완전 삭제가 겹쳐도 서로 기다리다 멈추지 않는다. */
+	@Test void overlappingPurgesBothFinish() throws Exception {
+		UUID one = save(manager, OLD);
+		UUID two = saveAt(sales, OLD);
+		UUID here = object(member, one, "하나", OLD);
+		UUID salesRoom = room(sales);
+		service.object(salesRoom, two, UUID.randomUUID(), member, "둘", OLD);
+		assertThat(together(() -> service.purge(tenant, one, UUID.randomUUID(), admin, "CONFIRMED"),
+				() -> service.purge(tenant, two, UUID.randomUUID(), admin, "CONFIRMED"))).containsOnly("끝");
+		assertErased(here);
+	}
+
+	/** 기억을 끝내며 닫는 이의 요청도 완전 삭제와 같이 id 순서로 잠근다. 앞의 것을 기다리는 동안 뒤의 것을 쥐고 있으면 서로 멈춘다. */
+	@Test void closingObjectionsLocksThemInOrder() throws Exception {
+		UUID memory = save(manager, OLD);
+		List<UUID> ids = Stream.of(UUID.randomUUID(), UUID.randomUUID()).sorted(Comparator.comparing(UUID::toString)).toList();
+		List<UUID> people = Stream.of(member.userId(), join(actor()).userId()).sorted(Comparator.comparing(UUID::toString)).toList();
+		// 넣은 순서로도, (기억, 사람) 색인의 순서로도 뒤의 id가 먼저 나온다.
+		for (int each : List.of(0, 1))
+			jdbc.update("insert into knw_mem_obj(id, tnn_id, mem_id, user_id, thr_id, rsn, salt) values (?, ?, ?, ?, ?, '틀림', 'salt')", ids.get(1 - each),
+					tenant, memory, people.get(each), room);
+		try (Connection held = connect()) {
+			execute(held, "select 1 from knw_mem_obj where id = '" + ids.get(0) + "' for update");
+			Future<?> closing = threads.submit(() -> service.withdraw(tenant, memory, UUID.randomUUID(), admin, finance, null));
+			awaitLockWaits(1);
+			execute(held, "select 1 from knw_mem_obj where id = '" + ids.get(1) + "' for update nowait");
+			held.commit();
+			closing.get(20, TimeUnit.SECONDS);
+		}
+		assertThat(jdbc.queryForList("select status from knw_mem_obj where mem_id = ?", String.class, memory)).containsExactly("ACCEPTED", "ACCEPTED");
+	}
+
+	/** 서로 반대로 옮겨도 노드를 같은 순서로 잠가 멈추지 않는다. */
+	@Test void oppositeMovesAtOnceBothFinish() throws Exception {
+		UUID one = save(manager, OLD);
+		UUID two = saveAt(sales, NEW);
+		assertThat(together(() -> service.move(tenant, one, UUID.randomUUID(), admin, finance, sales),
+				() -> service.move(tenant, two, UUID.randomUUID(), admin, sales, finance))).containsOnly("끝");
+		assertThat(row(one)).containsEntry("wrk_node_id", sales);
+		assertThat(row(two)).containsEntry("wrk_node_id", finance);
+	}
+
+	// ------------------------------------------------------------------ 도우미
+
+	/** 둘 다 노드 잠금에서 기다리게 한 뒤 함께 놓는다. */
+	private List<Object> together(Runnable first, Runnable second) throws Exception {
+		List<Future<?>> running;
+		try (Connection held = connect()) {
+			execute(held, "select 1 from wrk_node where tnn_id = '" + tenant + "' for update");
+			running = List.of(threads.submit(first), threads.submit(second));
+			awaitLockWaits(2);
+			held.commit();
+		}
+		List<Object> results = new ArrayList<>();
+		for (Future<?> future : running) {
+			try {
+				future.get(20, TimeUnit.SECONDS);
+				results.add("끝");
+			} catch (ExecutionException error) {
+				results.add(error.getCause());
+			}
+		}
+		return results;
+	}
+
+	private static void oneWins(List<Object> results) {
+		assertThat(results).filteredOn("끝"::equals).hasSize(1);
+		assertThat(results).filteredOn(ThreadDocumentException.class::isInstance).singleElement()
+				.hasFieldOrPropertyWithValue("code", "MEMORY_STATE_CONFLICT");
+	}
+
+	private void company() {
+		tenantKey = "t-" + UUID.randomUUID();
+		tenant = tenants.saveAndFlush(new Tenant(tenantKey, "회사", TenantStatus.ACTIVE)).getId();
+		root = nodes.saveAndFlush(WorkspaceNode.root(tenant, "회사"));
+		common = nodes.saveAndFlush(WorkspaceNode.common(tenant, root.getId(), root.getPath(), "공통")).getId();
+		finance = child(root, "재무팀").getId();
+		sales = child(root, "영업팀").getId();
+	}
+
+	private UUID save(CurrentActor actor, String fact) {
+		return save(actor, fact, UUID.randomUUID(), UUID.randomUUID(), null, null);
+	}
+
+	private UUID replacing(CurrentActor actor, String fact, UUID old) {
+		return save(actor, fact, UUID.randomUUID(), UUID.randomUUID(), null, old.toString());
+	}
+
+	private UUID save(CurrentActor actor, String fact, UUID origin, UUID answer, LocalDate from, String replaces) {
+		return service.save(new ThreadMemoryService.Save(room, actor, UUID.randomUUID(), origin, answer, Agent.FIN, false, fact, from, replaces, true,
+				id -> true, () -> false)).saved().id();
+	}
+
+	private UUID saveAt(UUID node, String fact) {
+		UUID here = room;
+		room = room(node);
+		try {
+			return save(manager, fact);
+		} finally {
+			room = here;
+		}
+	}
+
+	private void approve(UUID candidate) {
+		service.confirm(tenant, candidate, UUID.randomUUID(), admin, Approval.AS_IS);
+	}
+
+	private UUID object(CurrentActor actor, UUID memory, String why, String fact) {
+		service.object(room, memory, UUID.randomUUID(), actor, why, fact);
+		return jdbc.queryForObject("select id from knw_mem_obj where mem_id = ? and user_id = ? and status = 'OPEN'", UUID.class, memory, actor.userId());
+	}
+
+	private Map<String, Object> objectionRow(UUID objection) {
+		return jdbc.queryForMap("select * from knw_mem_obj where id = ?", objection);
+	}
+
+	private void assertErased(UUID objection) {
+		assertThat(objectionRow(objection)).containsEntry("rsn", null).containsEntry("fact", null).containsEntry("salt", null).containsEntry("prc_rsn", null);
+	}
+
+	private UUID objection(UUID memory) {
+		return jdbc.queryForObject("select id from knw_mem_obj where mem_id = ? and status = 'OPEN'", UUID.class, memory);
+	}
+
+	private UUID successor(UUID memory) {
+		return jdbc.queryForObject("select id from knw_mem where prv_id = ?", UUID.class, memory);
+	}
+
+	private KnowledgeMemoriesView.Item item(UUID memory) {
+		return reads.confirmed(tenantKey, finance).stream().filter(item -> item.id().equals(memory)).findFirst().orElseThrow();
+	}
+
+	private List<String> usable(UUID thread) {
+		return service.inRoom(thread, manager).memories().stream().map(RoomMemoriesView.Usable::fact).toList();
+	}
+
+	private UUID indexed(UUID memory) {
+		jdbc.update("update knw_mem set idx_status = 'DONE', emb_mdl = 'model' where id = ?", memory);
+		return memory;
+	}
+
+	private static ChunkSearcher.Hit hit(String content) {
+		return new ChunkSearcher.Hit(UUID.randomUUID().toString(), "문서", "버전", 1, 1, "1쪽", content, 0.9, null);
+	}
+
+	private Map<String, Object> row(UUID memory) {
+		return jdbc.queryForMap("select * from knw_mem where id = ?", memory);
+	}
+
+	private List<String> actions(UUID memory) {
+		return jdbc.queryForList("select evt_kind from knw_adt where trg_kind = 'MEMORY' and trg_id = ? order by seq", String.class, memory);
+	}
+
+	private List<String> audit() {
+		return jdbc.queryForList("select row_to_json(a)::text from knw_adt a where tnn_id = ?", String.class, tenant);
+	}
+
+	private void close(UUID node) {
+		jdbc.update("update wrk_node set status = 'INACTIVE', inactive_at = now() where id = ?", node);
+	}
+
+	private UUID message(UUID room, int seq, String kind, String content, String status) {
+		UUID id = UUID.randomUUID();
+		UUID author = kind.equals("AGENT") ? null
+				: jdbc.queryForObject("select id from thr_mbr where thr_id = ? and user_id = ?", UUID.class, room, member.userId());
+		jdbc.update("insert into msg(id, thr_id, seq, ath_kind, thr_mbr_id, status, content, completed_at) values (?, ?, ?, ?, ?, ?, ?,"
+				+ " case when ? = 'PENDING' then null else now() end)", id, room, seq, kind, author, status, content, status);
+		return id;
+	}
+
+	private WorkspaceNode child(WorkspaceNode parent, String name) {
+		return nodes.saveAndFlush(WorkspaceNode.child(tenant, parent.getId(), parent.getPath(), "n-" + UUID.randomUUID(), WorkspaceNodeKind.ORG, name,
+				WorkspaceNodeStatus.ACTIVE));
+	}
+
+	private UUID room(UUID node) {
+		Thr value = Thr.collab(manager.userId(), "방");
+		value.placeIn(tenant, node);
+		rooms.saveAndFlush(value);
+		members.saveAndFlush(new ThrMbr(value.getId(), manager.userId(), ThrMbrRole.OWNER, manager.userId()));
+		members.saveAndFlush(new ThrMbr(value.getId(), member.userId(), ThrMbrRole.MEMBER, manager.userId()));
+		return value.getId();
+	}
+
+	private CurrentActor join(CurrentActor actor) {
+		members.saveAndFlush(new ThrMbr(room, actor.userId(), ThrMbrRole.MEMBER, manager.userId()));
+		return actor;
+	}
+
+	private CurrentActor actor() {
+		UUID id = UUID.randomUUID();
+		jdbc.update("insert into app_user(id, keycloak_subj) values (?, ?)", id, "mem-" + id);
+		return new CurrentActor(id, "mem-" + id, "사람");
+	}
+
+	private void awaitLockWaits(int count) throws InterruptedException {
+		for (int attempt = 0; attempt < 200; attempt++) {
+			if (jdbc.queryForObject("select count(*) from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'",
+					Integer.class) >= count) return;
+			Thread.sleep(50);
+		}
+		throw new AssertionError("잠금을 기다리는 요청이 " + count + "건이 되지 않았다");
+	}
+
+	private static Connection connect() throws SQLException {
+		Connection connection = DriverManager.getConnection(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+		connection.setAutoCommit(false);
+		return connection;
+	}
+
+	private static void execute(Connection connection, String sql) throws SQLException {
+		try (var statement = connection.createStatement()) { statement.execute(sql); }
+	}
+
+	private static void status(HttpStatus expected, Runnable call) {
+		assertThatThrownBy(call::run).isInstanceOfSatisfying(ResponseStatusException.class,
+				error -> assertThat(error.getStatusCode()).isEqualTo(expected));
+	}
+
+	private static void refused(String code, Runnable call) {
+		assertThatThrownBy(call::run).isInstanceOfSatisfying(ThreadDocumentException.class, error -> assertThat(error.getCode()).isEqualTo(code));
+	}
+}

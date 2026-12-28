@@ -350,6 +350,21 @@ class KnowledgeAuditPostgresTest {
 		assertThat(seqs(attention())).containsExactly(12L, 9L, 8L, 7L, 6L, 5L, 4L, 3L, 2L, 1L);
 	}
 
+	/** 기억 하나를 고치면 옛 기억과 이의 요청의 기록도 함께 남는다. 사람이 바꾼 것은 하나다. 지침을 되돌린 것은 이름이 같아도 센다. */
+	@Test
+	void recordsLeftAlongWithAMemoryChangeAreNotCounted() {
+		for (int index = 0; index < 3; index++) {
+			record(admin, KnowledgeTargetKind.MEMORY, UUID.randomUUID(), deep, "CREATED", null, null);
+			for (String along : List.of("OBJECTION_ACCEPTED", "REPLACED", "RESTORED"))
+				record(admin, KnowledgeTargetKind.MEMORY, UUID.randomUUID(), deep, along, null, null);
+		}
+		for (int index = 0; index < 6; index++) record(admin, KnowledgeTargetKind.INSTRUCTION, UUID.randomUUID(), null, "RESTORED", null, null);
+		assertThat(seqs(attention())).isEmpty();
+
+		record(admin, deep, "NODE_MOVED");
+		assertThat(seqs(attention())).containsExactly(19L, 18L, 17L, 16L, 15L, 14L, 13L, 9L, 5L, 1L);
+	}
+
 	@Test
 	void manyChangesSpreadOverALongerTimeAreNotFlagged() {
 		for (int index = 0; index < 10; index++) record(admin, deep, "NODE_MOVED");

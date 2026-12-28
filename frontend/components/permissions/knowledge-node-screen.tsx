@@ -1,6 +1,6 @@
 /********************************************************
  파일명 : knowledge-node-screen.tsx (components/permissions)
- 설 명 : [서류철]과 [스킬] 탭의 틀(이슈 #538·#540). 왼쪽 조직 트리에서 고른 조직의 화면을 오른쪽에 둔다.
+ 설 명 : [서류철]·[스킬] 탭과 [기억] 탭의 확정 목록이 쓰는 틀(이슈 #538·#540·#542). 왼쪽 조직 트리에서 고른 조직의 화면을 오른쪽에 둔다.
  *********************************************************/
 
 import {
@@ -26,6 +26,7 @@ import { messageOf } from './management-controls';
 export function NodeScreen({
   tenant,
   noun,
+  counts,
   intro,
   mayLeaveNode = () => true,
   needed,
@@ -36,6 +37,8 @@ export function NodeScreen({
 }: {
   tenant: AgentTenant;
   noun: KnowledgeNoun;
+  /** 트리에 보일 수. 기억만 따로 넘긴다. */
+  counts?: Readonly<Record<string, number>>;
   intro: string;
   mayLeaveNode?: () => boolean;
   /** 트리에 있어야 하는 켜진 조직. 없으면 그사이 새로 생긴 것이라 트리를 다시 읽는다. 배열이 바뀔 때마다 한 번만 본다. */
@@ -125,6 +128,7 @@ export function NodeScreen({
               noun={noun}
               label={`${noun}을 붙인 조직`}
               nodes={tree.nodes}
+              counts={counts}
               selected={node?.id ?? null}
               onSelect={(id) => {
                 if (id === node?.id || !mayLeaveNode()) return;

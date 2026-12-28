@@ -4,11 +4,12 @@
  서버가 정해 준다.
  *********************************************************/
 
+import { useResend } from '@/components/permissions/use-resend';
 import { Button } from '@/components/ui/button';
 import { cancelThreadMemory } from '@/lib/api/thread-memories';
 import { withoutDisguising } from '@/lib/chat/visible-text';
 import type { SavedMemory } from '@/lib/transport/frames';
-import { useRef, useState } from 'react';
+import { useState } from 'react';
 import { toast } from 'sonner';
 
 /** 저장한 뒤 상태가 바뀐 기억의 문구. 모르는 상태면 저장했다고 말하지 않는다. */
@@ -54,16 +55,16 @@ function SavedMemoryLine({
 }) {
   const [cancelled, setCancelled] = useState(false);
   const [busy, setBusy] = useState(false);
-  // 응답을 받지 못해 다시 눌러도 서버가 같은 요청으로 알아보게 한 번만 만든다.
-  const requestId = useRef<string | null>(null);
+  const send = useResend();
 
   const fact = withoutDisguising(memory.fact);
 
   const cancel = async () => {
-    requestId.current ??= crypto.randomUUID();
     setBusy(true);
     try {
-      await cancelThreadMemory(threadId, memory.id, requestId.current);
+      await send(memory.status, (requestId) =>
+        cancelThreadMemory(threadId, memory.id, requestId, memory.status),
+      );
       setCancelled(true);
     } catch (error) {
       toast.error(
