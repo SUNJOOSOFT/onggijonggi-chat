@@ -80,6 +80,7 @@ import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.after;
 import static org.mockito.Mockito.mock;
@@ -2260,6 +2261,7 @@ class ThreadMessageDispatcherTest {
 		List<ThreadDocumentTool.Edit> edits = List.of(new ThreadDocumentTool.Edit("주 12시간", "주 18시간"));
 		when(llm.streamChat(any())).thenAnswer(invocation -> {
 			ChatStreamRequest sent = invocation.getArgument(0);
+			sent.documentTool().searchThreadDocuments("규정");
 			toolResult.set(sent.documentTool().reviseThreadDocument("규정.docx", edits));
 			return Flux.just("답");
 		});
@@ -2268,8 +2270,11 @@ class ThreadMessageDispatcherTest {
 				.thenReturn(Msg.pendingAgent(UUID.randomUUID(), room.threadId, 1));
 		ThreadDocumentSearch documents = mock(ThreadDocumentSearch.class);
 		when(documents.searchableDocuments(eq(room.threadId), any())).thenReturn(Mono.just(List.of(SearchableDocument.untagged("규정.docx"))));
+		UUID read = UUID.randomUUID();
+		when(documents.search(any(), any(), any(), any(), any())).thenReturn(Mono.just(new SearchResult(SearchResult.Status.FOUND, null, "규정", false,
+				List.of(chunk("c", read)))));
 		ThreadDocumentRevision revision = mock(ThreadDocumentRevision.class);
-		when(revision.revise(eq(room.threadId), any(), eq("규정.docx"), eq(edits))).thenReturn("등록했습니다");
+		when(revision.revise(eq(room.threadId), any(), eq("규정.docx"), eq(edits), any())).thenReturn("등록했습니다");
 		ThreadMessageDispatcher dispatcher = new ThreadMessageDispatcher(room.registry, llm, msgPersistenceService, documents,
 				new ObjectMapper(), "test-model", Duration.ofSeconds(120), 20, 20, VirtualTimeScheduler.create(), true, revision);
 
@@ -2278,7 +2283,9 @@ class ThreadMessageDispatcherTest {
 		awaitDone(room);
 		assertThat(toolResult).hasValue("등록했습니다");
 		ArgumentCaptor<CurrentActor> actor = ArgumentCaptor.forClass(CurrentActor.class);
-		verify(revision).revise(eq(room.threadId), actor.capture(), eq("규정.docx"), eq(edits));
+		ArgumentCaptor<SeenGrade> seen = ArgumentCaptor.forClass(SeenGrade.class);
+		verify(revision).revise(eq(room.threadId), actor.capture(), eq("규정.docx"), eq(edits), seen.capture());
+		assertThat(seen.getValue().docs()).as("개정본을 만들 때까지 본 것").containsOnlyKeys(read);
 		assertThat(actor.getValue().userId()).isEqualTo(room.userId);
 	}
 
@@ -2300,7 +2307,7 @@ class ThreadMessageDispatcherTest {
 		ThreadDocumentSearch documents = mock(ThreadDocumentSearch.class);
 		when(documents.searchableDocuments(eq(room.threadId), any())).thenReturn(Mono.just(List.of(SearchableDocument.untagged("규정.docx"))));
 		ThreadDocumentRevision revision = mock(ThreadDocumentRevision.class);
-		when(revision.revise(eq(room.threadId), any(), eq("규정.docx"), eq(edits)))
+		when(revision.revise(eq(room.threadId), any(), eq("규정.docx"), eq(edits), any()))
 				.thenReturn(ThreadDocumentRevision.FAILED + "원래 문장을 문서에서 찾지 못했습니다.", "'규정_v1.docx'을 방 문서에 등록했습니다.");
 		ThreadMessageDispatcher dispatcher = new ThreadMessageDispatcher(room.registry, llm, msgPersistenceService, documents,
 				new ObjectMapper(), "test-model", Duration.ofSeconds(120), 20, 20, VirtualTimeScheduler.create(), true, revision);
@@ -2308,7 +2315,7 @@ class ThreadMessageDispatcherTest {
 		dispatcher.dispatch(command(room, "@AI 개정본 만들어줘"));
 
 		awaitDone(room);
-		verify(revision, times(2)).revise(eq(room.threadId), any(), eq("규정.docx"), eq(edits));
+		verify(revision, times(2)).revise(eq(room.threadId), any(), eq("규정.docx"), eq(edits), any());
 		assertThat(toolResults).containsExactly(ThreadDocumentRevision.FAILED + "원래 문장을 문서에서 찾지 못했습니다.",
 				"'규정_v1.docx'을 방 문서에 등록했습니다.",
 				ThreadMessageDispatcher.ALREADY_REVISED + "'규정_v1.docx'을 방 문서에 등록했습니다.");
@@ -2334,14 +2341,14 @@ class ThreadMessageDispatcherTest {
 		when(documents.searchableDocuments(eq(room.threadId), any())).thenReturn(Mono.just(List.of(SearchableDocument.untagged("규정.docx"))));
 		ThreadDocumentRevision revision = mock(ThreadDocumentRevision.class);
 		String failed = ThreadDocumentRevision.FAILED + "원래 문장을 문서에서 찾지 못했습니다.";
-		when(revision.revise(eq(room.threadId), any(), eq("규정.docx"), eq(edits))).thenReturn(failed);
+		when(revision.revise(eq(room.threadId), any(), eq("규정.docx"), eq(edits), any())).thenReturn(failed);
 		ThreadMessageDispatcher dispatcher = new ThreadMessageDispatcher(room.registry, llm, msgPersistenceService, documents,
 				new ObjectMapper(), "test-model", Duration.ofSeconds(120), 20, 20, VirtualTimeScheduler.create(), true, revision);
 
 		dispatcher.dispatch(command(room, "@AI 개정본 만들어줘"));
 
 		awaitDone(room);
-		verify(revision, times(ThreadMessageDispatcher.MAX_REVISION_FAILURES)).revise(eq(room.threadId), any(), eq("규정.docx"), eq(edits));
+		verify(revision, times(ThreadMessageDispatcher.MAX_REVISION_FAILURES)).revise(eq(room.threadId), any(), eq("규정.docx"), eq(edits), any());
 		assertThat(toolResults).containsExactly(failed, failed, failed,
 				ThreadMessageDispatcher.REVISION_GAVE_UP, ThreadMessageDispatcher.REVISION_GAVE_UP);
 		assertThat(ThreadMessageDispatcher.REVISION_GAVE_UP).startsWith(ThreadDocumentRevision.FAILED)
@@ -5155,7 +5162,7 @@ class ThreadMessageDispatcherTest {
 		when(memories.save(any())).thenAnswer(call -> {
 			ThreadMemoryService.Save command = call.getArgument(0);
 			commands.add(command);
-			return new ThreadMemoryService.Outcome(new MemoryView(command.key(), command.mark(), "재무팀", command.fact(), "CONFIRMED", true), List.of(), true);
+			return new ThreadMemoryService.Outcome(new MemoryView(command.key(), command.mark(), "재무팀", command.fact(), "CONFIRMED", false, true), List.of(), true);
 		});
 		List<Flux<String>> endings = List.of(Flux.just("답"), Flux.error(new IllegalStateException("gateway failure")), Flux.never());
 		List<ChatAnswerStatus> statuses = List.of(ChatAnswerStatus.DONE, ChatAnswerStatus.FAILED, ChatAnswerStatus.CANCELLED);
@@ -5211,7 +5218,7 @@ class ThreadMessageDispatcherTest {
 		assertThat(ended(unconfigured).get(0).nothingSaved()).isFalse();
 
 		when(memories.save(any())).thenReturn(new ThreadMemoryService.Outcome(
-				new MemoryView(UUID.randomUUID(), "fin", "재무팀", "기준은 500만 원이다", "CONFIRMED", true), List.of(), true));
+				new MemoryView(UUID.randomUUID(), "fin", "재무팀", "기준은 500만 원이다", "CONFIRMED", false, true), List.of(), true));
 		SkillsRoom saving = new SkillsRoom(testSkills(folder), memories, request -> {
 			request.memoryTool().saveMemory("기준은 500만 원이다", null, null, null, null, null);
 			return Flux.just("답");
@@ -5293,8 +5300,8 @@ class ThreadMessageDispatcherTest {
 		Msg plain = numbered(4, agent(Agent.FIN, "2026-12-21T05:08:00Z", "그냥 답"));
 		ThreadMemoryService memories = memories(MemoryRecall.NONE);
 		when(memories.byAnswer(List.of(saved.getId(), cancelled.getId(), claimed.getId(), plain.getId()), null)).thenReturn(Map.of(
-				saved.getId(), List.of(new MemoryView(UUID.randomUUID(), "fin", "재무팀", "기준은 500만 원이다", "CANDIDATE", false)),
-				cancelled.getId(), List.of(new MemoryView(UUID.randomUUID(), "law", "법무팀", "틀린 사실", "CANCELLED", false))));
+				saved.getId(), List.of(new MemoryView(UUID.randomUUID(), "fin", "재무팀", "기준은 500만 원이다", "CANDIDATE", false, false)),
+				cancelled.getId(), List.of(new MemoryView(UUID.randomUUID(), "law", "법무팀", "틀린 사실", "CANCELLED", false, false))));
 		List<Msg> window = List.of(saved, cancelled, claimed, plain);
 
 		assertThat(memoryRoom(window, memories).said(0)).containsExactly("[saveMemory로 저장: \"기준은 500만 원이다\" (승인 요청)]\n승인 요청을 남겼습니다",
@@ -5317,7 +5324,7 @@ class ThreadMessageDispatcherTest {
 	void theSnapshotOfARunningAnswerCarriesTheMemoriesSavedSoFar(@TempDir Path folder) throws Exception {
 		ThreadMemoryService memories = memories(MemoryRecall.NONE);
 		when(memories.enabled()).thenReturn(true);
-		MemoryView memory = new MemoryView(UUID.randomUUID(), "fin", "재무팀", "기준은 500만 원이다", "CONFIRMED", true);
+		MemoryView memory = new MemoryView(UUID.randomUUID(), "fin", "재무팀", "기준은 500만 원이다", "CONFIRMED", false, true);
 		when(memories.save(any())).thenReturn(new ThreadMemoryService.Outcome(memory, List.of(), true));
 		SkillsRoom room = new SkillsRoom(testSkills(folder), memories, request -> {
 			request.memoryTool().saveMemory("기준은 500만 원이다", null, null, null, null, null);
@@ -6401,7 +6408,7 @@ class ThreadMessageDispatcherTest {
 		ThreadMemoryService memories = memories(MemoryRecall.MISSED);
 		when(memories.enabled()).thenReturn(true);
 		when(memories.save(any())).thenReturn(
-				new ThreadMemoryService.Outcome(null, List.of(new ThreadMemoryService.Similar(known, fact, SAVED, false)), true));
+				new ThreadMemoryService.Outcome(null, List.of(new ThreadMemoryService.Similar(known, fact, SAVED, false, Grade.INTERNAL)), true));
 		KnowledgeRoom room = new KnowledgeRoom(null, memories, List.of());
 		ChatStreamRequest request = room.ask("@SOL 임원 보수 기준은 세 배야. 기억해줘");
 		ToolCallback web = request.toolExecutions().wrap(new ToolCallback[] { fakeTool("webSearch") })[0];
@@ -6412,11 +6419,71 @@ class ThreadMessageDispatcherTest {
 		assertThat(web.call("{\"query\":\"" + fact + "\"}")).contains("웹으로 보내지 않았다");
 		room.agents.reply(0, "답");
 		assertThat(room.ended(1).citations()).isEmpty();
-		assertThat(room.stored("답")).isEqualTo("{\"grade\":\"SECRET\",\"docs\":{},\"memories\":{\"" + known + "\":null}}");
+		assertThat(room.stored("답")).isEqualTo("{\"grade\":\"INTERNAL\",\"docs\":{},\"memories\":{\"" + known + "\":\"INTERNAL\"}}");
+	}
+
+	/** 저장하는 기억은 그때까지 본 것의 등급을 물려받는다(이슈 #545). 근거로 인용하지 않은 조각도 세고, 저장한 뒤에 본 것은 세지 않는다. */
+	@Test
+	void aSavedMemoryInheritsWhatWasSeenUntilItWasSaved() {
+		KnowledgeScope.Target internal = knowledge("예산 편성 규정", null);
+		KnowledgeScope.Target secret = graded(knowledge("임원 보수 규정", null), Grade.SECRET);
+		ThreadMemoryService memories = savingMemories();
+		KnowledgeRoom room = new KnowledgeRoom(null, memories, List.of(), internal, secret);
+		ChatStreamRequest request = room.ask("@FIN 예산 알려주고 기억해줘");
+
+		request.memoryTool().saveMemory("하나", null, null, null, null, null);
+		room.search(0, found(internal, "a"));
+		request.memoryTool().saveMemory("둘", null, null, null, null, null);
+		room.search(0, found(secret, "b"));
+		request.memoryTool().saveMemory("셋", null, null, null, null, null);
+		room.agents.reply(0, "근거 표시 없는 답");
+		room.ended(1);
+
+		assertThat(savedGrades(memories)).containsExactly(Grade.NORMAL, Grade.INTERNAL, Grade.SECRET);
+	}
+
+	/** 앞 답변에서 이어받은 기밀도, 답변에 넣은 기밀 기억도 센다. */
+	@Test
+	void aSavedMemoryInheritsFromEarlierAnswersAndRecalledMemories() {
+		UUID document = UUID.randomUUID();
+		ThreadMemoryService memories = savingMemories();
+		KnowledgeRoom room = new KnowledgeRoom(null, memories, List.of());
+		when(room.agents.persistence.persistHumanMessageAndFetchContextBlocking(any(), anyLong(), any(), any(), any(), anyList(), any(), any(), anyInt()))
+				.thenReturn(List.of(answered("앞 답", graded(document, Grade.SECRET))));
+		room.ask("@FIN 그거 기억해줘").memoryTool().saveMemory("하나", null, null, null, null, null);
+		assertThat(savedGrades(memories)).containsExactly(Grade.SECRET);
+
+		MemoryRecall.Memory secret = new MemoryRecall.Memory(UUID.randomUUID(), "임원 보수 기준", "fin", "재무팀", SAVED, null, 0.8, Grade.SECRET);
+		ThreadMemoryService recalling = savingMemories();
+		when(recalling.recall(any(), any(), any(), any())).thenReturn(Mono.just(recalled(secret)));
+		KnowledgeRoom used = new KnowledgeRoom(null, recalling, List.of());
+		used.ask("@FIN 임원 보수 정리해서 기억해줘").memoryTool().saveMemory("하나", null, null, null, null, null);
+		assertThat(savedGrades(recalling)).containsExactly(Grade.SECRET);
+		used.agents.reply(0, "답");
+		assertThat(used.ended(1).citations()).extracting(Citation::grade).containsExactly("SECRET");
+	}
+
+	private static ThreadMemoryService savingMemories() {
+		ThreadMemoryService memories = memories(MemoryRecall.NONE);
+		when(memories.enabled()).thenReturn(true);
+		when(memories.save(any())).thenReturn(new ThreadMemoryService.Outcome(
+				new MemoryView(UUID.randomUUID(), "fin", "재무팀", "하나", "CONFIRMED", false, true), List.of(), true));
+		return memories;
+	}
+
+	private static List<Grade> savedGrades(ThreadMemoryService memories) {
+		ArgumentCaptor<ThreadMemoryService.Save> saves = ArgumentCaptor.forClass(ThreadMemoryService.Save.class);
+		verify(memories, atLeastOnce()).save(saves.capture());
+		return saves.getAllValues().stream().map(save -> save.seen().effective()).toList();
+	}
+
+	private static KnowledgeScope.Target graded(KnowledgeScope.Target target, Grade grade) {
+		return new KnowledgeScope.Target(target.document(), target.version(), target.versionSeq(), target.title(), target.node(), target.category(),
+				target.runSeq(), "bge-m3", 1024, grade);
 	}
 
 	private static MemoryRecall.Memory memory(String fact, LocalDate startsOn) {
-		return new MemoryRecall.Memory(UUID.randomUUID(), fact, "fin", "재무팀", SAVED, startsOn, 0.8);
+		return new MemoryRecall.Memory(UUID.randomUUID(), fact, "fin", "재무팀", SAVED, startsOn, 0.8, Grade.NORMAL);
 	}
 
 	private static MemoryRecall recalled(MemoryRecall.Memory... memories) {
@@ -6835,7 +6902,7 @@ class ThreadMessageDispatcherTest {
 		ThreadDocumentCreation creation = mock(ThreadDocumentCreation.class);
 		when(creation.create(any(), any(), any(), any(), any(), any())).thenReturn(new ThreadDocumentCreation.Result(true, "등록했습니다"));
 		ThreadDocumentRevision revision = mock(ThreadDocumentRevision.class);
-		when(revision.revise(any(), any(), any(), any())).thenReturn("등록했습니다");
+		when(revision.revise(any(), any(), any(), any(), any())).thenReturn("등록했습니다");
 		ThreadDocumentSearch documents = mock(ThreadDocumentSearch.class);
 		when(documents.searchableDocuments(any(), any())).thenReturn(Mono.just(List.of(SearchableDocument.untagged("규정.docx"))));
 		List<ThreadDocumentPlan.Block> blocks = List.of(new ThreadDocumentPlan.Block("paragraph", null, "A사로 결정 [[8]]", null, null, null));
@@ -6855,7 +6922,7 @@ class ThreadMessageDispatcherTest {
 		assertThat(plans.getAllValues()).extracting(plan -> plan.title() + "|" + plan.blocks().get(0).text())
 				.containsExactly("읽기 전 [[8]]|A사로 결정 [[8]]", "회의록|A사로 결정");
 		verify(revision).revise(any(), any(), eq("규정.docx"), eq(List.of(new ThreadDocumentTool.Edit("표", "표 고침"),
-				new ThreadDocumentTool.Edit("별표 [[1]]을 참조", "별표 [[1]]을 따름"))));
+				new ThreadDocumentTool.Edit("별표 [[1]]을 참조", "별표 [[1]]을 따름"))), any());
 	}
 
 	private record ConversationTurn(TestRoom room, ChatStreamRequest request, MsgPersistenceService persistence) {

@@ -80,7 +80,7 @@ class SeenGradeTest {
 	/** 답변에 넣은 기억(이슈 #541)도 서류철처럼 판정 전으로 따로 남고, 다음 답변이 물려받는다. */
 	@Test
 	void memoriesAreKeptApartAndStayUnjudged() {
-		SeenGrade seen = seen(INTERNAL, A, INTERNAL).plus(SeenGrade.memories(List.of(B)));
+		SeenGrade seen = seen(INTERNAL, A, INTERNAL).plus(SeenGrade.memories(Collections.singletonMap(B, null)));
 
 		assertThat(seen.toJson(json)).isEqualTo("{\"grade\":\"SECRET\",\"floor\":\"INTERNAL\",\"docs\":{\"" + A + "\":\"INTERNAL\"},\"memories\":{\"" + B + "\":null}}");
 		assertThat(SeenGrade.fromJson(json, seen.toJson(json))).isEqualTo(seen);
@@ -88,6 +88,20 @@ class SeenGradeTest {
 		assertThat(seen.known()).isEqualTo(INTERNAL);
 		assertThat(seen.unjudged()).as("방 문서로 찾지 않는다").isEmpty();
 		assertThat(seen(NORMAL, A, null).plus(seen).resolved(Map.of()).knowledgeResolved(Map.of()).memories()).containsOnlyKeys(B);
+	}
+
+	/** 저장할 때 등급이 정해진 기억(#545)은 그 등급으로 이어받고, 모르던 것만 지금 값으로 푼다. */
+	@Test
+	void theGradeOfAMemoryIsInheritedAndOnlyUnknownOnesAreResolved() {
+		SeenGrade seen = SeenGrade.fromJson(json, SeenGrade.memories(Map.of(A, INTERNAL)).toJson(json));
+		assertThat(seen.effective()).isEqualTo(INTERNAL);
+		assertThat(seen.waiting()).isFalse();
+
+		SeenGrade old = seen.plus(SeenGrade.memories(Collections.singletonMap(B, null)));
+		assertThat(old.unjudgedMemories()).containsExactly(B);
+		assertThat(old.effective()).isEqualTo(SECRET);
+		assertThat(old.memoriesResolved(Map.of(A, SECRET, B, NORMAL)).memories()).containsExactlyInAnyOrderEntriesOf(Map.of(A, INTERNAL, B, NORMAL));
+		assertThat(old.memoriesResolved(Map.of())).isEqualTo(old);
 	}
 
 	/** 서류철(이슈 #537)은 방 문서와 칸이 다르다. 방 문서 목록으로 푸는 때에 빠지지 않는다. 등급이 생기기 전(#545)에 남긴 null은 판정 전이다. */
@@ -160,7 +174,7 @@ class SeenGradeTest {
 	/** 스킬의 등급을 풀어도 함께 쓴 기억은 남아, 기억의 등급을 모르는 동안 기밀로 둔다. */
 	@Test
 	void resolvingASkillKeepsTheMemoriesOfTheAnswer() {
-		SeenGrade seen = SeenGrade.memories(List.of(B)).plus(SeenGrade.skill(A, 1, skill(null, NORMAL)));
+		SeenGrade seen = SeenGrade.memories(Collections.singletonMap(B, null)).plus(SeenGrade.skill(A, 1, skill(null, NORMAL)));
 		SeenGrade resolved = SeenGrade.fromJson(json, seen.toJson(json)).skillsResolved(Map.of(new SeenGrade.SkillRead(A, 1, true), NORMAL));
 
 		assertThat(resolved.unjudgedSkills()).isEmpty();

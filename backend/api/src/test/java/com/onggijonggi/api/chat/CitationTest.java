@@ -94,7 +94,7 @@ class CitationTest {
 	/** 저장된 기억(이슈 #541)은 방 문서로 읽히지 않게 docId를 비우고, 저장했다 읽어도 같다. */
 	@Test
 	void aMemoryKeepsWhatItSaidThenAndIsNotADocument() {
-		var memory = new MemoryRecall.Memory(UUID.randomUUID(), "품의 기준은 500만 원이다", "fin", "재무팀", LocalDate.of(2026, 7, 2), null, 0.7);
+		var memory = new MemoryRecall.Memory(UUID.randomUUID(), "품의 기준은 500만 원이다", "fin", "재무팀", LocalDate.of(2026, 7, 2), null, 0.7, Grade.SECRET);
 		Citation cited = Citation.memory(memory);
 
 		assertThat(Citation.fromSrcJson(objectMapper, objectMapper.writeValueAsString(List.of(cited)))).containsExactly(cited);

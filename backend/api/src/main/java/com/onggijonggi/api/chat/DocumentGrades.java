@@ -19,7 +19,7 @@ import org.springframework.stereotype.Service;
 /**
  * Class Name : DocumentGrades.java
  * Description : 방 문서의 지금 등급을 읽는다(#544). AI 판정은 현재 회차(검색 범위 searchScope와 같은 정의)의 태그에서, 사람이 정한 등급은
- *               문서에서 가져온다. 답변이 본 서류철의 등급(#545)도 여기서 읽는다. 방 접근은 확인하지 않는다 — 부르는 쪽이 먼저 확인한다.
+ *               문서에서 가져온다. 답변이 본 서류철과 기억의 등급(#545)도 여기서 읽는다. 방 접근은 확인하지 않는다 — 부르는 쪽이 먼저 확인한다.
  */
 @Service
 @EnableConfigurationProperties(GradeProperties.class)
@@ -47,7 +47,7 @@ class DocumentGrades {
 		Map<UUID, Row> found = new HashMap<>();
 		if (documents.isEmpty()) return found;
 		jdbc.query("""
-				select d.id, d.status, d.hmn_grd, d.chc_grd, d.hmn_grd_user_id, d.prv_grd, d.last_grd, t.grd, t.grd_rsn
+				select d.id, d.status, d.hmn_grd, d.chc_grd, d.hmn_grd_user_id, d.prv_grd, d.last_grd, d.ans_grd, t.grd, t.grd_rsn
 				from thr_doc d
 				left join thr_doc_tag t on t.doc_id = d.id and t.run_seq =
 				    (select max(r.run_seq) from thr_doc_run r where r.doc_id = d.id and r.status = 'DONE')
@@ -74,6 +74,19 @@ class DocumentGrades {
 					Grade now = rs.getString("status").equals("DELETED") ? (last == null ? Grade.SECRET : last)
 							: KnowledgeGrade.read(rs, settings.taggingEnabled()).settled();
 					if (now != null) found.put(rs.getObject("id", UUID.class), now);
+				});
+		return found;
+	}
+
+	/** 기억의 등급. 완전 삭제한 기억도 남아 있다. 등급이 생기기 전에 저장한 기억은 뒤에 정할 길이 없어 기밀로 본다. */
+	Map<UUID, Grade> memories(Collection<UUID> memories) {
+		Map<UUID, Grade> found = new HashMap<>();
+		if (memories.isEmpty()) return found;
+		jdbc.query("select id, grd from knw_mem where id = any(?)",
+				statement -> statement.setArray(1, statement.getConnection().createArrayOf("uuid", memories.toArray())),
+				(ResultSet rs) -> {
+					Grade grade = grade(rs.getString("grd"));
+					found.put(rs.getObject("id", UUID.class), grade == null ? Grade.SECRET : grade);
 				});
 		return found;
 	}
@@ -115,14 +128,20 @@ class DocumentGrades {
 
 	private Row row(ResultSet rs) throws SQLException {
 		if (rs.getString("status").equals("DELETED")) {
-			// 태그가 정리되므로 지울 때 남긴 등급을 쓴다. 판정 없이 지워졌으면 다시 판정할 수단이 없어 기본 등급으로 본다.
+			// 태그가 정리되므로 지울 때 남긴 등급을 쓴다. 판정 없이 지워졌으면 다시 판정할 수단이 없어 기준 등급으로 본다.
 			Grade last = grade(rs.getString("last_grd"));
-			return new Row(new DocumentGrade(last == null ? settings.fallback() : last, null, null), null, null, null);
+			return new Row(new DocumentGrade(last == null ? unjudged(rs) : last, null, null), null, null, null);
 		}
 		Grade judged = grade(rs.getString("grd"));
-		if (judged == null && !settings.taggingEnabled()) judged = settings.fallback();
+		if (judged == null && !settings.taggingEnabled()) judged = unjudged(rs);
 		return new Row(new DocumentGrade(judged, grade(rs.getString("hmn_grd")), rs.getString("chc_grd")), rs.getString("grd_rsn"),
 				rs.getObject("hmn_grd_user_id", UUID.class), grade(rs.getString("prv_grd")));
+	}
+
+	/** AI 판정 대신 쓰는 등급. AI가 고쳐 등록한 문서는 본 것의 등급을 물려받아, 기본 등급보다 높으면 그것을 쓴다(#545). */
+	private Grade unjudged(ResultSet rs) throws SQLException {
+		Grade inherited = grade(rs.getString("ans_grd"));
+		return inherited == null ? settings.fallback() : Grade.max(settings.fallback(), inherited);
 	}
 
 	/** 아직 모르는 문서의 등급을 지금 값으로 푼다. 조회가 실패하면 판정 전으로 둔 채 돌려준다 — 답변·출력을 남기는 일은 막지 않는다. */
@@ -130,10 +149,10 @@ class DocumentGrades {
 		if (!seen.waiting()) return seen;
 		try {
 			return seen.resolved(find(seen.unjudged())).knowledgeResolved(knowledge(seen.unjudgedKnowledge()))
-					.skillsResolved(skills(seen.unjudgedSkills()));
+					.memoriesResolved(memories(seen.unjudgedMemories())).skillsResolved(skills(seen.unjudgedSkills()));
 		} catch (RuntimeException error) {
 			log.error("문서 등급 조회 실패 — 판정 전으로 적는다 count={}",
-					seen.unjudged().size() + seen.unjudgedKnowledge().size() + seen.unjudgedSkills().size(), error);
+					seen.unjudged().size() + seen.unjudgedKnowledge().size() + seen.unjudgedMemories().size() + seen.unjudgedSkills().size(), error);
 			return seen;
 		}
 	}

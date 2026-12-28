@@ -105,7 +105,7 @@ export function GradeTag({ grade }: { grade: DocumentGrade }) {
   );
 }
 
-/** 방 문서와 서류철 근거의 등급. 일반이거나 모르면 아무것도 붙이지 않는다. */
+/** 방 문서·서류철·기억 근거의 등급. 일반이거나 모르면 아무것도 붙이지 않는다. */
 export function CitationGrade({ citation }: { citation: Citation }) {
   const { documents } = useContext(GradesContext);
   const grade = citationGrade(citation, documents);
@@ -114,7 +114,7 @@ export function CitationGrade({ citation }: { citation: Citation }) {
   );
 }
 
-/** 대외비 이상인 방 문서나 서류철을 인용한 답변 아래의 표시. 근거 목록을 펼치지 않아도 보인다. */
+/** 대외비 이상인 방 문서나 서류철, 기억을 근거로 쓴 답변 아래의 표시. 근거 목록을 펼치지 않아도 보인다. */
 export function AnswerGradeNote({ citations }: { citations: Citation[] }) {
   const { documents, gradeNames } = useContext(GradesContext);
   const grade = topGrade(citations, documents);

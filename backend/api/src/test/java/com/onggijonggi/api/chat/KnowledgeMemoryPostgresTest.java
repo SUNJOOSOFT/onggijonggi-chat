@@ -34,14 +34,18 @@ import com.onggijonggi.common.chat.domain.ThrMbr;
 import com.onggijonggi.common.chat.domain.ThrMbrRole;
 import com.onggijonggi.common.chat.persistence.ThrMbrRepository;
 import com.onggijonggi.common.chat.persistence.ThrRepository;
+import com.onggijonggi.common.document.Grade;
 import com.onggijonggi.common.knowledge.KnowledgeRequestConflictException;
 import com.onggijonggi.common.knowledge.KnowledgeTargetKind;
+import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -105,6 +109,7 @@ class KnowledgeMemoryPostgresTest {
 	@Autowired WorkspaceNodeRepository nodes;
 	@Autowired ThrRepository rooms;
 	@Autowired ThrMbrRepository members;
+	@Autowired DocumentGrades grades;
 	@Autowired JdbcTemplate jdbc;
 	@MockitoBean DirectManageAuthorizer manage;
 	@MockitoBean WorkspaceAuthorizer view;
@@ -394,6 +399,8 @@ class KnowledgeMemoryPostgresTest {
 			assertThat(change.reason()).isNull();
 			assertThat(change.openable()).isFalse();
 		});
+		assertThat(shown.items()).filteredOn(change -> List.of("CREATED", "CONFIRMED").contains(change.action())).hasSize(4)
+				.allSatisfy(change -> assertThat(change.after().get("grade").asString()).isEqualTo("NORMAL"));
 		assertThat(new JsonMapper().writeValueAsString(shown)).doesNotContain("비밀", room.toString());
 	}
 
@@ -537,8 +544,8 @@ class KnowledgeMemoryPostgresTest {
 		assertThat(reads.history(tenantKey, memory).events()).isNotEmpty().noneMatch(event -> event.toString().contains(room.toString()));
 		for (UUID each : List.of(memory, successor(memory)))
 			assertThat(reads.history(tenantKey, each).events()).allSatisfy(event -> {
-				if (event.before() != null) assertThat(event.before().propertyNames()).isSubsetOf("status", "nodeId", "replaces", "withoutReplacing");
-				if (event.after() != null) assertThat(event.after().propertyNames()).isSubsetOf("status", "nodeId", "replaces", "withoutReplacing");
+				if (event.before() != null) assertThat(event.before().propertyNames()).isSubsetOf("status", "nodeId", "replaces", "withoutReplacing", "grade");
+				if (event.after() != null) assertThat(event.after().propertyNames()).isSubsetOf("status", "nodeId", "replaces", "withoutReplacing", "grade");
 			});
 		assertThat(reads.history(tenantKey, successor(memory)).events().get(0).after().get("replaces").asString()).isEqualTo(memory.toString());
 	}
@@ -566,6 +573,118 @@ class KnowledgeMemoryPostgresTest {
 		assertThat(service.inRoom(room, member).memories()).extracting(RoomMemoriesView.Usable::revives).as("거둘 수 없는 사람").containsOnlyNulls();
 		service.correct(room, successor(memory), UUID.randomUUID(), manager, "CONFIRMED", finance, null);
 		assertThat(usable(room)).containsExactly(OLD);
+	}
+
+	/** 방에서는 기밀로 다루는 기억을 거두기만 한다. 새 문장은 회사 관리자가 확인한다. */
+	@Test void theNodesManagerOnlyWithdrawsASecretOrUngradedMemory() {
+		UUID secret = saveSeeing(SeenGrade.knowledge(Map.of(UUID.randomUUID(), Grade.SECRET)), OLD);
+		approve(secret);
+		UUID ungraded = save(manager, LATEST);
+		jdbc.update("update knw_mem set grd = null, grd_json = null where id = ?", ungraded);
+
+		assertThat(service.inRoom(room, manager).memories()).hasSize(2).extracting(RoomMemoriesView.Usable::action).containsOnly(RoomMemoriesView.Action.WITHDRAW);
+		assertThat(service.inRoom(room, member).memories()).extracting(RoomMemoriesView.Usable::action).containsOnly(RoomMemoriesView.Action.OBJECT);
+		for (UUID memory : List.of(secret, ungraded)) {
+			status(HttpStatus.FORBIDDEN, () -> service.correct(room, memory, UUID.randomUUID(), manager, "CONFIRMED", finance, NEW));
+			assertThat(row(memory)).containsEntry("status", "CONFIRMED");
+			object(manager, memory, "기준이 바뀌었다", NEW);
+			service.correct(room, memory, UUID.randomUUID(), manager, "CONFIRMED", finance, null);
+			assertThat(row(memory)).containsEntry("status", "CANCELLED");
+		}
+	}
+
+	/** 관리자가 고쳐 승인하거나 옮기거나 정정해도 등급은 저장할 때의 것이다. 정정한 새 기억은 옛 등급을 잇는다. */
+	@Test void whatAnAdministratorDoesNeverChangesTheGrade() {
+		SeenGrade seen = SeenGrade.knowledge(Map.of(UUID.randomUUID(), Grade.SECRET));
+		UUID memory = saveSeeing(seen, OLD);
+		service.confirm(tenant, memory, UUID.randomUUID(), admin, new Approval(NEW, null, false));
+		service.move(tenant, memory, UUID.randomUUID(), admin, finance, sales);
+		service.rewrite(tenant, memory, UUID.randomUUID(), admin, sales, LATEST, null);
+		UUID next = successor(memory);
+
+		for (UUID id : List.of(memory, next)) {
+			assertThat(row(id)).containsEntry("grd", "SECRET");
+			assertThat(SeenGrade.fromJson(JsonMapper.shared(), row(id).get("grd_json").toString()).knowledge()).isEqualTo(seen.knowledge());
+		}
+		assertThat(reads.confirmed(tenantKey, sales)).extracting(KnowledgeMemoriesView.Item::grade).containsExactly(Grade.SECRET);
+		assertThat(reads.history(tenantKey, memory).events()).filteredOn(event -> List.of("CREATED", "CONFIRMED").contains(event.action())).hasSize(2)
+				.allSatisfy(event -> assertThat(event.after().get("grade").asString()).isEqualTo("SECRET"));
+
+		UUID ungraded = save(manager, "옛 기억");
+		jdbc.update("update knw_mem set grd = null, grd_json = null where id = ?", ungraded);
+		service.rewrite(tenant, ungraded, UUID.randomUUID(), admin, finance, "옛 기억을 고쳤다", null);
+		assertThat(row(successor(ungraded))).containsEntry("grd", null).containsEntry("grd_json", null);
+		assertThat(reads.confirmed(tenantKey, finance)).extracting(KnowledgeMemoriesView.Item::grade).containsOnlyNulls();
+	}
+
+	/** 등급이 생기기 전의 답변은 기억의 등급을 모른다. 기억을 완전히 지운 뒤에도 그 답변의 등급을 풀 수 있다. */
+	@Test void aPurgedMemoryStillGradesOldAnswers() {
+		UUID memory = saveSeeing(SeenGrade.knowledge(Map.of(UUID.randomUUID(), Grade.INTERNAL)), OLD);
+		SeenGrade old = SeenGrade.memories(Collections.singletonMap(memory, null));
+		assertThat(old.effective()).isEqualTo(Grade.SECRET);
+		service.purge(tenant, memory, UUID.randomUUID(), admin, "CONFIRMED");
+		assertThat(grades.resolve(old).effective()).isEqualTo(Grade.INTERNAL);
+	}
+
+	/** 승인하는 관리자가 볼 수 없는 방의 문서는 몇 건인지만 안다. 지운 문서의 이름도 나가지 않는다. */
+	@Test void theGroundsNameOnlyWhatTheAdministratorCanSee() {
+		UUID mine = room(finance);
+		members.saveAndFlush(new ThrMbr(mine, admin.userId(), ThrMbrRole.MEMBER, manager.userId()));
+		UUID visible = threadDocument(mine, "보이는 문서.docx", Grade.SECRET);
+		UUID hidden = threadDocument(room, "인수 협상안.docx", Grade.NORMAL);
+		jdbc.update("update thr_doc set chc_grd = 'INTERNAL' where id = ?", hidden);
+		UUID deleted = threadDocument(mine, "지운 문서.docx", null);
+		jdbc.update("update thr_doc set status = 'DELETED', deleted_at = now() where id = ?", deleted);
+		UUID filed = UUID.randomUUID();
+		jdbc.update("insert into knw_doc(id, tnn_id, wrk_node_id, title, agn, user_id) values (?, ?, ?, '취업규칙', '{fin}', ?)", filed, tenant, finance, admin.userId());
+		UUID gone = UUID.randomUUID();
+		Map<UUID, Grade> docs = new HashMap<>(Map.of(visible, Grade.INTERNAL, hidden, Grade.SECRET, deleted, Grade.NORMAL));
+		docs.put(gone, Grade.INTERNAL);
+		SeenGrade seen = new SeenGrade(Grade.NORMAL, docs).plus(SeenGrade.knowledge(Map.of(filed, Grade.INTERNAL)))
+				.plus(SeenGrade.memories(Map.of(UUID.randomUUID(), Grade.INTERNAL, UUID.randomUUID(), Grade.NORMAL)));
+		UUID memory = saveSeeing(seen, OLD);
+
+		KnowledgeMemoriesView.Grounds grounds = reads.grounds(tenantKey, memory, admin);
+
+		assertThat(grounds.documents()).extracting(KnowledgeMemoriesView.GroundDocument::kind, KnowledgeMemoriesView.GroundDocument::title,
+				KnowledgeMemoriesView.GroundDocument::saved).containsExactlyInAnyOrder(
+						tuple(KnowledgeMemoriesView.GroundKind.THREAD_DOCUMENT, "보이는 문서.docx", "INTERNAL"),
+						tuple(KnowledgeMemoriesView.GroundKind.THREAD_DOCUMENT, null, "NORMAL"),
+						tuple(KnowledgeMemoriesView.GroundKind.THREAD_DOCUMENT, null, "INTERNAL"),
+						tuple(KnowledgeMemoriesView.GroundKind.KNOWLEDGE_DOCUMENT, "취업규칙", "INTERNAL"));
+		assertThat(grounds.documents()).filteredOn(document -> "보이는 문서.docx".equals(document.title())).singleElement()
+				.satisfies(document -> assertThat(document.now()).as("지금 등급").isEqualTo("SECRET"));
+		assertThat(grounds.others()).containsExactly(new KnowledgeMemoriesView.GroundGroup(KnowledgeMemoriesView.GroundKind.HIDDEN_DOCUMENT, 1, "SECRET", "NORMAL"),
+				new KnowledgeMemoriesView.GroundGroup(KnowledgeMemoriesView.GroundKind.MEMORY, 2, "INTERNAL", null));
+		assertThat(grounds.raised()).as("근거로 설명되는 등급").isFalse();
+		assertThat(JsonMapper.shared().writeValueAsString(grounds)).doesNotContain("인수 협상안", hidden.toString(), room.toString());
+
+		UUID ungraded = save(manager, NEW);
+		jdbc.update("update knw_mem set grd = null, grd_json = null where id = ?", ungraded);
+		assertThat(reads.grounds(tenantKey, ungraded, admin)).isEqualTo(new KnowledgeMemoriesView.Grounds(List.of(), List.of(), false));
+	}
+
+	/** 스킬을 읽을 때 고른 등급이 뒤의 판정보다 높았으면 기억의 등급은 그대로인데, 근거에는 판정만 남는다. */
+	@Test void theGroundsTellWhenTheyDoNotExplainTheGrade() {
+		SeenGrade.SkillRead read = new SeenGrade.SkillRead(UUID.randomUUID(), 1, true);
+		UUID lowered = saveSeeing(new SeenGrade(Grade.INTERNAL, Map.of(), Map.of(), Map.of(), Map.of(read, Grade.NORMAL)), OLD);
+		assertThat(row(lowered)).containsEntry("grd", "INTERNAL");
+		assertThat(reads.grounds(tenantKey, lowered, admin)).isEqualTo(new KnowledgeMemoriesView.Grounds(List.of(),
+				List.of(new KnowledgeMemoriesView.GroundGroup(KnowledgeMemoriesView.GroundKind.SKILL, 1, "NORMAL", null)), true));
+
+		UUID unreadable = save(manager, NEW);
+		jdbc.update("update knw_mem set grd = 'SECRET', grd_json = '{}' where id = ?", unreadable);
+		assertThat(reads.grounds(tenantKey, unreadable, admin)).isEqualTo(new KnowledgeMemoriesView.Grounds(List.of(), List.of(), true));
+	}
+
+	/** 판정 전인 것이 있으면 그것 때문에 기밀이다. 아무것도 보지 않은 기억도 어긋나지 않는다. */
+	@Test void theGroundsOfAnOrdinaryMemoryExplainItsGrade() {
+		UUID waiting = save(manager, OLD);
+		jdbc.update("update knw_mem set grd = 'SECRET', grd_json = ?::jsonb where id = ?",
+				"{\"grade\":\"SECRET\",\"floor\":\"INTERNAL\",\"docs\":{},\"skills\":{\"" + UUID.randomUUID() + ":1\":null}}", waiting);
+		assertThat(reads.grounds(tenantKey, waiting, admin)).isEqualTo(new KnowledgeMemoriesView.Grounds(List.of(),
+				List.of(new KnowledgeMemoriesView.GroundGroup(KnowledgeMemoriesView.GroundKind.SKILL, 1, "PENDING", null)), false));
+		assertThat(reads.grounds(tenantKey, save(manager, NEW), admin)).isEqualTo(new KnowledgeMemoriesView.Grounds(List.of(), List.of(), false));
 	}
 
 	// ------------------------------------------------------------------ 방 기억 목록
@@ -701,6 +820,7 @@ class KnowledgeMemoryPostgresTest {
 		for (Runnable call : List.<Runnable>of(
 				() -> reads.confirmed(tenantKey, node), () -> reads.source(tenantKey, memory, admin), () -> reads.similar(tenantKey, memory),
 				() -> reads.documents(tenantKey, memory).block(), () -> reads.uses(tenantKey, memory, admin), () -> reads.history(tenantKey, memory),
+				() -> reads.grounds(tenantKey, memory, admin),
 				() -> service.confirm(tenant, memory, request, admin, Approval.AS_IS), () -> service.reject(tenant, memory, request, admin, "이유"),
 				() -> service.rewrite(tenant, memory, request, admin, finance, LATEST, null), () -> service.withdraw(tenant, memory, request, admin, finance, null),
 				() -> service.move(tenant, memory, request, admin, node, sales), () -> service.purge(tenant, memory, request, admin, "CONFIRMED"),
@@ -956,7 +1076,21 @@ class KnowledgeMemoryPostgresTest {
 
 	private UUID save(CurrentActor actor, String fact, UUID origin, UUID answer, LocalDate from, String replaces) {
 		return service.save(new ThreadMemoryService.Save(room, actor, UUID.randomUUID(), origin, answer, Agent.FIN, false, fact, from, replaces, true,
-				id -> true, () -> false)).saved().id();
+				id -> true, () -> false, SeenGrade.NONE)).saved().id();
+	}
+
+	private UUID saveSeeing(SeenGrade seen, String fact) {
+		return service.save(new ThreadMemoryService.Save(room, manager, UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), Agent.FIN, false, fact, null,
+				null, true, id -> true, () -> false, seen)).saved().id();
+	}
+
+	private UUID threadDocument(UUID thread, String name, Grade grade) {
+		UUID id = UUID.randomUUID();
+		jdbc.update("insert into thr_doc(id, tnn_id, thr_id, user_id, file_name, file_size, src_key, src_att_id, status, ans_grd, hmn_grd, hmn_grd_user_id)"
+				+ " values (?, ?, ?, ?, ?, 1, ?, ?, 'READY', null, ?, ?)", id, tenant, thread, manager.userId(), name,
+				ThreadDocumentService.digest(name.getBytes(StandardCharsets.UTF_8)), UUID.randomUUID(), grade == null ? null : grade.name(),
+				grade == null ? null : manager.userId());
+		return id;
 	}
 
 	private UUID saveAt(UUID node, String fact) {

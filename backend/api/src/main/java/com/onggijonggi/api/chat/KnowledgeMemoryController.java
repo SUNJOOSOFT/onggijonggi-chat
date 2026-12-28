@@ -105,6 +105,12 @@ public class KnowledgeMemoryController {
 		return actors.currentActor().flatMap(actor -> reads.documents(tenantKey, memoryId));
 	}
 
+	/** 기억의 등급이 어느 문서에서 왔는지(#545). */
+	@GetMapping("/{memoryId}/grounds")
+	public Mono<KnowledgeMemoriesView.Grounds> grounds(@PathVariable String tenantKey, @PathVariable UUID memoryId) {
+		return as(actor -> reads.grounds(tenantKey, memoryId, actor));
+	}
+
 	@GetMapping("/{memoryId}/uses")
 	public Mono<KnowledgeMemoriesView.Uses> uses(@PathVariable String tenantKey, @PathVariable UUID memoryId) {
 		return as(actor -> reads.uses(tenantKey, memoryId, actor));

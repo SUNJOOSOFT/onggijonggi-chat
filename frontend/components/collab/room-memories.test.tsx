@@ -107,6 +107,49 @@ it('바로 고칠 수 있으면 내 이의 요청이 열려 있어도 버튼을 
   screen.getByText('이의 요청이 처리를 기다리고 있어요');
 });
 
+it('기밀로 다루는 기억은 바로 거두되, 고칠 때는 이유를 적어 이의 요청을 남긴다(이슈 #545)', async () => {
+  has({ memories: [memory({ action: 'WITHDRAW' })] });
+  await openWrong();
+  expect(button('쓰지 않기').disabled).toBe(false);
+  fireEvent.click(screen.getByLabelText('맞는 문장으로 바꾸기'));
+  screen.getByText(/기밀이거나 정해지지 않은 기억이에요/);
+  expect(screen.queryByText(/바로 적용됩니다/)).toBeNull();
+  type('틀린 이유', '올랐습니다');
+  expect(button('보내기').disabled).toBe(true);
+  type('맞는 문장', '품의 기준은 500만 원이다');
+  fireEvent.click(button('보내기'));
+  await screen.findByText(/이의 요청을 남겼어요/);
+  expect(api.objectToThreadMemory).toHaveBeenCalledWith(
+    'room-1',
+    'mem-1',
+    expect.any(String),
+    '올랐습니다',
+    '품의 기준은 500만 원이다',
+  );
+  expect(api.correctThreadMemory).not.toHaveBeenCalled();
+});
+
+it('기밀로 다루는 기억에 내 이의 요청이 열려 있어도 거둘 수 있다', async () => {
+  has({ memories: [memory({ action: 'WITHDRAW', objected: true })] });
+  await openWrong();
+  expect(
+    screen.getByLabelText<HTMLInputElement>('맞는 문장으로 바꾸기').disabled,
+  ).toBe(true);
+  fireEvent.click(button('쓰지 않기'));
+  await screen.findByText('이 기억을 더 쓰지 않아요.');
+  expect(api.correctThreadMemory).toHaveBeenCalledWith(
+    'room-1',
+    expect.objectContaining({
+      id: 'mem-1',
+      nodeId: 'fin-node',
+      status: 'CONFIRMED',
+    }),
+    expect.any(String),
+    null,
+  );
+  expect(api.objectToThreadMemory).not.toHaveBeenCalled();
+});
+
 it('더 쓰지 않으면 되살아날 이전 기억을 알린다', async () => {
   has({ memories: [memory({ action: 'DIRECT', revives: '옛 기준' })] });
   await openWrong();

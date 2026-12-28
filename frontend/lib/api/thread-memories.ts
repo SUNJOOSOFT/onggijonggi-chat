@@ -61,9 +61,12 @@ export interface RoomMemory {
   endsOn: string | null;
   /** 바꿀 때 보고 있던 상태로 다시 보낸다. */
   status: string;
-  /** 틀렸다고 할 때 바로 바꾸는가(DIRECT), 이의 요청을 남기는가(OBJECT). 바꿀 수 없으면 null이다. */
-  action: 'DIRECT' | 'OBJECT' | null;
-  /** 더 쓰지 않으면 다시 쓰이는 이전 기억의 문장. 바로 바꿀 수 있을 때만 온다. */
+  /**
+   * 틀렸다고 할 때 바로 바꾸는가(DIRECT), 바로 거둘 수만 있고 고치려면 이의 요청을 남기는가(WITHDRAW, 기밀로 다루는 기억), 이의 요청만 남기는가(OBJECT).
+   * 바꿀 수 없으면 null이다.
+   */
+  action: 'DIRECT' | 'WITHDRAW' | 'OBJECT' | null;
+  /** 더 쓰지 않으면 다시 쓰이는 이전 기억의 문장. 바로 거둘 수 있을 때만 온다. */
   revives: string | null;
   /** 내가 남긴 이의 요청이 처리를 기다린다. */
   objected: boolean;

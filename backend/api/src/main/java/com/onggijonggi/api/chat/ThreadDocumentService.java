@@ -253,9 +253,18 @@ public class ThreadDocumentService {
 	}
 
 	public ThreadDocumentView upload(UUID thread, UUID id, CurrentActor actor, String fileName, byte[] content) {
+		return upload(thread, id, actor, fileName, content, null);
+	}
+
+	/** AI가 고친 개정본을 등록한다. inherited는 물려받은 등급이다(#545). AI가 판정하지 않는 배포에서 기본 등급 대신 쓰인다. */
+	ThreadDocumentView uploadRevision(UUID thread, UUID id, CurrentActor actor, String fileName, byte[] content, Grade inherited) {
+		return upload(thread, id, actor, fileName, content, inherited);
+	}
+
+	private ThreadDocumentView upload(UUID thread, UUID id, CurrentActor actor, String fileName, byte[] content, Grade inherited) {
 		validate(fileName, content, MAX_FILE_BYTES);
 		String digest = digest(content);
-		Document reservation = reserve(thread, id, actor, fileName, content, digest);
+		Document reservation = reserve(thread, id, actor, fileName, content, digest, inherited);
 		if (!reservation.status().equals("UPLOADING")) return transactions.execute(tx -> view(reservation, access(thread, actor, false)));
 		boolean stored = false;
 		try {
@@ -295,7 +304,7 @@ public class ThreadDocumentService {
 	}
 
 	/** 원본을 보내기 전에 등록 행과 정리 참조를 먼저 남긴다. 같은 요청의 재시도면 기존 행을 돌려준다. */
-	private Document reserve(UUID thread, UUID id, CurrentActor actor, String fileName, byte[] content, String digest) {
+	private Document reserve(UUID thread, UUID id, CurrentActor actor, String fileName, byte[] content, String digest, Grade inherited) {
 		try {
 			return transactions.execute(tx -> {
 				Access access = access(thread, actor, true);
@@ -316,8 +325,9 @@ public class ThreadDocumentService {
 				} else {
 					// 부모가 사라져도 이전 원본의 정리 참조는 살아 있다. 다른 방의 재등록으로 덮지 않는다.
 					if (!jdbc.queryForList("select doc_id from thr_doc_end where doc_id = ? for update", id).isEmpty()) throw conflict();
-					jdbc.update("insert into thr_doc(id, tnn_id, thr_id, user_id, file_name, file_size, src_key, src_att_id, status) values (?, ?, ?, ?, ?, ?, ?, ?, 'UPLOADING')",
-							id, access.thread().getTenantId(), thread, actor.userId(), fileName, content.length, digest, UUID.randomUUID());
+					jdbc.update("insert into thr_doc(id, tnn_id, thr_id, user_id, file_name, file_size, src_key, src_att_id, status, ans_grd) values (?, ?, ?, ?, ?, ?, ?, ?, 'UPLOADING', ?)",
+							id, access.thread().getTenantId(), thread, actor.userId(), fileName, content.length, digest, UUID.randomUUID(),
+							inherited == null ? null : inherited.name());
 				}
 				queue(find(id, true), CLEANUP_GRACE_SECONDS);
 				return find(id, true);

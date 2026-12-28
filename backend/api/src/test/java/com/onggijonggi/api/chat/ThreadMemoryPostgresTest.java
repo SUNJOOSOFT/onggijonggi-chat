@@ -33,6 +33,7 @@ import com.onggijonggi.common.chat.domain.ThrMbr;
 import com.onggijonggi.common.chat.domain.ThrMbrRole;
 import com.onggijonggi.common.chat.persistence.ThrMbrRepository;
 import com.onggijonggi.common.chat.persistence.ThrRepository;
+import com.onggijonggi.common.document.Grade;
 import com.onggijonggi.common.knowledge.KnowledgeRequestConflictException;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
@@ -46,6 +47,7 @@ import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -110,6 +112,7 @@ class ThreadMemoryPostgresTest {
 	@Autowired WorkspaceNodeRepository nodes;
 	@Autowired ThrRepository rooms;
 	@Autowired ThrMbrRepository members;
+	@Autowired DocumentGrades grades;
 	@Autowired JdbcTemplate jdbc;
 	@MockitoBean DirectManageAuthorizer manage;
 	@MockitoBean WorkspaceAuthorizer view;
@@ -149,7 +152,7 @@ class ThreadMemoryPostgresTest {
 		MemoryView confirmed = save(manager, Agent.FIN, LIMIT_500).saved();
 		MemoryView candidate = save(member, Agent.FIN, "출장비는 월말에 정산한다").saved();
 
-		assertThat(confirmed).isEqualTo(new MemoryView(confirmed.id(), "fin", "재무팀", LIMIT_500, "CONFIRMED", true));
+		assertThat(confirmed).isEqualTo(new MemoryView(confirmed.id(), "fin", "재무팀", LIMIT_500, "CONFIRMED", false, true));
 		assertThat(row(confirmed.id())).containsEntry("apv_user_id", manager.userId()).containsEntry("user_id", manager.userId())
 				.containsEntry("call_agn", "fin").containsEntry("exp_at", null).containsEntry("idx_status", "NONE");
 		assertThat(candidate.status()).isEqualTo("CANDIDATE");
@@ -198,6 +201,87 @@ class ThreadMemoryPostgresTest {
 		assertThat(memories()).isZero();
 	}
 
+	// ------------------------------------------------------------------ 등급(#545)
+
+	/** 근거로 싣지 않은 것이라도 답변이 본 것이 기밀이면, 노드의 관리자가 저장해도 회사 관리자의 확인을 기다린다. */
+	@Test void aMemoryFromSecretGroundsWaitsForApprovalEvenFromAManager() {
+		UUID document = UUID.randomUUID();
+		SeenGrade secret = SeenGrade.knowledge(Map.of(document, Grade.SECRET));
+		MemoryView waiting = save(manager, LIMIT_500, null, secret).saved();
+		MemoryView internal = save(manager, "출장비는 월말에 정산한다", null, SeenGrade.knowledge(Map.of(document, Grade.INTERNAL))).saved();
+
+		assertThat(waiting).extracting(MemoryView::status, MemoryView::secret, MemoryView::cancellable).containsExactly("CANDIDATE", true, true);
+		assertThat(row(waiting.id())).containsEntry("grd", "SECRET").containsEntry("apv_user_id", null);
+		assertThat(SeenGrade.fromJson(new ObjectMapper(), row(waiting.id()).get("grd_json").toString()).knowledge()).isEqualTo(secret.knowledge());
+		assertThat(internal).extracting(MemoryView::status, MemoryView::secret).containsExactly("CONFIRMED", false);
+		assertThat(row(internal.id())).containsEntry("grd", "INTERNAL");
+		assertThat(save(member, "권한이 없어 요청만 남긴다").saved()).extracting(MemoryView::status, MemoryView::secret).containsExactly("CANDIDATE", false);
+	}
+
+	/** 판정 전인 근거는 저장할 때의 등급으로 푼다. 그때도 모르면 기밀이고, 뒤에 판정돼도 기억의 등급은 바뀌지 않는다. */
+	@Test void theGradeIsSettledOnceWhenSaved() {
+		UUID known = save(manager, LIMIT_300, null, SeenGrade.knowledge(Map.of(UUID.randomUUID(), Grade.INTERNAL))).saved().id();
+		MemoryView settled = save(manager, "아는 기억을 보았다", null, SeenGrade.memories(unknown(known))).saved();
+		MemoryView unsettled = save(manager, "모르는 문서를 보았다", null, SeenGrade.knowledge(unknown(UUID.randomUUID()))).saved();
+
+		assertThat(row(settled.id())).containsEntry("grd", "INTERNAL");
+		assertThat(settled.status()).isEqualTo("CONFIRMED");
+		assertThat(unsettled).extracting(MemoryView::status, MemoryView::secret).containsExactly("CANDIDATE", true);
+		assertThat(save(manager, "방 문서로 등록하지 않은 첨부만 보았다", null, SeenGrade.unjudged(List.of(UUID.randomUUID()))).saved()).as("등급이 없는 첨부는 세지 않는다")
+				.extracting(MemoryView::status, MemoryView::secret).containsExactly("CONFIRMED", false);
+		service.confirm(tenant, unsettled.id(), UUID.randomUUID(), manager, ThreadMemoryService.Approval.AS_IS);
+		assertThat(row(unsettled.id())).containsEntry("status", "CONFIRMED").containsEntry("grd", "SECRET");
+	}
+
+	/** 옛 문장을 고쳐 쓴 것이라 이 답변이 다른 기밀을 보지 않았어도 기밀이다. 등급이 생기기 전에 저장한 것도 기밀로 다룬다. */
+	@Test void replacingASecretOrUngradedMemoryWaitsForApproval() {
+		for (boolean graded : List.of(true, false)) {
+			UUID old = save(manager, LIMIT_300, null, graded ? SeenGrade.knowledge(Map.of(UUID.randomUUID(), Grade.SECRET)) : SeenGrade.NONE).saved().id();
+			if (graded) service.confirm(tenant, old, UUID.randomUUID(), manager, ThreadMemoryService.Approval.AS_IS);
+			else ungraded(old);
+
+			MemoryView next = replace(manager, LIMIT_500, old.toString()).saved();
+
+			assertThat(next).extracting(MemoryView::status, MemoryView::secret).containsExactly("CANDIDATE", true);
+			assertThat(SeenGrade.fromJson(new ObjectMapper(), row(next.id()).get("grd_json").toString()).memories()).isEqualTo(Map.of(old, Grade.SECRET));
+			assertThat(row(old)).as("승인할 때까지 그대로다").containsEntry("status", "CONFIRMED");
+			jdbc.update("update knw_mem set status = 'CANCELLED' where tnn_id = ?", tenant);
+		}
+	}
+
+	/** 등급은 서버가 정한 값이라 같은 요청인지 가리는 데 쓰지 않는다. 다시 보낸 요청이 더 본 것으로 등급을 바꾸지도 않는다. */
+	@Test void aResentSaveKeepsTheFirstGrade() {
+		var first = command(manager, Agent.FIN, LIMIT_500, false, null, null, false);
+		UUID saved = service.save(first).saved().id();
+
+		var again = service.save(new ThreadMemoryService.Save(first.thread(), first.actor(), first.key(), first.originMsg(), first.answerMsg(), first.called(),
+				false, LIMIT_500, null, null, false, id -> true, () -> false, SeenGrade.knowledge(Map.of(UUID.randomUUID(), Grade.SECRET))));
+
+		assertThat(again.saved()).extracting(MemoryView::id, MemoryView::status, MemoryView::secret).containsExactly(saved, "CONFIRMED", false);
+		assertThat(row(saved)).containsEntry("grd", "NORMAL");
+	}
+
+	/** 저장과 승인의 기록에 등급이 남는다. */
+	@Test void theAuditCarriesTheGrade() {
+		UUID memory = save(manager, LIMIT_500, null, SeenGrade.knowledge(Map.of(UUID.randomUUID(), Grade.SECRET))).saved().id();
+		service.confirm(tenant, memory, UUID.randomUUID(), manager, ThreadMemoryService.Approval.AS_IS);
+		assertThat(audits(memory)).hasSize(2).allSatisfy(audit -> assertThat((String) audit.get("aft")).contains("\"grade\":\"SECRET\""));
+	}
+
+	/** 답변에 넣은 기억은 등급도 함께 와서, 근거의 칩과 답변의 등급이 된다. 등급이 생기기 전의 것은 모르는 채로 온다. */
+	@Test void recalledMemoriesCarryTheirGrade() {
+		UUID secret = indexed(save(manager, LIMIT_300, null, SeenGrade.knowledge(Map.of(UUID.randomUUID(), Grade.SECRET))).saved().id());
+		service.confirm(tenant, secret, UUID.randomUUID(), manager, ThreadMemoryService.Approval.AS_IS);
+		UUID old = savedAt(finance, Agent.FIN, "옛 기억");
+		ungraded(old);
+		when(searcher.configured()).thenReturn(true);
+		when(searcher.relevant(any(), any(), any())).thenReturn(List.of(new MemorySearcher.Relevant(secret, 0.8), new MemorySearcher.Relevant(old, 0.7)));
+
+		assertThat(recall(Agent.FIN).memories()).extracting(MemoryRecall.Memory::id, MemoryRecall.Memory::grade)
+				.containsExactly(tuple(secret, Grade.SECRET), tuple(old, null));
+		assertThat(grades.memories(List.of(secret, old))).isEqualTo(Map.of(secret, Grade.SECRET, old, Grade.SECRET));
+	}
+
 	// ------------------------------------------------------------------ 비슷한 기억
 
 	@Test void aSimilarConfirmedMemoryIsReturnedInsteadOfSaving() {
@@ -207,7 +291,7 @@ class ThreadMemoryPostgresTest {
 		var outcome = save(manager, Agent.FIN, LIMIT_500);
 
 		assertThat(outcome.saved()).isNull();
-		assertThat(outcome.similar()).containsExactly(new ThreadMemoryService.Similar(old, LIMIT_300, LocalDate.now(ZoneId.of("Asia/Seoul")), false));
+		assertThat(outcome.similar()).containsExactly(new ThreadMemoryService.Similar(old, LIMIT_300, LocalDate.now(ZoneId.of("Asia/Seoul")), false, Grade.NORMAL));
 		assertThat(memories()).isEqualTo(1);
 		assertThat(service.save(command(manager, Agent.FIN, LIMIT_500, false, null, null, true)).saved()).as("따로 남기기").isNotNull();
 	}
@@ -218,7 +302,7 @@ class ThreadMemoryPostgresTest {
 		List<UUID> asked = new ArrayList<>();
 		for (String target : List.of(old.toString(), LIMIT_300)) {
 			var command = new ThreadMemoryService.Save(room, manager, UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), Agent.FIN, false,
-					LIMIT_500, null, target, false, asked::contains, () -> false);
+					LIMIT_500, null, target, false, asked::contains, () -> false, SeenGrade.NONE);
 			var outcome = service.save(command);
 			assertThat(outcome.saved()).isNull();
 			assertThat(outcome.similar()).extracting(ThreadMemoryService.Similar::id).containsExactly(old);
@@ -227,7 +311,7 @@ class ThreadMemoryPostgresTest {
 		}
 		asked.add(old);
 		assertThat(service.save(new ThreadMemoryService.Save(room, manager, UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), Agent.FIN, false,
-				LIMIT_500, null, LIMIT_300, false, asked::contains, () -> false)).saved()).isNotNull();
+				LIMIT_500, null, LIMIT_300, false, asked::contains, () -> false, SeenGrade.NONE)).saved()).isNotNull();
 		assertThat(jdbc.queryForObject("select status from knw_mem where id = ?", String.class, old)).isEqualTo("REPLACED");
 	}
 
@@ -486,7 +570,7 @@ class ThreadMemoryPostgresTest {
 		service.cancel(room, first.id(), UUID.randomUUID(), member, "CANDIDATE");
 
 		assertThat(service.byAnswer(List.of(answer, UUID.randomUUID()), member.subject())).containsOnlyKeys(answer).extractingByKey(answer)
-				.isEqualTo(List.of(new MemoryView(first.id(), "fin", "재무팀", "하나", "CANCELLED", false), second));
+				.isEqualTo(List.of(new MemoryView(first.id(), "fin", "재무팀", "하나", "CANCELLED", false, false), second));
 		assertThat(service.byAnswer(List.of(answer), manager.subject()).get(answer).get(1).cancellable()).isTrue();
 		assertThat(service.byAnswer(List.of(answer), "someone").get(answer).get(1).cancellable()).isFalse();
 		assertThat(service.byAnswer(List.of(answer), null).get(answer).get(1).cancellable()).isFalse();
@@ -637,8 +721,8 @@ class ThreadMemoryPostgresTest {
 				new MemorySearcher.Relevant(UUID.randomUUID(), 0.7), new MemorySearcher.Relevant(now, 0)));
 
 		assertThat(recall(Agent.FIN)).isEqualTo(new MemoryRecall(List.of(
-				new MemoryRecall.Memory(later, LIMIT_500, "common", "재무팀", today, today.plusMonths(1), 0.8),
-				new MemoryRecall.Memory(now, LIMIT_300, "fin", "재무팀", today, null, 0)), false));
+				new MemoryRecall.Memory(later, LIMIT_500, "common", "재무팀", today, today.plusMonths(1), 0.8, Grade.NORMAL),
+				new MemoryRecall.Memory(now, LIMIT_300, "fin", "재무팀", today, null, 0, Grade.NORMAL)), false));
 	}
 
 	/** 찾다가 늦거나 실패하거나 방에 들어올 수 없으면 기억 없이 답하고 빠졌다고 남긴다. 늦게 끝난 결과는 버린다. */
@@ -750,7 +834,7 @@ class ThreadMemoryPostgresTest {
 		assertThat(results).extracting(result -> ((ThreadMemoryService.Outcome) result).saved().id()).containsOnly(
 				jdbc.queryForObject("select id from knw_mem where tnn_id = ?", UUID.class, tenant));
 		assertThatThrownBy(() -> service.save(new ThreadMemoryService.Save(command.thread(), command.actor(), command.key(), command.originMsg(),
-				command.answerMsg(), command.called(), false, LIMIT_300, null, null, false, id -> true, () -> false))).isInstanceOf(KnowledgeRequestConflictException.class);
+				command.answerMsg(), command.called(), false, LIMIT_300, null, null, false, id -> true, () -> false, SeenGrade.NONE))).isInstanceOf(KnowledgeRequestConflictException.class);
 	}
 
 	/** 서로 다른 답변이 같은 문장을 동시에 저장해도 둘째는 비슷한 기억으로 걸린다. */
@@ -859,6 +943,24 @@ class ThreadMemoryPostgresTest {
 		return service.save(command(actor, agent, fact, false, null, null, false));
 	}
 
+	private ThreadMemoryService.Outcome save(CurrentActor actor, String fact) {
+		return save(actor, fact, null, SeenGrade.NONE);
+	}
+
+	private ThreadMemoryService.Outcome save(CurrentActor actor, String fact, String replaces, SeenGrade seen) {
+		return service.save(new ThreadMemoryService.Save(room, actor, UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), Agent.FIN, false, fact, null,
+				replaces, false, id -> true, () -> false, seen));
+	}
+
+	private static Map<UUID, Grade> unknown(UUID id) {
+		return Collections.singletonMap(id, null);
+	}
+
+	/** 등급이 생기기 전에 저장한 기억. */
+	private void ungraded(UUID memory) {
+		jdbc.update("update knw_mem set grd = null, grd_json = null where id = ?", memory);
+	}
+
 	private ThreadMemoryService.Outcome replace(CurrentActor actor, String fact, String replaces) {
 		return service.save(command(actor, Agent.FIN, fact, false, null, replaces, false));
 	}
@@ -871,11 +973,11 @@ class ThreadMemoryPostgresTest {
 	private ThreadMemoryService.Save command(CurrentActor actor, Agent agent, String fact, boolean common, LocalDate validFrom, String replaces,
 			boolean keepBoth, BooleanSupplier ended) {
 		return new ThreadMemoryService.Save(room, actor, UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), agent, common, fact, validFrom,
-				replaces, keepBoth, id -> true, ended);
+				replaces, keepBoth, id -> true, ended, SeenGrade.NONE);
 	}
 
 	private ThreadMemoryService.Save command(CurrentActor actor, UUID answer, String fact) {
-		return new ThreadMemoryService.Save(room, actor, UUID.randomUUID(), UUID.randomUUID(), answer, Agent.FIN, false, fact, null, null, false, id -> true, () -> false);
+		return new ThreadMemoryService.Save(room, actor, UUID.randomUUID(), UUID.randomUUID(), answer, Agent.FIN, false, fact, null, null, false, id -> true, () -> false, SeenGrade.NONE);
 	}
 
 	private UUID message(int seq, String kind, UUID author) {
@@ -925,7 +1027,7 @@ class ThreadMemoryPostgresTest {
 	}
 
 	private static Citation cited(UUID memory) {
-		return Citation.memory(new MemoryRecall.Memory(memory, LIMIT_500, "fin", "재무팀", LocalDate.of(2026, 7, 2), null, 0.8));
+		return Citation.memory(new MemoryRecall.Memory(memory, LIMIT_500, "fin", "재무팀", LocalDate.of(2026, 7, 2), null, 0.8, Grade.NORMAL));
 	}
 
 	private UUID pending(UUID room, int seq) {

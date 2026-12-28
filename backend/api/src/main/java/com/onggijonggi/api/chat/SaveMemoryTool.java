@@ -11,6 +11,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -45,6 +46,8 @@ public class SaveMemoryTool {
 	private final UnaryOperator<String> withoutMarks;
 	/** 모델에 보일 비슷한 기억을 턴에 알린다. 다른 방에서 나온 문장일 수 있어, 답변에 쓴 기억과 똑같이 다룬다. */
 	private final Consumer<List<ThreadMemoryService.Similar>> onSimilar;
+	/** 이 답변이 지금까지 본 것의 등급(#545). */
+	private final Supplier<SeenGrade> seen;
 
 	/** 문장 → 이 턴에서 몇 번째 문장인가. 겹쳐 불리거나 다시 불려도 같은 문장은 요청 키가 같다. */
 	private final Map<String, Integer> ordinals = new HashMap<>();
@@ -59,7 +62,8 @@ public class SaveMemoryTool {
 	private volatile List<MemoryView> saved = List.of();
 
 	SaveMemoryTool(ThreadMemoryService memories, UUID thread, CurrentActor actor, UUID originMsg, UUID answerMsg, Agent called,
-			BooleanSupplier ended, UnaryOperator<String> withoutMarks, Consumer<List<ThreadMemoryService.Similar>> onSimilar) {
+			BooleanSupplier ended, UnaryOperator<String> withoutMarks, Consumer<List<ThreadMemoryService.Similar>> onSimilar,
+			Supplier<SeenGrade> seen) {
 		this.memories = memories;
 		this.thread = thread;
 		this.actor = actor;
@@ -69,6 +73,7 @@ public class SaveMemoryTool {
 		this.ended = ended;
 		this.withoutMarks = withoutMarks;
 		this.onSimilar = onSimilar;
+		this.seen = seen;
 	}
 
 	/** 이 턴에 저장한 기억. 저장한 순서다. */
@@ -90,13 +95,15 @@ public class SaveMemoryTool {
 			@ToolParam(required = false, description = "사용자가 있던 기억을 대체하라고 답했을 때만, 앞 답변에 적힌 그 기억의 문장을 그대로 넣는다. id를 알면 id를 넣어도 된다.") String replaces,
 			@ToolParam(required = false, description = "비슷한 기억이 있어도 따로 남기라고 사용자가 답했을 때만 true.") Boolean keepBoth,
 			@ToolParam(description = "내용의 종류. FACT(업무 사실·기준·결정), STYLE(AI의 답변 방식·말투·형식에 대한 요청), PERSONAL(특정한 사람의 연락처·건강·평가 같은 개인정보) 중 하나.") String kind) {
+		// 이 뒤에 다른 도구가 읽은 것은 이 문장에 들어갈 수 없으므로 부른 순간의 등급을 쓴다. 다른 저장을 기다리기 전에 읽는다.
+		SeenGrade inherited = seen.get();
 		if (kind != null && kind.strip().equalsIgnoreCase(STYLE))
 			return NOT_SAVED + "답변에는 다음 문장만 적습니다: 답변 방식에 대한 요청은 기억으로 남기지 않아요. 바꾸려면 회사 관리자에게 전문가 지침 변경을 요청해 주세요.";
 		if (kind != null && kind.strip().equalsIgnoreCase(PERSONAL))
 			return NOT_SAVED + "특정한 사람의 개인정보는 기억으로 남기지 않는다고 알립니다.";
 		try {
 			return save(withoutMarks.apply(fact), Boolean.TRUE.equals(common), date(validFrom),
-					replaces == null || replaces.isBlank() ? null : withoutMarks.apply(replaces), Boolean.TRUE.equals(keepBoth));
+					replaces == null || replaces.isBlank() ? null : withoutMarks.apply(replaces), Boolean.TRUE.equals(keepBoth), inherited);
 		} catch (ThreadMemoryService.Refused refused) {
 			return NOT_SAVED + refused.getMessage();
 		} catch (RuntimeException error) {
@@ -106,7 +113,7 @@ public class SaveMemoryTool {
 		}
 	}
 
-	private synchronized String save(String text, boolean common, LocalDate validFrom, String replaces, boolean keepBoth) {
+	private synchronized String save(String text, boolean common, LocalDate validFrom, String replaces, boolean keepBoth, SeenGrade inherited) {
 		if (ended.getAsBoolean()) return NOT_SAVED + "답변이 이미 끝났습니다.";
 		String fact = ThreadMemoryService.clean(text);
 		MemoryView before = savedByFact.get(fact);
@@ -119,7 +126,7 @@ public class SaveMemoryTool {
 		Integer ordinal = ordinals.computeIfAbsent(fact, added -> ordinals.size() + 1);
 		UUID key = UUID.nameUUIDFromBytes(("memory:" + answerMsg + ":" + ordinal).getBytes(StandardCharsets.UTF_8));
 		ThreadMemoryService.Outcome outcome = memories.save(new ThreadMemoryService.Save(thread, actor, key, originMsg, answerMsg, called, common,
-				fact, validFrom, replaces, keepBoth && !askedEarlier.isEmpty(), askedEarlier::containsKey, ended));
+				fact, validFrom, replaces, keepBoth && !askedEarlier.isEmpty(), askedEarlier::containsKey, ended, inherited));
 		if (outcome.saved() == null) {
 			onSimilar.accept(outcome.similar());
 			List<ThreadMemoryService.Similar> replaceable = outcome.similar().stream().filter(memory -> !memory.waiting()).toList();
@@ -144,7 +151,8 @@ public class SaveMemoryTool {
 
 	private static String message(MemoryView memory, boolean similarityChecked) {
 		String result = memory.status().equals("CONFIRMED") ? "저장했습니다: " + memory.fact()
-				: "승인 요청을 남겼습니다. 워크스페이스 관리자가 확인하기 전에는 답변에 쓰이지 않습니다: " + memory.fact();
+				: "승인 요청을 남겼습니다. " + (memory.secret() ? "기밀 근거가 쓰인 대화라 회사 관리자가" : "워크스페이스 관리자가")
+						+ " 확인하기 전에는 답변에 쓰이지 않습니다: " + memory.fact();
 		return similarityChecked ? result : result + "\n비슷한 기억이 이미 있는지는 확인하지 못했습니다. 이 사실도 사용자에게 알립니다.";
 	}
 

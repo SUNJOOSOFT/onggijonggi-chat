@@ -1,5 +1,6 @@
 package com.onggijonggi.api.chat;
 
+import com.onggijonggi.common.document.Grade;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -31,14 +32,15 @@ public final class KnowledgeMemoriesView {
 	 * @param previousNodeId 그 기억이 아직 쓰이면 붙어 있는 노드. 같은 노드로 확정해야 대체된다
 	 * @param revives 취소하면 대체했던 기억이 다시 쓰이는가
 	 * @param uses 쓰인 답변 수
+	 * @param grade 저장할 때 정한 보안 등급(#545). 등급이 생기기 전에 저장했으면 null이다
 	 */
 	public record Item(UUID id, UUID nodeId, String nodeName, boolean nodeActive, String agent, String fact, String status, boolean usable, String reason,
 			UUID userId, String userName, Instant createdAt, Instant approvedAt, Instant startsAt, Instant endsAt, Instant expiresAt, boolean expiring,
-			boolean replaces, String previousFact, UUID previousNodeId, boolean revives, int uses, Instant lastUsedAt) {
+			boolean replaces, String previousFact, UUID previousNodeId, boolean revives, int uses, Instant lastUsedAt, Grade grade) {
 
 		Item withUserName(String name) {
 			return new Item(id, nodeId, nodeName, nodeActive, agent, fact, status, usable, reason, userId, name, createdAt, approvedAt, startsAt, endsAt, expiresAt,
-					expiring, replaces, previousFact, previousNodeId, revives, uses, lastUsedAt);
+					expiring, replaces, previousFact, previousNodeId, revives, uses, lastUsedAt, grade);
 		}
 	}
 
@@ -70,6 +72,37 @@ public final class KnowledgeMemoriesView {
 
 	/** @param checked 끝까지 확인했는가. false면 찾지 못했다고 없는 것이 아니다 */
 	public record SimilarMemories(boolean checked, List<Item> memories) {
+	}
+
+	/**
+	 * 기억의 등급이 어디서 왔는지(#545). 저장을 부를 때까지 그 답변이 본 것이다. 등급이 생기기 전에 저장했으면 비어 있다.
+	 *
+	 * @param others 문서 하나하나로 보이지 않는 것. 종류마다 한 줄이고 없는 종류는 빠진다
+	 * @param raised 기억의 등급이 저장할 때 적힌 것들의 등급보다 높은가. 읽을 때의 등급이 판정으로 낮아졌거나 남긴 근거를 읽지 못한 것이고, 어느 것 때문인지는 모른다
+	 */
+	public record Grounds(List<GroundDocument> documents, List<GroundGroup> others, boolean raised) {
+	}
+
+	/**
+	 * @param title 지워진 문서면 null이다
+	 * @param saved 저장할 때의 등급. 판정 전이었으면 PENDING이다
+	 * @param now 지금 등급. 방과 함께 사라진 문서면 null이다
+	 */
+	public record GroundDocument(GroundKind kind, String title, String saved, String now) {
+	}
+
+	/**
+	 * 정해지지 않은 것이 있고 기밀이 없으면 등급은 PENDING이다.
+	 *
+	 * @param grade 저장할 때의 등급 가운데 가장 높은 것
+	 * @param now 지금 등급 가운데 가장 높은 것. HIDDEN_DOCUMENT에만 있고 나머지는 null이다
+	 */
+	public record GroundGroup(GroundKind kind, int count, String grade, String now) {
+	}
+
+	/** HIDDEN_DOCUMENT는 보는 관리자가 들어갈 수 없는 방의 문서다. 지워졌는지도 알리지 않는다. */
+	public enum GroundKind {
+		THREAD_DOCUMENT, KNOWLEDGE_DOCUMENT, HIDDEN_DOCUMENT, MEMORY, SKILL
 	}
 
 	/** 서류철의 관련 부분. @param checked SimilarMemories와 같다 */

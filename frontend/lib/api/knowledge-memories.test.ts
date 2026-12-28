@@ -14,6 +14,7 @@ import {
   countMemories,
   listConfirmedMemories,
   listEndedMemories,
+  listMemoryGrounds,
   moveMemory,
   purgeMemory,
   readMemorySource,
@@ -36,12 +37,14 @@ it('읽기는 저마다의 주소로 나간다', async () => {
   await listEndedMemories('acme');
   await listEndedMemories('acme', 'm9');
   await readMemorySource('acme', 'm1');
+  await listMemoryGrounds('acme', 'm1');
   expect(fetcher.mock.calls.map(([url]) => url)).toEqual([
     `${BASE}?nodeId=n%201`,
     `${BASE}/counts`,
     `${BASE}/ended`,
     `${BASE}/ended?before=m9`,
     `${BASE}/m1/source`,
+    `${BASE}/m1/grounds`,
   ]);
 });
 

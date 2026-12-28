@@ -16,6 +16,7 @@ import {
   useState,
 } from 'react';
 
+import { GradeTag, GradesContext, NO_GRADES } from '@/components/grade-chip';
 import { Button } from '@/components/ui/button';
 import type { AgentTenant } from '@/lib/api/agents';
 import { type KnowledgeNode, fetchKnowledgeNodes } from '@/lib/api/knowledge';
@@ -107,14 +108,16 @@ export function KnowledgeMemories({
 }) {
   const [view, setView] = useState<View>('waiting');
   const [nodes, setNodes] = useState<KnowledgeNode[]>([]);
+  const [grades, setGrades] = useState(NO_GRADES);
   const [nodesError, setNodesError] = useState('');
   const nodesSequence = useRef(0);
   const readNodes = useCallback(async () => {
     const request = ++nodesSequence.current;
     try {
-      const { nodes } = await fetchKnowledgeNodes(tenant.key);
+      const { nodes, gradeNames } = await fetchKnowledgeNodes(tenant.key);
       if (request !== nodesSequence.current) return;
       setNodes(nodes);
+      setGrades({ documents: [], gradeNames });
       setNodesError('');
     } catch (reason) {
       if (request === nodesSequence.current)
@@ -130,7 +133,7 @@ export function KnowledgeMemories({
 
   const shared = { tenant, nodes, reloadCounts, reloadNodes: readNodes };
   return (
-    <>
+    <GradesContext.Provider value={grades}>
       <fieldset className="flex flex-wrap gap-2">
         <legend className="sr-only">볼 기억</legend>
         {VIEWS.map(({ key, label }) => (
@@ -176,7 +179,7 @@ export function KnowledgeMemories({
       )}
       {view === 'stale' && <StaleList {...shared} />}
       {view === 'ended' && <EndedList {...shared} />}
-    </>
+    </GradesContext.Provider>
   );
 }
 
@@ -474,7 +477,7 @@ function WaitingList(shared: Shared) {
   return (
     <CompanySection
       title="승인 대기"
-      intro="조직의 관리자가 아닌 사람이 저장한 기억과, 틀렸다고 알린 기억입니다. 저장 요청은 30일이 지나면 만료됩니다."
+      intro="조직의 관리자가 아닌 사람이 저장했거나 기밀 근거가 쓰인 대화에서 저장한 기억과, 틀렸다고 알린 기억입니다. 저장 요청은 30일이 지나면 만료됩니다."
       state={state}
       empty={
         list?.candidates.length === 0 && list.objections.length === 0
@@ -732,7 +735,12 @@ function MemoryItem({
       tabIndex={-1}
       className="flex flex-col gap-2 rounded-lg border p-3 text-sm [overflow-wrap:anywhere]"
     >
-      <p className="font-medium">{fact}</p>
+      <div className="flex flex-wrap items-center gap-2">
+        <p className="min-w-0 font-medium">{fact}</p>
+        <span className="text-xs text-muted-foreground">
+          {memory.grade ? <GradeTag grade={memory.grade} /> : '등급 없음'}
+        </span>
+      </div>
       <p className="text-xs text-muted-foreground">
         {[
           markLabel(memory.agent),

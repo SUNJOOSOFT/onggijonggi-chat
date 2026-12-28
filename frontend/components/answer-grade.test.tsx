@@ -110,6 +110,29 @@ it('서류철 근거에도 칩과 답변 아래 표시가 붙는다(이슈 #545)
   expect(source?.querySelector('span')?.textContent).toBe('기밀');
 });
 
+it('기억 근거에도 칩과 답변 아래 표시가 붙고, 등급을 모르면 붙지 않는다(이슈 #545)', () => {
+  const citations = ['SECRET', 'NORMAL', null].map((grade, index) => ({
+    ...cited('기억', grade),
+    kind: 'MEMORY',
+    chunkId: `mem-${index}`,
+    node: '재무팀',
+    agent: 'fin',
+    savedOn: '2026-07-02',
+  }));
+  render(
+    <>
+      <CitationsPanel state={{ status: 'success', citations }} />
+      <AnswerGradeNote citations={citations} />
+    </>,
+  );
+  expect(screen.getByText('기밀 근거 포함')).toBeTruthy();
+  expect(
+    screen
+      .getAllByRole('listitem')
+      .map((item) => item.querySelector('span')?.textContent),
+  ).toEqual(['기밀', undefined, undefined]);
+});
+
 it('1:1은 근거 패널을 내 발화에, 등급 표시를 AI 답변에 붙인다', () => {
   const show = (role: RenderedMessage['role']) =>
     render(

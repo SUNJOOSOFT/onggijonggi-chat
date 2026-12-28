@@ -227,8 +227,7 @@ function MemoryCard({
             이의 요청이 처리를 기다리고 있어요
           </span>
         )}
-        {(memory.action === 'DIRECT' ||
-          (memory.action === 'OBJECT' && !memory.objected)) && (
+        {memory.action && (memory.action !== 'OBJECT' || !memory.objected) && (
           <Button
             size="sm"
             variant="outline"
@@ -332,7 +331,6 @@ function WrongDialog({
   /** 바꿨으면 알릴 말을, 거절됐으면 null을 넘긴다. */
   onSettled: (done: string | null) => void;
 }) {
-  const direct = memory.action === 'DIRECT';
   const [replacing, setReplacing] = useState(false);
   const [reason, setReason] = useState('');
   const [fact, setFact] = useState('');
@@ -340,7 +338,11 @@ function WrongDialog({
   const [failure, setFailure] = useState('');
   const send = useResend();
   const name = useId();
-  const writes = !direct || replacing;
+  const withdraws = memory.action !== 'OBJECT';
+  const secret = memory.action === 'WITHDRAW';
+  /** 바로 반영한다. 기밀로 다루는 기억의 새 문장은 회사 관리자가 확인한다. */
+  const direct = withdraws && !(secret && replacing);
+  const writes = !withdraws || replacing;
 
   async function submit() {
     const text = (writes && oneLine(fact)) || null;
@@ -384,16 +386,17 @@ function WrongDialog({
       ]}
       submitLabel={direct ? (replacing ? '바꾸기' : '쓰지 않기') : '보내기'}
       disabled={
-        direct
-          ? replacing && (!fits(fact) || oneLine(fact) === memory.fact)
-          : !fits(reason) || (oneLine(fact) !== '' && !fits(fact))
+        (withdraws &&
+          replacing &&
+          (!fits(fact) || oneLine(fact) === memory.fact)) ||
+        (!direct && (!fits(reason) || (oneLine(fact) !== '' && !fits(fact))))
       }
       busy={busy}
       failure={failure}
       onClose={onClose}
       onSubmit={() => void submit()}
     >
-      {direct ? (
+      {withdraws && (
         <fieldset disabled={busy} className="flex flex-col gap-1.5 text-sm">
           <legend className="mb-1">어떻게 할까요?</legend>
           <label className="flex items-center gap-1.5">
@@ -410,6 +413,7 @@ function WrongDialog({
               type="radio"
               name={name}
               checked={replacing}
+              disabled={secret && memory.objected}
               onChange={() => {
                 setReplacing(true);
                 setFact((text) => text || withoutDisguising(memory.fact));
@@ -423,15 +427,19 @@ function WrongDialog({
               다시 쓰입니다.
             </p>
           )}
-          <p className="text-xs text-muted-foreground">
-            이 조직과 하위 조직의 모든 협업방에 바로 적용됩니다.
-          </p>
+          {direct && (
+            <p className="text-xs text-muted-foreground">
+              이 조직과 하위 조직의 모든 협업방에 바로 적용됩니다.
+            </p>
+          )}
         </fieldset>
-      ) : (
+      )}
+      {!direct && (
         <>
           <p className="text-sm text-muted-foreground">
-            회사 관리자가 확인합니다. 처리될 때까지 이 기억은 그대로 쓰이고,
-            결과는 이 목록에서 볼 수 있습니다.
+            {secret && '보안 등급이 기밀이거나 정해지지 않은 기억이에요. '}회사
+            관리자가 확인합니다. 처리될 때까지 이 기억은 그대로 쓰이고, 결과는
+            이 목록에서 볼 수 있습니다.
           </p>
           <TextField
             label="틀린 이유"
@@ -443,7 +451,7 @@ function WrongDialog({
       )}
       {writes && (
         <TextField
-          label={direct ? '맞는 문장' : '맞는 문장(선택)'}
+          label={withdraws ? '맞는 문장' : '맞는 문장(선택)'}
           value={fact}
           busy={busy}
           onChange={setFact}

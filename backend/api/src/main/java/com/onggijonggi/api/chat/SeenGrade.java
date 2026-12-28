@@ -27,13 +27,13 @@ import tools.jackson.databind.node.ObjectNode;
  *               화면·로그·프레임에 싣지 않는다. 판정 전 문서가 있어 grade로 알 수 없을 때만 "floor":"INTERNAL"을 함께 적는다.
  *               서류철(#537)을 봤으면 "knowledge":{"<id>":"INTERNAL"}이 더 있다 — id로 찾는 곳이 달라 칸을 나눈다. 서류철은 등급이 정해져야 검색되므로(#545)
  *               늘 등급이 있다. null은 그 전에 남긴 값이고, 읽을 때 지금 등급으로 푼다.
- *               저장된 기억(#541)을 썼으면 같은 까닭으로 "memories" 칸이 있다. 기억에는 아직 등급이 없어 늘 null이다.
+ *               저장된 기억(#541)을 썼으면 같은 까닭으로 "memories" 칸이 있다. 기억의 등급은 저장할 때 정해져 바뀌지 않는다(#545). null은 등급이 생기기 전에 저장한 기억이다.
  *               조직 스킬(#540)의 본문을 읽었으면 "skills":{"<id>:<버전>":"INTERNAL"}이 더 있다. 스킬은 판정 전에도 쓰므로 null이 흔하고, 그사이 글을 고치면
  *               다른 글이 되므로 읽은 버전을 함께 적어 그 버전의 판정으로 푼다.
  * @param floor 문서로 설명되지 않아도 지켜야 하는 등급. 깨진 저장값(기밀)과, 앞 답변이 이어 준 뒤 다시 판정 중이 된 문서의 앞 등급이 남는다
  * @param docs  본 방 문서와 그 등급. null이면 아직 판정 전이다
  * @param knowledge 본 서류철 문서와 그 등급
- * @param memories 답변에 넣은 기억과 그 등급
+ * @param memories 답변에 넣거나 모델에 보인 기억과 그 등급
  * @param skills 불러온 조직 스킬의 버전과 그 등급
  */
 record SeenGrade(Grade floor, Map<UUID, Grade> docs, Map<UUID, Grade> knowledge, Map<UUID, Grade> memories, Map<SkillRead, Grade> skills) {
@@ -99,11 +99,9 @@ record SeenGrade(Grade floor, Map<UUID, Grade> docs, Map<UUID, Grade> knowledge,
 		return new SeenGrade(Grade.NORMAL, Map.of(), documents, Map.of());
 	}
 
-	/** 답변에 쓰거나 모델에 보인 기억들. */
-	static SeenGrade memories(Collection<UUID> memories) {
-		Map<UUID, Grade> grades = new TreeMap<>();
-		memories.forEach(id -> grades.put(id, null));
-		return new SeenGrade(Grade.NORMAL, Map.of(), Map.of(), grades);
+	/** 답변에 쓰거나 모델에 보인 기억들과 그 등급. */
+	static SeenGrade memories(Map<UUID, Grade> memories) {
+		return new SeenGrade(Grade.NORMAL, Map.of(), Map.of(), memories);
 	}
 
 	/**
@@ -221,6 +219,11 @@ record SeenGrade(Grade floor, Map<UUID, Grade> docs, Map<UUID, Grade> knowledge,
 		return unjudged(knowledge);
 	}
 
+	/** 등급을 모르는 채로 남긴 기억. */
+	Set<UUID> unjudgedMemories() {
+		return unjudged(memories);
+	}
+
 	/** 아직 등급을 모르는 조직 스킬의 버전. */
 	Set<SkillRead> unjudgedSkills() {
 		return unjudged(skills);
@@ -248,6 +251,13 @@ record SeenGrade(Grade floor, Map<UUID, Grade> docs, Map<UUID, Grade> knowledge,
 		return new SeenGrade(floor, docs, resolved, memories, skills);
 	}
 
+	/** 모르던 기억을 그 기억의 등급으로 푼다. 기억도 행이 남는다. */
+	SeenGrade memoriesResolved(Map<UUID, Grade> now) {
+		Map<UUID, Grade> resolved = new TreeMap<>(memories);
+		for (UUID id : unjudgedMemories()) resolved.put(id, now.get(id));
+		return new SeenGrade(floor, docs, knowledge, resolved, skills);
+	}
+
 	/** 모르던 조직 스킬을 읽은 버전의 등급으로 푼다. 서류철처럼 지워도 행이 남아, now에 없으면 모르는 채로 둔다. */
 	SeenGrade skillsResolved(Map<SkillRead, Grade> now) {
 		Map<SkillRead, Grade> resolved = new TreeMap<>(skills);
@@ -264,6 +274,11 @@ record SeenGrade(Grade floor, Map<UUID, Grade> docs, Map<UUID, Grade> knowledge,
 	/** 판정 전 문서가 하나라도 있으면 기밀이다. */
 	Grade effective() {
 		return waiting() ? Grade.SECRET : known();
+	}
+
+	/** floor를 빼고, 본 것 하나하나에 남은 등급만으로 정한 등급. effective보다 낮으면 그 차이는 어느 것 때문인지 알 수 없다. */
+	Grade itemized() {
+		return new SeenGrade(Grade.NORMAL, docs, knowledge, memories, skills).effective();
 	}
 
 	/** 등급을 모르는 문서가 남아 있는가. */
