@@ -6368,7 +6368,8 @@ class ThreadMessageDispatcherTest {
 		assertThat(messages.get(found).content()).startsWith("서버가 이번 질문으로 문서에서 찾은 내용입니다.")
 				.containsSubsequence("이 방에 고정된 문서에서 찾은 근거입니다", "회사 서류철에서 찾은 근거입니다", "조각 k").doesNotContain("우선합니다", "webSearch");
 		assertThat(messages.get(found - 1).content()).contains("- \"품의 기준은 500만 원이다\"");
-		assertThat(messages.get(found + 1)).isEqualTo(new ChatMessage("system", MemoryRecall.DIFFERENCE_RULE + "\n" + ThreadMessageDispatcher.FOUND_WEB_RULE));
+		assertThat(messages.get(found + 1)).isEqualTo(new ChatMessage("system", MemoryRecall.DIFFERENCE_RULE + ThreadMessageDispatcher.BESIDE_REST
+				+ ThreadMessageDispatcher.WEB_TOOL_HONESTY));
 		assertThat(messages).filteredOn(message -> message.role().equals("system")).extracting(ChatMessage::content).noneMatch(content -> content.contains("조각"));
 		verify(room.knowledge).search(any(), any(), eq(Agent.FIN), eq("거래처를 바꾸면 품의 기준이 얼마야?"));
 		verify(room.documents).search(any(), any(), eq("거래처를 바꾸면 품의 기준이 얼마야?"), eq(List.of()), any());
