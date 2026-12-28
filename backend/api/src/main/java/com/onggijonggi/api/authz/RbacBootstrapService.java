@@ -532,12 +532,14 @@ public class RbacBootstrapService {
 			RbacBootstrapSpec.NodeSpec node = topDown.get(index);
 			WorkspaceNode actual = model.nodesByKey.get(node.key());
 			if (actual == null || !node.status().equals("INACTIVE") || actual.getStatus() != WorkspaceNodeStatus.ACTIVE) continue;
-			if (model.activeSubtree(actual).size() > 1 || threadRepository.existsByWorkspaceNodeId(actual.getId())) continue;
-			// 그대로 끄면 DB 트리거가 예외를 내 이 Tenant의 설정 적용이 통째로 되돌려진다(#536).
+			if (model.activeSubtree(actual).size() > 1) continue;
+			// 그대로 끄면 DB 트리거가 예외를 내 이 Tenant의 설정 적용이 통째로 되돌려진다(#536). 방이 남아 있어도 알린다 — 기억은 저장한
+			// 방에서 취소하므로, 방부터 지우면 취소할 길이 없어진다(#541).
 			if (knowledge.attachedTo(actual.getId())) {
-				warnings.add(spec.key() + ": node " + node.key() + "에 서류철이 붙어 있어 비활성화하지 않았다");
+				warnings.add(spec.key() + ": node " + node.key() + "에 서류철이나 확정 기억이 붙어 있어 비활성화하지 않았다");
 				continue;
 			}
+			if (threadRepository.existsByWorkspaceNodeId(actual.getId())) continue;
 			deactivateNode(run, tenant, actual);
 		}
 	}

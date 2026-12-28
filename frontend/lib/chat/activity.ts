@@ -20,6 +20,7 @@ const LABEL_BY_KIND: Record<string, string> = {
   DOCUMENT_CREATE: '문서 만드는 중…',
   CONVERSATION_READ: '지난 대화 읽는 중…',
   SKILL_LOAD: '업무 절차 불러오는 중…',
+  MEMORY_SAVE: '기억 저장하는 중…',
   // 도구가 아니라 첫 글자를 기다리는 중(이슈 #413 결정 9). 1:1의 문구다 — 협업방은 collabActivityLabel이 고른다.
   THINKING: '생각 중…',
 };

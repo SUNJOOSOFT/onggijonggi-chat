@@ -38,6 +38,7 @@ import tools.jackson.databind.ObjectMapper;
  * @param clientMsgId 보낸 화면이 실은 임시 메시지 id(이슈 #564). WS chat.message의 같은 필드와 짝이다 — 에코를 놓친 화면이 이 값으로
  *        자기 메시지가 닿았는지 안다. AGENT·SYSTEM, 싣지 않은 메시지, 저장하기 전의 옛 메시지는 null이다
  * @param handoff 사람 메시지가 이어받은 앞 전문가 답변(이슈 #547). 없으면 null이다 — WS chat.message의 같은 필드와 짝이다
+ * @param memories AI 답변이 저장한 기억과 지금 상태(이슈 #541). 없으면 빈 배열이다 — WS chat.answer의 같은 필드와 짝이다
  */
 public record MsgItem(
 		UUID id,
@@ -57,7 +58,8 @@ public record MsgItem(
 		boolean askable,
 		UUID askedMsgId,
 		String clientMsgId,
-		HandoffRef handoff
+		HandoffRef handoff,
+		List<MemoryView> memories
 ) {
 
 	/**
@@ -82,13 +84,13 @@ public record MsgItem(
 	/** pyl_json은 종류마다 담는 것이 달라, AGENT만 에이전트 표시로·HUMAN만 이어받은 답변으로·SYSTEM만 입퇴장 줄로 읽는다. */
 	static MsgItem from(Msg msg, String authorSubject, String authorDisplayName, List<MsgFileView> attachments,
 			Membership membership, Approval approval, boolean askable, UUID askedMsgId,
-			ObjectMapper objectMapper) {
+			List<MemoryView> memories, ObjectMapper objectMapper) {
 		return new MsgItem(msg.getId(), msg.getSeq(), msg.getAthKind().name(), msg.getStatus().name(),
 				msg.getContent(), authorSubject, authorDisplayName, msg.getCreatedAt(), msg.getCompletedAt(),
 				attachments, Citation.fromSrcJson(objectMapper, msg.getSrcJson()),
 				msg.getAthKind() == AthKind.AGENT ? Agent.fromPylJson(objectMapper, msg.getPylJson()) : null,
 				membership, approval, askable, askedMsgId, msg.getClientMsgId(),
-				msg.getAthKind() == AthKind.HUMAN ? HandoffRef.fromPylJson(objectMapper, msg.getPylJson()) : null);
+				msg.getAthKind() == AthKind.HUMAN ? HandoffRef.fromPylJson(objectMapper, msg.getPylJson()) : null, memories);
 	}
 
 }

@@ -30,6 +30,8 @@ final class FakeServices implements AutoCloseable {
 	final java.util.Set<String> sourcePaths = ConcurrentHashMap.newKeySet();
 	/** 0보다 크면 그만큼 임베딩 요청에 503을 준다. */
 	final AtomicInteger embeddingFailures = new AtomicInteger();
+	/** null이 아니면 이 문장이 든 임베딩 요청에만 늘 503을 준다. */
+	volatile String embeddingFailsFor;
 	volatile boolean wrongDimensions;
 	/** null이 아니면 임베딩 응답을 이 래치가 풀릴 때까지 미룬다. */
 	volatile CountDownLatch embeddingGate;
@@ -90,7 +92,8 @@ final class FakeServices implements AutoCloseable {
 				Thread.currentThread().interrupt();
 			}
 		}
-		if (embeddingFailures.getAndUpdate(n -> Math.max(0, n - 1)) > 0) {
+		String failing = embeddingFailsFor;
+		if (failing != null && request.path("input").toString().contains(failing) || embeddingFailures.getAndUpdate(n -> Math.max(0, n - 1)) > 0) {
 			respond(exchange, 503, "{\"error\":\"busy\"}");
 			return;
 		}

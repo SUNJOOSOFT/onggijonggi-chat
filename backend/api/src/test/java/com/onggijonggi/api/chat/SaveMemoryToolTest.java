@@ -1,0 +1,180 @@
+package com.onggijonggi.api.chat;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import com.onggijonggi.api.auth.CurrentActor;
+import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+
+/**
+ * Class Name : SaveMemoryToolTest.java
+ * Description : 기억 저장 도구(#541)가 한 턴에서 지키는 것 — 3개까지, 같은 문장은 한 번, 사용자가 답하기 전에는 대체하지 않음, 끝난 턴에는
+ *               저장하지 않음 — 과 모델에 돌려주는 말을 확인한다.
+ */
+class SaveMemoryToolTest {
+
+	private final ThreadMemoryService memories = mock(ThreadMemoryService.class);
+	private final UUID answer = UUID.randomUUID();
+	private final UUID origin = UUID.randomUUID();
+	private final AtomicBoolean ended = new AtomicBoolean();
+	private SaveMemoryTool tool;
+
+	@BeforeEach
+	void setUp() {
+		tool = tool();
+		when(memories.save(any())).thenAnswer(call -> saved(call.getArgument(0), "CONFIRMED", true));
+	}
+
+	private SaveMemoryTool tool() {
+		return new SaveMemoryTool(memories, UUID.randomUUID(), new CurrentActor(UUID.randomUUID(), "kc-1", "황정민"), origin, answer, Agent.FIN, ended::get,
+				text -> text == null ? null : text.replace("[[12]]", ""));
+	}
+
+	private static ThreadMemoryService.Outcome saved(ThreadMemoryService.Save command, String status, boolean checked) {
+		return new ThreadMemoryService.Outcome(new MemoryView(UUID.randomUUID(), command.mark(), "재무팀", command.fact(), status, true), List.of(), checked);
+	}
+
+	@Test
+	void theRequestCarriesTheMessageTheAnswerAndTheArguments() {
+		assertThat(tool.saveMemory(" 기준은  500만 원이다 ", true, "2026-07-01", null, null)).isEqualTo("저장했습니다: 기준은 500만 원이다");
+
+		ThreadMemoryService.Save command = commands().get(0);
+		assertThat(command.originMsg()).isEqualTo(origin);
+		assertThat(command.answerMsg()).isEqualTo(answer);
+		assertThat(command.called()).isEqualTo(Agent.FIN);
+		assertThat(command.mark()).isEqualTo("common");
+		assertThat(command.validFrom()).isEqualTo(LocalDate.of(2026, 7, 1));
+		assertThat(command.replaces()).isNull();
+		assertThat(tool.saved()).singleElement().satisfies(memory -> assertThat(memory.fact()).isEqualTo("기준은 500만 원이다"));
+	}
+
+	@Test
+	void atMostThreeAreSavedInOneTurn() {
+		for (String fact : List.of("하나", "둘", "셋")) assertThat(save(fact)).startsWith("저장했습니다");
+		assertThat(save("넷")).startsWith("저장하지 못했습니다").contains("3개까지만");
+		assertThat(tool.saved()).hasSize(3);
+		verify(memories, times(3)).save(any());
+	}
+
+	/** 도구가 겹쳐 불려도 같은 문장은 한 번만 저장한다. 다른 문장은 요청 키가 다르고, 같은 답변의 같은 차례는 늘 같은 키다. */
+	@Test
+	void theSameSentenceIsSavedOncePerTurnEvenWhenCallsOverlap() throws Exception {
+		var threads = Executors.newFixedThreadPool(4);
+		try {
+			List<Callable<String>> calls = new ArrayList<>();
+			for (int i = 0; i < 4; i++) calls.add(() -> save(" 하나 "));
+			for (var result : threads.invokeAll(calls)) assertThat(result.get()).isEqualTo("저장했습니다: 하나");
+		} finally {
+			threads.shutdownNow();
+		}
+		save("둘");
+		assertThat(commands()).extracting(ThreadMemoryService.Save::fact).containsExactly("하나", "둘");
+		UUID first = commands().get(0).key();
+		assertThat(commands().get(1).key()).isNotEqualTo(first);
+
+		tool = tool();
+		save("하나");
+		assertThat(commands().get(2).key()).as("같은 답변의 첫 문장").isEqualTo(first);
+	}
+
+	@Test
+	void aSimilarMemoryIsShownAndTheUserMustAnswerBeforeReplacing() {
+		UUID old = UUID.randomUUID();
+		doReturn(new ThreadMemoryService.Outcome(null,
+				List.of(new ThreadMemoryService.Similar(old, "기준은 300만 원이다", LocalDate.of(2026, 7, 2), false),
+						new ThreadMemoryService.Similar(UUID.randomUUID(), "기준은 400만 원이다", LocalDate.of(2026, 7, 3), true)), true)).when(memories).save(any());
+
+		assertThat(save("기준은 500만 원이다")).startsWith("비슷한 기억이 있습니다. 저장하지 않았습니다.")
+				.contains("- 기준은 300만 원이다 (id " + old + ", 2026-07-02 저장)", "2026-07-03 저장, 관리자 승인을 기다리는 중", "대체할지 따로 남길지 사용자에게 묻습니다");
+		assertThat(tool.saved()).isEmpty();
+		assertThat(tool.saveMemory("기준은 500만 원이다", null, null, old.toString(), null)).contains("사용자가 아직 답하지 않았습니다");
+		assertThat(tool.saveMemory("기준은 오백만 원이다", null, null, null, true)).contains("사용자가 아직 답하지 않았습니다");
+		verify(memories, times(1)).save(any());
+
+		tool = tool();
+		tool.saveMemory("기준은 500만 원이다", null, null, "기준은 300만 원이다", null);
+		assertThat(commands().get(1).replaces()).as("다음 메시지에서는 대체한다").isEqualTo("기준은 300만 원이다");
+	}
+
+	/** 앞 답변에서 이미 물었으면 사용자가 답한 뒤다. 모델이 id를 몰라 한 번 더 불러 받아 와도, 같은 턴에서 대체할 수 있다. */
+	@Test
+	void aMemoryAskedAboutInTheLastAnswerCanBeReplacedInThisTurn() {
+		var old = new ThreadMemoryService.Similar(UUID.randomUUID(), "기준은 300만 원이다", LocalDate.of(2026, 7, 2), false);
+		var other = new ThreadMemoryService.Similar(UUID.randomUUID(), "출장비는 월말에 낸다", LocalDate.of(2026, 7, 2), false);
+		doReturn(Map.of(old.id(), old.fact())).when(memories).takeAsked(any());
+		doReturn(new ThreadMemoryService.Outcome(null, List.of(old), true)).doReturn(new ThreadMemoryService.Outcome(null, List.of(other), true))
+				.doAnswer(call -> saved(call.getArgument(0), "CONFIRMED", true)).when(memories).save(any());
+
+		assertThat(save("기준은 500만 원이다")).contains("앞 답변에서 이미 물은 기억입니다", old.id().toString());
+		assertThat(save("출장비는 월초에 낸다")).contains("대체할지 따로 남길지 사용자에게 묻습니다");
+		assertThat(tool.saveMemory("출장비는 월초에 낸다", null, null, other.fact(), null)).as("이번에 처음 물은 것").contains("아직 답하지 않았습니다");
+		assertThat(tool.saveMemory("기준은 500만 원이다", null, null, "기준은  300만 원이다", null)).startsWith("저장했습니다");
+		verify(memories).ask(any(), eq(Map.of(old.id(), old.fact(), other.id(), other.fact())));
+	}
+
+	@Test
+	void aRequestAlreadyWaitingForApprovalIsNotOfferedForReplacement() {
+		doReturn(new ThreadMemoryService.Outcome(null,
+				List.of(new ThreadMemoryService.Similar(UUID.randomUUID(), "하나", LocalDate.of(2026, 7, 2), true)), true)).when(memories).save(any());
+		assertThat(save("하나")).contains("이미 승인을 기다리고 있으니").doesNotContain("대체할지 따로 남길지");
+	}
+
+	/** 대화를 읽은 턴에서는 모델이 문장 끝에 메시지 번호를 붙인다. 다른 방에서는 뜻이 없는 표시다. */
+	@Test
+	void messageNumberMarksAreNotStored() {
+		assertThat(tool.saveMemory("기준은 500만 원이다 [[12]]", null, null, "기준은 300만 원이다 [[12]]", null)).isEqualTo("저장했습니다: 기준은 500만 원이다");
+		assertThat(commands().get(0).replaces().strip()).isEqualTo("기준은 300만 원이다");
+	}
+
+	@Test
+	void theModelIsToldWhatReallyHappened() {
+		doAnswer(call -> saved(call.getArgument(0), "CANDIDATE", false)).when(memories).save(any());
+		assertThat(save("하나")).startsWith("승인 요청을 남겼습니다").contains("비슷한 기억이 이미 있는지는 확인하지 못했습니다");
+
+		doThrow(new ThreadMemoryService.Refused("이 방은 회사 공용입니다.")).when(memories).save(any());
+		assertThat(save("둘")).isEqualTo("저장하지 못했습니다. 이 방은 회사 공용입니다.");
+		doThrow(new IllegalStateException("비밀 문장")).when(memories).save(any());
+		assertThat(save("셋")).startsWith("저장하지 못했습니다").contains("저장했다고 말하지 말고").doesNotContain("비밀");
+		assertThat(tool.saved()).hasSize(1);
+	}
+
+	@Test
+	void badArgumentsAndFinishedTurnsNeverReachTheService() {
+		for (String date : List.of("내년", "2026-13-01", "+99999-01-01"))
+			assertThat(tool.saveMemory("하나", null, date, null, null)).contains("날짜로 넣어야 합니다");
+		assertThat(save(" ")).contains("비어 있습니다");
+		ended.set(true);
+		assertThat(save("하나")).contains("답변이 이미 끝났습니다");
+		verify(memories, never()).save(any());
+	}
+
+	private String save(String fact) {
+		return tool.saveMemory(fact, null, null, null, null);
+	}
+
+	private List<ThreadMemoryService.Save> commands() {
+		ArgumentCaptor<ThreadMemoryService.Save> commands = ArgumentCaptor.forClass(ThreadMemoryService.Save.class);
+		verify(memories, atLeastOnce()).save(commands.capture());
+		return commands.getAllValues();
+	}
+}

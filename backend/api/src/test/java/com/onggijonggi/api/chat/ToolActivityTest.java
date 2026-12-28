@@ -37,6 +37,8 @@ class ToolActivityTest {
 		// 인자의 이름은 모델이 쓴 글이라 싣지 않는다. 화면용 이름은 턴의 스킬 목록을 아는 ThreadMessageDispatcher가 넣는다(이슈 #539).
 		assertThat(ToolActivity.of(LoadSkillTool.NAME, "{\"name\":\"모델이 쓴 글\"}", json)).contains(new ToolActivity("SKILL_LOAD", null));
 		assertThat(ToolActivity.skillLoad("회의록 작성")).isEqualTo(new ToolActivity("SKILL_LOAD", "회의록 작성"));
+		// 저장할 문장을 방에 미리 보이지 않는다.
+		assertThat(ToolActivity.of(SaveMemoryTool.NAME, "{\"fact\":\"기준은 500만 원이다\"}", json)).contains(new ToolActivity("MEMORY_SAVE", null));
 		assertThat(ToolActivity.of("unknownTool", "{\"x\":1}", json)).contains(new ToolActivity("TOOL", null));
 	}
 
@@ -50,7 +52,7 @@ class ToolActivityTest {
 		assertThat(ToolActivity.of(LoadSkillTool.NAME, "{}", json))
 				.hasValueSatisfying(value -> assertThat(value.kind()).isNotEqualTo("TOOL"));
 		for (Class<?> toolClass : List.of(CurrentTimeTool.class, WebTools.class, ThreadDocumentTool.class, ThreadDocumentCreateTool.class,
-				ThreadConversationTool.class, KnowledgeTool.class)) {
+				ThreadConversationTool.class, KnowledgeTool.class, SaveMemoryTool.class)) {
 			for (Method method : toolClass.getDeclaredMethods()) {
 				Tool tool = method.getAnnotation(Tool.class);
 				if (tool == null) {

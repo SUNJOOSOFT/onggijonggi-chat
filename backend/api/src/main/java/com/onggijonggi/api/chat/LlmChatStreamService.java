@@ -69,6 +69,9 @@ public class LlmChatStreamService {
 		if (request.createTool() != null) {
 			tools.add(request.createTool());
 		}
+		if (request.memoryTool() != null) {
+			tools.add(request.memoryTool());
+		}
 		if (request.conversationTool() != null) {
 			tools.add(request.conversationTool());
 		}

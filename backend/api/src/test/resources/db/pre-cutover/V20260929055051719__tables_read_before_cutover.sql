@@ -6,3 +6,10 @@ create table knw_doc (
     wrk_node_id uuid        not null,
     status      varchar(16) not null
 );
+-- V20261228011801889__knw_mem.sql(#541) — 노드를 비활성화할 때 확정 기억이 붙어 있는지 본다(WorkspaceKnowledge).
+create table knw_mem (
+    id          uuid        not null primary key,
+    wrk_node_id uuid        not null,
+    status      varchar(16) not null,
+    vld_unt     timestamptz
+);

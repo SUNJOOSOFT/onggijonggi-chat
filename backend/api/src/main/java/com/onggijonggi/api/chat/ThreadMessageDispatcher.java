@@ -39,6 +39,8 @@ import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
+import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -97,6 +99,7 @@ public class ThreadMessageDispatcher {
 
 	/** 배경 요약(이슈 #532). 없으면(테스트용 생성자) 요약 없이 답한다. */
 	private final ThreadSummaryContext summaryContext;
+	private final ThreadMemoryService memories;
 
 	/** 방 문서의 지금 등급(이슈 #544). 없으면(테스트용 생성자) 판정 전으로 둔다. */
 	private final DocumentGrades documentGrades;
@@ -198,6 +201,7 @@ public class ThreadMessageDispatcher {
 			AgentInstructionStore agentInstructions,
 			ThreadSummaryContext summaryContext,
 			DocumentGrades documentGrades,
+			ThreadMemoryService memories,
 			ObjectMapper json,
 			@Value("${app.thread.ai.model:${spring.ai.openai.chat.options.model}}") String modelId,
 			@Value("${app.thread.ai.turn-timeout:120s}") Duration turnTimeout,
@@ -207,7 +211,7 @@ public class ThreadMessageDispatcher {
 		this(roomSessionRegistry, llmChatStreamService, msgPersistenceService, threadDocumentSearch, json, modelId,
 				turnTimeout, maxPendingPerRoom, maxContextMessages, Schedulers.parallel(), webTools.enabled(), documentRevision,
 				documentCreation, agentDefinitions, skillDefinitions, knowledgeSearch, currentTimeTool, speakerNames, conversationReader, agentInstructions,
-				summaryContext, documentGrades, maxAgentsPerMessage);
+				summaryContext, documentGrades, memories, maxAgentsPerMessage);
 	}
 
 	/** 웹 도구가 켜진 배포(기본값)로 만든다. */
@@ -279,6 +283,19 @@ public class ThreadMessageDispatcher {
 			ThreadDocumentCreation documentCreation, AgentDefinitions agentDefinitions, SkillDefinitions skillDefinitions,
 			KnowledgeSearch knowledgeSearch, CurrentTimeTool currentTimeTool, SpeakerNames speakerNames, ThreadConversationReader conversationReader, AgentInstructionStore agentInstructions,
 			ThreadSummaryContext summaryContext, DocumentGrades documentGrades, int maxAgentsPerMessage) {
+		this(roomSessionRegistry, llmChatStreamService, msgPersistenceService, threadDocumentSearch, json, modelId,
+				turnTimeout, maxPendingPerRoom, maxContextMessages, deadlineScheduler, webEnabled, documentRevision,
+				documentCreation, agentDefinitions, skillDefinitions, knowledgeSearch, currentTimeTool, speakerNames, conversationReader, agentInstructions,
+				summaryContext, documentGrades, null, maxAgentsPerMessage);
+	}
+
+	ThreadMessageDispatcher(RoomSessionRegistry roomSessionRegistry, LlmChatStreamService llmChatStreamService,
+			MsgPersistenceService msgPersistenceService, ThreadDocumentSearch threadDocumentSearch, ObjectMapper json,
+			String modelId, Duration turnTimeout, int maxPendingPerRoom, int maxContextMessages,
+			Scheduler deadlineScheduler, boolean webEnabled, ThreadDocumentRevision documentRevision,
+			ThreadDocumentCreation documentCreation, AgentDefinitions agentDefinitions, SkillDefinitions skillDefinitions,
+			KnowledgeSearch knowledgeSearch, CurrentTimeTool currentTimeTool, SpeakerNames speakerNames, ThreadConversationReader conversationReader, AgentInstructionStore agentInstructions,
+			ThreadSummaryContext summaryContext, DocumentGrades documentGrades, ThreadMemoryService memories, int maxAgentsPerMessage) {
 		if (modelId == null || modelId.isBlank()) {
 			throw new IllegalArgumentException("app.thread.ai.model must not be blank");
 		}
@@ -318,6 +335,7 @@ public class ThreadMessageDispatcher {
 		this.agentInstructions = agentInstructions;
 		this.summaryContext = summaryContext;
 		this.documentGrades = documentGrades;
+		this.memories = memories;
 		// 방 프레임은 registry의 대기열에서 비동기로 나가 실패를 방송한 자리로 돌려받을 수 없다(이슈 #405) — 실패한
 		// 프레임의 세대를 registry가 알려 주면 그 방의 AI 작업을 실패로 닫는다(예전에 방송이 예외를 던질 때 하던 처리와 같다).
 		roomSessionRegistry.onBroadcastFailure(this::closeAfterBroadcastFailure);
@@ -817,10 +835,11 @@ public class ThreadMessageDispatcher {
 		}
 		PendingTurn turn = activeTurn.turn;
 		if (activeTurn.hasNonBlankOutput.get()) {
+			boolean mine = subject.equals(turn.fromSubject());
 			frames.add(new ChatAnswerFrame(threadId, activeTurn.msgId, turn.turnId(), modelIdFor(turn), activeTurn.seq, "",
 					List.of(), false, ChatAnswerStatus.STREAMING, activeTurn.groundingNotice, turn.agent(), null,
-					activeTurn.content.toString(), subject.equals(turn.fromSubject()), null, turn.askedMsgId(),
-					activeTurn.startedAt));
+					activeTurn.content.toString(), mine, null, turn.askedMsgId(), activeTurn.startedAt,
+					mine ? activeTurn.savedMemories() : activeTurn.savedMemories().stream().map(MemoryView::notCancellable).toList()));
 		}
 		ToolActivity activity = activeTurn.currentActivity.get();
 		if (activity != null) {
@@ -968,7 +987,7 @@ public class ThreadMessageDispatcher {
 		return new ChatAnswerFrame(activeTurn.turn.threadId(), activeTurn.msgId, activeTurn.turn.turnId(),
 				modelIdFor(activeTurn.turn), activeTurn.seq, "", citations, false, status, activeTurn.groundingNotice,
 				activeTurn.turn.agent(), null, content, null, activeTurn.turn.fromSubject(),
-				activeTurn.turn.askedMsgId(), activeTurn.startedAt);
+				activeTurn.turn.askedMsgId(), activeTurn.startedAt, activeTurn.savedMemories());
 	}
 
 	/**
@@ -1090,7 +1109,7 @@ public class ThreadMessageDispatcher {
 							new ChatStreamRequest(activeTurn.turn.threadId(), modelIdFor(activeTurn.turn),
 									prompt.messages(), activeTurn.turn.timeZone(), prompt.documentTool(),
 									activeTurn.toolExecutions, activeTurn.webSources, createTool(activeTurn), activeTurn.conversation, activeTurn.skills,
-									activeTurn.knowledge)));
+									activeTurn.knowledge, activeTurn.memory)));
 				}))
 				.filter(delta -> !delta.isEmpty())
 				.doOnNext(delta -> {
@@ -1656,6 +1675,16 @@ public class ThreadMessageDispatcher {
 		List<SkillDefinition> usable = skillDefinitions.usableBy(turn.agent()).stream()
 				.filter(skill -> turn.earlierAgents().isEmpty() || !skill.name().equals(SkillDefinitions.MEETING_MINUTES)).toList();
 		return usable.isEmpty() ? null : new LoadSkillTool(usable, json);
+	}
+
+	/**
+	 * 이 턴의 기억 저장 도구(이슈 #541). 협업방에만 붙고, 한 메시지로 여러 전문가를 부르면 첫 전문가에게만 붙는다 — 같은 기억이 여러 번 저장되지
+	 * 않게 한다. 기억을 찾을 수 없는 배포에는 붙이지 않는다.
+	 */
+	private SaveMemoryTool memoryTool(PendingTurn turn, UUID answerMsgId, BooleanSupplier ended, UnaryOperator<String> withoutMarks) {
+		if (memories == null || turn.labels() == null || !turn.earlierAgents().isEmpty() || !memories.enabled()) return null;
+		return new SaveMemoryTool(memories, turn.threadId(), actorOf(turn), turn.humanMsgId(), answerMsgId, turn.agent(), ended,
+				withoutMarks);
 	}
 
 	private static CurrentActor actorOf(PendingTurn turn) {
@@ -2502,6 +2531,9 @@ public class ThreadMessageDispatcher {
 		/** 이 턴의 스킬 불러오기 도구(이슈 #539). 진행 표시와 답변 추적도 여기서 읽는다. 1:1이거나 쓸 수 있는 스킬이 없으면 null이다. */
 		private final LoadSkillTool skills;
 
+		/** 이 턴의 기억 저장 도구(이슈 #541). 끝 프레임이 저장한 기억을 여기서 읽는다. 붙이지 않는 턴이면 null이다. */
+		private final SaveMemoryTool memory;
+
 		/** 이 턴에 들어간 회사 지침(이슈 #534). 읽지 못했거나 읽기 전에 끝났으면 null이다. 중지·실패를 저장하는 스레드도 읽는다. */
 		private volatile AgentInstructions instructions;
 
@@ -2581,7 +2613,7 @@ public class ThreadMessageDispatcher {
 			return marksFrom;
 		}
 
-		/** 문서로 만들 글에 섞인 메시지 번호 표시를 지운다. 답변에만 적으라고 해도 모델이 문서에 적을 수 있다. */
+		/** 문서나 기억으로 남길 글에 섞인 메시지 번호 표시를 지운다. 답변에만 적으라고 해도 모델이 거기에도 적을 수 있다. */
 		String withoutMarks(String text) {
 			return text == null || conversation == null || !conversation.used() ? text : ConversationMarks.strip(text, 0, true);
 		}
@@ -2733,7 +2765,13 @@ public class ThreadMessageDispatcher {
 						})
 						.cache();
 			}
+			this.memory = memoryTool(turn, msgId, terminalClaimed::get, this::withoutMarks);
 			this.answer = Msg.pendingAgent(this.msgId, turn.threadId(), this.seq, turn.humanMsgId());
+		}
+
+		/** 이 턴에서 지금까지 저장한 기억. */
+		private List<MemoryView> savedMemories() {
+			return memory == null ? List.of() : memory.saved();
 		}
 	}
 

@@ -49,6 +49,8 @@ record ToolActivity(String kind, String target) {
 			case ThreadDocumentCreateTool.NAME ->
 				Optional.of(new ToolActivity("DOCUMENT_CREATE", shorten(argument(input, "title", json))));
 			case ThreadConversationTool.NAME -> Optional.of(new ToolActivity("CONVERSATION_READ", null));
+			// 저장할 문장은 모델이 쓴 글이고 저장되지 않을 수도 있어 싣지 않는다. 저장된 문장은 끝 프레임이 보인다.
+			case SaveMemoryTool.NAME -> Optional.of(new ToolActivity("MEMORY_SAVE", null));
 			case LoadSkillTool.NAME -> Optional.of(skillLoad(null));
 			default -> Optional.of(new ToolActivity("TOOL", null));
 		};

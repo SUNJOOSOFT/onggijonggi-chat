@@ -32,6 +32,8 @@ import java.util.stream.Collectors;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -421,11 +423,12 @@ class RbacBootstrapPostgresTest extends PostgresSpringTestBase {
 		assertThat(node(otherTenant, "legacy").getStatus()).isEqualTo(WorkspaceNodeStatus.ACTIVE);
 	}
 
-	@Test
-	void reconcileSkipsOnlyTheNodeWithKnowledgeDocumentsAndAppliesTheRest() throws Exception {
+	@ParameterizedTest
+	@CsvSource({ "knw_doc, ACTIVE", "knw_mem, CONFIRMED" })
+	void reconcileSkipsOnlyTheNodeWithKnowledgeAndAppliesTheRest(String table, String status) throws Exception {
 		run(new Cfg(key).legacy("ACTIVE", true).takenName("Taken"));
 		Tenant tenant = tenants.findByKey(key).orElseThrow();
-		attachKnowledge(node(tenant, "legacy").getId());
+		attachKnowledge(table, status, node(tenant, "legacy").getId());
 
 		// 끄라고 선언한 경우: 그 노드만 남기고 이름 변경과 다른 노드의 비활성화는 적용한다.
 		String yaml = new Cfg(key).reconcile("K1").tenantName("ACME Korea").legacy("INACTIVE", false).takenName("Taken").yaml()
@@ -434,7 +437,7 @@ class RbacBootstrapPostgresTest extends PostgresSpringTestBase {
 		RbacBootstrapResult skipped = runRaw(yaml);
 
 		assertThat(skipped.failures()).isEmpty();
-		assertThat(skipped.warnings()).filteredOn(warning -> warning.contains("legacy") && warning.contains("서류철")).hasSize(1);
+		assertThat(skipped.warnings()).filteredOn(warning -> warning.contains("legacy") && warning.contains("서류철이나 확정 기억")).hasSize(1);
 		assertThat(node(tenant, "legacy").getStatus()).isEqualTo(WorkspaceNodeStatus.ACTIVE);
 		assertThat(node(tenant, "taken").getStatus()).isEqualTo(WorkspaceNodeStatus.INACTIVE);
 		assertThat(tenants.findByKey(key).orElseThrow().getName()).isEqualTo("ACME Korea");
@@ -550,11 +553,12 @@ class RbacBootstrapPostgresTest extends PostgresSpringTestBase {
 		}
 	}
 
-	private void attachKnowledge(UUID nodeId) throws SQLException {
+	private void attachKnowledge(String table, String status, UUID nodeId) throws SQLException {
 		try (Connection connection = dataSource.getConnection();
-				PreparedStatement insert = connection.prepareStatement("insert into knw_doc(id, wrk_node_id, status) values (?, ?, 'ACTIVE')")) {
+				PreparedStatement insert = connection.prepareStatement("insert into " + table + "(id, wrk_node_id, status) values (?, ?, ?)")) {
 			insert.setObject(1, UUID.randomUUID());
 			insert.setObject(2, nodeId);
+			insert.setString(3, status);
 			insert.executeUpdate();
 		}
 	}

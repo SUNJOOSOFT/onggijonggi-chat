@@ -59,16 +59,18 @@ public class ThreadMessageQueryService implements SpeakerNames {
 	private final AppUserRepository appUserRepository;
 	private final RankedDisplayNames rankedDisplayNames;
 	private final MsgFileService msgFileService;
+	private final ThreadMemoryService memories;
 	private final ObjectMapper objectMapper;
 
 	public ThreadMessageQueryService(MsgRepository msgRepository, ThrMbrRepository thrMbrRepository,
 			AppUserRepository appUserRepository, RankedDisplayNames rankedDisplayNames,
-			MsgFileService msgFileService, ObjectMapper objectMapper) {
+			MsgFileService msgFileService, ThreadMemoryService memories, ObjectMapper objectMapper) {
 		this.msgRepository = msgRepository;
 		this.thrMbrRepository = thrMbrRepository;
 		this.appUserRepository = appUserRepository;
 		this.rankedDisplayNames = rankedDisplayNames;
 		this.msgFileService = msgFileService;
+		this.memories = memories;
 		this.objectMapper = objectMapper;
 	}
 
@@ -152,14 +154,17 @@ public class ThreadMessageQueryService implements SpeakerNames {
 						messages.stream().map(Msg::getId).toList())))
 				.zipWith(Mono.fromCallable(() -> askableMsgIds(messages)))
 				.zipWith(Mono.fromCallable(() -> askedByAnswer(messages)))
+				.zipWith(Mono.fromCallable(() -> memories.byAnswer(messages.stream().filter(msg -> msg.getAthKind() == AthKind.AGENT)
+						.map(Msg::getId).toList(), requesterSubject)))
 				.subscribeOn(Schedulers.boundedElastic())
 				.flatMap(lookups -> {
-					Map<UUID, String> subjectByThrMbrId = lookups.getT1().getT1().getT1();
-					Map<UUID, List<MsgFile>> filesByMsgId = lookups.getT1().getT1().getT2();
+					Map<UUID, String> subjectByThrMbrId = lookups.getT1().getT1().getT1().getT1();
+					Map<UUID, List<MsgFile>> filesByMsgId = lookups.getT1().getT1().getT1().getT2();
 					Map<UUID, MembershipNotice> noticeByMsgId = membershipNotices(messages);
 					Map<UUID, ApprovalNotice> approvalByMsgId = approvalNotices(messages);
-					Set<UUID> askable = lookups.getT1().getT2();
-					Map<UUID, UUID> askedByAnswer = lookups.getT2();
+					Set<UUID> askable = lookups.getT1().getT1().getT2();
+					Map<UUID, UUID> askedByAnswer = lookups.getT1().getT2();
+					Map<UUID, List<MemoryView>> memoriesByAnswer = lookups.getT2();
 					Set<String> subjects = new HashSet<>(subjectByThrMbrId.values());
 					noticeByMsgId.values().forEach(notice -> subjects.add(notice.subject()));
 					approvalByMsgId.values().forEach(notice -> {
@@ -182,6 +187,7 @@ public class ThreadMessageQueryService implements SpeakerNames {
 													&& requesterSubject != null
 													&& requesterSubject.equals(subjectOf(msg, subjectByThrMbrId)),
 											askedByAnswer.get(msg.getId()),
+											memoriesByAnswer.getOrDefault(msg.getId(), List.of()),
 											objectMapper))
 									.toList());
 				});

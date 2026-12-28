@@ -71,6 +71,22 @@ export interface ChatAnswerFrame {
   /** 이 답변 메시지의 생성 시각(ISO-8601, 이슈 #417). 같은 턴의 프레임은 모두 같은 값을 달고, 이력(MsgItem.createdAt)과 같은
    * 시각이다. 1:1·재전송 메아리처럼 서버가 모르는 프레임과 옛 서버는 보내지 않는다. */
   createdAt?: string | null;
+  /** 이 턴에 저장한 기억(이슈 #541). 끝 프레임과 방에 들어올 때 받는 지금까지 내용에만 실리고, 나머지는 빈 배열이다. 옛 서버는 보내지 않는다. */
+  memories?: SavedMemory[];
+}
+
+/** 답변이 저장한 기억 한 건(백엔드 MemoryView, 이슈 #541). 이력(MsgItem.memories)과 모양이 같다. */
+export interface SavedMemory {
+  id: string;
+  /** 전문가 표시. 'common'이거나 전문가 키(sol·fin·law)다. */
+  agent: string;
+  /** 기억이 붙은 조직 이름. */
+  nodeName: string;
+  fact: string;
+  /** CONFIRMED·CANDIDATE·CANCELLED·REPLACED·REJECTED·EXPIRED. 서버가 상태를 더해도 깨지지 않게 string으로 받는다. */
+  status: string;
+  /** 받는 사람이 지금 취소할 수 있는지. 취소할 때 서버가 다시 확인한다. */
+  cancellable: boolean;
 }
 
 /**

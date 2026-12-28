@@ -7,7 +7,7 @@ import org.springframework.web.server.ResponseStatusException;
  * Class Name : ThreadDocumentException.java
  * Description : 방 문서 요청이 문서 고유의 이유로 거부된 경우. 참여자 상태 충돌(409)·서버 설정 문제(503)와 원인이
  *               달라 별도 code를 붙인다 — 같은 code면 화면이 "참여자 정보가 바뀌었다"처럼 잘못 안내한다.
- *               상태 코드는 ResponseStatusException 그대로라 호출부·테스트는 상태만 보면 된다. 서류철(#536)도 함께 쓴다.
+ *               상태 코드는 ResponseStatusException 그대로라 호출부·테스트는 상태만 보면 된다. 서류철(#536)과 기억(#541)도 함께 쓴다.
  */
 public class ThreadDocumentException extends ResponseStatusException {
 
@@ -50,6 +50,11 @@ public class ThreadDocumentException extends ResponseStatusException {
 	/** ROOT이거나 비활성인 노드에는 서류철을 붙일 수 없다. */
 	static ThreadDocumentException nodeNotAttachable() {
 		return new ThreadDocumentException(HttpStatus.CONFLICT, "KNOWLEDGE_NODE_NOT_ATTACHABLE", "문서를 붙일 수 없는 워크스페이스입니다.", null);
+	}
+
+	/** 이미 끝났거나 노드·대체 대상이 바뀐 기억(#541)이라 지금은 바꿀 수 없다. 다시 불러오면 달라진 상태가 보인다. */
+	static ThreadDocumentException memoryConflict() {
+		return new ThreadDocumentException(HttpStatus.CONFLICT, "MEMORY_STATE_CONFLICT", "기억의 상태가 바뀌어 요청을 처리할 수 없습니다.", null);
 	}
 
 	public String getCode() {

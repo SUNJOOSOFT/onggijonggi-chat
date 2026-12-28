@@ -75,5 +75,13 @@
   "content" : null,
   "mine" : true,
   "askedMsgId" : "22222222-2222-4222-8222-222222222222",
-  "createdAt" : "2026-10-16T05:41:07Z"
+  "createdAt" : "2026-10-16T05:41:07Z",
+  "memories" : [ {
+    "id" : "55555555-5555-4555-8555-555555555555",
+    "agent" : "fin",
+    "nodeName" : "재무팀",
+    "fact" : "품의 기준은 500만 원이다",
+    "status" : "CONFIRMED",
+    "cancellable" : true
+  } ]
 }

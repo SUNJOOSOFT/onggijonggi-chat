@@ -1,0 +1,183 @@
+// @vitest-environment jsdom
+
+/********************************************************
+ 파일명 : collab-room-memory.test.tsx (components/collab)
+ 설 명 : 답변 아래의 기억 확인 문구와 [취소](이슈 #541). 방 화면에 실제로 붙는지와, 취소 성공·실패 뒤의 모습을 본다.
+ *********************************************************/
+
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
+import { toast } from 'sonner';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { fetchCollabThreads, fetchThreadParticipants } from '@/lib/api/collab';
+import { listThreadApprovals } from '@/lib/api/thread-approvals';
+import { cancelThreadMemory } from '@/lib/api/thread-memories';
+import { type RoomMessage, initialRoomState } from '@/lib/chat/room-state';
+import { useCollabRoom } from '@/lib/collab/use-collab-room';
+import type { SavedMemory } from '@/lib/transport/frames';
+import { CollabRoom } from './collab-room';
+
+vi.mock('sonner', () => ({
+  toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }),
+}));
+vi.mock('@/lib/api/thread-memories', () => ({ cancelThreadMemory: vi.fn() }));
+vi.mock('@/lib/collab/use-mark-read', () => ({ useMarkRead: vi.fn() }));
+vi.mock('@/lib/collab/use-collab-room', () => ({ useCollabRoom: vi.fn() }));
+vi.mock('@/lib/api/collab', () => ({
+  fetchCollabThreads: vi.fn(),
+  fetchThreadParticipants: vi.fn(),
+}));
+vi.mock('@/lib/api/thread-approvals', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/api/thread-approvals')>()),
+  listThreadApprovals: vi.fn(),
+}));
+vi.mock('@/components/sidebar-toggle', () => ({ SidebarToggle: () => null }));
+vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }));
+vi.mock('@/components/theme-toggle', () => ({ ThemeToggle: () => null }));
+vi.mock('@/components/thread-documents', () => ({
+  ThreadDocumentsProvider: ({ children }: { children: React.ReactNode }) =>
+    children,
+  ThreadDocumentsButton: () => null,
+  ThreadDocumentsPanel: () => null,
+}));
+vi.mock('@/components/use-scroll-to-bottom', () => ({
+  useScrollToBottom: () => [{ current: null }, { current: null }],
+}));
+
+const cancelMemory = vi.mocked(cancelThreadMemory);
+
+function memory(change: Partial<SavedMemory> = {}): SavedMemory {
+  return {
+    id: 'mem-1',
+    agent: 'fin',
+    nodeName: '재무팀',
+    fact: '품의 기준은 500만 원이다',
+    status: 'CONFIRMED',
+    cancellable: true,
+    ...change,
+  };
+}
+
+function open(memories: SavedMemory[]) {
+  const answer: RoomMessage = {
+    id: 'a1',
+    seq: 1,
+    from: null,
+    content: '알겠습니다',
+    streaming: false,
+    terminalStatus: null,
+    turnId: null,
+    mine: false,
+    citations: [],
+    restrictedResultsOmitted: false,
+    groundingNotice: null,
+    agent: 'fin',
+    attachments: [],
+    createdAt: null,
+    memories,
+  };
+  vi.mocked(useCollabRoom).mockReturnValue({
+    state: { ...initialRoomState, messages: [answer] },
+    connection: 'open',
+    caughtUp: true,
+    send: vi.fn(() => ({ clientMsgId: 'c1', turnId: 't1' })),
+    ask: vi.fn(),
+    cancel: vi.fn(),
+    cancellableTurnId: null,
+    dismissError: vi.fn(),
+    dismissNotice: vi.fn(),
+    participantsRevision: 0,
+    approvalsRevision: 0,
+    typing: [],
+    setTyping: vi.fn(),
+    loadOlder: vi.fn(),
+    loadingOlder: false,
+    olderFailed: false,
+    closed: false,
+    unsent: [],
+    resendUnsent: vi.fn(),
+    discardUnsent: vi.fn(),
+    historyFailed: false,
+    historyPending: false,
+  });
+  render(<CollabRoom threadId="room-1" />);
+}
+
+const line = () => screen.getByRole('list', { name: '저장한 기억' });
+const cancelButton = () => screen.queryByRole('button', { name: /^기억 취소/ });
+
+beforeEach(() => {
+  vi.mocked(fetchCollabThreads).mockResolvedValue([]);
+  vi.mocked(fetchThreadParticipants).mockResolvedValue([]);
+  vi.mocked(listThreadApprovals).mockResolvedValue([]);
+});
+afterEach(() => {
+  cleanup();
+  vi.resetAllMocks();
+});
+
+describe('CollabRoom — 저장한 기억(이슈 #541)', () => {
+  it('상태마다 정해진 문구를 보이고, 서버가 허용한 것에만 취소를 단다', () => {
+    open([
+      memory(),
+      memory({ id: 'mem-2', agent: 'common', cancellable: false }),
+      memory({ id: 'mem-3', status: 'CANDIDATE', cancellable: false }),
+      memory({ id: 'mem-4', status: 'CANCELLED', cancellable: false }),
+      memory({ id: 'mem-5', status: 'NEW_STATE', cancellable: false }),
+    ]);
+
+    const items = [...line().children].map((item) => item.textContent);
+    expect(items).toEqual([
+      "📝 FIN 기억 · 재무팀 범위로 저장했어요: '품의 기준은 500만 원이다'취소",
+      "📝 공통 기억 · 재무팀 범위로 저장했어요: '품의 기준은 500만 원이다'",
+      "관리자 확인이 필요해요. 요청을 남겼어요: '품의 기준은 500만 원이다'",
+      "취소한 기억이에요: '품의 기준은 500만 원이다'",
+      "지금은 쓰지 않는 기억이에요: '품의 기준은 500만 원이다'",
+    ]);
+  });
+
+  it('취소하면 버튼이 사라지고 취소했다고 보인다', async () => {
+    cancelMemory.mockResolvedValue();
+    open([memory()]);
+
+    fireEvent.click(cancelButton() as HTMLElement);
+
+    await waitFor(() => expect(cancelButton()).toBeNull());
+    expect(line().textContent).toContain('취소한 기억이에요');
+    expect(cancelMemory).toHaveBeenCalledWith(
+      'room-1',
+      'mem-1',
+      expect.any(String),
+    );
+  });
+
+  it('실패하면 이유를 알리고 그대로 두며, 다시 누르면 같은 요청으로 보낸다', async () => {
+    cancelMemory.mockRejectedValueOnce(new Error('연결하지 못했어요'));
+    cancelMemory.mockResolvedValueOnce();
+    open([memory()]);
+
+    fireEvent.click(cancelButton() as HTMLElement);
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith('연결하지 못했어요'),
+    );
+    expect(line().textContent).toContain('저장했어요');
+
+    await waitFor(() =>
+      expect((cancelButton() as HTMLButtonElement).disabled).toBe(false),
+    );
+    fireEvent.click(cancelButton() as HTMLElement);
+    await waitFor(() => expect(cancelButton()).toBeNull());
+    expect(cancelMemory.mock.calls[1][2]).toBe(cancelMemory.mock.calls[0][2]);
+  });
+
+  it('저장한 기억이 없는 답변에는 아무것도 붙이지 않는다', () => {
+    open([]);
+    expect(screen.queryByRole('list', { name: '저장한 기억' })).toBeNull();
+  });
+});

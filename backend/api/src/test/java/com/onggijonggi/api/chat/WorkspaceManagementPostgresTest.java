@@ -225,6 +225,22 @@ class WorkspaceManagementPostgresTest extends PostgresSpringTestBase {
 		assertThat(List.of(status(parent), status(child), status(sibling))).containsOnly("INACTIVE");
 	}
 
+	/** 후보와 유효 종료된 기억(#541)은 막지 않고, 지금 쓰이는 확정 기억만 막는다. */
+	@Test
+	void aConfirmedMemoryBlocksDeactivationUntilItEnds() {
+		UUID node = service.createNode(hrAdmin, hr, WorkspaceNodeKind.WORK, "기억");
+		UUID memory = UUID.randomUUID();
+		jdbc.update("insert into knw_mem(id, wrk_node_id, status) values (?, ?, 'CANDIDATE')", UUID.randomUUID(), node);
+		jdbc.update("insert into knw_mem(id, wrk_node_id, status) values (?, ?, 'CONFIRMED')", memory, node);
+
+		assertThatThrownBy(() -> service.deactivateSubtree(hrAdmin, node)).isInstanceOfSatisfying(RbacStateConflictException.class,
+				error -> assertThat(error.getCode()).isEqualTo("WORKSPACE_HAS_KNOWLEDGE"));
+
+		jdbc.update("update knw_mem set vld_unt = now() - interval '1 second' where id = ?", memory);
+		service.deactivateSubtree(hrAdmin, node);
+		assertThat(status(node)).isEqualTo("INACTIVE");
+	}
+
 	@Test
 	void rootAndCommonAreNotManagedAndRootCannotBeAReparentEnd() {
 		UUID root = nodes.findByTenantIdAndKey(tenantId, "root").orElseThrow().getId();

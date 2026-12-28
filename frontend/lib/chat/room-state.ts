@@ -29,6 +29,7 @@ import type {
   HandoffRef,
   MessageAttachment,
   PresenceParticipant,
+  SavedMemory,
   SystemNoticeFrame,
   WsFrame,
 } from '@/lib/transport/frames';
@@ -126,6 +127,8 @@ export interface RoomMessage {
   askedMsgId?: string | null;
   /** 이 사람 메시지가 이어서 묻는 앞 답변(이슈 #547). 화면이 메시지 위에 "FIN 답변 이어서" 칩을 단다. */
   handoff?: HandoffRef | null;
+  /** 이 AI 답변이 저장한 기억(이슈 #541). 답변이 끝나거나 방에 들어올 때 온다. */
+  memories?: SavedMemory[];
   /**
    * 서버가 저장한 생성 시각(ISO-8601, 이슈 #417). 이력은 늘 가지고 있고, 실시간 프레임은 1:1·옛 서버에서는 싣지 않아 null일 수
    * 있다. 한 번 얻은 시각은 null로 되돌리지 않고, 이력으로 다시 받으면 저장값으로 맞춘다.
@@ -704,6 +707,7 @@ function settleStreamingAnswers(
       streaming: false,
       terminalStatus: terminalStatusOf(item.status),
       citations: item.citations ?? target.citations,
+      memories: item.memories ?? target.memories,
       agent: item.agent ?? target.agent,
     };
     next = clearActivityOf({ ...next, messages }, item.id);
@@ -794,6 +798,7 @@ function toRoomMessage(item: ThreadMessageItem): RoomMessage {
     askable: item.askable ?? false,
     askedMsgId: item.askedMsgId ?? null,
     handoff: item.handoff ?? null,
+    memories: item.memories,
     createdAt: item.createdAt ?? null,
   };
 }
@@ -939,6 +944,7 @@ function extendAnswer(
     | 'agent'
     | 'mine'
     | 'createdAt'
+    | 'memories'
   >,
 ): RoomState {
   const messages = [...state.messages];
@@ -954,6 +960,8 @@ function extendAnswer(
       content: nextAnswerContent(target.content, [], { ...frame, delta: '' })
         .content,
       citations: mergeCitations(target.citations, frame.citations),
+      // 이력으로 받은 기억은 그 뒤의 취소까지 담고 있어 끝 프레임으로 되돌리지 않는다.
+      memories: target.memories?.length ? target.memories : frame.memories,
     };
     return { ...state, messages };
   }
@@ -990,6 +998,7 @@ function extendAnswer(
     agent: target.agent ?? frame.agent,
     // 처음 얻은 생성 시각을 지킨다 — 이후 프레임이 시각 없이 와도 지워지지 않는다(이슈 #417).
     createdAt: target.createdAt ?? frame.createdAt ?? null,
+    memories: frame.memories?.length ? frame.memories : target.memories,
   };
   return { ...state, messages };
 }
@@ -1247,7 +1256,8 @@ export function applyFrame(state: RoomState, frame: WsFrame): RoomState {
         !frame.restrictedResultsOmitted &&
         !isTerminalStatus(frame.status) &&
         frame.groundingNotice === null &&
-        frame.agent === null
+        frame.agent === null &&
+        !frame.memories?.length
       ) {
         return answered;
       }

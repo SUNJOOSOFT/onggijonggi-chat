@@ -36,6 +36,7 @@ describe('activityLabel', () => {
     expect(activityLabel('DOCUMENT_CREATE', '주간 보고')).toBe(
       '문서 만드는 중… 주간 보고',
     );
+    expect(activityLabel('MEMORY_SAVE', null)).toBe('기억 저장하는 중…');
   });
 
   it('주소의 %인코딩은 풀어서 보이고, 풀 수 없으면 그대로 둔다', () => {

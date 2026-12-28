@@ -4,7 +4,11 @@
         prefetch가 아닌 이 경로와 afterSeq catch-up을 정본으로 사용한다.
  *********************************************************/
 
-import type { HandoffRef, MessageAttachment } from '@/lib/transport/frames';
+import type {
+  HandoffRef,
+  MessageAttachment,
+  SavedMemory,
+} from '@/lib/transport/frames';
 import type { Citation } from './chat';
 import { type HistoryPaging, bffUrl, threadMessagesPath } from './config';
 import { authFetch } from './http';
@@ -68,6 +72,8 @@ export interface ThreadMessageItem {
   /** AGENT 답변에 저장된 근거(방 문서·웹 출처) — 실시간 chat.answer DONE 프레임과 같은 값이다(이슈 #401).
    * 근거 없이 답했거나 HUMAN·SYSTEM이면 빈 배열이다. 목업·과거 응답 호환을 위해 optional이다. */
   citations?: Citation[];
+  /** AGENT 답변이 저장한 기억(이슈 #541). 상태는 지금 값이다. 없으면 빈 배열이고, 옛 서버의 응답에는 칸이 없다. */
+  memories?: SavedMemory[];
 }
 
 export async function fetchThreadMessages(

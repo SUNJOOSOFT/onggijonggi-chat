@@ -2308,3 +2308,58 @@ describe('입퇴장·승인 줄의 시각(이슈 #417)', () => {
     expect(aligned.messages[0].createdAt).toBe(STORED);
   });
 });
+
+describe('memories — 답변이 저장한 기억(이슈 #541)', () => {
+  const saved = {
+    id: 'mem-1',
+    agent: 'fin',
+    nodeName: '재무팀',
+    fact: '품의 기준은 500만 원이다',
+    status: 'CONFIRMED',
+    cancellable: true,
+  };
+  const cancelled = { ...saved, status: 'CANCELLED', cancellable: false };
+  const end = (status: 'done' | 'failed' | 'cancelled'): WsFrame => ({
+    ...(answer('', status) as ChatAnswerFrame),
+    memories: [saved],
+  });
+  const history = (memories: ThreadMessageItem['memories']) => ({
+    id: 'agent-msg-1',
+    seq: 1000,
+    athKind: 'AGENT' as const,
+    status: 'COMPLETE' as const,
+    content: '답',
+    authorSubject: null,
+    authorDisplayName: null,
+    createdAt: '2026-12-28T01:00:00Z',
+    completedAt: '2026-12-28T01:00:00Z',
+    attachments: [],
+    memories,
+  });
+
+  it('어떻게 끝났든 끝 프레임의 기억을 답변에 남긴다', () => {
+    for (const status of ['done', 'failed', 'cancelled'] as const) {
+      const streamed = fold([answer('답', 'streaming'), end(status)]);
+      expect(chats(streamed)[0].memories).toEqual([saved]);
+      // 글자 없이 끝난 답이어도 저장한 것은 보인다.
+      expect(chats(fold([end(status)]))[0].memories).toEqual([saved]);
+    }
+  });
+
+  it('이력에서도 읽고, 끝 프레임을 놓친 답변은 이력으로 채운다', () => {
+    const opened = applyHistory(initialRoomState, [history([cancelled])]);
+    expect(chats(opened)[0].memories).toEqual([cancelled]);
+
+    const missedEnd = applyHistory(fold([answer('답', 'streaming')]), [
+      history([saved]),
+    ]);
+    expect(chats(missedEnd)[0].memories).toEqual([saved]);
+  });
+
+  it('이력이 이미 담은 취소를 늦게 온 끝 프레임이 되돌리지 않는다', () => {
+    const opened = applyHistory(initialRoomState, [history([cancelled])]);
+    expect(chats(applyFrame(opened, end('done')))[0].memories).toEqual([
+      cancelled,
+    ]);
+  });
+});

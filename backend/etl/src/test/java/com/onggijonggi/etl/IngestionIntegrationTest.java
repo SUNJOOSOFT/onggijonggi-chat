@@ -21,6 +21,8 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.client.RestClient;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.PostgreSQLContainer;
@@ -91,6 +93,7 @@ class IngestionIntegrationTest {
 
 	@Autowired JdbcTemplate jdbc;
 	@Autowired ObjectMapper json;
+	@Autowired PlatformTransactionManager transactions;
 	@Autowired RunStore runStore;
 	@Autowired ChunkRebuilder rebuilder;
 
@@ -101,6 +104,7 @@ class IngestionIntegrationTest {
 		FAKE.embeddingGate = null;
 		if (gate != null) gate.countDown();
 		FAKE.embeddingFailures.set(0);
+		FAKE.embeddingFailsFor = null;
 		FAKE.embeddingCalls.set(0);
 		FAKE.wrongDimensions = false;
 		FAKE.chatFailures.set(0);
@@ -513,6 +517,110 @@ class IngestionIntegrationTest {
 	private String category(UUID version) {
 		var rows = jdbc.queryForList("select ctg from knw_doc_tag where ver_id = ?", String.class, version);
 		return rows.isEmpty() ? null : rows.get(0);
+	}
+
+	/** #541: 확정된 기억만 색인에 들어가고, 취소하면 빠진다. 승인을 기다리는 기억은 넣지 않는다. */
+	@Test
+	void onlyConfirmedMemoriesAreIndexedAndCancelledOnesAreRemoved() {
+		var team = knowledge().document();
+		UUID confirmed = memory(team, "CONFIRMED", "품의 기준은 500만 원이다");
+		UUID candidate = memory(team, "CANDIDATE", "승인을 기다리는 문장이다");
+
+		await("기억 색인", () -> "DONE".equals(memoryIndex(confirmed)));
+		JsonNode source = es().get().uri("/knw_mem/_doc/{id}?_source_exclude_vectors=false", confirmed).retrieve().body(JsonNode.class).path("_source");
+		assertThat(source.path("mem_id").asString()).isEqualTo(confirmed.toString());
+		assertThat(source.path("tnn_id").asString()).isEqualTo(team.tenant().toString());
+		assertThat(source.path("fact").asString()).isEqualTo("품의 기준은 500만 원이다");
+		assertThat(source.path("emb_mdl").asString()).isEqualTo("bge-m3");
+		assertThat(source.path("emb").size()).isEqualTo(1024);
+		assertThat(memoryIndex(candidate)).isEqualTo("NONE");
+		assertThat(countBy("knw_mem", "mem_id", candidate)).isZero();
+
+		jdbc.update("update knw_mem set status = 'CANCELLED' where id = ?", confirmed);
+		await("취소한 기억 제거", () -> "NONE".equals(memoryIndex(confirmed)));
+		assertThat(countBy("knw_mem", "mem_id", confirmed)).isZero();
+	}
+
+	/** #541: 임베딩하는 사이에 취소되면 쓰기가 늦게 끝나도 색인에 남지 않는다. */
+	@Test
+	void aMemoryCancelledWhileBeingIndexedLeavesNothingInTheIndex() {
+		var team = knowledge().document();
+		FAKE.embeddingGate = new CountDownLatch(1);
+		int before = FAKE.embeddingCalls.get();
+		UUID memory = memory(team, "CONFIRMED", "곧 취소할 문장이다");
+		await("임베딩에서 멈춤", () -> "WRITING".equals(memoryIndex(memory)) && FAKE.embeddingCalls.get() > before);
+		jdbc.update("update knw_mem set status = 'CANCELLED' where id = ?", memory);
+		openGate();
+
+		await("취소한 기억 제거", () -> "NONE".equals(memoryIndex(memory)));
+		assertThat(countBy("knw_mem", "mem_id", memory)).isZero();
+	}
+
+	/** #541: 색인이 지워지거나 임베딩 모델이 바뀌면 DB의 확정 기억으로 다시 채운다. */
+	@Test
+	void memoriesAreIndexedAgainWhenTheIndexIsDeletedOrTheModelChanged() {
+		var team = knowledge().document();
+		UUID memory = memory(team, "CONFIRMED", "다시 채울 문장이다");
+		await("기억 색인", () -> "DONE".equals(memoryIndex(memory)));
+
+		es().delete().uri("/knw_mem_v1").retrieve().toBodilessEntity();
+		await("다시 채움", () -> countBy("knw_mem", "mem_id", memory) == 1);
+		JsonNode mapping = es().get().uri("/knw_mem/_mapping").retrieve().body(JsonNode.class);
+		assertThat(mapping.path("knw_mem_v1").path("mappings").path("properties").path("emb").path("type").asString()).isEqualTo("dense_vector");
+		await("색인 완료", () -> "DONE".equals(memoryIndex(memory)));
+
+		jdbc.update("update knw_mem set emb_mdl = 'old-model' where id = ?", memory);
+		await("새 모델로 색인", () -> "bge-m3".equals(jdbc.queryForObject("select emb_mdl from knw_mem where id = ?", String.class, memory)));
+	}
+
+	/** #541: 별칭만 사라졌으면 색인에 문장이 남아 있다. 그사이 취소한 기억도 지운다. */
+	@Test
+	void aMemoryCancelledWhileTheAliasIsMissingIsStillRemovedFromTheIndex() {
+		var team = knowledge().document();
+		UUID memory = memory(team, "CONFIRMED", "별칭이 없을 때 취소할 문장이다");
+		await("기억 색인", () -> "DONE".equals(memoryIndex(memory)));
+
+		// 취소를 확정하기 전에 별칭을 지워, 색인 작업이 별칭 없이 취소된 기억을 만나게 한다.
+		new TransactionTemplate(transactions).executeWithoutResult(tx -> {
+			jdbc.update("update knw_mem set status = 'CANCELLED' where id = ?", memory);
+			es().delete().uri("/knw_mem_v1/_alias/knw_mem").retrieve().toBodilessEntity();
+		});
+
+		await("취소한 기억 제거", () -> "NONE".equals(memoryIndex(memory)));
+		assertThat(countBy("knw_mem_v1", "mem_id", memory)).isZero();
+	}
+
+	/** #541: 임베딩이 늘 실패하는 기억이 하나 있어도, 한 번 실패한 다른 기억은 다시 넣는다. */
+	@Test
+	void aMemoryThatAlwaysFailsDoesNotKeepOthersOutOfTheIndex() {
+		var team = knowledge().document();
+		FAKE.embeddingFailsFor = "늘 실패하는 문장";
+		UUID stuck = memory(team, "CONFIRMED", "늘 실패하는 문장이다");
+		await("첫 실패", () -> "WRITING".equals(memoryIndex(stuck)));
+		UUID later = memory(team, "CONFIRMED", "한 번 실패했던 문장이다");
+		jdbc.update("update knw_mem set idx_status = 'WRITING' where id = ?", later);
+
+		await("뒤의 기억 색인", () -> "DONE".equals(memoryIndex(later)));
+		assertThat(memoryIndex(stuck)).isEqualTo("WRITING");
+		jdbc.update("update knw_mem set status = 'CANCELLED' where id = ?", stuck);
+		await("취소한 기억 제거", () -> "NONE".equals(memoryIndex(stuck)));
+	}
+
+	/** 저장 API(BFF)가 만드는 기억 한 건. 확정 기억은 회사 공통 노드에 붙지 못해 팀 노드를 따로 만든다. */
+	private UUID memory(KnowledgeFixtures.Doc team, String status, String fact) {
+		UUID node = UUID.randomUUID();
+		knowledge().node(team, node, "team-" + node, "WORK");
+		UUID id = UUID.randomUUID();
+		boolean confirmed = "CONFIRMED".equals(status);
+		jdbc.update("insert into knw_mem(id, tnn_id, wrk_node_id, agn, fact, salt, status, thr_id, msg_id, ans_msg_id, user_id, apv_user_id, apv_at, exp_at)"
+				+ " values (?, ?, ?, '{common}', ?, 'salt', ?, ?, ?, ?, ?, ?, case when ? then now() end, now() + interval '30 days')",
+				id, team.tenant(), node, fact, status, UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), team.user(),
+				confirmed ? team.user() : null, confirmed);
+		return id;
+	}
+
+	private String memoryIndex(UUID memory) {
+		return jdbc.queryForObject("select idx_status from knw_mem where id = ?", String.class, memory);
 	}
 
 	private KnowledgeFixtures knowledge() {

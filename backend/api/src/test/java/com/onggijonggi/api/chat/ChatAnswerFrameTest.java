@@ -31,6 +31,17 @@ class ChatAnswerFrameTest {
 		assertThat(unknown.forRecipient("requester")).isSameAs(unknown);
 	}
 
+	/** 방 전체가 한 프레임을 나눠 받으므로, 저장한 사람(요청자)에게만 취소할 수 있다고 알린다(이슈 #541). */
+	@Test
+	void onlyTheRequesterMayCancelTheSavedMemories() {
+		MemoryView memory = new MemoryView(UUID.randomUUID(), "fin", "재무팀", "기준은 500만 원이다", "CONFIRMED", true);
+		ChatAnswerFrame frame = new ChatAnswerFrame(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), "m", 1L, "", List.of(), false,
+				ChatAnswerStatus.DONE, null, null, null, "답", null, "requester", null, null, List.of(memory));
+
+		assertThat(frame.forRecipient("requester").memories()).containsExactly(memory);
+		assertThat(frame.forRecipient("someone-else").memories()).containsExactly(memory.notCancellable());
+	}
+
 	@Test
 	void neverSerializesTheRequesterSubject() {
 		String json = new JsonMapper().writeValueAsString(streaming("secret-subject").forRecipient("secret-subject"));
