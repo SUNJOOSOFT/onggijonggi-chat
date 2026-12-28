@@ -112,6 +112,7 @@ class ThreadMemoryPostgresTest {
 	@Autowired WorkspaceNodeRepository nodes;
 	@Autowired ThrRepository rooms;
 	@Autowired ThrMbrRepository members;
+	@Autowired ThreadParticipantService participants;
 	@Autowired DocumentGrades grades;
 	@Autowired JdbcTemplate jdbc;
 	@MockitoBean DirectManageAuthorizer manage;
@@ -561,6 +562,21 @@ class ThreadMemoryPostgresTest {
 		UUID memory = save(manager, Agent.FIN, LIMIT_500).saved().id();
 		jdbc.update("delete from thr where id = ?", room);
 		assertThat(row(memory)).containsEntry("status", "CONFIRMED").containsEntry("thr_id", room);
+	}
+
+	/** 저장을 부탁한 사람이 방을 나가도 기억은 그대로이고, 남은 사람의 답변에 계속 쓰인다. */
+	@Test void aMemoryOutlivesTheOneWhoAskedForIt() {
+		CurrentActor asker = join(actor());
+		when(manage.hasDirectManage(eq(asker.subject()), any())).thenReturn(true);
+		UUID memory = indexed(save(asker, Agent.FIN, LIMIT_500).saved().id());
+		when(searcher.configured()).thenReturn(true);
+		when(searcher.relevant(any(), any(), any())).thenReturn(List.of(new MemorySearcher.Relevant(memory, 0.8)));
+
+		participants.remove(room, asker.userId(), asker.subject(), asker.subject()).block();
+
+		assertThat(row(memory)).containsEntry("status", "CONFIRMED").containsEntry("user_id", asker.userId());
+		assertThat(recall(Agent.FIN).memories()).extracting(MemoryRecall.Memory::id).containsExactly(memory);
+		status(HttpStatus.NOT_FOUND, () -> save(asker, Agent.FIN, LIMIT_300));
 	}
 
 	@Test void theHistoryShowsTheCurrentStateAndWhoCanCancel() {

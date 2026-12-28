@@ -183,6 +183,12 @@ public class ThreadMessageDispatcher {
 	static final String NO_EVIDENCE_RESULT = "이 방에 고정된 문서에서 관련된 근거를 찾지 못했습니다. 문서에 있는 내용처럼 추측하지 마세요.";
 	/** 서류철 검색 도구가 근거를 찾지 못했을 때 모델에 돌려주는 문장(이슈 #537). */
 	static final String NO_KNOWLEDGE_RESULT = "회사 서류철에서 관련된 근거를 찾지 못했습니다. 서류철에 있는 내용처럼 추측하지 마세요.";
+	/** 찾은 근거 앞의 지시. 저장된 기억이 있는 턴에는 빼고, 다르면 둘 다 알리게 한다(이슈 #541). */
+	private static final String DOCUMENTS_FIRST = " 답변은 이 문서 근거를 우선합니다.";
+	/** 기억과 견줄 문서를 미리 찾는 데 쓰는 시간(이슈 #541). 넘기면 기억만으로 답한다. */
+	static final Duration BESIDE_TIMEOUT = Duration.ofSeconds(3);
+	/** 문서에서 찾지 못했지만 저장된 기억이 있는 턴에 덧붙인다(이슈 #541). */
+	static final String MEMORIES_REMAIN = " 앞에서 알려 준 저장된 참고 사실에 답이 있으면 그것으로 답하세요.";
 	/** 한 답변에서 개정본 만들기가 이만큼 실패하면 더 부르지 않는다(이슈 #438). 거절이 이어지면 턴 제한까지 도는 일이 있었다. */
 	static final int MAX_REVISION_FAILURES = 3;
 	/** 실패 상한에 닿은 뒤의 호출에 돌려주는 문장. 실패(FAILED)로 시작해 모델이 만들었다고 답하지 않게 한다. */
@@ -1541,35 +1547,78 @@ public class ThreadMessageDispatcher {
 	* 질문과 관련된 저장된 기억(이슈 #541)도 같은 system 메시지의 맨 뒤에 싣는다. 도구 없이 처음부터 보이고, 문서 구획과 서로 영향을 주지 않는다.
 	*/
 	private Mono<TurnPrompt> withDocumentTools(ActiveTurn activeTurn, List<ChatMessage> messages, Mono<MemoryRecall> recalling) {
-		return Mono.zip(roomDocuments(activeTurn), knowledgeDocuments(activeTurn), recalling).map(found -> {
+		return Mono.zip(roomDocuments(activeTurn), knowledgeDocuments(activeTurn), recalling).flatMap(found -> {
 			List<SearchableDocument> documents = found.getT1().orElse(List.of());
 			List<KnowledgeScope.Target> knowledge = found.getT2().orElse(List.of());
-			List<String> sections = new ArrayList<>();
-			if (found.getT1().isEmpty()) {
-				sections.add(unavailablePrompt(webEnabled));
-			} else if (!documents.isEmpty()) {
-				sections.add(documentsPrompt(documents));
-			}
-			if (found.getT2().isEmpty()) {
-				sections.add(knowledgeUnavailablePrompt(webEnabled));
-			} else if (!knowledge.isEmpty()) {
-				sections.add(knowledgePrompt(knowledge));
-			}
-			if (!documents.isEmpty() && !knowledge.isEmpty()) {
-				sections.add(BOTH_DOCUMENTS_RULE);
-			}
 			MemoryRecall recall = found.getT3();
 			activeTurn.recalled(recall);
-			if (!recall.memories().isEmpty()) {
-				sections.add(recall.prompt(!documents.isEmpty() || !knowledge.isEmpty()));
-			}
-			if (!knowledge.isEmpty()) {
-				activeTurn.knowledge = new KnowledgeTool(query -> searchKnowledge(activeTurn, query));
-			}
-			return new TurnPrompt(sections.isEmpty() ? messages : withSystem(messages, String.join("\n\n", sections)),
-					documents.isEmpty() ? null : new ThreadDocumentTool(query -> searchDocuments(activeTurn, query),
-							(fileName, edits) -> reviseDocument(activeTurn, fileName, edits)));
+			return besideMemories(activeTurn, !documents.isEmpty(), !knowledge.isEmpty()).map(beside -> {
+				List<String> sections = new ArrayList<>();
+				if (found.getT1().isEmpty()) {
+					sections.add(unavailablePrompt(webEnabled));
+				} else if (!documents.isEmpty()) {
+					sections.add(documentsPrompt(documents));
+				}
+				if (found.getT2().isEmpty()) {
+					sections.add(knowledgeUnavailablePrompt(webEnabled));
+				} else if (!knowledge.isEmpty()) {
+					sections.add(knowledgePrompt(knowledge));
+				}
+				if (!documents.isEmpty() && !knowledge.isEmpty()) {
+					sections.add(BOTH_DOCUMENTS_RULE);
+				}
+				if (!recall.memories().isEmpty()) {
+					sections.add(recall.prompt(!documents.isEmpty() || !knowledge.isEmpty()));
+					sections.addAll(beside);
+				}
+				if (!knowledge.isEmpty()) {
+					activeTurn.knowledge = new KnowledgeTool(query -> searchKnowledge(activeTurn, query));
+				}
+				return new TurnPrompt(sections.isEmpty() ? messages : withSystem(messages, String.join("\n\n", sections)),
+						documents.isEmpty() ? null : new ThreadDocumentTool(query -> searchDocuments(activeTurn, query),
+								(fileName, edits) -> reviseDocument(activeTurn, fileName, edits)));
+			});
 		});
+	}
+
+	/**
+	* 저장된 기억이 붙는 턴에는 같은 질문으로 문서도 먼저 찾아, 찾은 근거를 기억 뒤에 함께 싣는다(이슈 #541). 기억에 답이 있으면 모델은 도구를
+	* 부르라고 해도 부르지 않아, 문서가 다르게 정한 것을 알리지 못했다(로컬 측정). 기억이 없는 턴은 미리 찾지 않는다.
+	* 찾은 것이 없으면 아무것도 남기지 않는다 — 문서가 필요한 질문이었는지 모른다. 찾지 못한 까닭이 장애면 화면 안내만 남긴다.
+	*/
+	private Mono<List<String>> besideMemories(ActiveTurn activeTurn, boolean room, boolean folders) {
+		if (!activeTurn.hasMemories()) return Mono.just(List.of());
+		PendingTurn turn = activeTurn.turn;
+		String question = AiMentionParser.parse(turn.prompt()).prompt();
+		Mono<Optional<String>> inRoom = !room ? Mono.just(Optional.empty())
+				: Mono.defer(() -> threadDocumentSearch.search(turn.threadId(), actorOf(turn), question, List.of(), modelIdFor(turn)))
+						.timeout(BESIDE_TIMEOUT).publishOn(Schedulers.boundedElastic())
+						.map(result -> beside(activeTurn, ThreadDocumentTool.NAME, result.status(), () -> found(activeTurn, result)))
+						.onErrorResume(error -> besideFailed(activeTurn, ThreadDocumentTool.NAME, error));
+		Mono<Optional<String>> inFolders = !folders ? Mono.just(Optional.empty())
+				: Mono.defer(() -> knowledgeSearch.search(turn.threadId(), actorOf(turn), turn.agent(), question)).timeout(BESIDE_TIMEOUT)
+						.map(result -> beside(activeTurn, KnowledgeTool.NAME, result.status(), () -> found(activeTurn, result)))
+						.onErrorResume(error -> besideFailed(activeTurn, KnowledgeTool.NAME, error));
+		return Mono.zip(inRoom, inFolders).map(found -> {
+			List<String> sections = new ArrayList<>();
+			found.getT1().ifPresent(sections::add);
+			found.getT2().ifPresent(sections::add);
+			if (!sections.isEmpty()) sections.add(MemoryRecall.DIFFERENCE_RULE);
+			return sections;
+		});
+	}
+
+	private Optional<String> beside(ActiveTurn activeTurn, String tool, SearchResult.Status status, Supplier<String> found) {
+		if (status == SearchResult.Status.FOUND) return Optional.of(found.get());
+		if (status == SearchResult.Status.UNAVAILABLE) activeTurn.foundNothing(tool, GroundingNotice.UNAVAILABLE);
+		return Optional.empty();
+	}
+
+	private Mono<Optional<String>> besideFailed(ActiveTurn activeTurn, String tool, Throwable error) {
+		activeTurn.foundNothing(tool, GroundingNotice.UNAVAILABLE);
+		log.warn("기억과 견줄 문서 검색 실패 — 기억만으로 답하게 한다 threadId={} traceId={} tool={}", activeTurn.turn.threadId(),
+				activeTurn.turn.traceId(), tool, error);
+		return Mono.just(Optional.empty());
 	}
 
 	/** 이 턴의 전문가가 쓸 수 있는 기억 가운데 질문과 관련된 것(이슈 #541). 1:1은 찾지 않는다. */
@@ -1671,13 +1720,8 @@ public class ThreadMessageDispatcher {
 			log.error("방 문서 검색 호출 실패로 안내를 보낸다 threadId={} traceId={}", turn.threadId(), turn.traceId(), error);
 			result = null;
 		}
-		Map<UUID, DocumentGrade> grades = foundGrades(activeTurn, result);
+		if (result != null && result.status() == SearchResult.Status.FOUND) return activeTurn.withMemories(found(activeTurn, result));
 		synchronized (activeTurn) {
-			if (result != null && result.status() == SearchResult.Status.FOUND) {
-				activeTurn.cite(result.chunks().stream().map(chunk -> toCitation(chunk, grades.get(chunk.documentId()))).toList());
-				result.chunks().forEach(chunk -> activeTurn.webGuard.addEvidence(chunk.content()));
-				return activeTurn.withDifferenceRule(groundingPrompt(result, webEnabled));
-			}
 			boolean unavailable = result == null || result.status() == SearchResult.Status.UNAVAILABLE;
 			activeTurn.foundNothing(ThreadDocumentTool.NAME, unavailable ? GroundingNotice.UNAVAILABLE : GroundingNotice.NO_EVIDENCE);
 			if (unavailable && result != null) {
@@ -1686,7 +1730,17 @@ public class ThreadMessageDispatcher {
 			} else if (!unavailable) {
 				log.info("방 문서 근거를 못 찾았다 threadId={} traceId={} reason={}", turn.threadId(), turn.traceId(), result.reason());
 			}
-			return unavailable ? unavailablePrompt(webEnabled) : NO_EVIDENCE_RESULT;
+			return unavailable ? unavailablePrompt(webEnabled) : activeTurn.orMemories(NO_EVIDENCE_RESULT);
+		}
+	}
+
+	/** 방 문서에서 찾은 조각을 이 답변의 근거로 남기고, 모델에 보일 글로 만든다. 등급을 DB에서 읽는다. */
+	private String found(ActiveTurn activeTurn, SearchResult result) {
+		Map<UUID, DocumentGrade> grades = foundGrades(activeTurn, result);
+		synchronized (activeTurn) {
+			activeTurn.cite(result.chunks().stream().map(chunk -> toCitation(chunk, grades.get(chunk.documentId()))).toList());
+			result.chunks().forEach(chunk -> activeTurn.webGuard.addEvidence(chunk.content()));
+			return groundingPrompt(result, activeTurn.hasMemories(), webEnabled);
 		}
 	}
 
@@ -1703,22 +1757,27 @@ public class ThreadMessageDispatcher {
 			log.error("서류철 검색 호출 실패로 안내를 보낸다 threadId={} traceId={}", turn.threadId(), turn.traceId(), error);
 			result = null;
 		}
+		if (result != null && result.status() == SearchResult.Status.FOUND) return activeTurn.withMemories(found(activeTurn, result));
 		synchronized (activeTurn) {
-			if (result != null && result.status() == SearchResult.Status.FOUND) {
-				activeTurn.see(SeenGrade.knowledge(result.found().stream().map(KnowledgeSearch.Found::document)
-						.collect(Collectors.toMap(KnowledgeScope.Target::document, KnowledgeScope.Target::grade, Grade::max))));
-				activeTurn.cite(result.found().stream().map(ThreadMessageDispatcher::toCitation).toList());
-				result.found().forEach(found -> {
-					activeTurn.webGuard.addTitle(found.document().title());
-					activeTurn.webGuard.addEvidence(found.chunk().content());
-				});
-				return activeTurn.withDifferenceRule(knowledgeGroundingPrompt(result.found(), webEnabled));
-			}
 			boolean unavailable = result == null || result.status() == SearchResult.Status.UNAVAILABLE;
 			activeTurn.foundNothing(KnowledgeTool.NAME, unavailable ? GroundingNotice.UNAVAILABLE : GroundingNotice.NO_EVIDENCE);
 			log.info("서류철 근거 없이 답변하게 한다 threadId={} traceId={} reason={}", turn.threadId(), turn.traceId(),
 					result == null ? null : result.reason());
-			return unavailable ? knowledgeUnavailablePrompt(webEnabled) : NO_KNOWLEDGE_RESULT;
+			return unavailable ? knowledgeUnavailablePrompt(webEnabled) : activeTurn.orMemories(NO_KNOWLEDGE_RESULT);
+		}
+	}
+
+	/** 서류철에서 찾은 조각을 이 답변의 근거로 남기고, 모델에 보일 글로 만든다. */
+	private String found(ActiveTurn activeTurn, KnowledgeSearch.Result result) {
+		synchronized (activeTurn) {
+			activeTurn.see(SeenGrade.knowledge(result.found().stream().map(KnowledgeSearch.Found::document)
+					.collect(Collectors.toMap(KnowledgeScope.Target::document, KnowledgeScope.Target::grade, Grade::max))));
+			activeTurn.cite(result.found().stream().map(ThreadMessageDispatcher::toCitation).toList());
+			result.found().forEach(found -> {
+				activeTurn.webGuard.addTitle(found.document().title());
+				activeTurn.webGuard.addEvidence(found.chunk().content());
+			});
+			return knowledgeGroundingPrompt(result.found(), activeTurn.hasMemories(), webEnabled);
 		}
 	}
 
@@ -1938,9 +1997,9 @@ public class ThreadMessageDispatcher {
 	}
 
 	/** 찾은 근거와, 근거를 우선하라는 지시. 웹은 사용자가 요청했을 때만 쓰고 먼저 제안하지 않게 한다(웹이 켜진 배포). */
-	private static String groundingPrompt(SearchResult result, boolean webEnabled) {
-		StringBuilder prompt = new StringBuilder(
-				"다음은 이 방에 고정된 문서에서 찾은 근거입니다. 답변에 참고하되, 근거에 없는 내용은 추측하지 마세요. 답변은 이 문서 근거를 우선합니다.\n");
+	private static String groundingPrompt(SearchResult result, boolean withMemories, boolean webEnabled) {
+		StringBuilder prompt = new StringBuilder("다음은 이 방에 고정된 문서에서 찾은 근거입니다. 답변에 참고하되, 근거에 없는 내용은 추측하지 마세요.")
+				.append(withMemories ? "" : DOCUMENTS_FIRST).append('\n');
 		for (SearchResult.Chunk chunk : result.chunks()) {
 			prompt.append("- [").append(chunk.fileName()).append(' ').append(chunk.loc()).append("] ")
 					.append(chunk.content()).append('\n');
@@ -1949,9 +2008,9 @@ public class ThreadMessageDispatcher {
 	}
 
 	/** 서류철에서 찾은 근거. 같은 내용을 여러 노드가 다르게 정했을 수 있어 어느 노드의 몇 번째 버전인지도 알린다. */
-	private static String knowledgeGroundingPrompt(List<KnowledgeSearch.Found> found, boolean webEnabled) {
-		StringBuilder prompt = new StringBuilder(
-				"다음은 회사 서류철에서 찾은 근거입니다. 답변에 참고하되, 근거에 없는 내용은 추측하지 마세요. 답변은 이 문서 근거를 우선합니다.\n");
+	private static String knowledgeGroundingPrompt(List<KnowledgeSearch.Found> found, boolean withMemories, boolean webEnabled) {
+		StringBuilder prompt = new StringBuilder("다음은 회사 서류철에서 찾은 근거입니다. 답변에 참고하되, 근거에 없는 내용은 추측하지 마세요.")
+				.append(withMemories ? "" : DOCUMENTS_FIRST).append('\n');
 		for (KnowledgeSearch.Found each : found) {
 			prompt.append("- [").append(each.document().node()).append(" · ").append(each.document().title()).append(" (v")
 					.append(each.document().versionSeq()).append(") ").append(each.chunk().loc()).append("] ")
@@ -2789,9 +2848,18 @@ public class ThreadMessageDispatcher {
 			shown.forEach(memory -> webGuard.addEvidence(fact.apply(memory)));
 		}
 
-		/** 문서 근거를 우선하라는 지시가 저장된 기억과 다르다는 사실을 감추지 않게 한다. 기억이 없는 턴의 문구는 그대로다. */
-		String withDifferenceRule(String grounding) {
-			return recall.memories().isEmpty() ? grounding : grounding + MemoryRecall.DIFFERENCE_RULE;
+		boolean hasMemories() {
+			return !recall.memories().isEmpty();
+		}
+
+		/** 찾은 근거 뒤에 기억을 다시 보이고, 다르면 둘 다 알리게 한다. 기억이 없는 턴의 문구는 그대로다. */
+		String withMemories(String grounding) {
+			return hasMemories() ? grounding + recall.besideDocuments() : grounding;
+		}
+
+		/** 문서에서 찾지 못했다는 말 때문에 기억에 있는 답까지 모른다고 하지 않게 한다. */
+		String orMemories(String notFound) {
+			return hasMemories() ? notFound + MEMORIES_REMAIN : notFound;
 		}
 
 		/** 찾은 근거를 더한다. 이미 있는 청크는 두 번 넣지 않는다. 근거를 하나라도 찾은 턴에는 안내가 없다. */
