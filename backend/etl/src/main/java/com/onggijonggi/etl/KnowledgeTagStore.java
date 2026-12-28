@@ -97,10 +97,11 @@ public class KnowledgeTagStore {
 		if (raised.compareTo(before.known()) <= 0) return;
 		int version = jdbc.queryForObject("select ver_seq from knw_doc_ver where id = ?", Integer.class, target.document());
 		audits.record(new KnowledgeRequest(target.tenant(), UUID.randomUUID(), KnowledgeActor.system(KnowledgeActor.Source.ETL),
-				KnowledgeTargetKind.GRADE, target.thread(), "RAISED", null, KnowledgeGrade.requested(raised, after.picked())),
+				KnowledgeTargetKind.GRADE, target.thread(), "RAISED", null,
+				KnowledgeGrade.requested(KnowledgeGrade.DOCUMENT, raised, after.picked())),
 				new KnowledgeChange(target.thread(), jdbc.queryForObject("select wrk_node_id from knw_doc where id = ?", UUID.class, target.thread()),
-						KnowledgeGrade.recorded(before.known(), before.picked(), version),
-						KnowledgeGrade.recorded(raised, after.picked(), version), null, null));
+						KnowledgeGrade.recorded(KnowledgeGrade.DOCUMENT, before.known(), before.picked(), version),
+						KnowledgeGrade.recorded(KnowledgeGrade.DOCUMENT, raised, after.picked(), version), null, null));
 	}
 
 	/**

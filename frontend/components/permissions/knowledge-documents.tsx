@@ -49,6 +49,7 @@ import {
   tooLargeMessage,
 } from '@/lib/knowledge/documents';
 import { cn } from '@/lib/utils';
+import { AttentionList } from './knowledge-attention';
 import {
   DeleteDialog,
   GradeDialog,
@@ -61,10 +62,9 @@ import { KnowledgeHistory, personOf } from './knowledge-history';
 import { NodeScreen, NodeSection } from './knowledge-node-screen';
 import { nodePath } from './knowledge-node-tree';
 import { messageOf } from './management-controls';
-import { useKnowledgeList } from './use-knowledge-list';
+import { useKnowledgeList, usePoll } from './use-knowledge-list';
 import { useResend } from './use-resend';
 
-const POLL_MS = 10_000;
 /**
  * 카테고리는 처리가 끝난 뒤에 붙는다. 처리 중인 것이 없어져도 이만큼 더 읽어 추천이 보이게 한다. 태깅을 끈 배포에서는 끝내 붙지
  * 않으므로 횟수로 멈춘다.
@@ -81,7 +81,13 @@ export function KnowledgeDocuments({ tenant }: { tenant: AgentTenant }) {
       intro="사내 규정이나 기준처럼 AI가 답변의 근거로 쓸 문서를 조직에 붙입니다. 붙인 조직과 그 하위 조직의 협업방에서 쓰입니다."
       above={(tree, select) => (
         <AttentionList
-          tree={tree}
+          label="확인할 것"
+          items={tree.attention}
+          describe={({ documentId, nodeId, title, kind }) => ({
+            id: documentId,
+            title,
+            note: `${nodePath(tree.nodes, nodeId)} · ${attentionReason(kind, tree.gradeNames)}`,
+          })}
           onOpen={({ documentId, nodeId }) => {
             select(nodeId);
             setTarget(({ visit }) => ({ visit: visit + 1, documentId }));
@@ -113,49 +119,6 @@ const attentionReason = (
     SECRET_IN_COMMON: `${names.SECRET} 문서라 이 조직에서 검색되지 않습니다`,
     RAISED: 'AI가 고른 등급보다 높게 판정했습니다',
   })[kind];
-
-/** 확인할 것. 받아들이거나 낮추거나 옮기면 서버의 목록에서 빠지므로 읽음 표시가 없다. */
-function AttentionList({
-  tree,
-  onOpen,
-}: {
-  tree: KnowledgeNodes;
-  onOpen: (item: KnowledgeAttention) => void;
-}) {
-  const [open, setOpen] = useState(false);
-  if (tree.attention.length === 0) return null;
-  return (
-    <div className="rounded-lg border p-2 text-sm">
-      <Button
-        size="sm"
-        variant="ghost"
-        aria-expanded={open}
-        onClick={() => setOpen((value) => !value)}
-      >
-        확인할 것 {tree.attention.length}건
-      </Button>
-      {open && (
-        <ul aria-label="확인할 것" className="max-h-64 overflow-y-auto">
-          {tree.attention.map((item) => (
-            <li key={item.documentId}>
-              <button
-                type="button"
-                onClick={() => onOpen(item)}
-                className="w-full break-words rounded-md px-3 py-1.5 text-left hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                <span className="font-medium">{item.title}</span>{' '}
-                <span className="text-xs text-muted-foreground">
-                  {nodePath(tree.nodes, item.nodeId)} ·{' '}
-                  {attentionReason(item.kind, tree.gradeNames)}
-                </span>
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
-    </div>
-  );
-}
 
 type ItemDialog = 'replace' | 'agents' | 'grade' | 'move' | 'delete';
 type OpenDialog =
@@ -258,19 +221,7 @@ function NodeDocuments({
     (documents.some(isProcessing) ||
       documents.some(isJudging) ||
       categoryReads > 0);
-  useEffect(() => {
-    if (!polling) return;
-    const poll = () => {
-      if (document.visibilityState === 'hidden') return;
-      if (idle()) void refresh();
-    };
-    const timer = setInterval(poll, POLL_MS);
-    document.addEventListener('visibilitychange', poll);
-    return () => {
-      clearInterval(timer);
-      document.removeEventListener('visibilitychange', poll);
-    };
-  }, [polling, idle, refresh]);
+  usePoll(polling, idle, refresh);
 
   function open(next: OpenDialog) {
     clear();
@@ -428,9 +379,16 @@ function NodeDocuments({
         <GradeDialog
           {...common}
           nodes={tree.nodes}
-          document={dialog.document}
+          item={{ noun: '서류철', ...dialog.document }}
+          grading={dialog.document.grading}
+          judgment={describeJudgment(dialog.document, tree.gradeNames)}
           gradeNames={tree.gradeNames}
-          onChange={(change) => changeGrade(dialog.document, change)}
+          onChange={(change) =>
+            changeGrade(dialog.document, {
+              ...change,
+              versionId: dialog.document.current?.id ?? null,
+            })
+          }
         />
       )}
       {dialog?.kind === 'move' && (

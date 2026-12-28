@@ -20,13 +20,17 @@ import { listThreadApprovals } from '@/lib/api/thread-approvals';
 import { cancelThreadMemory } from '@/lib/api/thread-memories';
 import { type RoomMessage, initialRoomState } from '@/lib/chat/room-state';
 import { useCollabRoom } from '@/lib/collab/use-collab-room';
-import type { SavedMemory } from '@/lib/transport/frames';
+import type { SavedMemory, SkillDraft } from '@/lib/transport/frames';
 import { CollabRoom } from './collab-room';
 
 vi.mock('sonner', () => ({
   toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }),
 }));
 vi.mock('@/lib/api/thread-memories', () => ({ cancelThreadMemory: vi.fn() }));
+vi.mock('@/lib/api/agents', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/api/agents')>()),
+  listAgentTenants: () => Promise.reject(new Error('403')),
+}));
 vi.mock('@/lib/collab/use-mark-read', () => ({ useMarkRead: vi.fn() }));
 vi.mock('@/lib/collab/use-collab-room', () => ({ useCollabRoom: vi.fn() }));
 vi.mock('@/lib/api/collab', () => ({
@@ -110,6 +114,12 @@ function open(memories: SavedMemory[], change: Partial<RoomMessage> = {}) {
   render(<CollabRoom threadId="room-1" />);
 }
 
+const skillDraft: SkillDraft = {
+  id: 'd1',
+  tenantKey: 'acme',
+  label: '품의 확인',
+  waiting: true,
+};
 const line = () => screen.getByRole('list', { name: '저장한 기억' });
 const cancelButton = () => screen.queryByRole('button', { name: /^기억 취소/ });
 
@@ -180,6 +190,35 @@ describe('CollabRoom — 저장한 기억(이슈 #541)', () => {
   it('저장한 기억이 없는 답변에는 아무것도 붙이지 않는다', () => {
     open([]);
     expect(screen.queryByRole('list', { name: '저장한 기억' })).toBeNull();
+    expect(screen.queryByText(/스킬 초안/)).toBeNull();
+  });
+
+  it('스킬 초안을 만든 답변에는 확인 문구를 붙인다(이슈 #540)', () => {
+    open([], { skillDraft });
+    screen.getByText(/관리자가 승인하면 쓰입니다: '품의 확인'/);
+  });
+
+  it('저장한 기억이 없다는 말과 스킬 초안의 말은 서로 다른 줄로 함께 보인다', () => {
+    open([], { nothingSaved: true, skillDraft });
+    const nothing = screen.getByText('이 답변에서 저장한 기억은 없어요.');
+    const draft = screen.getByText(/관리자가 승인하면 쓰입니다: '품의 확인'/);
+    expect(nothing.contains(draft) || draft.contains(nothing)).toBe(false);
+    expect(
+      nothing.compareDocumentPosition(draft) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  it('부탁받고 만든 스킬 초안이 없으면 그렇게 알린다. 만든 초안이 있으면 그것만 보인다(이슈 #540)', () => {
+    const nothing = '이 답변에서 만든 스킬 초안은 없어요.';
+    open([], { nothingDrafted: true });
+    screen.getByText(nothing);
+    cleanup();
+    open([]);
+    expect(screen.queryByText(nothing)).toBeNull();
+    cleanup();
+    open([], { nothingDrafted: true, skillDraft });
+    expect(screen.queryByText(nothing)).toBeNull();
+    screen.getByText(/관리자가 승인하면 쓰입니다: '품의 확인'/);
   });
 
   it('부탁받고 저장한 것이 없으면 그렇게 알린다. 저장한 기억이 있으면 그것만 보인다', () => {

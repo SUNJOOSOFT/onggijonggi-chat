@@ -1,6 +1,9 @@
 package com.onggijonggi.api.chat;
 
 import com.onggijonggi.api.auth.CurrentActor;
+import com.onggijonggi.common.chat.domain.Thr;
+import com.onggijonggi.common.document.Grade;
+import com.onggijonggi.common.document.KnowledgeGrade;
 import com.onggijonggi.common.knowledge.KnowledgeActor;
 import com.onggijonggi.common.knowledge.KnowledgeAuditEntry;
 import com.onggijonggi.common.knowledge.KnowledgeAuditWriter;
@@ -8,16 +11,23 @@ import com.onggijonggi.common.knowledge.KnowledgeChange;
 import com.onggijonggi.common.knowledge.KnowledgeChangeReplayedException;
 import com.onggijonggi.common.knowledge.KnowledgeRequest;
 import com.onggijonggi.common.knowledge.KnowledgeTargetKind;
+import java.nio.charset.StandardCharsets;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DataAccessException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -33,6 +43,8 @@ import tools.jackson.databind.ObjectMapper;
  *               SecurityConfig가 경로로 한다. 호출부는 boundedElastic에서 실행한다.
  *               잠금은 서류철(KnowledgeDocumentService)과 같은 순서다: 고객사 → 스킬 → 노드 → (이미 끝난 요청인지) → 변경 → 기록.
  *               글(label·설명·본문)은 버전에 속해 expectedVersion으로 겹친 저장을 가리고, 나머지는 스킬에 속해 이력이 변경 기록에만 남는다.
+ *               보안 등급은 서류철(#545)과 같은 규칙(KnowledgeGrade)이다. AI 판정은 ETL(SkillTagStore)이 스킬 행을 잠그고 남긴다.
+ *               협업방에서 만든 초안(DRAFT)은 여기서 승인하거나 반려한다. 반려하면 삭제와 같은 상태가 되고 이유는 변경 기록에 남는다.
  *               방에서 읽는 쪽은 OrganizationSkills다.
  */
 @Service
@@ -40,23 +52,39 @@ public class KnowledgeSkillService {
 
 	static final int MAX_LABEL_LENGTH = 60;
 
-	/** 스킬과 지금 쓰는 버전. */
-	private static final String CURRENT = "select s.*, v.lbl, v.dsc, v.content from knw_skl s join knw_skl_ver v on v.skl_id = s.id and v.ver = s.cur_ver";
+	private static final String APPROVED = "APPROVED";
+	private static final String REJECTED = "REJECTED";
+	/** 이동 요청의 값 가운데 관리자가 본 상태. */
+	private static final String EXPECTED_STATUS = "expectedStatus";
+
+	/** 한 방에서 승인을 기다릴 수 있는 초안 수. */
+	static final int MAX_DRAFTS_PER_ROOM = 20;
+
+	private static final Logger log = LoggerFactory.getLogger(KnowledgeSkillService.class);
+
+	/** 스킬과 지금 쓰는 버전, 그 버전의 AI 판정. */
+	private static final String CURRENT = "select s.id, s.wrk_node_id, s.name, s.agn, s.status, s.cur_ver, s.updated_at, v.lbl, v.dsc, v.content, "
+			+ KnowledgeGrade.SKILL_COLUMNS + ", t.grd_rsn, t.err, t.next_at from knw_skl s join knw_skl_ver v on v.skl_id = s.id and v.ver = s.cur_ver"
+			+ " left join knw_skl_tag t on t.skl_id = s.id and t.ver = s.cur_ver";
 
 	private final JdbcTemplate jdbc;
 	private final TransactionTemplate transactions;
 	private final KnowledgeAuditWriter audits;
 	private final SkillDefinitions builtIns;
 	private final ObjectMapper json;
+	private final GradeProperties grades;
+	private final ThreadOutputService rooms;
 	private final int maxBodyChars;
 
 	KnowledgeSkillService(JdbcTemplate jdbc, PlatformTransactionManager manager, KnowledgeAuditWriter audits, SkillDefinitions builtIns,
-			ObjectMapper json, @Value("${app.thread.ai.skill.max-body-chars:6000}") int maxBodyChars) {
+			ObjectMapper json, GradeProperties grades, ThreadOutputService rooms, @Value("${app.thread.ai.skill.max-body-chars:6000}") int maxBodyChars) {
 		this.jdbc = jdbc;
 		this.transactions = new TransactionTemplate(manager);
 		this.audits = audits;
 		this.builtIns = builtIns;
 		this.json = json;
+		this.grades = grades;
+		this.rooms = rooms;
 		this.maxBodyChars = maxBodyChars;
 	}
 
@@ -69,19 +97,100 @@ public class KnowledgeSkillService {
 			return new HashMap<>(Map.of("version", version, "label", label, "description", description));
 		}
 	}
-	private record Skill(UUID id, UUID node, String name, List<String> agents, String status, int version, Text text) { }
-	private record Node(UUID id, boolean attachable) { }
+	private record Skill(UUID id, UUID node, String name, List<String> agents, String status, int version, Text text,
+			KnowledgeGrade grade) {
+
+		/** 지우거나 반려할 때 변경 기록에 남길 속성. */
+		Map<String, Object> values() {
+			Map<String, Object> values = text.values(version);
+			values.putAll(Map.of("nodeId", node.toString(), "name", name, "agents", Set.copyOf(agents), "status", status));
+			return values;
+		}
+	}
+	private record Node(UUID id, boolean attachable, boolean common) { }
 	/** 잠근 스킬(만들기면 null)과 노드(없거나 다른 회사 것이면 null). */
 	private record Locked(Skill skill, Node node) { }
 
 	// ------------------------------------------------------------------ 조회
 
-	/** 그 노드에 바로 붙은 스킬. 사용하지 않는 것과 초안도 나온다. */
+	/**
+	 * 협업방의 답변이 만들려는 초안.
+	 *
+	 * @param called 부른 전문가. {@code @AI}면 null이고 누구나 쓰는 스킬이 된다
+	 * @param suggested 답변이 물려받은 등급
+	 * @param ended 턴이 끝났는가. 저장하기 직전에 한 번 더 본다
+	 */
+	record DraftCommand(UUID thread, CurrentActor actor, UUID answerMsg, Agent called, Grade suggested, String label, String description, String body,
+			BooleanSupplier ended) { }
+
+	/** 그 노드에 바로 붙은 스킬. 사용하지 않는 것도 나온다. 초안은 회사 전체를 모아 따로 준다(review). */
 	public KnowledgeSkillsView list(String tenantKey, UUID node) {
 		UUID tenant = tenant(tenantKey);
 		if (jdbc.queryForList("select 1 from wrk_node where id = ? and tnn_id = ?", node, tenant).isEmpty()) throw notFound();
 		return new KnowledgeSkillsView(SkillDefinitions.MAX_NAME_LENGTH, MAX_LABEL_LENGTH, SkillDefinitions.MAX_DESCRIPTION_LENGTH, maxBodyChars,
-				views("s.wrk_node_id = ? and s.status <> 'DELETED'", node));
+				views("s.wrk_node_id = ? and s.status in ('ACTIVE', 'DISABLED')", node));
+	}
+
+	/** 회사 전체에서 승인을 기다리는 초안과 등급을 확인할 스킬. 사용하지 않는 스킬의 등급은 다시 쓸 때 확인하면 되므로 뺀다. */
+	public KnowledgeSkillsView.Review review(String tenantKey) {
+		UUID tenant = tenant(tenantKey);
+		List<KnowledgeSkillsView.Draft> drafts = jdbc.query("select s.id, n.id as node_id, n.name, n.status = 'ACTIVE' as active, v.lbl, s.created_at"
+				+ " from knw_skl s join wrk_node n on n.id = s.wrk_node_id join knw_skl_ver v on v.skl_id = s.id and v.ver = s.cur_ver"
+				+ " where s.tnn_id = ? and s.status = 'DRAFT' order by s.created_at, s.id", (rs, row) -> new KnowledgeSkillsView.Draft(
+						rs.getObject("id", UUID.class), rs.getObject("node_id", UUID.class), rs.getString("name"), rs.getBoolean("active"),
+						rs.getString("lbl"), rs.getTimestamp("created_at").toInstant()), tenant);
+		List<KnowledgeSkillsView.Attention> attention = jdbc.query(CURRENT + " where s.tnn_id = ? and s.status = 'ACTIVE' order by s.created_at, s.id",
+				(rs, row) -> {
+					KnowledgeNodesView.Kind kind = KnowledgeNodesView.Kind.of(KnowledgeGrade.read(rs, grades.taggingEnabled()));
+					return kind == null ? null : new KnowledgeSkillsView.Attention(rs.getObject("id", UUID.class),
+							rs.getObject("wrk_node_id", UUID.class), rs.getString("lbl"), kind);
+				}, tenant).stream().filter(Objects::nonNull).toList();
+		return new KnowledgeSkillsView.Review(drafts, attention);
+	}
+
+	/** 승인을 기다리는 초안 하나. 이미 승인했거나 반려했으면 409다. */
+	public KnowledgeSkillsView.DraftDetail draft(String tenantKey, UUID skill, CurrentActor actor) {
+		requireSkill(tenant(tenantKey), skill);
+		KnowledgeSkillsView.Skill view = view(skill);
+		if (!view.status().equals("DRAFT")) throw KnowledgeSkillException.stateConflict();
+		return jdbc.queryForObject("select s.drf_grd, s.src_thr_id, s.created_at, v.user_id, n.name, n.status = 'ACTIVE' as active from knw_skl s"
+				+ " join knw_skl_ver v on v.skl_id = s.id and v.ver = 1 join wrk_node n on n.id = ? where s.id = ?",
+				(rs, row) -> new KnowledgeSkillsView.DraftDetail(view, rs.getString("name"), rs.getBoolean("active"),
+						rs.getString("drf_grd") == null ? null : Grade.valueOf(rs.getString("drf_grd")), room(rs.getObject("src_thr_id", UUID.class), actor),
+						rs.getObject("user_id", UUID.class), null, rs.getTimestamp("created_at").toInstant()), view.nodeId(), skill);
+	}
+
+	/** 방 이름은 그 방에 들어갈 수 있는 사람만 본다. 플랫폼 관리자라고 남의 방 이름을 보지는 않는다. */
+	private KnowledgeSkillsView.Room room(UUID thread, CurrentActor actor) {
+		if (jdbc.queryForList("select 1 from thr where id = ?", thread).isEmpty())
+			return new KnowledgeSkillsView.Room(KnowledgeSkillsView.RoomState.DELETED, null);
+		try {
+			return new KnowledgeSkillsView.Room(KnowledgeSkillsView.RoomState.VISIBLE,
+					transactions.execute(tx -> rooms.access(thread, actor).getTitle()));
+		} catch (ResponseStatusException hidden) {
+			return new KnowledgeSkillsView.Room(KnowledgeSkillsView.RoomState.HIDDEN, null);
+		}
+	}
+
+	/** 답변마다 만든 초안. 만들 때의 이름으로 보인다. 읽지 못하면 비워 둔다 — 대화 이력까지 막지 않는다. */
+	Map<UUID, SkillDraftView> draftsByAnswer(Collection<UUID> answers) {
+		Map<UUID, SkillDraftView> drafts = new HashMap<>();
+		if (answers.isEmpty()) return drafts;
+		try {
+			jdbc.query("select s.id, s.ans_msg_id, s.status, v.lbl, c.tnn_key from knw_skl s join knw_skl_ver v on v.skl_id = s.id and v.ver = 1"
+					+ " join tnn c on c.id = s.tnn_id where s.ans_msg_id = any(?)", (ResultSet rs) -> {
+						drafts.put(rs.getObject("ans_msg_id", UUID.class), new SkillDraftView(rs.getObject("id", UUID.class), rs.getString("tnn_key"),
+								rs.getString("lbl"), rs.getString("status").equals("DRAFT")));
+					}, (Object) answers.toArray(UUID[]::new));
+			return drafts;
+		} catch (DataAccessException error) {
+			log.warn("답변이 만든 스킬 초안을 읽지 못했다: {}", error.getClass().getSimpleName());
+			return Map.of();
+		}
+	}
+
+	int maxBodyChars() {
+		return maxBodyChars;
 	}
 
 	/** 새 버전부터. 삭제된 스킬도 볼 수 있다. */
@@ -96,8 +205,8 @@ public class KnowledgeSkillService {
 	public List<KnowledgeDocumentView.Event> history(String tenantKey, UUID skill) {
 		UUID tenant = tenant(tenantKey);
 		requireSkill(tenant, skill);
-		return jdbc.query("select " + KnowledgeAuditEntry.COLUMNS + " from knw_adt where tnn_id = ? and trg_kind = ? and trg_id = ? order by seq desc",
-				KnowledgeAuditEntry.MAPPER, tenant, KnowledgeTargetKind.SKILL.name(), skill).stream()
+		return jdbc.query("select " + KnowledgeAuditEntry.COLUMNS + " from knw_adt where tnn_id = ? and trg_kind in (?, ?) and trg_id = ? order by seq desc",
+				KnowledgeAuditEntry.MAPPER, tenant, KnowledgeTargetKind.SKILL.name(), KnowledgeTargetKind.GRADE.name(), skill).stream()
 				.map(entry -> KnowledgeDocumentView.Event.of(entry, json)).toList();
 	}
 
@@ -105,25 +214,127 @@ public class KnowledgeSkillService {
 
 	/** @param name 모델이 부를 이름. 비우면 만들어 준다. */
 	public KnowledgeSkillsView.Skill create(String tenantKey, CurrentActor actor, UUID requestId, UUID node, String name, Set<String> agents,
-			String label, String description, String body) {
+			Grade grade, String label, String description, String body) {
 		String asked = name == null ? "" : name.strip();
 		if (!asked.isEmpty() && !SkillDefinitions.validName(asked)) throw KnowledgeSkillException.invalidName();
 		List<String> marks = KnowledgeDocumentService.agents(agents);
 		Text text = text(label, description, body);
 		// 만들어 준 이름은 요청에 넣지 않는다. 보낼 때마다 달라 정상 재전송이 충돌이 된다.
 		KnowledgeRequest request = request(tenantKey, actor, requestId, null, "CREATED", Map.of("nodeId", node.toString(), "name", asked,
-				"agents", Set.copyOf(marks), "label", text.label(), "description", text.description(), "contentHash", text.hash()));
+				"agents", Set.copyOf(marks), "grade", grade.name(), "label", text.label(), "description", text.description(), "contentHash", text.hash()));
 		return view(change(request, node, locked -> {
 			requireAttachable(locked.node());
+			requireNotSecret(locked.node(), grade);
 			String chosen = asked.isEmpty() ? "skill-" + UUID.randomUUID().toString().substring(0, 8) : asked;
 			if (builtIns.contains(chosen)) throw KnowledgeSkillException.nameReserved();
 			UUID skill = UUID.randomUUID();
-			jdbc.update("insert into knw_skl(id, tnn_id, wrk_node_id, name, agn, cur_ver) values (?, ?, ?, ?, ?, 1)", skill, request.tenantId(),
-					node, chosen, marks.toArray(String[]::new));
+			jdbc.update("insert into knw_skl(id, tnn_id, wrk_node_id, name, agn, cur_ver, hmn_grd, hmn_grd_user_id) values (?, ?, ?, ?, ?, 1, ?, ?)",
+					skill, request.tenantId(), node, chosen, marks.toArray(String[]::new), grade.name(), actor.userId());
 			addVersion(skill, 1, text, null, actor);
 			Map<String, Object> after = text.values(1);
-			after.putAll(Map.of("nodeId", node.toString(), "name", chosen, "agents", Set.copyOf(marks), "status", "ACTIVE"));
+			after.putAll(Map.of("nodeId", node.toString(), "name", chosen, "agents", Set.copyOf(marks), "grade", grade.name(), "status", "ACTIVE"));
 			return new KnowledgeChange(skill, node, null, after, null, text.hash());
+		}).targetId());
+	}
+
+	/**
+	 * 협업방의 답변이 초안을 만든다. 방에 들어갈 수 있는 사람의 요청이면 되고 관리 권한은 보지 않는다 — 관리자가 승인해야 쓰인다. 답변 하나에 하나만
+	 * 남는다. 노드 잠금이 같은 방의 요청을 줄 세워, 겹쳐 와도 방마다 둘 수 있는 수를 넘지 않는다.
+	 */
+	SkillDraftView draft(DraftCommand command) {
+		Text text = text(command.label(), command.description(), command.body());
+		// 회사 키까지 읽고 커밋한다. 커밋한 뒤에 읽다 실패하면 초안은 남았는데 만들지 못했다고 답한다.
+		Supplier<SkillDraftView> once = () -> transactions.execute(tx -> {
+			KnowledgeAuditEntry entry = draft(command, text);
+			return new SkillDraftView(entry.targetId(),
+					jdbc.queryForObject("select tnn_key from tnn where id = ?", String.class, entry.tenantId()), text.label(), true);
+		});
+		try {
+			return once.get();
+		} catch (KnowledgeChangeReplayedException | DataIntegrityViolationException lost) {
+			// 동시에 온 같은 요청에 졌거나 만들어 준 이름이 겹쳤다. 다시 하면 앞 결과를 찾거나 새 이름으로 만든다.
+			return once.get();
+		}
+	}
+
+	private KnowledgeAuditEntry draft(DraftCommand command, Text text) {
+		Thr thread = rooms.access(command.thread(), command.actor());
+		Node node = lock(thread.getTenantId(), null, thread.getWorkspaceNodeId()).node();
+		String mark = command.called() == null ? SkillDefinitions.COMMON : command.called().key();
+		KnowledgeRequest request = new KnowledgeRequest(thread.getTenantId(),
+				UUID.nameUUIDFromBytes(("skill-draft:" + command.answerMsg()).getBytes(StandardCharsets.UTF_8)),
+				KnowledgeActor.user(command.actor().userId()), KnowledgeTargetKind.SKILL, null, "DRAFTED", null, Map.of("answerId",
+						command.answerMsg().toString(), "label", text.label(), "description", text.description(), "contentHash", text.hash()));
+		var done = audits.replayed(request);
+		if (done.isPresent()) return done.get();
+		// 중지한 뒤에 만들면 이미 나간 끝 프레임에 없어, 화면에 확인 문구가 보이지 않는다.
+		if (command.ended().getAsBoolean()) throw KnowledgeSkillException.answerEnded();
+		if (node == null) throw notFound();
+		requireAttachable(node);
+		if (jdbc.queryForObject("select count(*) from knw_skl where src_thr_id = ? and status = 'DRAFT'", Integer.class, command.thread())
+				>= MAX_DRAFTS_PER_ROOM) throw KnowledgeSkillException.tooManyDrafts();
+		UUID skill = UUID.randomUUID();
+		String name = "skill-" + UUID.randomUUID().toString().substring(0, 8);
+		jdbc.update("insert into knw_skl(id, tnn_id, wrk_node_id, name, agn, status, cur_ver, src_thr_id, ans_msg_id, drf_grd)"
+				+ " values (?, ?, ?, ?, ?, 'DRAFT', 1, ?, ?, ?)", skill, request.tenantId(), node.id(), name, new String[] { mark }, command.thread(),
+				command.answerMsg(), command.suggested().name());
+		addVersion(skill, 1, text, null, command.actor());
+		Map<String, Object> after = text.values(1);
+		after.putAll(Map.of("nodeId", node.id().toString(), "name", name, "agents", Set.of(mark), "status", "DRAFT"));
+		return audits.record(request, new KnowledgeChange(skill, node.id(), null, after, null, text.hash()));
+	}
+
+	/**
+	 * 초안을 승인해 바로 쓴다. 관리자가 고친 글과 고른 등급을 함께 저장한다. 글이 그대로면 버전을 늘리지 않는다.
+	 *
+	 * @param expectedNode 관리자가 본 조직. 옮겨도 버전은 그대로라 따로 견준다
+	 * @param expectedVersion 관리자가 보고 고친 버전
+	 */
+	public KnowledgeSkillsView.Skill approve(String tenantKey, UUID skill, CurrentActor actor, UUID requestId, UUID expectedNode, int expectedVersion,
+			Grade grade, String label, String description, String body) {
+		Text text = text(label, description, body);
+		return view(change(request(tenantKey, actor, requestId, skill, APPROVED, Map.of("nodeId", expectedNode.toString(), "version", expectedVersion,
+				"grade", grade.name(), "label", text.label(), "description", text.description(), "contentHash", text.hash())), null, locked -> {
+			Skill before = locked.skill();
+			if (!before.status().equals("DRAFT")) throw KnowledgeSkillException.stateConflict();
+			if (!before.node().equals(expectedNode)) throw KnowledgeSkillException.draftMoved();
+			if (before.version() != expectedVersion) throw KnowledgeSkillException.versionConflict();
+			requireAttachable(locked.node());
+			requireNotSecret(locked.node(), grade);
+			if (builtIns.contains(before.name())) throw KnowledgeSkillException.nameReserved();
+			int version = text.equals(before.text()) ? before.version() : before.version() + 1;
+			if (version != before.version()) addVersion(skill, version, text, null, actor);
+			jdbc.update("update knw_skl set status = 'ACTIVE', cur_ver = ?, hmn_grd = ?, hmn_grd_user_id = ?, updated_at = now() where id = ?",
+					version, grade.name(), actor.userId(), skill);
+			Map<String, Object> after = text.values(version);
+			after.putAll(Map.of("status", "ACTIVE", "grade", grade.name()));
+			Map<String, Object> values = before.text().values(before.version());
+			values.put("status", before.status());
+			return new KnowledgeChange(skill, before.node(), values, after, before.text().hash(), text.hash());
+		}).targetId());
+	}
+
+	/** 초안을 반려한다. 되살릴 수 없다. 이유는 변경 기록에 남는다. */
+	public void reject(String tenantKey, UUID skill, CurrentActor actor, UUID requestId, String reason) {
+		change(new KnowledgeRequest(tenant(tenantKey), requestId, KnowledgeActor.user(actor.userId()), KnowledgeTargetKind.SKILL, skill, REJECTED,
+				ThreadDocumentService.gradeReason(reason, true), Map.of()), null, locked -> {
+			if (!locked.skill().status().equals("DRAFT")) throw KnowledgeSkillException.stateConflict();
+			return remove(locked.skill());
+		});
+	}
+
+	/** 관리자가 등급을 고른다. 규칙은 서류철과 같다(KnowledgeDocumentService.changeGrade). 초안의 등급은 승인할 때 고른다. */
+	KnowledgeSkillsView.Skill changeGrade(String tenantKey, UUID skill, CurrentActor actor, KnowledgeGradeChange change) {
+		return view(change(change.request(tenant(tenantKey), actor, KnowledgeGrade.SKILL, skill), null, locked -> {
+			Skill before = locked.skill();
+			if (before.status().equals("DRAFT")) throw KnowledgeSkillException.stateConflict();
+			KnowledgeGrade now = before.grade();
+			KnowledgeGrade next = change.next(String.valueOf(before.version()), now).orElseThrow(KnowledgeSkillException::stateConflict);
+			jdbc.update("update knw_skl set hmn_grd = ?, hmn_grd_user_id = ?, chc_grd = ?, chc_ver = ?, updated_at = now() where id = ?",
+					next.picked().name(), actor.userId(), next.checked() == null ? null : next.checked().name(),
+					next.checked() == null ? null : before.version(), skill);
+			return new KnowledgeChange(skill, before.node(), KnowledgeGrade.recorded(KnowledgeGrade.SKILL, now.settled(), now.picked(), before.version()),
+					KnowledgeGrade.recorded(KnowledgeGrade.SKILL, next.settled(), next.picked(), before.version()), null, null);
 		}).targetId());
 	}
 
@@ -154,12 +365,17 @@ public class KnowledgeSkillService {
 		}).targetId());
 	}
 
-	public KnowledgeSkillsView.Skill move(String tenantKey, UUID skill, CurrentActor actor, UUID requestId, UUID node) {
-		KnowledgeRequest request = request(tenantKey, actor, requestId, skill, "NODE_MOVED", Map.of("nodeId", node.toString()));
-		return view(change(request, node, locked -> {
+	/** @param expectedStatus 관리자가 본 상태. 초안 화면이 이미 승인된 스킬을 옮기지 않게 한다. null이면 보지 않는다 */
+	public KnowledgeSkillsView.Skill move(String tenantKey, UUID skill, CurrentActor actor, UUID requestId, UUID node, String expectedStatus) {
+		Map<String, Object> values = new HashMap<>(Map.of("nodeId", node.toString()));
+		if (expectedStatus != null) values.put(EXPECTED_STATUS, expectedStatus);
+		return view(change(request(tenantKey, actor, requestId, skill, "NODE_MOVED", values), node, locked -> {
+			if (expectedStatus != null && !locked.skill().status().equals(expectedStatus)) throw KnowledgeSkillException.stateConflict();
 			UUID before = locked.skill().node();
-			if (before.equals(node)) throw KnowledgeSkillException.stateConflict();
+			if (before.equals(node)) throw KnowledgeSkillException.alreadyThere();
 			requireAttachable(locked.node());
+			// 판정 전이면 옮길 수 있다. 판정이 기밀로 나오면 답변에서 빠진다(KnowledgeGrade.blocked).
+			requireNotSecret(locked.node(), locked.skill().grade().known());
 			jdbc.update("update knw_skl set wrk_node_id = ?, updated_at = now() where id = ?", node, skill);
 			return new KnowledgeChange(skill, node, Map.of("nodeId", before.toString()), Map.of("nodeId", node.toString()), null, null);
 		}).targetId());
@@ -178,16 +394,18 @@ public class KnowledgeSkillService {
 		}).targetId());
 	}
 
-	/** 목록과 답변에서 빠지고 되살릴 수 없다. 글과 기록은 남긴다. */
+	/** 목록과 답변에서 빠지고 되살릴 수 없다. 글과 기록은 남긴다. 초안은 이유를 남기고 반려해야 한다. */
 	public void delete(String tenantKey, UUID skill, CurrentActor actor, UUID requestId) {
 		change(request(tenantKey, actor, requestId, skill, "DELETED", Map.of()), null, locked -> {
-			Skill before = locked.skill();
-			jdbc.update("update knw_skl set status = 'DELETED', deleted_at = now(), updated_at = now() where id = ?", skill);
-			Map<String, Object> values = before.text().values(before.version());
-			values.putAll(Map.of("nodeId", before.node().toString(), "name", before.name(), "agents", Set.copyOf(before.agents()),
-					"status", before.status()));
-			return new KnowledgeChange(skill, before.node(), values, null, before.text().hash(), null);
+			if (locked.skill().status().equals("DRAFT")) throw KnowledgeSkillException.stateConflict();
+			return remove(locked.skill());
 		});
+	}
+
+	private KnowledgeChange remove(Skill before) {
+		// 이 스킬을 불러와 쓴 답변의 등급은 남아 있는 판정(knw_skl_tag)으로 정한다(DocumentGrades.skills).
+		jdbc.update("update knw_skl set status = 'DELETED', deleted_at = now(), updated_at = now() where id = ?", before.id());
+		return new KnowledgeChange(before.id(), before.node(), before.values(), null, before.text().hash(), null);
 	}
 
 	// ------------------------------------------------------------------ 공통 길
@@ -205,8 +423,8 @@ public class KnowledgeSkillService {
 			if (restoredFrom != null) after.put("restoredFrom", restoredFrom);
 			return new KnowledgeChange(before.id(), before.node(), before.text().values(before.version()), after, before.text().hash(), text.hash());
 		});
-		// 재전송이면 그사이 버전이 늘었어도 앞에서 만든 번호로 답한다.
-		return new KnowledgeSkillsView.Saved(json.readTree(entry.afterJson()).get("version").asInt());
+		// 재전송이면 그사이 버전이 늘었어도 앞에서 만든 번호로 답한다. 스킬은 지금의 모습이다.
+		return new KnowledgeSkillsView.Saved(json.readTree(entry.afterJson()).get("version").asInt(), view(entry.targetId()));
 	}
 
 	private void addVersion(UUID skill, int version, Text text, Integer restoredFrom, CurrentActor actor) {
@@ -221,7 +439,12 @@ public class KnowledgeSkillService {
 				Locked locked = lock(request.tenantId(), request.targetId(), node);
 				var done = audits.replayed(request);
 				if (done.isPresent()) return done.get();
-				if (locked.node() == null || (locked.skill() != null && locked.skill().status().equals("DELETED"))) throw notFound();
+				if (locked.node() == null) throw notFound();
+				if (locked.skill() != null && locked.skill().status().equals("DELETED")) {
+					// 다른 관리자가 먼저 반려한 초안이다. 없는 스킬이라고 하면 무슨 일인지 알 수 없다.
+					throw Set.of(APPROVED, REJECTED).contains(request.action()) || request.values().containsKey(EXPECTED_STATUS)
+							? KnowledgeSkillException.stateConflict() : notFound();
+				}
 				return audits.record(request, work.apply(locked));
 			});
 		} catch (KnowledgeChangeReplayedException | DataIntegrityViolationException lost) {
@@ -251,16 +474,21 @@ public class KnowledgeSkillService {
 			// 버전과 조인해 잠그면, 기다리는 사이 새 버전이 생겼을 때 그 버전 행을 보지 못한다. 잠근 뒤 따로 읽는다.
 			if (jdbc.queryForList("select id from knw_skl where id = ? and tnn_id = ? for update", skill, tenant).isEmpty()) throw notFound();
 			found = jdbc.queryForObject(CURRENT + " where s.id = ?", (rs, row) -> new Skill(skill, rs.getObject("wrk_node_id", UUID.class),
-					rs.getString("name"), KnowledgeDocumentService.agents(rs), rs.getString("status"), rs.getInt("cur_ver"), text(rs)), skill);
+					rs.getString("name"), KnowledgeDocumentService.agents(rs), rs.getString("status"), rs.getInt("cur_ver"), text(rs),
+					KnowledgeGrade.read(rs, grades.taggingEnabled())), skill);
 		}
-		return new Locked(found, jdbc.query("select id, status = 'ACTIVE' and kind <> 'ROOT' as attachable from wrk_node"
+		return new Locked(found, jdbc.query("select id, status = 'ACTIVE' and kind <> 'ROOT' as attachable, kind = 'COMMON' as common from wrk_node"
 				+ " where id = ? and tnn_id = ? for no key update",
-				(rs, row) -> new Node(rs.getObject("id", UUID.class), rs.getBoolean("attachable")),
+				(rs, row) -> new Node(rs.getObject("id", UUID.class), rs.getBoolean("attachable"), rs.getBoolean("common")),
 				node == null ? found.node() : node, tenant).stream().findFirst().orElse(null));
 	}
 
 	private static void requireAttachable(Node node) {
 		if (!node.attachable()) throw KnowledgeSkillException.nodeNotAttachable();
+	}
+
+	private static void requireNotSecret(Node node, Grade grade) {
+		if (node.common() && grade == Grade.SECRET) throw KnowledgeSkillException.secretInCommon();
 	}
 
 	// ------------------------------------------------------------------ 입력·응답
@@ -313,7 +541,8 @@ public class KnowledgeSkillService {
 		return jdbc.query(CURRENT + " where " + where + " order by s.created_at, s.id", (rs, row) -> new KnowledgeSkillsView.Skill(
 				rs.getObject("id", UUID.class), rs.getObject("wrk_node_id", UUID.class), rs.getString("name"), KnowledgeDocumentService.agents(rs),
 				rs.getString("status"), builtIns.contains(rs.getString("name")), rs.getInt("cur_ver"), rs.getString("lbl"), rs.getString("dsc"),
-				rs.getString("content"), rs.getTimestamp("updated_at").toInstant()), id);
+				rs.getString("content"), KnowledgeDocumentView.Grading.of(rs, KnowledgeGrade.read(rs, grades.taggingEnabled()),
+						KnowledgeGrade::skillBlocked), rs.getTimestamp("updated_at").toInstant()), id);
 	}
 
 	private static ResponseStatusException notFound() { return new ResponseStatusException(HttpStatus.NOT_FOUND); }

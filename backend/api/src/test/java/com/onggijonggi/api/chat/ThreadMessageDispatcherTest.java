@@ -13,6 +13,7 @@ import com.onggijonggi.common.chat.domain.MsgStatus;
 import com.onggijonggi.common.chat.domain.ThrKind;
 import com.onggijonggi.common.document.DocumentGrade;
 import com.onggijonggi.common.document.Grade;
+import com.onggijonggi.common.document.KnowledgeGrade;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -4964,6 +4965,167 @@ class ThreadMessageDispatcherTest {
 				eq("{\"model\":\"test-model\",\"instructions\":{}}"), any());
 	}
 
+	/** 스킬 초안 도구(이슈 #540)는 협업방의 첫 전문가에게만 붙는다. */
+	@Test
+	void onlyTheFirstExpertOfACollabMessageCanDraftASkill() {
+		SkillsRoom room = new SkillsRoom(mock(KnowledgeSkillService.class), null, request -> Flux.just("답"));
+
+		assertThat(room.ask("@AI 질문").draftTool()).isNotNull();
+		room.dispatcher.dispatch(command(room.room, "@FIN @LAW 스킬로 만들어줘"));
+		eventually(() -> assertThat(room.requests).hasSize(3));
+		assertThat(room.requests.get(1).draftTool()).isNotNull();
+		assertThat(room.requests.get(2).draftTool()).isNull();
+		room.dispatcher.dispatch(directCommand(room.room, "스킬로 만들어줘", UUID.randomUUID(), reservedTurn()));
+		eventually(() -> assertThat(room.requests).hasSize(4));
+		assertThat(room.requests.get(3).draftTool()).as("1:1").isNull();
+	}
+
+	/** 확인 문구는 서버가 저장한 사실로 그린다(이슈 #540). 흐르는 동안 들어온 화면과 끝 프레임에 모두 실리고, 끝난 뒤에는 만들지 않는다. */
+	@Test
+	void theSnapshotAndTheEndFrameCarryTheDraftMadeInTheTurn() {
+		KnowledgeSkillService drafts = mock(KnowledgeSkillService.class);
+		SkillDraftView made = new SkillDraftView(UUID.randomUUID(), "acme", "품의 확인", true);
+		List<KnowledgeSkillService.DraftCommand> commands = new CopyOnWriteArrayList<>();
+		when(drafts.draft(any())).thenAnswer(call -> {
+			commands.add(call.getArgument(0));
+			return made;
+		});
+		SkillsRoom room = new SkillsRoom(drafts, null, request -> {
+			request.draftTool().draftSkill("품의 확인", "설명", "본문");
+			return Flux.concat(Flux.just("답"), Flux.never());
+		});
+		UUID turnId = UUID.randomUUID();
+		room.dispatcher.dispatch(command(room.room, "@FIN 스킬로 만들어줘", turnId));
+
+		eventually(() -> assertThat(room.dispatcher.snapshotFor(room.room.threadId, "subject-someone-else")).singleElement()
+				.isInstanceOfSatisfying(ChatAnswerFrame.class, frame -> assertThat(frame.skillDraft()).isEqualTo(made)));
+		room.dispatcher.cancel(room.room.threadId, turnId, room.room.participant.subject());
+		eventually(() -> assertThat(room.room.frames.stream().filter(ChatAnswerFrame.class::isInstance).map(ChatAnswerFrame.class::cast)
+				.filter(answer -> answer.status() == ChatAnswerStatus.CANCELLED)).singleElement().satisfies(answer -> {
+					assertThat(answer.skillDraft()).isEqualTo(made);
+					assertThat(answer.msgId()).isEqualTo(commands.get(0).answerMsg());
+				}));
+		assertThat(commands.get(0).called()).isEqualTo(Agent.FIN);
+		assertThat(commands.get(0).actor().subject()).isEqualTo(room.room.participant.subject());
+		assertThat(commands.get(0).ended().getAsBoolean()).isTrue();
+	}
+
+	/**
+	 * 스킬을 만들어 달라는 부탁에는 도구를 먼저 부르라는 안내가 이번 메시지 바로 앞에 오고, 만든 초안이 없으면 끝 프레임과 저장된 기록이 함께
+	 * 알린다(이슈 #540). 모델이 만들었다고 말해도 그렇다. 부탁이 아니거나 도구가 없는 답변에는 둘 다 없다.
+	 */
+	@Test
+	void aRequestForASkillIsPointedAtTheToolAndAnAnswerThatMadeNothingSaysSo() {
+		String guide = "draftSkill을 먼저 부르세요";
+		KnowledgeSkillService drafts = mock(KnowledgeSkillService.class);
+		SkillsRoom room = new SkillsRoom(drafts, null, request -> Flux.just("초안을 만들었습니다"));
+
+		assertThat(systemBeforeLastUser(room.ask("@FIN 출장 신청 절차도 스킬로 만들어줘").messages())).contains(guide, "이번에 부탁한 절차 하나만", "도구 결과를 받지 않았으면")
+				.as("다시 만들어 달라는 부탁도 있다").doesNotContain("다시 만들지");
+		assertThat(ended(room)).extracting(ChatAnswerFrame::nothingDrafted).containsExactly(true);
+		verify(room.persistence, timeout(1000)).completeBlocking(any(), eq("초안을 만들었습니다"), any(), contains("\"nothingDrafted\":true"), any());
+		room.ask("@FIN 스킬을 만들 수 있어?");
+		room.dispatcher.dispatch(command(room.room, "@FIN @LAW 스킬로 만들어줘"));
+		eventually(() -> assertThat(ended(room)).hasSize(4));
+		room.dispatcher.dispatch(directCommand(room.room, "스킬로 만들어줘", UUID.randomUUID(), reservedTurn()));
+		eventually(() -> assertThat(ended(room)).hasSize(5));
+		assertThat(ended(room)).extracting(ChatAnswerFrame::nothingDrafted).containsExactly(true, false, true, false, false);
+		assertThat(room.requests).extracting(request -> request.messages().stream().anyMatch(message -> message.content().contains(guide)))
+				.containsExactly(true, false, true, false, false);
+
+		when(drafts.draft(any())).thenReturn(new SkillDraftView(UUID.randomUUID(), "acme", "품의 확인", true));
+		SkillsRoom making = new SkillsRoom(drafts, null, request -> {
+			request.draftTool().draftSkill("품의 확인", "설명", "본문");
+			return Flux.just("답");
+		});
+		making.ask("@FIN 스킬로 만들어줘");
+		assertThat(ended(making).get(0).nothingDrafted()).isFalse();
+		verify(making.persistence, timeout(1000)).completeBlocking(any(), eq("답"), any(), argThat((String trace) -> !trace.contains("nothingDrafted")), any());
+	}
+
+	/** 중지하거나 실패한 답변도 만든 초안이 없다는 값이 끝 프레임과 이력에서 같다. */
+	@Test
+	void stoppedAndFailedAnswersKeepThatNoSkillWasDrafted() {
+		KnowledgeSkillService drafts = mock(KnowledgeSkillService.class);
+		SkillsRoom failed = new SkillsRoom(drafts, null, request -> Flux.error(new IllegalStateException("gateway failure")));
+		failed.dispatcher.dispatch(command(failed.room, "@FIN 스킬로 만들어줘"));
+		eventually(() -> assertThat(ended(failed)).extracting(ChatAnswerFrame::status, ChatAnswerFrame::nothingDrafted)
+				.containsExactly(tuple(ChatAnswerStatus.FAILED, true)));
+		verify(failed.persistence, timeout(1000)).failBlocking(any(), any(), contains("\"nothingDrafted\":true"));
+
+		SkillsRoom stopped = new SkillsRoom(drafts, null, request -> Flux.concat(Flux.just("초안"), Flux.never()));
+		UUID turnId = UUID.randomUUID();
+		stopped.dispatcher.dispatch(command(stopped.room, "@FIN 스킬로 만들어줘", turnId));
+		eventually(() -> assertThat(stopped.requests).hasSize(1));
+		stopped.dispatcher.cancel(stopped.room.threadId, turnId, stopped.room.participant.subject());
+		eventually(() -> assertThat(ended(stopped)).extracting(ChatAnswerFrame::status, ChatAnswerFrame::nothingDrafted)
+				.containsExactly(tuple(ChatAnswerStatus.CANCELLED, true)));
+		verify(stopped.persistence, timeout(1000)).cancelBlocking(any(), any(), contains("\"nothingDrafted\":true"), any());
+	}
+
+	/** 문맥의 앞 답변에는 도구로 만든 초안이 적힌다. 말만 만들었다고 한 답변은 만든 것이 없다고 적는다. */
+	@Test
+	void earlierAnswersShowTheDraftsTheyReallyMade() {
+		Msg made = numbered(1, agent(Agent.FIN, "2026-12-21T05:05:00Z", "만들었습니다"));
+		Msg reviewed = numbered(2, agent(Agent.LAW, "2026-12-21T05:06:00Z", "만들었습니다"));
+		Msg claimed = numbered(3, agent(Agent.FIN, "2026-12-21T05:07:00Z", "만들었습니다"));
+		ReflectionTestUtils.setField(claimed, "pylJson",
+				new AnswerTrace(Agent.FIN, null, null, null, Map.of(), null, true, true).toPylJson(new ObjectMapper()));
+		List<Msg> window = List.of(made, reviewed, claimed);
+		KnowledgeSkillService drafts = mock(KnowledgeSkillService.class);
+		when(drafts.draftsByAnswer(List.of(made.getId(), reviewed.getId(), claimed.getId()))).thenReturn(Map.of(
+				made.getId(), new SkillDraftView(UUID.randomUUID(), "acme", "경비 정산", true),
+				reviewed.getId(), new SkillDraftView(UUID.randomUUID(), "acme", "품의 확인", false)));
+
+		assertThat(draftRoom(window, drafts).said(0)).containsExactly("[draftSkill로 만든 초안: \"경비 정산\" (승인 대기)]\n만들었습니다",
+				"[draftSkill로 만든 초안: \"품의 확인\" (관리자 확인을 마침)]\n만들었습니다",
+				"[saveMemory로 저장한 기억 없음]\n[draftSkill로 만든 초안 없음]\n만들었습니다", "@FIN 정리해줘");
+
+		KnowledgeSkillService broken = mock(KnowledgeSkillService.class);
+		when(broken.draftsByAnswer(any())).thenThrow(new IllegalStateException("db"));
+		assertThat(draftRoom(window, broken).said(0)).as("읽지 못해도 답한다").contains("만들었습니다", "@FIN 정리해줘");
+	}
+
+	private static AgentsRoom draftRoom(List<Msg> window, KnowledgeSkillService drafts) {
+		AgentsRoom room = new AgentsRoom(window, conversation(), null, 20, 3, noOpDocumentSearch(), null, null, null, null, null, drafts);
+		room.send("@FIN 정리해줘", UUID.randomUUID());
+		room.awaitTurns(1);
+		return room;
+	}
+
+	/** 불러온 조직 스킬의 등급만 답변이 물려받는다(이슈 #540). 그 뒤에 만든 초안의 추천 등급도 같다. 목록에만 실린 스킬은 세지 않는다. */
+	@Test
+	void anAnswerInheritsTheGradeOfTheSkillsItLoadedAndNotOfThoseListed() {
+		UUID loaded = UUID.randomUUID();
+		UUID listed = UUID.randomUUID();
+		OrganizationSkills organization = mock(OrganizationSkills.class);
+		when(organization.usableBlocking(any())).thenReturn(List.of(gradedSkill("purchase", loaded, Grade.INTERNAL),
+				gradedSkill("payroll", listed, Grade.SECRET)));
+		KnowledgeSkillService drafts = mock(KnowledgeSkillService.class);
+		SkillsRoom room = new SkillsRoom(drafts, organization, request -> {
+			loadSkill(request, "purchase");
+			request.draftTool().draftSkill("이름", "설명", "본문");
+			return Flux.just("답");
+		});
+
+		room.ask("@AI 품의");
+
+		verify(room.persistence, timeout(1000)).completeBlocking(any(), eq("답"), any(), any(),
+				eq("{\"grade\":\"INTERNAL\",\"docs\":{},\"skills\":{\"" + loaded + ":1\":\"INTERNAL\"}}"));
+		org.mockito.ArgumentCaptor<KnowledgeSkillService.DraftCommand> command = org.mockito.ArgumentCaptor.forClass(KnowledgeSkillService.DraftCommand.class);
+		verify(drafts).draft(command.capture());
+		assertThat(command.getValue().suggested()).isEqualTo(Grade.INTERNAL);
+
+		SkillsRoom unused = new SkillsRoom(drafts, organization, request -> Flux.just("답"));
+		unused.ask("@AI 질문");
+		verify(unused.persistence, timeout(1000)).completeBlocking(any(), eq("답"), any(), any(), eq("{\"grade\":\"NORMAL\",\"docs\":{}}"));
+	}
+
+	private static SkillDefinition gradedSkill(String name, UUID id, Grade grade) {
+		return new SkillDefinition(name, name, name + "의 설명", true, Set.of(), () -> "본문", id + ":1",
+				SeenGrade.skill(id, 1, new KnowledgeGrade(grade, grade, null, true, false)));
+	}
+
 	/** 기억 저장 도구(이슈 #541)는 협업방의 첫 전문가에게만 붙는다. 기억을 찾을 수 없는 배포에는 아무에게도 붙지 않는다. */
 	@Test
 	void onlyTheFirstExpertOfACollabMessageCanSaveMemories(@TempDir Path folder) throws Exception {
@@ -5127,7 +5289,7 @@ class ThreadMessageDispatcherTest {
 		Msg saved = numbered(1, agent(Agent.FIN, "2026-12-21T05:05:00Z", "승인 요청을 남겼습니다"));
 		Msg cancelled = numbered(2, agent(Agent.LAW, "2026-12-21T05:06:00Z", "저장했습니다"));
 		Msg claimed = numbered(3, agent(Agent.FIN, "2026-12-21T05:07:00Z", "저장했습니다"));
-		ReflectionTestUtils.setField(claimed, "pylJson", new AnswerTrace(Agent.FIN, null, null, null, Map.of(), null, true).toPylJson(new ObjectMapper()));
+		ReflectionTestUtils.setField(claimed, "pylJson", new AnswerTrace(Agent.FIN, null, null, null, Map.of(), null, true, null).toPylJson(new ObjectMapper()));
 		Msg plain = numbered(4, agent(Agent.FIN, "2026-12-21T05:08:00Z", "그냥 답"));
 		ThreadMemoryService memories = memories(MemoryRecall.NONE);
 		when(memories.byAnswer(List.of(saved.getId(), cancelled.getId(), claimed.getId(), plain.getId()), null)).thenReturn(Map.of(
@@ -5348,7 +5510,16 @@ class ThreadMessageDispatcherTest {
 			this(skills, organization, null, model);
 		}
 
+		SkillsRoom(KnowledgeSkillService drafts, OrganizationSkills organization, java.util.function.Function<ChatStreamRequest, Flux<String>> model) {
+			this(null, organization, null, drafts, model);
+		}
+
 		private SkillsRoom(SkillDefinitions skills, OrganizationSkills organization, ThreadMemoryService memories,
+				java.util.function.Function<ChatStreamRequest, Flux<String>> model) {
+			this(skills, organization, memories, null, model);
+		}
+
+		private SkillsRoom(SkillDefinitions skills, OrganizationSkills organization, ThreadMemoryService memories, KnowledgeSkillService drafts,
 				java.util.function.Function<ChatStreamRequest, Flux<String>> model) {
 			LlmChatStreamService llm = mock(LlmChatStreamService.class);
 			when(llm.streamChat(any())).thenAnswer(invocation -> {
@@ -5359,7 +5530,7 @@ class ThreadMessageDispatcherTest {
 			dispatcher = new ThreadMessageDispatcher(room.registry, llm, persistence, noOpDocumentSearch(), new ObjectMapper(),
 					"test-model", Duration.ofSeconds(120), 20, 20, time, true, null, null,
 					new AgentDefinitions(), skills, organization, null, new CurrentTimeTool("Asia/Seoul"), ids -> Mono.just(Map.of()), conversation(),
-					null, null, null, memories, 3);
+					null, null, null, memories, drafts, 3);
 		}
 
 		/** 답이 끝날 때까지 기다린다. */
@@ -5409,6 +5580,12 @@ class ThreadMessageDispatcherTest {
 		AgentsRoom(List<Msg> window, ThreadConversationReader reader, AgentInstructionStore instructions, int maxPending,
 				int maxAgents, ThreadDocumentSearch documents, ThreadDocumentCreation creation, ThreadSummaryContext summary,
 				DocumentGrades grades, KnowledgeSearch knowledge, ThreadMemoryService memories) {
+			this(window, reader, instructions, maxPending, maxAgents, documents, creation, summary, grades, knowledge, memories, null);
+		}
+
+		AgentsRoom(List<Msg> window, ThreadConversationReader reader, AgentInstructionStore instructions, int maxPending,
+				int maxAgents, ThreadDocumentSearch documents, ThreadDocumentCreation creation, ThreadSummaryContext summary,
+				DocumentGrades grades, KnowledgeSearch knowledge, ThreadMemoryService memories, KnowledgeSkillService drafts) {
 			when(llm.streamChat(any())).thenAnswer(invocation -> {
 				Sinks.Many<String> reply = Sinks.many().unicast().onBackpressureBuffer();
 				replies.add(reply);
@@ -5423,7 +5600,7 @@ class ThreadMessageDispatcherTest {
 			dispatcher = new ThreadMessageDispatcher(room.registry, llm, persistence, documents, new ObjectMapper(),
 					"test-model", Duration.ofSeconds(120), maxPending, 20, VirtualTimeScheduler.create(), true, null, creation,
 					new AgentDefinitions(), null, null, knowledge, new CurrentTimeTool("Asia/Seoul"), ids -> Mono.just(Map.of()), reader,
-					instructions, summary, grades, memories, maxAgents);
+					instructions, summary, grades, memories, drafts, maxAgents);
 		}
 
 		Optional<ErrorFrame> send(String content, UUID turnId) {

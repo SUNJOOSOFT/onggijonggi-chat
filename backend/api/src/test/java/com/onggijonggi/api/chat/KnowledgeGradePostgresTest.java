@@ -151,7 +151,7 @@ class KnowledgeGradePostgresTest {
 		assertThat(off().list(tenantKey, sales).get(0).grading())
 				.isEqualTo(new KnowledgeDocumentView.Grading("INTERNAL", INTERNAL, null, null, null, null, null));
 		assertThat(scope(offScopes())).containsExactly(Map.entry(document, INTERNAL));
-		off().changeGrade(tenantKey, document, admin, new KnowledgeDocumentService.GradeChange(UUID.randomUUID(), SECRET, current(document),
+		off().changeGrade(tenantKey, document, admin, new KnowledgeGradeChange(UUID.randomUUID(), SECRET, current(document).toString(),
 				"INTERNAL", INTERNAL, null, null));
 		assertThat(scope(offScopes())).containsExactly(Map.entry(document, SECRET));
 	}
@@ -333,7 +333,7 @@ class KnowledgeGradePostgresTest {
 		assertThat(service.changeGrade(tenantKey, document, admin, lower).grading().grade()).isEqualTo("SECRET");
 		assertThat(actions(document)).containsExactly("RAISED", "LOWERED", "REGISTERED");
 		assertThatThrownBy(() -> service.changeGrade(tenantKey, document, admin,
-				change(lower.requestId(), NORMAL, lower.version(), "INTERNAL", INTERNAL, "INTERNAL", "다른 이유")))
+				change(lower.requestId(), NORMAL, UUID.fromString(lower.version()), "INTERNAL", INTERNAL, "INTERNAL", "다른 이유")))
 				.isInstanceOf(KnowledgeRequestConflictException.class);
 	}
 
@@ -464,9 +464,9 @@ class KnowledgeGradePostgresTest {
 				change(UUID.randomUUID(), grade, current(document), seen.grade(), seen.picked(), seen.judged(), reason));
 	}
 
-	private static KnowledgeDocumentService.GradeChange change(UUID request, Grade grade, UUID version, String expected, Grade picked,
+	private static KnowledgeGradeChange change(UUID request, Grade grade, UUID version, String expected, Grade picked,
 			String judged, String reason) {
-		return new KnowledgeDocumentService.GradeChange(request, grade, version, expected, picked, judged, reason);
+		return new KnowledgeGradeChange(request, grade, version == null ? null : version.toString(), expected, picked, judged, reason);
 	}
 
 	private KnowledgeDocumentView move(UUID document) {

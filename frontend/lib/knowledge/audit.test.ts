@@ -93,6 +93,22 @@ describe('바뀐 칸', () => {
     ]);
   });
 
+  it('스킬의 등급과 초안의 상태를 사람 말로 보인다', () => {
+    expect(
+      changedFields(
+        {
+          before: null,
+          after: { of: 'KNOWLEDGE_SKILL', grade: 'SECRET', status: 'DRAFT' },
+        },
+        options,
+      ),
+    ).toEqual([
+      { field: '대상', label: '스킬' },
+      { field: '등급', label: '비밀' },
+      { field: '상태', label: '초안' },
+    ]);
+  });
+
   it('스킬과 기억의 상태를 사람 말로 보인다', () => {
     expect(
       changedFields(
@@ -117,9 +133,12 @@ it('무엇을 누가 어떻게 바꿨는지 보인다', () => {
   expect(targetLabel({ kind: 'INSTRUCTION', title: 'hr' })).toBe('hr 지침');
   expect(targetLabel({ kind: 'FOLDER', title: '예산' })).toBe('서류철 "예산"');
   expect(targetLabel({ kind: 'GRADE', title: null })).toBe('방 문서의 등급');
-  expect(targetLabel({ kind: 'GRADE', title: '예산' })).toBe(
+  expect(targetLabel({ kind: 'GRADE', title: '예산', gradeOf: 'FOLDER' })).toBe(
     '서류철 "예산"의 등급',
   );
+  expect(
+    targetLabel({ kind: 'GRADE', title: '주간 보고', gradeOf: 'SKILL' }),
+  ).toBe('스킬 "주간 보고"의 등급');
   expect(targetLabel({ kind: 'SKILL', title: '주간 보고' })).toBe(
     '스킬 "주간 보고"',
   );
@@ -130,6 +149,9 @@ it('무엇을 누가 어떻게 바꿨는지 보인다', () => {
     actionLabel({ kind, action, after: { reviewedSeq: 7 } });
   expect(label('FOLDER', 'REVIEWED')).toBe('확인함(기록 7번)');
   expect(label('INSTRUCTION', 'RESTORED')).toBe('이전 버전으로 되돌림');
+  expect(label('SKILL', 'DRAFTED')).toBe('초안을 만듦');
+  expect(label('SKILL', 'APPROVED')).toBe('초안을 승인함');
+  expect(label('SKILL', 'REJECTED')).toBe('초안을 반려함');
   expect(label('MEMORY', 'RESTORED')).toBe('다시 확정');
   expect(label('MEMORY', 'NEW_ACTION')).toBe('NEW_ACTION');
 

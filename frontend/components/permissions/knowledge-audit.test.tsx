@@ -38,6 +38,7 @@ const change = (seq: number, more: Partial<AuditChange> = {}): AuditChange => ({
   kind: 'FOLDER',
   title: `문서${seq}`,
   nodeId: 'top',
+  gradeOf: null,
   action: 'REGISTERED',
   actorName: '황정민 대리',
   source: null,
@@ -492,6 +493,34 @@ it('방 문서의 등급을 바꾼 이유는 있다는 것만 보인다', async 
     1,
   );
   expect(screen.getAllByText('이유')).toHaveLength(1);
+});
+
+it('스킬의 등급과 초안의 반려는 스킬의 것으로 이유와 함께 보인다', async () => {
+  const skill = { title: '주간 보고', openable: false };
+  pages(
+    [],
+    [
+      change(4, {
+        ...skill,
+        kind: 'GRADE',
+        gradeOf: 'SKILL',
+        action: 'LOWERED',
+        reason: '공개된 양식',
+      }),
+      change(3, {
+        ...skill,
+        kind: 'SKILL',
+        action: 'REJECTED',
+        reason: '이미 있는 스킬',
+      }),
+    ],
+  );
+  render(<KnowledgeAudit />);
+  await screen.findByText('스킬 "주간 보고"의 등급 낮춤');
+  screen.getByText('공개된 양식');
+  screen.getByText('스킬 "주간 보고" 초안을 반려함');
+  screen.getByText('이미 있는 스킬');
+  expect(screen.queryByText(/방 문서|방 안의 글/)).toBeNull();
 });
 
 it('삭제된 서류철은 내용이 삭제됐다고 보인다', async () => {

@@ -109,6 +109,7 @@ import {
 import { ParticipantActionDialog } from './participant-action-dialog';
 import { PresenceAvatars } from './presence-avatars';
 import { SavedMemories } from './saved-memories';
+import { SkillDraftNote } from './skill-draft-note';
 import { extendSpeakerOrder, speakerColor } from './speaker-color';
 import { SpeakerColumn, SpeakerDrawer } from './speaker-panel';
 import { useParticipantManager } from './use-participant-manager';
@@ -320,6 +321,14 @@ function MessageRow({
             {message.nothingSaved && !message.memories?.length && (
               <p className="mt-1 text-xs text-muted-foreground">
                 이 답변에서 저장한 기억은 없어요.
+              </p>
+            )}
+            {message.skillDraft && (
+              <SkillDraftNote draft={message.skillDraft} />
+            )}
+            {message.nothingDrafted && !message.skillDraft && (
+              <p className="mt-1 text-xs text-muted-foreground">
+                이 답변에서 만든 스킬 초안은 없어요.
               </p>
             )}
           </>

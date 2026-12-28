@@ -2,8 +2,8 @@
 
 /********************************************************
  파일명 : knowledge-document-dialogs.tsx (components/permissions)
- 설 명 : 서류철을 바꾸는 창(이슈 #538) — 등록, 새 버전, 전문가 표시, 보안 등급(이슈 #545), 옮기기, 삭제. 전문가 표시와 뒤의 둘은 스킬(이슈 #540)도
- 쓴다. 실패하면 창과 입력을 그대로 두어 다시 보낼 수 있다.
+ 설 명 : 서류철을 바꾸는 창(이슈 #538) — 등록, 새 버전, 전문가 표시, 보안 등급(이슈 #545), 옮기기, 삭제. 뒤의 넷은 스킬(이슈 #540)도 쓴다.
+ 실패하면 창과 입력을 그대로 두어 다시 보낼 수 있다.
  잘못 고른 것을 알아차리게 회사·조직과 바꿀 것의 이름을 늘 보이고, 모든 협업방에서 쓰이는 조직에 두려 하면 한 번 더 묻는다.
  *********************************************************/
 
@@ -26,6 +26,7 @@ import { friendlyMessageForCode } from '@/lib/api/errors';
 import type {
   KnowledgeDocument,
   KnowledgeGradeChange,
+  KnowledgeGrading,
   KnowledgeMark,
   KnowledgeNode,
 } from '@/lib/api/knowledge';
@@ -34,7 +35,6 @@ import {
   ACCEPTED_FILES,
   GRADES,
   MARKS,
-  describeJudgment,
   fileProblem,
   isLowering,
   isUnchanged,
@@ -67,6 +67,8 @@ export interface AttachedItem {
   /** 창에 보일 이름. */
   title: string;
   nodeId: string;
+  /** 조직의 이름. 없으면 트리에서 찾는다. 초안은 트리에 없는 조직에 있을 수 있어 서버가 준 이름을 넘긴다. */
+  place?: string;
   agents: KnowledgeMark[];
   /** 기밀이라 모든 협업방에서 쓰이는 조직에는 둘 수 없다. */
   secret?: boolean;
@@ -256,7 +258,7 @@ export function MarksField({
   );
 }
 
-function GradeField({
+export function GradeField({
   names,
   value,
   busy,
@@ -295,7 +297,7 @@ function GradeField({
 }
 
 /** 등급 고르기 아래의 안내. */
-const Note = ({ children }: { children: ReactNode }) => (
+export const Note = ({ children }: { children: ReactNode }) => (
   <p className="text-xs text-muted-foreground">{children}</p>
 );
 
@@ -476,26 +478,31 @@ export function MarksDialog({
 
 export function GradeDialog({
   nodes,
-  document,
+  item,
+  grading,
+  judgment,
   gradeNames,
   onChange,
   ...dialog
 }: DialogProps & {
   nodes: readonly KnowledgeNode[];
-  document: KnowledgeDocument;
+  item: AttachedItem;
+  /** 창을 연 순간의 등급. */
+  grading: KnowledgeGrading;
+  /** 지금 버전의 AI 판정 한 줄. 없으면 null이다. */
+  judgment: string | null;
   gradeNames: Record<Grade, string>;
-  onChange: (change: KnowledgeGradeChange) => void;
+  /** 어느 버전을 보고 골랐는지는 부르는 쪽이 더한다. */
+  onChange: (change: Omit<KnowledgeGradeChange, 'versionId'>) => void;
 }) {
   const [grade, setGrade] = useState<Grade | null>(null);
   const [reason, setReason] = useState('');
   const reasonId = useId();
-  const { grading } = document;
   const lowering = grade !== null && isLowering(grading, grade);
-  const common = nodes.find(({ id }) => id === document.nodeId)?.common;
-  const judgment = describeJudgment(document, gradeNames);
+  const common = nodes.find(({ id }) => id === item.nodeId)?.common;
   const target: [string, string][] = [
     ['회사', dialog.tenantName],
-    ['문서', document.title],
+    titleRow(item),
   ];
   // 고르기 전에는 AI가 판정했어도 지금 등급이 없다.
   if (grading.picked)
@@ -515,7 +522,6 @@ export function GradeDialog({
         if (grade)
           onChange({
             grade,
-            versionId: document.current?.id ?? null,
             expected: grading.grade,
             expectedPicked: grading.picked,
             expectedJudged: grading.judged,
@@ -542,7 +548,12 @@ export function GradeDialog({
           </Note>
         )}
         {common && grade === 'SECRET' && (
-          <Note>검색에서 빠집니다. 다른 조직으로 옮기면 다시 쓰입니다.</Note>
+          <Note>
+            {item.noun === '서류철'
+              ? '검색에서 빠집니다.'
+              : '답변에 쓰이지 않습니다.'}{' '}
+            다른 조직으로 옮기면 다시 쓰입니다.
+          </Note>
         )}
       </GradeField>
       <div className="flex flex-col gap-1 text-sm">
@@ -576,7 +587,7 @@ export function MoveDialog({
   const target: [string, string][] = [
     ['회사', dialog.tenantName],
     titleRow(item),
-    ['지금 조직', nodePath(nodes, item.nodeId)],
+    ['지금 조직', item.place ?? nodePath(nodes, item.nodeId)],
     ...(node
       ? [['옮길 조직', nodePath(nodes, node.id)] as [string, string]]
       : []),
@@ -608,7 +619,11 @@ export function MoveDialog({
       </div>
       {refused && (
         <p role="alert" className="text-sm text-destructive">
-          {friendlyMessageForCode('KNOWLEDGE_SECRET_IN_COMMON')}
+          {friendlyMessageForCode(
+            item.noun === '서류철'
+              ? 'KNOWLEDGE_SECRET_IN_COMMON'
+              : 'SKILL_SECRET_IN_COMMON',
+          )}
         </p>
       )}
       {common.dialog}

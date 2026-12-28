@@ -171,6 +171,7 @@ describe('겹치는 저장과 재전송', () => {
     });
     expect(box().value).toBe('내 글');
     expect(saveButton().disabled).toBe(true);
+    expect(section().queryByText('먼저')).toBeNull();
 
     api.saveInstruction.mockResolvedValue({ version: 3 });
     fireEvent.click(resume);
@@ -181,6 +182,29 @@ describe('겹치는 저장과 재전송', () => {
     );
     expect(second.expectedVersion).toBe(2);
     expect(second.requestId).not.toBe(first.requestId);
+  });
+
+  it('안내를 보고 글을 되돌려도, 가려 둔 거절의 말이 다시 나오지 않는다', async () => {
+    api.saveInstruction.mockRejectedValueOnce(new RbacApiError(409, '먼저'));
+    await open();
+    const before = box().value;
+    write('내 글');
+    serverHas(saved('남의 글', 2, '전도연'));
+    fireEvent.click(saveButton());
+    await section().findByText(/다른 관리자가 먼저 저장했어요\(버전 2\)/);
+    write(before);
+    await waitFor(() => expect(box().value).toBe('남의 글'));
+    expect(section().queryByText('먼저')).toBeNull();
+  });
+
+  it('바뀐 글을 다시 읽지 못하면 거절의 말을 보인다', async () => {
+    api.saveInstruction.mockRejectedValueOnce(new RbacApiError(409, '먼저'));
+    await open();
+    write('내 글');
+    api.fetchAgentInstructions.mockRejectedValue(new Error('offline'));
+    fireEvent.click(saveButton());
+    await section().findByText('먼저');
+    expect(box().value).toBe('내 글');
   });
 
   it('다른 칸을 저장하며 다시 읽어도, 쓰던 글이 남의 저장을 모르고 덮지 않는다', async () => {
@@ -395,6 +419,27 @@ describe('이력과 되돌리기', () => {
     }
     const [first, second] = api.restoreInstruction.mock.calls;
     expect(second[2]).toEqual(first[2]);
+  });
+
+  it('다른 관리자의 저장을 알리는 동안에도 되돌리기의 실패는 보인다', async () => {
+    api.saveInstruction.mockRejectedValueOnce(new RbacApiError(409, '먼저'));
+    api.fetchInstructionVersions.mockResolvedValue([
+      version('남의 글', 2),
+      version('처음', 1),
+    ]);
+    api.restoreInstruction.mockRejectedValue(new TypeError('Failed to fetch'));
+    await open();
+    write('내 글');
+    serverHas(saved('남의 글', 2, '전도연'));
+    fireEvent.click(saveButton());
+    await section().findByText(/다른 관리자가 먼저 저장했어요\(버전 2\)/);
+    fireEvent.click(section().getByRole('button', { name: '이력 보기' }));
+    fireEvent.click(
+      await section().findByRole('button', { name: '버전 1의 글로 되돌리기' }),
+    );
+    fireEvent.click(await screen.findByRole('button', { name: '되돌리기' }));
+    await section().findByText(/되돌렸는지 확인하지 못했어요/);
+    section().getByText(/다른 관리자가 먼저 저장했어요\(버전 2\)/);
   });
 
   it('저장한 뒤 다시 읽기에 실패해도, 쓰던 글을 버리면 방금 저장한 글로 돌아간다', async () => {

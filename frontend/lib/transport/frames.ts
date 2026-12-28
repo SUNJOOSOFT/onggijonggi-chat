@@ -75,6 +75,21 @@ export interface ChatAnswerFrame {
   memories?: SavedMemory[];
   /** 기억을 저장해 달라는 부탁에 답했는데 저장한 것이 없다(이슈 #541). 끝 프레임에만 true다. 옛 서버는 보내지 않는다. */
   nothingSaved?: boolean;
+  /** 이 턴에 만든 스킬 초안(이슈 #540). memories와 같은 프레임에만 실리고, 없으면 null이다. 옛 서버는 보내지 않는다. */
+  skillDraft?: SkillDraft | null;
+  /** 스킬을 만들어 달라는 부탁에 답했는데 만든 초안이 없다(이슈 #540). 끝 프레임에만 true다. 옛 서버는 보내지 않는다. */
+  nothingDrafted?: boolean;
+}
+
+/** 답변이 만든 스킬 초안(백엔드 SkillDraftView, 이슈 #540). 이력(MsgItem.skillDraft)과 모양이 같다. */
+export interface SkillDraft {
+  id: string;
+  /** 초안이 붙은 회사. */
+  tenantKey: string;
+  /** 만들 때의 이름. 관리자가 승인하면서 고친 이름은 방에 오지 않는다. */
+  label: string;
+  /** 아직 승인을 기다리는지. 승인했거나 반려했으면 false다. */
+  waiting: boolean;
 }
 
 /** 답변이 저장한 기억 한 건(백엔드 MemoryView, 이슈 #541). 이력(MsgItem.memories)과 모양이 같다. */

@@ -40,6 +40,8 @@ import tools.jackson.databind.ObjectMapper;
  * @param handoff 사람 메시지가 이어받은 앞 전문가 답변(이슈 #547). 없으면 null이다 — WS chat.message의 같은 필드와 짝이다
  * @param memories AI 답변이 저장한 기억과 지금 상태(이슈 #541). 없으면 빈 배열이다 — WS chat.answer의 같은 필드와 짝이다
  * @param nothingSaved 기억을 저장해 달라는 부탁에 답했는데 저장한 것이 없으면 true(이슈 #541) — WS chat.answer의 같은 필드와 짝이다
+ * @param skillDraft AI 답변이 만든 스킬 초안(이슈 #540). 없으면 null이다 — WS chat.answer의 같은 필드와 짝이다
+ * @param nothingDrafted 스킬을 만들어 달라는 부탁에 답했는데 만든 초안이 없으면 true(이슈 #540) — WS chat.answer의 같은 필드와 짝이다
  */
 public record MsgItem(
 		UUID id,
@@ -61,7 +63,9 @@ public record MsgItem(
 		String clientMsgId,
 		HandoffRef handoff,
 		List<MemoryView> memories,
-		boolean nothingSaved
+		boolean nothingSaved,
+		SkillDraftView skillDraft,
+		boolean nothingDrafted
 ) {
 
 	/**
@@ -86,7 +90,7 @@ public record MsgItem(
 	/** pyl_json은 종류마다 담는 것이 달라, AGENT만 에이전트 표시로·HUMAN만 이어받은 답변으로·SYSTEM만 입퇴장 줄로 읽는다. */
 	static MsgItem from(Msg msg, String authorSubject, String authorDisplayName, List<MsgFileView> attachments,
 			Membership membership, Approval approval, boolean askable, UUID askedMsgId,
-			List<MemoryView> memories, ObjectMapper objectMapper) {
+			List<MemoryView> memories, SkillDraftView skillDraft, ObjectMapper objectMapper) {
 		return new MsgItem(msg.getId(), msg.getSeq(), msg.getAthKind().name(), msg.getStatus().name(),
 				msg.getContent(), authorSubject, authorDisplayName, msg.getCreatedAt(), msg.getCompletedAt(),
 				attachments, Citation.fromSrcJson(objectMapper, msg.getSrcJson()),
@@ -94,7 +98,9 @@ public record MsgItem(
 				membership, approval, askable, askedMsgId, msg.getClientMsgId(),
 				msg.getAthKind() == AthKind.HUMAN ? HandoffRef.fromPylJson(objectMapper, msg.getPylJson()) : null, memories,
 				// 중지하는 사이에 저장이 끝났으면 적어 둔 값보다 실제로 있는 기억이 맞다.
-				msg.getAthKind() == AthKind.AGENT && memories.isEmpty() && AnswerTrace.nothingSaved(objectMapper, msg.getPylJson()));
+				msg.getAthKind() == AthKind.AGENT && memories.isEmpty() && AnswerTrace.nothingSaved(objectMapper, msg.getPylJson()),
+				skillDraft,
+				msg.getAthKind() == AthKind.AGENT && skillDraft == null && AnswerTrace.nothingDrafted(objectMapper, msg.getPylJson()));
 	}
 
 }

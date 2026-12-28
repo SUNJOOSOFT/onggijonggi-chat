@@ -7,6 +7,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import org.slf4j.Logger;
@@ -77,6 +78,41 @@ class DocumentGrades {
 		return found;
 	}
 
+	/**
+	 * 읽은 버전으로 정하는 조직 스킬(#540)의 등급. 정해지지 않은 것은 결과에 없다. AI는 현재 버전만 판정하므로, 판정되지 않은 채 새 버전이 나온
+	 * 버전은 계속 정해지지 않는다. 지운 스킬도 판정은 남아 있어 같은 규칙으로 정하고, 정할 수 없으면 서류철처럼 기밀로 본다.
+	 */
+	Map<SeenGrade.SkillRead, Grade> skills(Collection<SeenGrade.SkillRead> reads) {
+		Map<SeenGrade.SkillRead, Grade> found = new HashMap<>();
+		if (reads.isEmpty()) return found;
+		List<SeenGrade.SkillRead> asked = List.copyOf(reads);
+		jdbc.query("""
+				select r.n, t.grd, s.hmn_grd, case when s.chc_ver = r.ver then s.chc_grd end as chc_grd, s.cur_ver = r.ver as cur, s.status
+				from unnest(?, ?) with ordinality as r(id, ver, n)
+				join knw_skl s on s.id = r.id
+				left join knw_skl_tag t on t.skl_id = r.id and t.ver = r.ver""",
+				statement -> {
+					statement.setArray(1, statement.getConnection().createArrayOf("uuid", asked.stream().map(SeenGrade.SkillRead::skill).toArray()));
+					statement.setArray(2, statement.getConnection().createArrayOf("integer", asked.stream().map(SeenGrade.SkillRead::version).toArray()));
+				},
+				(ResultSet rs) -> {
+					SeenGrade.SkillRead read = asked.get(rs.getInt("n") - 1);
+					Grade settled = settled(read, grade(rs.getString("grd")), grade(rs.getString("hmn_grd")), grade(rs.getString("chc_grd")),
+							rs.getBoolean("cur"));
+					if (settled == null && rs.getString("status").equals("DELETED")) settled = Grade.SECRET;
+					if (settled != null) found.put(read, settled);
+				});
+		return found;
+	}
+
+	/** judged와 checked는 읽은 버전의 것이고, picked는 스킬에 지금 고른 등급이다. */
+	private Grade settled(SeenGrade.SkillRead read, Grade judged, Grade picked, Grade checked, boolean current) {
+		// 읽을 때 고른 등급은 floor에 있다. 지금 고른 등급과 견주면 나중에 바꾼 등급이 앞 답변까지 바꾼다.
+		if (read.picked()) return judged;
+		// 태깅이 꺼진 배포는 판정을 기다리지 않지만, 읽은 뒤 글이 바뀌었으면 고른 등급은 다른 글을 본 것이다.
+		return new KnowledgeGrade(judged, picked, checked, settings.taggingEnabled() || !current, false).settled();
+	}
+
 	private Row row(ResultSet rs) throws SQLException {
 		if (rs.getString("status").equals("DELETED")) {
 			// 태그가 정리되므로 지울 때 남긴 등급을 쓴다. 판정 없이 지워졌으면 다시 판정할 수단이 없어 기본 등급으로 본다.
@@ -93,9 +129,11 @@ class DocumentGrades {
 	SeenGrade resolve(SeenGrade seen) {
 		if (!seen.waiting()) return seen;
 		try {
-			return seen.resolved(find(seen.unjudged())).knowledgeResolved(knowledge(seen.unjudgedKnowledge()));
+			return seen.resolved(find(seen.unjudged())).knowledgeResolved(knowledge(seen.unjudgedKnowledge()))
+					.skillsResolved(skills(seen.unjudgedSkills()));
 		} catch (RuntimeException error) {
-			log.error("문서 등급 조회 실패 — 판정 전으로 적는다 count={}", seen.unjudged().size() + seen.unjudgedKnowledge().size(), error);
+			log.error("문서 등급 조회 실패 — 판정 전으로 적는다 count={}",
+					seen.unjudged().size() + seen.unjudgedKnowledge().size() + seen.unjudgedSkills().size(), error);
 			return seen;
 		}
 	}

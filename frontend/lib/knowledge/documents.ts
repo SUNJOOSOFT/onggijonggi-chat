@@ -150,12 +150,17 @@ export const isUnchanged = (
 ) => picked === target && (grade === 'PENDING' || grade === picked);
 
 /** 지금 버전의 AI 판정 한 줄. 판정하지 않는 배포이거나 아직 처리 중이면 null이다. */
-export function describeJudgment(
+export const describeJudgment = (
   { current, grading }: KnowledgeDocument,
   names: Record<Grade, string>,
+) => (current === null ? null : judgmentOf(grading, names));
+
+/** 서류철의 지금 버전이나 스킬의 AI 판정 한 줄. 판정하지 않는 배포면 null이다. */
+export function judgmentOf(
+  { judged, reason, error, nextAt }: KnowledgeGrading,
+  names: Record<Grade, string>,
 ): string | null {
-  const { judged, reason, error, nextAt } = grading;
-  if (judged === null || current === null) return null;
+  if (judged === null) return null;
   if (judged !== 'PENDING')
     return `AI 판정: ${names[judged]}${reason ? ` — ${reason}` : ''}`;
   if (error === null) return 'AI 판정: 기다리는 중';

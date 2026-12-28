@@ -16,6 +16,7 @@ import com.onggijonggi.common.authz.WorkspaceNode;
 import com.onggijonggi.common.authz.WorkspaceNodeKind;
 import com.onggijonggi.common.authz.WorkspaceNodeRepository;
 import com.onggijonggi.common.authz.WorkspaceNodeStatus;
+import com.onggijonggi.common.document.Grade;
 import com.onggijonggi.common.knowledge.KnowledgeRequestConflictException;
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -112,7 +113,7 @@ class KnowledgeSkillPostgresTest {
 	// ------------------------------------------------------------------ 만들기와 글
 
 	@Test void aSkillIsStoredWithItsFirstVersionAndRecord() {
-		var saved = service.create(tenantKey, admin, UUID.randomUUID(), sales, " purchase-check ", Set.of("law", "common"), " 품의 확인 ",
+		var saved = service.create(tenantKey, admin, UUID.randomUUID(), sales, " purchase-check ", Set.of("law", "common"), Grade.INTERNAL, " 품의 확인 ",
 				"품의를 물으면 쓴다", "\uFEFF1. 금액을 본다.\r\n\t- 삼백만 원\n");
 
 		assertThat(saved).extracting(KnowledgeSkillsView.Skill::nodeId, KnowledgeSkillsView.Skill::name, KnowledgeSkillsView.Skill::agents,
@@ -126,7 +127,7 @@ class KnowledgeSkillPostgresTest {
 			assertThat(row.get("wrk_node_id")).isEqualTo(sales);
 			assertThat(row.get("act_user_id")).isEqualTo(admin.userId());
 			assertThat(row.get("bfr")).isNull();
-			assertThat(row.get("aft")).isEqualTo("{\"agents\":[\"common\",\"law\"],\"description\":\"품의를 물으면 쓴다\",\"label\":\"품의 확인\","
+			assertThat(row.get("aft")).isEqualTo("{\"agents\":[\"common\",\"law\"],\"description\":\"품의를 물으면 쓴다\",\"grade\":\"INTERNAL\",\"label\":\"품의 확인\","
 					+ "\"name\":\"purchase-check\",\"nodeId\":\"" + sales + "\",\"status\":\"ACTIVE\",\"version\":1}");
 			assertThat(row.get("aft_content_hash")).isEqualTo(AgentDefinitions.sha256(saved.body()));
 		});
@@ -170,8 +171,8 @@ class KnowledgeSkillPostgresTest {
 		for (String description : List.of("", "두\n줄", "탭\t문자", "가".repeat(1025)))
 			code("SKILL_DESCRIPTION_INVALID", () -> write("이름", description, "본문"));
 		for (String body : List.of(" \n", "널\0", "벨\u0007", "가".repeat(6001))) code("SKILL_BODY_INVALID", () -> write("이름", "설명", body));
-		status(HttpStatus.BAD_REQUEST, () -> service.create(tenantKey, admin, UUID.randomUUID(), sales, null, Set.of(), "이름", "설명", "본문"));
-		status(HttpStatus.BAD_REQUEST, () -> service.create(tenantKey, admin, UUID.randomUUID(), sales, null, Set.of("hr"), "이름", "설명", "본문"));
+		status(HttpStatus.BAD_REQUEST, () -> service.create(tenantKey, admin, UUID.randomUUID(), sales, null, Set.of(), Grade.NORMAL, "이름", "설명", "본문"));
+		status(HttpStatus.BAD_REQUEST, () -> service.create(tenantKey, admin, UUID.randomUUID(), sales, null, Set.of("hr"), Grade.NORMAL, "이름", "설명", "본문"));
 		assertThat(audits()).isEmpty();
 
 		assertThat(write("🙂".repeat(60), "🙂".repeat(1024), "🙂".repeat(6000)).version()).isEqualTo(1);
@@ -230,7 +231,10 @@ class KnowledgeSkillPostgresTest {
 		service.setEnabled(tenantKey, made.id(), admin, UUID.randomUUID(), true);
 		UUID deleting = UUID.randomUUID();
 
-		assertThat(service.save(tenantKey, made.id(), admin, saving, 1, "이름", "설명", "둘째").version()).isEqualTo(2);
+		assertThat(service.save(tenantKey, made.id(), admin, saving, 1, "이름", "설명", "둘째")).satisfies(saved -> {
+			assertThat(saved.version()).isEqualTo(2);
+			assertThat(saved.skill()).as("지금의 모습").extracting(KnowledgeSkillsView.Skill::version, KnowledgeSkillsView.Skill::body).containsExactly(3, "셋째");
+		});
 		assertThat(service.setEnabled(tenantKey, made.id(), admin, disabling, false).status()).isEqualTo("ACTIVE");
 		service.delete(tenantKey, made.id(), admin, deleting);
 		service.delete(tenantKey, made.id(), admin, deleting);
@@ -260,11 +264,11 @@ class KnowledgeSkillPostgresTest {
 	@Test void marksNodeAndStateChangeWithBothValuesRecorded() {
 		UUID skill = create(sales, "budget").id();
 		assertThat(service.changeAgents(tenantKey, skill, admin, UUID.randomUUID(), Set.of("fin", "law")).agents()).containsExactly("fin", "law");
-		assertThat(service.move(tenantKey, skill, admin, UUID.randomUUID(), common).nodeId()).isEqualTo(common);
+		assertThat(service.move(tenantKey, skill, admin, UUID.randomUUID(), common, null).nodeId()).isEqualTo(common);
 		assertThat(service.setEnabled(tenantKey, skill, admin, UUID.randomUUID(), false).status()).isEqualTo("DISABLED");
 		assertThat(service.setEnabled(tenantKey, skill, admin, UUID.randomUUID(), true).status()).isEqualTo("ACTIVE");
 		code("SKILL_STATE_CONFLICT", () -> service.changeAgents(tenantKey, skill, admin, UUID.randomUUID(), Set.of("law", "fin")));
-		code("SKILL_STATE_CONFLICT", () -> service.move(tenantKey, skill, admin, UUID.randomUUID(), common));
+		code("SKILL_ALREADY_THERE", () -> service.move(tenantKey, skill, admin, UUID.randomUUID(), common, null));
 		code("SKILL_STATE_CONFLICT", () -> service.setEnabled(tenantKey, skill, admin, UUID.randomUUID(), true));
 		assertThat(service.list(tenantKey, sales).skills()).isEmpty();
 		assertThat(service.list(tenantKey, common).skills()).hasSize(1);
@@ -389,7 +393,7 @@ class KnowledgeSkillPostgresTest {
 		UUID skill = create(sales, "budget").id();
 		for (UUID node : List.of(root.getId(), closed)) {
 			code("SKILL_NODE_NOT_ATTACHABLE", () -> create(node, null));
-			code("SKILL_NODE_NOT_ATTACHABLE", () -> service.move(tenantKey, skill, admin, UUID.randomUUID(), node));
+			code("SKILL_NODE_NOT_ATTACHABLE", () -> service.move(tenantKey, skill, admin, UUID.randomUUID(), node, null));
 			assertThatThrownBy(() -> jdbc.update("update knw_skl set wrk_node_id = ? where id = ?", node, skill))
 					.hasMessageContaining("requires an active non-root workspace node");
 			// 사용하지 않는 스킬도 꺼진 노드로는 옮기지 못한다.
@@ -409,7 +413,7 @@ class KnowledgeSkillPostgresTest {
 
 		switch (cleared) {
 			case "삭제" -> service.delete(tenantKey, skill, admin, UUID.randomUUID());
-			case "이동" -> service.move(tenantKey, skill, admin, UUID.randomUUID(), dev);
+			case "이동" -> service.move(tenantKey, skill, admin, UUID.randomUUID(), dev, null);
 			default -> service.setEnabled(tenantKey, skill, admin, UUID.randomUUID(), false);
 		}
 		workspaces.deactivateSubtree(manager(), sales);
@@ -419,7 +423,7 @@ class KnowledgeSkillPostgresTest {
 			code("SKILL_NODE_NOT_ATTACHABLE", () -> service.setEnabled(tenantKey, skill, admin, UUID.randomUUID(), true));
 			assertThatThrownBy(() -> jdbc.update("update knw_skl set status = 'ACTIVE' where id = ?", skill))
 					.hasMessageContaining("requires an active non-root workspace node");
-			assertThat(service.move(tenantKey, skill, admin, UUID.randomUUID(), dev).nodeId()).as("켜진 노드로 옮기면 다시 쓸 수 있다").isEqualTo(dev);
+			assertThat(service.move(tenantKey, skill, admin, UUID.randomUUID(), dev, null).nodeId()).as("켜진 노드로 옮기면 다시 쓸 수 있다").isEqualTo(dev);
 			assertThat(service.setEnabled(tenantKey, skill, admin, UUID.randomUUID(), true).status()).isEqualTo("ACTIVE");
 		}
 	}
@@ -515,11 +519,11 @@ class KnowledgeSkillPostgresTest {
 	}
 
 	private KnowledgeSkillsView.Skill create(String key, UUID request, UUID node, String name) {
-		return service.create(key, admin, request, node, name, Set.of("common"), "이름", "설명", "본문");
+		return service.create(key, admin, request, node, name, Set.of("common"), Grade.NORMAL, "이름", "설명", "본문");
 	}
 
 	private KnowledgeSkillsView.Skill write(String label, String description, String body) {
-		return service.create(tenantKey, admin, UUID.randomUUID(), sales, null, Set.of("common"), label, description, body);
+		return service.create(tenantKey, admin, UUID.randomUUID(), sales, null, Set.of("common"), Grade.NORMAL, label, description, body);
 	}
 
 	private KnowledgeSkillsView.Saved save(UUID skill, int expected, String body) {

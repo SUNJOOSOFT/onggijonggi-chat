@@ -67,6 +67,7 @@
 | `direct` | 1:1 |
 | `description` | 설명 |
 | `document` | 문서 |
+| `draft` | 초안 |
 | `embedding` | 임베딩 |
 | `end` | 종료 |
 | `ended` | 종료됨 |

@@ -9,6 +9,29 @@ import { toast } from 'sonner';
 import { RbacApiError } from '@/lib/api/rbac-management';
 import { messageOf } from './management-controls';
 
+const POLL_MS = 10_000;
+
+/** active인 동안 방 문서 화면과 같은 간격으로 다시 읽는다. 가려진 탭은 쉬고, 다시 보이면 바로 읽는다. */
+export function usePoll(
+  active: boolean,
+  idle: () => boolean,
+  refresh: () => Promise<void>,
+) {
+  useEffect(() => {
+    if (!active) return;
+    const poll = () => {
+      if (document.visibilityState === 'hidden') return;
+      if (idle()) void refresh();
+    };
+    const timer = setInterval(poll, POLL_MS);
+    document.addEventListener('visibilitychange', poll);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', poll);
+    };
+  }, [active, idle, refresh]);
+}
+
 export function useKnowledgeList<T>({
   read,
   unread,
@@ -84,11 +107,11 @@ export function useKnowledgeList<T>({
     setNotice('');
   }
 
-  /** title은 무엇을 바꾸는지다. leaves는 창을 연 버튼이 바꾼 뒤에 남지 않는지다. */
-  async function change(
+  /** title은 무엇을 바꾸는지, done은 바꾼 뒤의 말이다. leaves는 창을 연 버튼이 바꾼 뒤에 남지 않는지다. */
+  async function change<R>(
     title: string,
-    action: () => Promise<unknown>,
-    done: string,
+    action: () => Promise<R>,
+    done: string | ((result: R) => string),
     leaves = false,
   ) {
     if (writing.current) return;
@@ -99,10 +122,10 @@ export function useKnowledgeList<T>({
     setBusy(true);
     clear();
     try {
-      await action();
+      const result = await action();
       leaving.current = leaves;
       onChanged();
-      setNotice(done);
+      setNotice(typeof done === 'string' ? done : done(result));
     } catch (reason) {
       const text = refusal(reason);
       setFailure(text);

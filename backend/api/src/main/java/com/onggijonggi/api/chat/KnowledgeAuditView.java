@@ -1,6 +1,7 @@
 package com.onggijonggi.api.chat;
 
 import com.onggijonggi.common.document.Grade;
+import com.onggijonggi.common.knowledge.KnowledgeTargetKind;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -55,13 +56,14 @@ public final class KnowledgeAuditView {
 	 *
 	 * @param title 서류철의 제목, 지침 칸의 이름(`common`, `fin`, …), 스킬의 보이는 이름. 방 문서와 기억은 방 참여자의 것이라 비우고, 모르는
 	 *        종류도 null이다
+	 * @param gradeOf 등급의 기록이면 무엇의 등급인지. FOLDER나 SKILL이고, 방 문서면 null이다
 	 * @param source 시스템 변경의 출처. 사람이 바꿨으면 null이다
-	 * @param reason 서류철의 등급을 바꾼 이유. 그 밖의 이유는 방 참여자의 글일 수 있어 보내지 않는다
+	 * @param reason 관리자가 서류철이나 스킬의 등급을 바꾸거나 스킬 초안을 반려하며 쓴 이유. 그 밖의 이유는 방 참여자의 글일 수 있어 보내지 않는다
 	 * @param reasonHidden 이유가 있지만 보내지 않았는가
 	 * @param openable 내용을 열어 볼 수 있는가
 	 */
-	public record Change(long seq, String kind, String title, UUID nodeId, String action, String actorName, String source, String reason,
-			boolean reasonHidden, JsonNode before, JsonNode after, Instant createdAt, List<Signal> signals, List<Review> reviews,
+	public record Change(long seq, String kind, String title, KnowledgeTargetKind gradeOf, UUID nodeId, String action, String actorName,
+			String source, String reason, boolean reasonHidden, JsonNode before, JsonNode after, Instant createdAt, List<Signal> signals, List<Review> reviews,
 			ReviewState review, boolean openable) { }
 	public record Review(String name, Instant at) { }
 

@@ -106,6 +106,12 @@ function describeEvent(
       return `새 버전 올림(${versions})`;
     case 'CREATED':
       return `만듦(${attached})`;
+    case 'DRAFTED':
+      return `협업방에서 초안을 만듦(${attached})`;
+    case 'APPROVED':
+      return `초안을 승인함(${[attached, before?.version !== after?.version && `글을 고침 ${versions}`].filter(Boolean).join(' · ')})`;
+    case 'REJECTED':
+      return '초안을 반려함';
     case 'SAVED':
       return `고침(${versions})`;
     case 'RESTORED':

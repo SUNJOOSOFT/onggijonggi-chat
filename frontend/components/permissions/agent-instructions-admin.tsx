@@ -151,6 +151,8 @@ function InstructionEditor({
   const [draft, setDraft] = useState(slot.content);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
+  /** message가 다른 관리자의 저장 때문에 거절된 말인지. */
+  const [refused, setRefused] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const send = useResend();
   const dirty = draft !== base.content;
@@ -177,6 +179,7 @@ function InstructionEditor({
   ) {
     setBusy(true);
     setMessage('');
+    setRefused(false);
     try {
       const { version } = await send(
         `${expectedVersion}:${what}`,
@@ -189,8 +192,10 @@ function InstructionEditor({
     } catch (reason) {
       setMessage(messageOf(reason, unanswered));
       // 다른 관리자의 저장을 읽어 온다. 쓰던 글이 있으면 아래 안내(behind)가 나온다.
-      if (reason instanceof RbacApiError && reason.status === 409)
+      if (reason instanceof RbacApiError && reason.status === 409) {
+        setRefused(true);
         await reload().catch(() => undefined);
+      }
     } finally {
       setBusy(false);
     }
@@ -209,7 +214,11 @@ function InstructionEditor({
         className="min-h-40"
         value={draft}
         readOnly={busy}
-        onChange={(event) => setDraft(event.target.value)}
+        onChange={(event) => {
+          setDraft(event.target.value);
+          // 아래 안내가 가리고 있던 거절의 말이, 글을 되돌려 안내가 사라질 때 다시 나오지 않게 한다.
+          if (behind) setMessage('');
+        }}
       />
       <div className="flex flex-wrap items-center gap-2 text-sm">
         <Count length={length} limit={limit} />
@@ -266,7 +275,8 @@ function InstructionEditor({
           주세요.
         </p>
       )}
-      {message && (
+      {/* 거절의 말은 새로고침하라고 하고 아래 안내는 이어서 쓰라고 한다. 안내가 나오면 안내만 보인다. 되돌리기의 실패는 그대로 보인다. */}
+      {message && !(refused && dirty && behind) && (
         <p role="status" className="text-sm">
           {message}
         </p>

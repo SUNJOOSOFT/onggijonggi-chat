@@ -15,9 +15,15 @@ import java.util.function.Supplier;
  * @param experts     이 스킬을 쓰는 전문가
  * @param body        업무 절차 본문을 돌려준다. 조직 스킬은 부를 때 DB에서 읽어, 늦거나 실패할 수 있다.
  * @param version     내장 스킬은 본문의 SHA-256, 조직 스킬은 `<스킬 id>:<버전 번호>`. 지운 스킬의 이름은 다시 쓸 수 있어 id를 함께 적는다.
+ * @param seen        본문을 읽은 답변이 물려받을 등급. 내장 스킬은 회사 자료가 아니라 없다(NONE).
  */
 record SkillDefinition(String name, String label, String description, boolean common, Set<Agent> experts, Supplier<String> body,
-		String version) {
+		String version, SeenGrade seen) {
+
+	/** 등급이 없는 스킬. */
+	SkillDefinition(String name, String label, String description, boolean common, Set<Agent> experts, Supplier<String> body, String version) {
+		this(name, label, description, common, experts, body, version, SeenGrade.NONE);
+	}
 
 	/** 본문을 이미 읽어 둔 스킬. */
 	SkillDefinition(String name, String label, String description, boolean common, Set<Agent> experts, String body, String version) {

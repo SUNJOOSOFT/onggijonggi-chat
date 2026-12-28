@@ -2,6 +2,7 @@ package com.onggijonggi.api.chat;
 
 import com.onggijonggi.api.auth.CurrentActor;
 import com.onggijonggi.api.auth.CurrentActorProvider;
+import com.onggijonggi.common.document.Grade;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
 import java.util.List;
@@ -43,13 +44,21 @@ public class KnowledgeSkillController {
 	}
 
 	/** name을 비우면 서버가 만든다. */
-	public record CreateRequest(@NotNull UUID requestId, @NotNull UUID nodeId, String name, @NotNull Set<String> agents, @NotNull String label,
-			@NotNull String description, @NotNull String body) { }
+	public record CreateRequest(@NotNull UUID requestId, @NotNull UUID nodeId, String name, @NotNull Set<String> agents, @NotNull Grade grade,
+			@NotNull String label, @NotNull String description, @NotNull String body) { }
+	/** expectedNodeId는 화면이 보인 조직이다. */
+	public record ApproveRequest(@NotNull UUID requestId, @NotNull UUID expectedNodeId, @NotNull Integer expectedVersion, @NotNull Grade grade,
+			@NotNull String label, @NotNull String description, @NotNull String body) { }
+	public record RejectRequest(@NotNull UUID requestId, @NotNull String reason) { }
+	/** version과 expected로 시작하는 셋은 화면이 보고 있던 값이다(KnowledgeDocumentView.Grading). */
+	public record GradeRequest(@NotNull UUID requestId, @NotNull Grade grade, @NotNull Integer version, @NotNull String expected,
+			Grade expectedPicked, String expectedJudged, String reason) { }
 	public record SaveRequest(@NotNull UUID requestId, @NotNull Integer expectedVersion, @NotNull String label, @NotNull String description,
 			@NotNull String body) { }
 	public record RestoreRequest(@NotNull UUID requestId, @NotNull Integer expectedVersion, @NotNull Integer version) { }
 	public record AgentsRequest(@NotNull UUID requestId, @NotNull Set<String> agents) { }
-	public record MoveRequest(@NotNull UUID requestId, @NotNull UUID nodeId) { }
+	/** expectedStatus는 초안 화면만 보낸다(DRAFT). 있으면 지금 상태가 그것일 때만 옮긴다. */
+	public record MoveRequest(@NotNull UUID requestId, @NotNull UUID nodeId, String expectedStatus) { }
 	public record EnabledRequest(@NotNull UUID requestId, @NotNull Boolean enabled) { }
 
 	@GetMapping
@@ -57,11 +66,46 @@ public class KnowledgeSkillController {
 		return as(actor -> skills.list(tenantKey, nodeId));
 	}
 
+	/** 승인을 기다리는 초안과 등급을 확인할 스킬. 회사 전체에서 모은다. */
+	@GetMapping("/review")
+	public Mono<KnowledgeSkillsView.Review> review(@PathVariable String tenantKey) {
+		return as(actor -> skills.review(tenantKey));
+	}
+
+	@GetMapping("/{skillId}/draft")
+	public Mono<KnowledgeSkillsView.DraftDetail> draft(@PathVariable String tenantKey, @PathVariable UUID skillId) {
+		return as(actor -> skills.draft(tenantKey, skillId, actor))
+				.flatMap(draft -> names.ofUsers(List.of(draft.userId())).map(found -> draft.withUserName(found.get(draft.userId()))));
+	}
+
+	@PostMapping("/{skillId}/approve")
+	public Mono<KnowledgeSkillsView.Skill> approve(@PathVariable String tenantKey, @PathVariable UUID skillId,
+			@Valid @RequestBody ApproveRequest request) {
+		return as(actor -> skills.approve(tenantKey, skillId, actor, request.requestId(), request.expectedNodeId(), request.expectedVersion(),
+				request.grade(), request.label(), request.description(), request.body()));
+	}
+
+	@PostMapping("/{skillId}/reject")
+	@ResponseStatus(HttpStatus.NO_CONTENT)
+	public Mono<Void> reject(@PathVariable String tenantKey, @PathVariable UUID skillId, @Valid @RequestBody RejectRequest request) {
+		return actors.currentActor().flatMap(actor -> Mono
+				.<Void>fromRunnable(() -> skills.reject(tenantKey, skillId, actor, request.requestId(), request.reason()))
+				.subscribeOn(Schedulers.boundedElastic()));
+	}
+
+	@PutMapping("/{skillId}/grade")
+	public Mono<KnowledgeSkillsView.Skill> changeGrade(@PathVariable String tenantKey, @PathVariable UUID skillId,
+			@Valid @RequestBody GradeRequest request) {
+		var change = new KnowledgeGradeChange(request.requestId(), request.grade(), request.version().toString(), request.expected(),
+				request.expectedPicked(), request.expectedJudged(), request.reason());
+		return as(actor -> skills.changeGrade(tenantKey, skillId, actor, change));
+	}
+
 	@PostMapping
 	@ResponseStatus(HttpStatus.CREATED)
 	public Mono<KnowledgeSkillsView.Skill> create(@PathVariable String tenantKey, @Valid @RequestBody CreateRequest request) {
 		return as(actor -> skills.create(tenantKey, actor, request.requestId(), request.nodeId(), request.name(), request.agents(),
-				request.label(), request.description(), request.body()));
+				request.grade(), request.label(), request.description(), request.body()));
 	}
 
 	@PutMapping("/{skillId}/content")
@@ -84,7 +128,7 @@ public class KnowledgeSkillController {
 
 	@PutMapping("/{skillId}/node")
 	public Mono<KnowledgeSkillsView.Skill> move(@PathVariable String tenantKey, @PathVariable UUID skillId, @Valid @RequestBody MoveRequest request) {
-		return as(actor -> skills.move(tenantKey, skillId, actor, request.requestId(), request.nodeId()));
+		return as(actor -> skills.move(tenantKey, skillId, actor, request.requestId(), request.nodeId(), request.expectedStatus()));
 	}
 
 	@PutMapping("/{skillId}/enabled")

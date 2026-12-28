@@ -168,7 +168,7 @@ class KnowledgeDocumentHttpTest {
 
 		verify(documents).changeAgents(eq("acme"), eq(document), any(), eq(request), eq(Set.of("sol")));
 		verify(documents).move(eq("acme"), eq(document), any(), eq(request), eq(node));
-		verify(documents).changeGrade(eq("acme"), eq(document), any(), eq(new KnowledgeDocumentService.GradeChange(request, Grade.NORMAL, version,
+		verify(documents).changeGrade(eq("acme"), eq(document), any(), eq(new KnowledgeGradeChange(request, Grade.NORMAL, version.toString(),
 				"SECRET", Grade.INTERNAL, "SECRET", "공개된 자료")));
 		verify(documents).reprocess("acme", document, version);
 		verify(documents).delete(eq("acme"), eq(document), any(), eq(request));
