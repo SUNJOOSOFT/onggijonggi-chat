@@ -145,7 +145,7 @@ class KnowledgeSkillHttpTest {
 		when(names.ofUsers(List.of(writer))).thenReturn(Mono.just(Map.of(writer, "황정민 대리")));
 		when(skills.versions("acme", skill))
 				.thenReturn(List.of(new KnowledgeSkillsView.Version(2, "예산", "설명", "본문", 1, writer, null, now)));
-		when(skills.history("acme", skill)).thenReturn(List.of(new KnowledgeDocumentView.Event(17, "DISABLED", writer, null, null, null, now)));
+		when(skills.history("acme", skill)).thenReturn(List.of(new KnowledgeDocumentView.Event(17, "DISABLED", writer, null, null, null, null, null, now)));
 
 		send(HttpMethod.GET, "/" + skill + "/versions", null).expectStatus().isOk().expectBody().jsonPath("$[0].userName").isEqualTo("황정민 대리")
 				.jsonPath("$[0].body").isEqualTo("본문").jsonPath("$[0].restoredFrom").isEqualTo(1);

@@ -61,8 +61,11 @@ describe('서류철 근거(이슈 #537)', () => {
     expect(citationKey({ ...knowledge, chunkId: null })).toBe('k1');
   });
 
-  it('등급은 매기기 전이라 값이 와도 보이지 않는다', () => {
-    expect(citationGrade(knowledge, [])).toBeNull();
+  it('답할 때의 등급을 쓰고, 등급이 없던 과거 근거는 방 문서 목록에서 찾지 않는다', () => {
+    const documents = [{ id: 'k1', grade: 'SECRET' as const }];
+    expect(citationGrade(knowledge, [])).toBe('SECRET');
+    expect(topGrade([knowledge], [])).toBe('SECRET');
+    expect(citationGrade({ ...knowledge, grade: null }, documents)).toBeNull();
   });
 });
 

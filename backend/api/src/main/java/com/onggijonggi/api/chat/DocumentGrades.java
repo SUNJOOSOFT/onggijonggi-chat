@@ -2,12 +2,12 @@ package com.onggijonggi.api.chat;
 
 import com.onggijonggi.common.document.DocumentGrade;
 import com.onggijonggi.common.document.Grade;
+import com.onggijonggi.common.document.KnowledgeGrade;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -18,7 +18,7 @@ import org.springframework.stereotype.Service;
 /**
  * Class Name : DocumentGrades.java
  * Description : 방 문서의 지금 등급을 읽는다(#544). AI 판정은 현재 회차(검색 범위 searchScope와 같은 정의)의 태그에서, 사람이 정한 등급은
- *               문서에서 가져온다. 방 접근은 확인하지 않는다 — 부르는 쪽이 먼저 확인한다.
+ *               문서에서 가져온다. 답변이 본 서류철의 등급(#545)도 여기서 읽는다. 방 접근은 확인하지 않는다 — 부르는 쪽이 먼저 확인한다.
  */
 @Service
 @EnableConfigurationProperties(GradeProperties.class)
@@ -58,6 +58,25 @@ class DocumentGrades {
 		return found;
 	}
 
+	/**
+	 * 서류철의 지금 최종 등급. 정해지지 않은 것은 결과에 없다. 지운 서류철은 지울 때의 등급이고, 정해지지 않은 채 지웠으면 다시 정할 길이 없어
+	 * 기밀로 본다.
+	 */
+	Map<UUID, Grade> knowledge(Collection<UUID> documents) {
+		Map<UUID, Grade> found = new HashMap<>();
+		if (documents.isEmpty()) return found;
+		jdbc.query("select " + KnowledgeGrade.COLUMNS + ", d.id, d.status, d.last_grd from knw_doc d"
+				+ " left join knw_doc_tag t on t.ver_id = d.cur_ver_id where d.id = any(?)",
+				statement -> statement.setArray(1, statement.getConnection().createArrayOf("uuid", documents.toArray())),
+				(ResultSet rs) -> {
+					Grade last = grade(rs.getString("last_grd"));
+					Grade now = rs.getString("status").equals("DELETED") ? (last == null ? Grade.SECRET : last)
+							: KnowledgeGrade.read(rs, settings.taggingEnabled()).settled();
+					if (now != null) found.put(rs.getObject("id", UUID.class), now);
+				});
+		return found;
+	}
+
 	private Row row(ResultSet rs) throws SQLException {
 		if (rs.getString("status").equals("DELETED")) {
 			// 태그가 정리되므로 지울 때 남긴 등급을 쓴다. 판정 없이 지워졌으면 다시 판정할 수단이 없어 기본 등급으로 본다.
@@ -72,12 +91,11 @@ class DocumentGrades {
 
 	/** 아직 모르는 문서의 등급을 지금 값으로 푼다. 조회가 실패하면 판정 전으로 둔 채 돌려준다 — 답변·출력을 남기는 일은 막지 않는다. */
 	SeenGrade resolve(SeenGrade seen) {
-		Set<UUID> unjudged = seen.unjudged();
-		if (unjudged.isEmpty()) return seen;
+		if (!seen.waiting()) return seen;
 		try {
-			return seen.resolved(find(unjudged));
+			return seen.resolved(find(seen.unjudged())).knowledgeResolved(knowledge(seen.unjudgedKnowledge()));
 		} catch (RuntimeException error) {
-			log.error("문서 등급 조회 실패 — 판정 전으로 적는다 count={}", unjudged.size(), error);
+			log.error("문서 등급 조회 실패 — 판정 전으로 적는다 count={}", seen.unjudged().size() + seen.unjudgedKnowledge().size(), error);
 			return seen;
 		}
 	}

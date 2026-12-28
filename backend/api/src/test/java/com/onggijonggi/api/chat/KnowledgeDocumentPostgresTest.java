@@ -28,6 +28,7 @@ import com.onggijonggi.common.authz.WorkspaceNode;
 import com.onggijonggi.common.authz.WorkspaceNodeKind;
 import com.onggijonggi.common.authz.WorkspaceNodeRepository;
 import com.onggijonggi.common.authz.WorkspaceNodeStatus;
+import com.onggijonggi.common.document.Grade;
 import com.onggijonggi.common.knowledge.KnowledgeRequestConflictException;
 import com.onggijonggi.common.user.AppUserRepository;
 import java.nio.charset.StandardCharsets;
@@ -135,7 +136,7 @@ class KnowledgeDocumentPostgresTest {
 	// ------------------------------------------------------------------ 등록
 
 	@Test void registrationStoresTheDocumentVersionRunAndRecordTogetherAndClearsTheCleanupReference() {
-		var saved = service.register(tenantKey, admin, UUID.randomUUID(), sales, "  예산 규정 ", Set.of("law", "common", "fin"), "예산.docx", FIRST);
+		var saved = service.register(tenantKey, admin, UUID.randomUUID(), sales, "  예산 규정 ", Set.of("law", "common", "fin"), Grade.INTERNAL, "예산.docx", FIRST);
 
 		assertThat(saved.nodeId()).isEqualTo(sales);
 		assertThat(saved.title()).isEqualTo("예산 규정");
@@ -217,11 +218,12 @@ class KnowledgeDocumentPostgresTest {
 		service.delete(tenantKey, register(dev, FIRST).id(), admin, UUID.randomUUID());
 		register(sub, FIRST);
 
-		assertThat(service.nodes(tenantKey)).isEqualTo(new KnowledgeNodesView(10 * 1024 * 1024, List.of(
+		assertThat(service.nodes(tenantKey)).isEqualTo(new KnowledgeNodesView(10 * 1024 * 1024,
+				Map.of(Grade.NORMAL, "일반", Grade.INTERNAL, "대외비", Grade.SECRET, "기밀"), List.of(
 				new KnowledgeNodesView.Node(common, null, "공통", true, 0, 0),
 				new KnowledgeNodesView.Node(sub, sales, "a-sub", false, 1, 0),
 				new KnowledgeNodesView.Node(dev, null, "dev", false, 0, 0),
-				new KnowledgeNodesView.Node(sales, null, "sales", false, 2, 0))));
+				new KnowledgeNodesView.Node(sales, null, "sales", false, 2, 0)), List.of()));
 		assertThat(service.nodes(otherKey).nodes()).as("다른 회사의 노드는 섞이지 않는다").isEmpty();
 
 		status(HttpStatus.NOT_FOUND, () -> service.nodes("없는-회사"));
@@ -244,9 +246,9 @@ class KnowledgeDocumentPostgresTest {
 		Set<String> withNull = new java.util.HashSet<>(Set.of("sol"));
 		withNull.add(null);
 		for (Set<String> agents : List.of(Set.<String>of(), Set.of("hr"), Set.of("SOL"), withNull))
-			status(HttpStatus.BAD_REQUEST, () -> service.register(tenantKey, admin, UUID.randomUUID(), sales, "제목", agents, "a.txt", FIRST));
+			status(HttpStatus.BAD_REQUEST, () -> service.register(tenantKey, admin, UUID.randomUUID(), sales, "제목", agents, Grade.NORMAL, "a.txt", FIRST));
 		for (String title : List.of("", "  ", "\u00a0\u3000", "a\u0000b", "가".repeat(256)))
-			status(HttpStatus.BAD_REQUEST, () -> service.register(tenantKey, admin, UUID.randomUUID(), sales, title, Set.of("sol"), "a.txt", FIRST));
+			status(HttpStatus.BAD_REQUEST, () -> service.register(tenantKey, admin, UUID.randomUUID(), sales, title, Set.of("sol"), Grade.NORMAL, "a.txt", FIRST));
 		status(HttpStatus.BAD_REQUEST, () -> register(sales, "../a.txt", FIRST));
 		status(HttpStatus.BAD_REQUEST, () -> register(sales, "a.txt", new byte[0]));
 		status(HttpStatus.UNSUPPORTED_MEDIA_TYPE, () -> register(sales, "a.exe", FIRST));
@@ -587,7 +589,7 @@ class KnowledgeDocumentPostgresTest {
 				row -> row.get("bfr"), row -> row.get("aft"), row -> row.get("bfr_content_hash"), row -> row.get("aft_content_hash"))
 				.containsExactly(
 						org.assertj.core.groups.Tuple.tuple("REGISTERED", sales, admin.userId(), null,
-								"{\"agents\":[\"sol\"],\"nodeId\":\"" + sales + "\",\"title\":\"제목\",\"version\":1}", null, hash(FIRST)),
+								"{\"agents\":[\"sol\"],\"grade\":\"NORMAL\",\"nodeId\":\"" + sales + "\",\"title\":\"제목\",\"version\":1}", null, hash(FIRST)),
 						org.assertj.core.groups.Tuple.tuple("VERSION_REPLACED", sales, admin.userId(), "{\"version\":1}", "{\"version\":2}",
 								hash(FIRST), hash(SECOND)),
 						org.assertj.core.groups.Tuple.tuple("AGENTS_CHANGED", sales, other.userId(), "{\"agents\":[\"sol\"]}",
@@ -758,11 +760,11 @@ class KnowledgeDocumentPostgresTest {
 	}
 
 	private KnowledgeDocumentView register(UUID request, UUID node, byte[] content) {
-		return service.register(tenantKey, admin, request, node, "제목", Set.of("sol"), "a.txt", content);
+		return service.register(tenantKey, admin, request, node, "제목", Set.of("sol"), Grade.NORMAL, "a.txt", content);
 	}
 
 	private KnowledgeDocumentView register(UUID node, String fileName, byte[] content) {
-		return service.register(tenantKey, admin, UUID.randomUUID(), node, "제목", Set.of("sol"), fileName, content);
+		return service.register(tenantKey, admin, UUID.randomUUID(), node, "제목", Set.of("sol"), Grade.NORMAL, fileName, content);
 	}
 
 	private KnowledgeDocumentView replace(UUID document, byte[] content) {

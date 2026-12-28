@@ -1,6 +1,6 @@
 /********************************************************
  파일명 : documents.test.ts (lib/knowledge)
- 설 명 : 서류철의 상태·실패 이유·전문가 추천·파일 확인 규칙(이슈 #538). 카테고리와 실패 코드는 백엔드에도 적혀 있어, 한쪽만
+ 설 명 : 서류철의 상태·실패 이유·등급(이슈 #545)·전문가 추천·파일 확인 규칙(이슈 #538). 카테고리와 실패 코드는 백엔드에도 적혀 있어, 한쪽만
  고치면 여기서 깨지게 백엔드 파일을 읽어 견준다.
  *********************************************************/
 
@@ -8,14 +8,22 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
-import type { KnowledgeDocument, KnowledgeVersion } from '@/lib/api/knowledge';
+import type {
+  KnowledgeDocument,
+  KnowledgeGrading,
+  KnowledgeVersion,
+} from '@/lib/api/knowledge';
 import {
   CATEGORY_MARKS,
+  blockedReason,
   changedAt,
+  describeJudgment,
   describeStatus,
   failureReason,
   fileProblem,
+  isLowering,
   isProcessing,
+  isUnchanged,
   recommendedMark,
   titleOf,
   titleProblem,
@@ -39,6 +47,19 @@ const version = (
   userName: null,
   createdAt: '2026-12-28T00:00:00Z',
 });
+const names = { NORMAL: '공개', INTERNAL: '사내용', SECRET: '극비' };
+const grading = (
+  overrides: Partial<KnowledgeGrading> = {},
+): KnowledgeGrading => ({
+  grade: 'NORMAL',
+  picked: 'NORMAL',
+  judged: 'NORMAL',
+  reason: null,
+  error: null,
+  nextAt: null,
+  blocked: null,
+  ...overrides,
+});
 const document = (
   current: KnowledgeVersion | null,
   latest: KnowledgeVersion,
@@ -49,6 +70,7 @@ const document = (
   title: '예산 규정',
   agents: ['common'],
   category: null,
+  grading: grading(),
   current,
   latest,
   createdAt: '2026-12-01T00:00:00Z',
@@ -100,6 +122,104 @@ describe('describeStatus', () => {
     expect(status.label).toBe(label);
     expect(status.failures.map((failure) => failure.keeps)).toEqual(keeps);
     expect(isProcessing(target)).toBe(processing);
+  });
+});
+
+describe('등급', () => {
+  const ready = version(2, 'READY');
+  const judging = grading({
+    grade: 'PENDING',
+    judged: 'PENDING',
+    blocked: 'JUDGING',
+  });
+  const withGrading = (value: KnowledgeGrading, current: typeof ready | null) =>
+    document(current, current ?? version(1, 'PROCESSING'), { grading: value });
+
+  it('검색에서 빠졌으면 쓰는 중이라고 하지 않고, 이유를 알린다', () => {
+    for (const [blocked, reason] of [
+      ['NOT_PICKED', '등급을 골라 주세요'],
+      ['SECRET_IN_COMMON', '극비 문서라'],
+      ['JUDGING', '등급 판정 중이라 아직 검색되지 않습니다.'],
+    ] as const) {
+      const target = document(ready, version(3, 'FAILED', 'EMPTY_TEXT'), {
+        grading: grading({ blocked }),
+      });
+      const status = describeStatus(target);
+      expect(status.label).toBe('검색 안 됨(v2) · 새 버전 처리 실패(v3)');
+      expect(status.failures[0].keeps).toBeNull();
+      expect(blockedReason(target, names)).toContain(reason);
+    }
+    expect(blockedReason(document(ready, ready), names)).toBeNull();
+    // 첫 처리가 끝나기 전에는 처리 중이라는 표시로 충분하다.
+    expect(blockedReason(withGrading(judging, null), names)).toBeNull();
+  });
+
+  it('AI 판정과 이유를, 실패했으면 이유와 다음 시도를 알린다', () => {
+    const line = (value: Partial<KnowledgeGrading>, current = ready) =>
+      describeJudgment(withGrading(grading(value), current), names);
+    expect(line({ judged: 'SECRET', reason: '급여가 있다.' })).toBe(
+      'AI 판정: 극비 — 급여가 있다.',
+    );
+    expect(line({ judged: 'SECRET' })).toBe('AI 판정: 극비');
+    expect(line({ judged: 'PENDING' })).toBe('AI 판정: 기다리는 중');
+    expect(line({ judged: null })).toBeNull();
+    const nextAt = '2026-12-28T03:00:00Z';
+    const failed = line({ judged: 'PENDING', error: 'GRADE_MISSING', nextAt });
+    expect(failed).toContain('실패 — AI가 등급을 답하지 않았어요.');
+    expect(failed).toContain(new Date(nextAt).toLocaleString('ko-KR'));
+    expect(line({ judged: 'PENDING', error: 'TAGGING_UNAVAILABLE' })).toContain(
+      '(TAGGING_UNAVAILABLE)',
+    );
+  });
+
+  it.each([
+    // 최종 등급보다 낮으면 낮추기다. 고른 것과 같아도 AI가 올려 두었으면 낮추기다.
+    [
+      { grade: 'SECRET', picked: 'INTERNAL', judged: 'SECRET' },
+      'INTERNAL',
+      true,
+      false,
+    ],
+    [
+      { grade: 'SECRET', picked: 'INTERNAL', judged: 'SECRET' },
+      'SECRET',
+      false,
+      false,
+    ],
+    [
+      { grade: 'INTERNAL', picked: 'INTERNAL', judged: 'NORMAL' },
+      'INTERNAL',
+      false,
+      true,
+    ],
+    // 판정 전이면 고른 등급과, 고르지 않았으면 AI 판정과 견준다(서버와 같은 기준).
+    [
+      { grade: 'PENDING', picked: 'INTERNAL', judged: 'PENDING' },
+      'NORMAL',
+      true,
+      false,
+    ],
+    [
+      { grade: 'PENDING', picked: 'INTERNAL', judged: 'PENDING' },
+      'INTERNAL',
+      false,
+      true,
+    ],
+    [
+      { grade: 'PENDING', picked: null, judged: 'INTERNAL' },
+      'NORMAL',
+      true,
+      false,
+    ],
+    [
+      { grade: 'PENDING', picked: null, judged: 'PENDING' },
+      'NORMAL',
+      false,
+      false,
+    ],
+  ] as const)('%j에서 %s', (value, target, lowering, unchanged) => {
+    expect(isLowering(grading(value), target)).toBe(lowering);
+    expect(isUnchanged(grading(value), target)).toBe(unchanged);
   });
 });
 

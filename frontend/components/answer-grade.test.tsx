@@ -89,6 +89,27 @@ it('근거 목록은 대외비·기밀·판정 전에만 칩을 붙인다', () =
   expect(chipOf('새 문서')).toBe('등급 판정 전');
 });
 
+it('서류철 근거에도 칩과 답변 아래 표시가 붙는다(이슈 #545)', () => {
+  const citations = [
+    {
+      ...cited('급여 규정', 'SECRET'),
+      kind: 'KNOWLEDGE',
+      node: '재무팀',
+      version: 3,
+    },
+  ];
+  render(
+    <>
+      <CitationsPanel state={{ status: 'success', citations }} />
+      <AnswerGradeNote citations={citations} />
+    </>,
+  );
+  expect(screen.getByText('기밀 근거 포함')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: /서류철/ }));
+  const source = screen.getByText('재무팀 · 급여 규정 (v3)').closest('li');
+  expect(source?.querySelector('span')?.textContent).toBe('기밀');
+});
+
 it('1:1은 근거 패널을 내 발화에, 등급 표시를 AI 답변에 붙인다', () => {
   const show = (role: RenderedMessage['role']) =>
     render(

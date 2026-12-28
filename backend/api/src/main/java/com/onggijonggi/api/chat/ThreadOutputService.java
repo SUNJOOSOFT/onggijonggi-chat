@@ -16,6 +16,7 @@ import com.onggijonggi.common.user.AppUserStatus;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.PersistenceContext;
 import java.time.Instant;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -161,26 +162,30 @@ public class ThreadOutputService {
 	private List<ThreadOutputView> views(List<Row> rows) {
 		Map<UUID, SeenGrade> seen = new HashMap<>();
 		rows.stream().filter(row -> row.gradeJson() != null).forEach(row -> seen.put(row.id(), SeenGrade.fromJson(json, row.gradeJson())));
-		var now = currentGrades(seen.values().stream().flatMap(each -> each.unjudged().stream()).collect(Collectors.toSet()));
+		Current now = currentGrades(seen.values());
 		return rows.stream().map(row -> new ThreadOutputView(row.id(), row.fileName(), row.fileKind(), row.fileSize(),
 				row.authorSubject(), row.createdAt(), grade(seen.get(row.id()), now))).toList();
 	}
 
 	/** 읽지 못하면 null이다. 등록한 뒤에도 부르므로, 예외를 던지면 남긴 출력을 만들지 못했다고 답하게 된다. */
-	private Map<UUID, DocumentGrades.Row> currentGrades(Set<UUID> documents) {
+	private Current currentGrades(Collection<SeenGrade> seen) {
 		try {
-			return grades.find(documents);
+			return new Current(grades.find(seen.stream().flatMap(each -> each.unjudged().stream()).collect(Collectors.toSet())),
+					grades.knowledge(seen.stream().flatMap(each -> each.unjudgedKnowledge().stream()).collect(Collectors.toSet())));
 		} catch (RuntimeException error) {
-			log.error("출력의 등급 조회 실패 — 판정 전으로 보인다 count={}", documents.size(), error);
+			log.error("출력의 등급 조회 실패 — 판정 전으로 보인다 count={}", seen.size(), error);
 			return null;
 		}
 	}
 
+	/** 판정 전으로 남은 방 문서와 서류철의 지금 등급. */
+	private record Current(Map<UUID, DocumentGrades.Row> documents, Map<UUID, Grade> knowledge) { }
+
 	/** 판정 전 문서가 남아 있어도 이미 기밀이면 기밀이라고 알린다. now가 null이면(조회 실패) 판정 전인 채로 둔다. */
-	private static String grade(SeenGrade seen, Map<UUID, DocumentGrades.Row> now) {
+	private static String grade(SeenGrade seen, Current now) {
 		if (seen == null) return null;
-		SeenGrade resolved = now == null ? seen : seen.resolved(now);
-		return resolved.unjudged().isEmpty() || resolved.known() == Grade.SECRET ? resolved.effective().name() : DocumentGrade.PENDING;
+		SeenGrade resolved = now == null ? seen : seen.resolved(now.documents()).knowledgeResolved(now.knowledge());
+		return !resolved.waiting() || resolved.known() == Grade.SECRET ? resolved.effective().name() : DocumentGrade.PENDING;
 	}
 
 	/**

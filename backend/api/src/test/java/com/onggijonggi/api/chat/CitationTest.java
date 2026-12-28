@@ -2,6 +2,7 @@ package com.onggijonggi.api.chat;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.onggijonggi.common.document.Grade;
 import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
@@ -79,12 +80,12 @@ class CitationTest {
 	@Test
 	void roundTripsKnowledgeCitations() {
 		UUID document = UUID.randomUUID();
-		Citation knowledge = Citation.knowledge(document, "예산 편성 규정", "발췌", 0.8, "v:1:0", "page=4", "재무팀", 3);
+		Citation knowledge = Citation.knowledge(document, "예산 편성 규정", "발췌", 0.8, "v:1:0", "page=4", "재무팀", 3, Grade.INTERNAL);
 
 		assertThat(Citation.fromSrcJson(objectMapper, objectMapper.writeValueAsString(List.of(knowledge)))).containsExactly(knowledge);
 		assertThat(knowledge.kind()).isEqualTo(Citation.KNOWLEDGE);
 		assertThat(knowledge.docId()).isEqualTo(document.toString());
-		assertThat(knowledge.grade()).isNull();
+		assertThat(knowledge.grade()).isEqualTo("INTERNAL");
 		assertThat(Citation.fromSrcJson(objectMapper, "[{\"title\":\"규정.pdf\",\"snippet\":\"발췌\",\"score\":0.9}]")).singleElement()
 				.satisfies(past -> assertThat(past).extracting(Citation::node, Citation::version).containsOnlyNulls());
 	}

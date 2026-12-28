@@ -5740,14 +5740,14 @@ class ThreadMessageDispatcherTest {
 		room.search(0, found(budget, "b"));
 		assertThat(result).contains("- [재무팀 · 예산 편성 규정 (v3) page=4] 조각 a\n").contains("조각 b").contains(ThreadMessageDispatcher.FOUND_WEB_RULE);
 		List<Citation> cited = List.of(
-				Citation.knowledge(budget.document(), "예산 편성 규정", "조각 a", 0.9, "a", "page=4", "재무팀", 3),
-				Citation.knowledge(budget.document(), "예산 편성 규정", "조각 b", 0.9, "b", "page=4", "재무팀", 3));
+				Citation.knowledge(budget.document(), "예산 편성 규정", "조각 a", 0.9, "a", "page=4", "재무팀", 3, Grade.INTERNAL),
+				Citation.knowledge(budget.document(), "예산 편성 규정", "조각 b", 0.9, "b", "page=4", "재무팀", 3, Grade.INTERNAL));
 
 		room.agents.reply(0, "답");
 
 		assertThat(room.ended(1).citations()).isEqualTo(cited);
 		ArgumentCaptor<String> saved = ArgumentCaptor.forClass(String.class);
-		assertThat(room.stored("답")).isEqualTo("{\"grade\":\"SECRET\",\"docs\":{},\"knowledge\":{\"" + budget.document() + "\":null}}");
+		assertThat(room.stored("답")).isEqualTo("{\"grade\":\"INTERNAL\",\"docs\":{},\"knowledge\":{\"" + budget.document() + "\":\"INTERNAL\"}}");
 		verify(room.agents.persistence).completeBlocking(any(), eq("답"), saved.capture(), any(), any());
 		assertThat(Citation.fromSrcJson(new ObjectMapper(), saved.getValue())).isEqualTo(cited);
 	}
@@ -5830,7 +5830,7 @@ class ThreadMessageDispatcherTest {
 		room.agents.reply(1, "둘째 답");
 
 		assertThat(room.ended(2).citations()).isEmpty();
-		assertThat(room.stored("둘째 답")).contains("\"knowledge\":{\"" + budget.document() + "\":null}");
+		assertThat(room.stored("둘째 답")).contains("\"knowledge\":{\"" + budget.document() + "\":\"INTERNAL\"}");
 		room.search(1, found(budget, "a"));
 		InOrder scopes = inOrder(room.knowledge);
 		scopes.verify(room.knowledge).available(eq(room.agents.room.threadId), any(), eq(Agent.SOL));
@@ -5975,7 +5975,7 @@ class ThreadMessageDispatcherTest {
 	}
 
 	private static KnowledgeScope.Target knowledge(String title, String category) {
-		return new KnowledgeScope.Target(UUID.randomUUID(), UUID.randomUUID(), 3, title, "재무팀", category, 1, "bge-m3", 1024);
+		return new KnowledgeScope.Target(UUID.randomUUID(), UUID.randomUUID(), 3, title, "재무팀", category, 1, "bge-m3", 1024, Grade.INTERNAL);
 	}
 
 	private static KnowledgeSearch.Found found(KnowledgeScope.Target document, String chunk) {

@@ -14,6 +14,7 @@ import com.onggijonggi.common.chat.domain.MsgFile;
 import com.onggijonggi.common.chat.domain.MsgStatus;
 import com.onggijonggi.common.chat.domain.ThrKind;
 import com.onggijonggi.common.document.DocumentGrade;
+import com.onggijonggi.common.document.Grade;
 import com.openai.errors.OpenAIServiceException;
 import jakarta.annotation.PreDestroy;
 import java.time.Duration;
@@ -1589,7 +1590,7 @@ public class ThreadMessageDispatcher {
 
 	/**
 	* 모델이 부른 서류철 검색(이슈 #537). 결과를 다루는 규칙은 방 문서(searchDocuments)와 같다. 돌려준 조각의 문서는 모두 이 답변이 본
-	* 것으로 남긴다. 서류철에는 아직 등급이 없어(#545) 판정 전으로 남는다.
+	* 것으로 남긴다. 등급은 검색 범위를 정할 때 함께 읽은 값이다(#545).
 	*/
 	private String searchKnowledge(ActiveTurn activeTurn, String query) {
 		PendingTurn turn = activeTurn.turn;
@@ -1602,7 +1603,8 @@ public class ThreadMessageDispatcher {
 		}
 		synchronized (activeTurn) {
 			if (result != null && result.status() == SearchResult.Status.FOUND) {
-				activeTurn.see(SeenGrade.knowledge(result.found().stream().map(found -> found.document().document()).toList()));
+				activeTurn.see(SeenGrade.knowledge(result.found().stream().map(KnowledgeSearch.Found::document)
+						.collect(Collectors.toMap(KnowledgeScope.Target::document, KnowledgeScope.Target::grade, Grade::max))));
 				activeTurn.cite(result.found().stream().map(ThreadMessageDispatcher::toCitation).toList());
 				result.found().forEach(found -> {
 					activeTurn.webGuard.addTitle(found.document().title());
@@ -1861,7 +1863,7 @@ public class ThreadMessageDispatcher {
 		// 낱말로만 찾은 조각에는 유사도가 없다. 낱말 점수는 0~1이 아니라 관련도로 보일 수 없어 0으로 두고, 화면은 0이면 보이지 않는다.
 		return Citation.knowledge(document.document(), document.title(), chunk.content(),
 				chunk.vectorScore() == null ? 0.0 : chunk.vectorScore(), chunk.chunkId(),
-				chunk.loc(), document.node(), document.versionSeq());
+				chunk.loc(), document.node(), document.versionSeq(), document.grade());
 	}
 
 	/**

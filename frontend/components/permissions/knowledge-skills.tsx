@@ -43,7 +43,7 @@ import {
   setKnowledgeSkillEnabled,
 } from '@/lib/api/knowledge-skills';
 import { RbacApiError } from '@/lib/api/rbac-management';
-import { markLabels } from '@/lib/knowledge/documents';
+import { markLabels, timeOf } from '@/lib/knowledge/documents';
 import { cn } from '@/lib/utils';
 import {
   Count,
@@ -61,7 +61,7 @@ import {
   MoveDialog,
   useCommonCheck,
 } from './knowledge-document-dialogs';
-import { KnowledgeHistory, personOf, timeOf } from './knowledge-history';
+import { KnowledgeHistory, personOf } from './knowledge-history';
 import { NodeScreen, NodeSection } from './knowledge-node-screen';
 import { nodePath } from './knowledge-node-tree';
 import { messageOf } from './management-controls';

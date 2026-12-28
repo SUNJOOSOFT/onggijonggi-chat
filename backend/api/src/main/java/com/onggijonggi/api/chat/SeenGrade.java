@@ -23,7 +23,8 @@ import tools.jackson.databind.node.ObjectNode;
  * Description : 모델이 답하면서 본 방 문서들의 등급(#544). 답변과 AI가 만든 문서가 이것을 물려받아 grd_json에 남긴다.
  *               저장하는 모양은 {"grade":"SECRET","docs":{"<id>":"INTERNAL","<id>":null}}이다. 모델이 봤지만 인용하지 않은 문서도 들어가므로
  *               화면·로그·프레임에 싣지 않는다. 판정 전 문서가 있어 grade로 알 수 없을 때만 "floor":"INTERNAL"을 함께 적는다.
- *               서류철(#537)을 봤으면 "knowledge":{"<id>":null}이 더 있다 — id로 찾는 곳이 달라 칸을 나눈다. 서류철에는 아직 등급이 없어(#545) 늘 판정 전이다.
+ *               서류철(#537)을 봤으면 "knowledge":{"<id>":"INTERNAL"}이 더 있다 — id로 찾는 곳이 달라 칸을 나눈다. 서류철은 등급이 정해져야 검색되므로(#545)
+ *               늘 등급이 있다. null은 그 전에 남긴 값이고, 읽을 때 지금 등급으로 푼다.
  * @param floor 문서로 설명되지 않아도 지켜야 하는 등급. 깨진 저장값(기밀)과, 앞 답변이 이어 준 뒤 다시 판정 중이 된 문서의 앞 등급이 남는다
  * @param docs  본 방 문서와 그 등급. null이면 아직 판정 전이다
  * @param knowledge 본 서류철 문서와 그 등급
@@ -48,18 +49,14 @@ record SeenGrade(Grade floor, Map<UUID, Grade> docs, Map<UUID, Grade> knowledge)
 
 	/** 등급을 아직 모르는 문서들. 방 문서가 아닌 id(채팅에만 올린 첨부)가 섞여 있어도 된다 — 풀 때(resolved) 빠진다. */
 	static SeenGrade unjudged(Collection<UUID> documents) {
-		return new SeenGrade(Grade.NORMAL, allUnjudged(documents));
-	}
-
-	/** 모델이 본 서류철 문서들. */
-	static SeenGrade knowledge(Collection<UUID> documents) {
-		return new SeenGrade(Grade.NORMAL, Map.of(), allUnjudged(documents));
-	}
-
-	private static Map<UUID, Grade> allUnjudged(Collection<UUID> documents) {
 		Map<UUID, Grade> grades = new TreeMap<>();
 		documents.forEach(id -> grades.put(id, null));
-		return grades;
+		return new SeenGrade(Grade.NORMAL, grades);
+	}
+
+	/** 모델이 본 서류철 문서들과 그때의 등급. */
+	static SeenGrade knowledge(Map<UUID, Grade> documents) {
+		return new SeenGrade(Grade.NORMAL, Map.of(), documents);
 	}
 
 	/** 이 메시지를 읽은 모델이 물려받을 등급. AI 답변에만 있다. */
@@ -149,7 +146,16 @@ record SeenGrade(Grade floor, Map<UUID, Grade> docs, Map<UUID, Grade> knowledge)
 
 	/** 아직 등급을 모르는 방 문서. */
 	Set<UUID> unjudged() {
-		return docs.entrySet().stream().filter(doc -> doc.getValue() == null).map(Map.Entry::getKey).collect(Collectors.toSet());
+		return unjudged(docs);
+	}
+
+	/** 아직 등급을 모르는 서류철. */
+	Set<UUID> unjudgedKnowledge() {
+		return unjudged(knowledge);
+	}
+
+	private static Set<UUID> unjudged(Map<UUID, Grade> grades) {
+		return grades.entrySet().stream().filter(doc -> doc.getValue() == null).map(Map.Entry::getKey).collect(Collectors.toSet());
 	}
 
 	/** 모르던 방 문서를 지금 등급으로 푼다. 이미 적힌 등급은 바꾸지 않고(등급 변경은 그 뒤의 사용에만 적용한다), 방 문서가 아닌 id는 뺀다. */
@@ -163,6 +169,13 @@ record SeenGrade(Grade floor, Map<UUID, Grade> docs, Map<UUID, Grade> knowledge)
 		return new SeenGrade(floor, resolved, knowledge);
 	}
 
+	/** 모르던 서류철을 지금 등급으로 푼다. 서류철은 지워도 행이 남으므로, now에 없으면 아직 정해지지 않은 것이라 모르는 채로 둔다. */
+	SeenGrade knowledgeResolved(Map<UUID, Grade> now) {
+		Map<UUID, Grade> resolved = new TreeMap<>(knowledge);
+		for (UUID id : unjudgedKnowledge()) resolved.put(id, now.get(id));
+		return new SeenGrade(floor, docs, resolved);
+	}
+
 	/** 확정된 것만 본 최고 등급. */
 	Grade known() {
 		return Stream.concat(docs.values().stream(), knowledge.values().stream()).filter(Objects::nonNull).reduce(floor, Grade::max);
@@ -173,7 +186,8 @@ record SeenGrade(Grade floor, Map<UUID, Grade> docs, Map<UUID, Grade> knowledge)
 		return waiting() ? Grade.SECRET : known();
 	}
 
-	private boolean waiting() {
+	/** 등급을 모르는 문서가 남아 있는가. */
+	boolean waiting() {
 		return docs.containsValue(null) || knowledge.containsValue(null);
 	}
 

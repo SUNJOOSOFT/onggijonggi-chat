@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.onggijonggi.api.authz.ThreadScopeFilter;
 import com.onggijonggi.api.chat.KnowledgeScope;
 import com.onggijonggi.api.chat.ThreadDocumentScope;
+import com.onggijonggi.common.document.Grade;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -285,6 +286,6 @@ class ChunkSearcherTest {
 	}
 
 	private static KnowledgeScope.Target knowledge(UUID document, int runSeq) {
-		return new KnowledgeScope.Target(document, UUID.randomUUID(), 1, "예산 규정", "재무팀", null, runSeq, "bge-m3", 3);
+		return new KnowledgeScope.Target(document, UUID.randomUUID(), 1, "예산 규정", "재무팀", null, runSeq, "bge-m3", 3, Grade.NORMAL);
 	}
 }

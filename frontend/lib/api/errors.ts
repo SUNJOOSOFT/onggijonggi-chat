@@ -33,6 +33,7 @@ export type BffErrorCode =
   | 'SKILL_LABEL_INVALID' // 400 CORE — 스킬의 보이는 이름이 비었거나 길거나 한 줄이 아님(#540)
   | 'SKILL_DESCRIPTION_INVALID' // 400 CORE — 스킬 설명이 비었거나 길거나 한 줄이 아님(#540)
   | 'SKILL_BODY_INVALID' // 400 CORE — 스킬 본문이 비었거나 길거나 저장할 수 없는 문자가 있음(#540)
+  | 'KNOWLEDGE_SECRET_IN_COMMON' // 409 CORE — 모든 협업방에서 쓰이는 조직에 기밀 서류철을 두려 함(#545)
   | 'INSTRUCTION_VERSION_CONFLICT' // 409 CORE — 보고 고친 지침 버전 뒤에 다른 관리자의 저장이 있음(#535)
   | 'INSTRUCTION_TOO_LONG' // 400 CORE — 지침이 글자 수 상한을 넘음(#535)
   | 'INSTRUCTION_INVALID_CHARACTER' // 400 CORE — 지침에 저장할 수 없는 문자(NUL)가 있음(#535)
@@ -124,6 +125,8 @@ const FRIENDLY_BY_CODE: Record<string, string> = {
     '설명은 줄바꿈이나 보이지 않는 문자 없이 한 줄로, 글자 수 상한 안에서 적어 주세요.',
   SKILL_BODY_INVALID:
     '본문이 비었거나 글자 수 상한을 넘었거나 저장할 수 없는 문자가 있어요. 붙여 넣은 글을 확인해 주세요.',
+  KNOWLEDGE_SECRET_IN_COMMON:
+    '모든 협업방에서 쓰이는 조직에는 기밀 서류철을 둘 수 없어요. 다른 조직을 골라 주세요.',
   INSTRUCTION_VERSION_CONFLICT:
     '다른 관리자가 먼저 저장했어요. 새로고침한 뒤 다시 저장해 주세요.',
   INSTRUCTION_TOO_LONG: '지침이 글자 수 상한을 넘어 저장하지 않았어요.',

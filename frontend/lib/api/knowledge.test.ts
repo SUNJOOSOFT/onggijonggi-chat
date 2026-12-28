@@ -24,6 +24,7 @@ it('파일과 JSON 조각을 함께 보내고, 거절 코드를 싣는다', asyn
     nodeId: 'n',
     title: '예산 규정',
     agents: ['fin' as const],
+    grade: 'INTERNAL' as const,
   };
   const sent = registerKnowledgeDocument(
     '회사/1',

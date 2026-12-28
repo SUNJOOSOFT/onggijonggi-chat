@@ -18,7 +18,7 @@ import org.springframework.stereotype.Component;
  *               새 문서, 다시 만들기(#348)로 새로 생긴 회차, 첫 배포의 기존 문서, 설정 변경이 모두 이 한 경로로 처리된다.
  *               태깅이 늦거나 실패해도 문서 상태에는 영향이 없다 — 문서는 이미 "검색 준비 완료"이고, 태그가 없는 동안 검색의 태그 채널에만
  *               걸리지 않는다. 태깅 서버 설정이 비면 돌지 않는다(본문을 다른 곳으로 대신 보내지 않는다).
- *               방 문서 대상이 없을 때 서류철(#536)의 카테고리를 같은 스레드에서 붙인다 — 태깅 서버에 동시에 가는 요청은 하나다.
+ *               방 문서 대상이 없을 때 서류철(#536)의 카테고리와 보안 등급(#545)을 같은 스레드에서 붙인다 — 태깅 서버에 동시에 가는 요청은 하나다.
  *               로그에는 문서·회차 ID와 건수·시간, 실패 사유 코드·HTTP 상태만 남긴다(본문·태그 원문·예외 메시지는 남기지 않는다).
  *               한 주기의 흐름(loop → cycle):
  *                 1. 기동 뒤 한 번 지난 실패를 풀어 바로 다시 대상이 되게 한다(설정·주소를 고쳐 재기동한 경우).
@@ -191,7 +191,7 @@ public class TaggingWorker implements SmartLifecycle {
 		}
 	}
 
-	/** 서류철 한 버전의 카테고리를 뽑는다. 태그 색인에는 넣지 않는다. 일시 장애로 실패하면 false다. */
+	/** 서류철 한 버전의 카테고리와 보안 등급을 뽑는다. 태그 색인에는 넣지 않는다. 일시 장애로 실패하면 false다. */
 	private boolean tagKnowledge(RunStore.Job target, String fingerprint) {
 		long started = System.nanoTime();
 		// 서류철 처리 로그와 같이 doc에는 버전 id를 적는다.
@@ -199,8 +199,9 @@ public class TaggingWorker implements SmartLifecycle {
 		FailureRecord record = (code, first, max) -> knowledge.saveFailed(target.document(), code, fingerprint, first, max);
 		try {
 			TagPrompt.Tags tags = tagger.tag(target);
-			knowledge.saveDone(target.document(), tags.category(), fingerprint);
-			log.info("문서 태깅 완료: {} 분류={} ({}ms)", subject, tags.classified() ? "됨" : "미분류", (System.nanoTime() - started) / 1_000_000);
+			knowledge.saveDone(target, tags, fingerprint, settings.retryFirstDelay(), settings.retryDelay());
+			log.info("문서 태깅 완료: {} 분류={} 등급={} ({}ms)", subject, tags.classified() ? "됨" : "미분류", tags.grade() == null ? "빠짐" : "판정됨",
+					(System.nanoTime() - started) / 1_000_000);
 			return true;
 		} catch (EtlFailure failure) {
 			return failed(subject, failure, record) && failure.permanent();

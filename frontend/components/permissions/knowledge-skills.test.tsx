@@ -550,6 +550,8 @@ it('버전마다 글을, 이력에는 바뀐 것을 보이고, 고른 버전으�
   const event = {
     actorName: '전도연 과장',
     createdAt: '2026-12-28T00:00:00Z',
+    source: null,
+    reason: null,
     before: null,
     after: null,
   };

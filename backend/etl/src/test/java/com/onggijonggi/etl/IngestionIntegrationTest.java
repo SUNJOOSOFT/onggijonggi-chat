@@ -506,6 +506,8 @@ class IngestionIntegrationTest {
 			FAKE.chatAnswer = answer.replace("인사·총무", "재무·회계");
 			UUID second = readyKnowledge(doc, "예산.txt", "예산 규정이다.");
 			await("새 버전의 카테고리", () -> "재무·회계".equals(category(second)));
+			assertThat(jdbc.queryForMap("select grd, grd_rsn from knw_doc_tag where ver_id = ?", second)).as("등급과 이유(#545)")
+					.containsEntry("grd", "INTERNAL").containsEntry("grd_rsn", "사내 규정이다.");
 
 			assertThat(category(first)).isEqualTo("인사·총무");
 			assertThat(jdbc.queryForObject("select count(*) from thr_doc_tag where doc_id in (?, ?)", Integer.class, first, second)).isZero();
