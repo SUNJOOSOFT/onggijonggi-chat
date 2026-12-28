@@ -59,6 +59,18 @@ class SeenGradeTest {
 		assertThat(seen(NORMAL, A, SECRET).plus(SeenGrade.unjudged(List.of(A)))).as("더 높아질 수 없다").isEqualTo(seen(SECRET, A, SECRET));
 	}
 
+	/** 판정 전 문서가 섞여 grade가 기밀로 적혀도, 앞 답변에서 이어받은 등급은 저장하고 다시 읽은 뒤에도 남는다. */
+	@Test
+	void theFloorSurvivesSavingWhileADocumentIsUnjudged() {
+		for (Grade floor : List.of(INTERNAL, SECRET)) {
+			SeenGrade saved = SeenGrade.fromJson(json, seen(floor, A, null).toJson(json));
+			assertThat(saved).isEqualTo(seen(floor, A, null));
+			assertThat(saved.resolved(Map.of(A, row(NORMAL))).effective()).isEqualTo(floor);
+		}
+		SeenGrade rebuilt = SeenGrade.fromJson(json, seen(NORMAL, A, INTERNAL).plus(SeenGrade.unjudged(List.of(A))).toJson(json));
+		assertThat(rebuilt.resolved(Map.of(A, row(NORMAL))).effective()).as("앞 답변에서 대외비로 알던 문서가 다시 판정 중일 때").isEqualTo(INTERNAL);
+	}
+
 	@Test
 	void aBrokenValueIsSecretAndStaysSecretWhenInherited() {
 		for (String broken : List.of("{}", "[]", "{\"grade\":\"TOP\",\"docs\":{}}", "{\"grade\":\"NORMAL\",\"docs\":{\"x\":null}}")) {

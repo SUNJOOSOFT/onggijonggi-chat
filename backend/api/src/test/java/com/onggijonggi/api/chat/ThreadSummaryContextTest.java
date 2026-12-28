@@ -122,22 +122,21 @@ class ThreadSummaryContextTest {
 		verifyNoInteractions(store);
 	}
 
-	/** 등급(이슈 #544)은 글에 드러난 안건의 원문 구간에서만 물려받는다. 제목만 남았어도 드러난 것이고, 개수로만 남은 안건은 아니다. */
+	/** 등급(이슈 #544)은 글에 드러난 안건의 끝까지 물려받는다. 제목만 남았어도 드러난 것이고, 개수로만 남은 안건은 아니다. */
 	@Test
-	void sourcesAreTheSpansOfTheTopicsThatAreStillShown() {
-		List<Item> items = List.of(item(Kind.DECISION, "오래된 안건", null, "가".repeat(300), 1, 3),
+	void theLastNumberOfTheTopicsThatAreStillShownIsKept() {
+		List<Item> items = List.of(item(Kind.DECISION, "오래된 안건", null, "가".repeat(300), 1, 15),
 				item(Kind.DECISION, "새 안건", null, "나".repeat(300), 10, 12), offWork(20, 22), Item.skipped("못 함", 30, 31));
 		ThreadSummary summary = new ThreadSummary(40, items);
 		int full = ThreadSummaryContext.render(summary, 41, List.of(), labels(), 100_000).text().length();
 
-		assertThat(ThreadSummaryContext.render(summary, 41, List.of(), labels(), 100_000).sources())
-				.isEqualTo(SeqSpans.of(1, 3).plus(SeqSpans.of(10, 12)));
+		assertThat(ThreadSummaryContext.render(summary, 41, List.of(), labels(), 100_000).shownUpTo()).isEqualTo(15);
 		boolean collapsed = false;
 		boolean omitted = false;
 		for (int limit = full; limit > full - 900; limit--) {
 			ThreadSummaryContext.Rendered rendered = ThreadSummaryContext.render(summary, 41, List.of(), labels(), limit);
 			boolean shown = rendered.text().contains("오래된 안건]");
-			assertThat(rendered.sources().contains(2)).as("한도 %d", limit).isEqualTo(shown);
+			assertThat(rendered.shownUpTo()).as("한도 %d", limit).isEqualTo(shown ? 15 : rendered.text().contains("새 안건]") ? 12 : -1);
 			collapsed |= shown && !rendered.text().contains("가가가");
 			omitted |= !shown;
 		}

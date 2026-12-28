@@ -21,7 +21,7 @@ import tools.jackson.databind.node.ObjectNode;
  * Class Name : SeenGrade.java
  * Description : 모델이 답하면서 본 방 문서들의 등급(#544). 답변과 AI가 만든 문서가 이것을 물려받아 grd_json에 남긴다.
  *               저장하는 모양은 {"grade":"SECRET","docs":{"<id>":"INTERNAL","<id>":null}}이다. 모델이 봤지만 인용하지 않은 문서도 들어가므로
- *               화면·로그·프레임에 싣지 않는다.
+ *               화면·로그·프레임에 싣지 않는다. 판정 전 문서가 있어 grade로 알 수 없을 때만 "floor":"INTERNAL"을 함께 적는다.
  * @param floor 문서로 설명되지 않아도 지켜야 하는 등급. 깨진 저장값(기밀)과, 앞 답변이 이어 준 뒤 다시 판정 중이 된 문서의 앞 등급이 남는다
  * @param docs  본 방 문서와 그 등급. null이면 아직 판정 전이다
  */
@@ -66,8 +66,8 @@ record SeenGrade(Grade floor, Map<UUID, Grade> docs) {
 			saved.path("docs").properties().forEach(doc -> docs.put(UUID.fromString(doc.getKey()),
 					doc.getValue().isNull() ? null : Grade.valueOf(doc.getValue().asString())));
 			Grade grade = Grade.valueOf(saved.path("grade").asString());
-			// 판정 전 문서가 있으면 grade는 그 때문에 기밀이라, docs로만 다시 계산한다.
-			return new SeenGrade(docs.containsValue(null) ? Grade.NORMAL : grade, docs);
+			// 판정 전 문서가 있으면 grade는 그 때문에 기밀이라, docs와 floor로 다시 계산한다.
+			return new SeenGrade(docs.containsValue(null) ? Grade.valueOf(saved.path("floor").asString(Grade.NORMAL.name())) : grade, docs);
 		} catch (RuntimeException e) {
 			log.error("저장된 등급 역직렬화 실패 — 기밀로 본다", e);
 			return UNREADABLE;
@@ -78,6 +78,7 @@ record SeenGrade(Grade floor, Map<UUID, Grade> docs) {
 	String toJson(ObjectMapper json) {
 		try {
 			ObjectNode saved = json.createObjectNode().put("grade", effective().name());
+			if (docs.containsValue(null) && floor != Grade.NORMAL) saved.put("floor", floor.name());
 			ObjectNode documents = saved.putObject("docs");
 			docs.forEach((id, grade) -> documents.put(id.toString(), grade == null ? null : grade.name()));
 			return json.writeValueAsString(saved);

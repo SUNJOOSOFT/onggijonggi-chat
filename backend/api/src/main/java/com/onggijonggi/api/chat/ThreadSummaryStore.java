@@ -136,22 +136,16 @@ class ThreadSummaryStore {
 		return cursor.isEmpty() || cursor.get(0) < 0 ? Optional.empty() : Optional.of(new ThreadSummary(cursor.get(0), List.copyOf(items)));
 	}
 
-	/** 원문 구간에 있는 AI 답변들이 물려주는 등급(이슈 #544). 끝난 메시지는 바뀌지 않으므로 요약할 때가 아니라 실을 때 읽어도 같다. */
-	SeenGrade seenWithin(UUID threadId, SeqSpans spans) {
-		if (spans.spans().isEmpty()) return SeenGrade.NONE;
+	/**
+	 * 그 번호까지의 AI 답변들이 물려주는 등급(이슈 #544). 항목의 원문 구간만 보면 모자란다 — 요약하는 모델은 "그 안으로 하죠" 같은 말의 뜻을 구간
+	 * 앞의 답변에서 찾아 적고(ThreadSummaryPrompt의 참고 줄과 before), 그 답변은 구간에 들지 않는다. 끝난 메시지는 바뀌지 않으므로 요약할 때가
+	 * 아니라 실을 때 읽어도 같다.
+	 */
+	SeenGrade seenUpTo(UUID threadId, long lastSeq) {
 		return jdbc.query("""
-				select m.grd_json, case when m.grd_json is null then m.src_json end as old_src
-				from unnest(?::bigint[], ?::bigint[]) as span(frs, last)
-				join msg m on m.thr_id = ? and m.seq between span.frs and span.last
-				where m.ath_kind = 'AGENT' and m.status = 'COMPLETE'""",
-				statement -> {
-					statement.setArray(1, statement.getConnection().createArrayOf("bigint",
-							spans.spans().stream().map(SeqSpans.Span::from).toArray()));
-					statement.setArray(2, statement.getConnection().createArrayOf("bigint",
-							spans.spans().stream().map(SeqSpans.Span::to).toArray()));
-					statement.setObject(3, threadId);
-				},
-				(rs, row) -> SeenGrade.of(json, rs.getString("grd_json"), rs.getString("old_src")))
+				select grd_json, case when grd_json is null then src_json end as old_src
+				from msg where thr_id = ? and seq <= ? and ath_kind = 'AGENT' and status = 'COMPLETE'""",
+				(rs, row) -> SeenGrade.of(json, rs.getString("grd_json"), rs.getString("old_src")), threadId, lastSeq)
 				.stream().reduce(SeenGrade.NONE, SeenGrade::plus);
 	}
 

@@ -88,10 +88,10 @@ class ThreadSummaryContext {
 	}
 
 	/**
-	 * 프롬프트에 실을 요약 글과 그 글이 드러내는 원문 구간. 안건 제목만 남았어도 그 안건의 구간을 모두 넣고, 번호만 적히는 업무 외·요약되지
-	 * 않은 구간은 넣지 않는다.
+	 * 프롬프트에 실을 요약 글과, 드러난 안건의 마지막 메시지 번호. 안건 제목만 남았어도 드러난 것이고, 번호만 적히는 업무 외·요약되지 않은 구간은
+	 * 세지 않는다. 드러난 안건이 없으면 -1이다.
 	 */
-	record Rendered(String text, SeqSpans sources) { }
+	record Rendered(String text, long shownUpTo) { }
 
 	boolean enabled() {
 		return properties.enabled();
@@ -109,7 +109,7 @@ class ThreadSummaryContext {
 		Rendered rendered = render(summary, before, agent == null ? List.of() : agentDefinitions.get(agent).categories(), labels,
 				properties.maxChars());
 		String text = rendered == null ? null : rendered.text();
-		SeenGrade seen = rendered == null ? SeenGrade.NONE : store.seenWithin(threadId, rendered.sources());
+		SeenGrade seen = rendered == null ? SeenGrade.NONE : store.seenUpTo(threadId, rendered.shownUpTo());
 		if (summary.lastSeq() + 1 >= before) return new Background(window, text, null, seen);
 
 		Range gap = Range.seqs(summary.lastSeq() + 1, before - 1);
@@ -185,7 +185,7 @@ class ThreadSummaryContext {
 		own.forEach(section -> text.append(section.text()));
 		others.forEach(section -> text.append(section.text()));
 		return new Rendered(text.append(offWork).toString().strip(), shrinking.stream().filter(section -> !section.omitted)
-				.map(section -> section.sources).reduce(SeqSpans.EMPTY, SeqSpans::plus));
+				.mapToLong(section -> section.lastSeq).max().orElse(-1));
 	}
 
 	/** 한 종류의 구간을 한 줄로 모은다. 이어진 구간은 합친다. */
@@ -207,7 +207,6 @@ class ThreadSummaryContext {
 		private final long firstSeq;
 		private final long lastSeq;
 		private final List<String> categories;
-		private final SeqSpans sources;
 		/** 항목마다 한 줄. talk는 논의·애매함인지다. */
 		private final List<Line> lines;
 		private boolean omitted;
@@ -218,7 +217,6 @@ class ThreadSummaryContext {
 			this.firstSeq = items.get(0).firstSeq();
 			this.lastSeq = items.stream().mapToLong(Item::lastSeq).max().orElseThrow();
 			this.categories = items.stream().map(Item::category).filter(category -> category != null).distinct().toList();
-			this.sources = items.stream().map(item -> SeqSpans.of(item.firstSeq(), item.lastSeq())).reduce(SeqSpans.EMPTY, SeqSpans::plus);
 			this.title = "\n[안건: " + topic + "]" + (categories.isEmpty() ? "" : " 분야: " + String.join(", ", categories));
 			this.lines = new ArrayList<>(items.stream().map(item -> new Line(item.kind() == Kind.POINT || item.kind() == Kind.UNCLEAR,
 					"- " + item.kind().label + ": " + item.content() + " (메시지 " + numbers(item.firstSeq(), item.lastSeq())
