@@ -10,6 +10,7 @@ import static org.mockito.Mockito.verify;
 
 import com.onggijonggi.api.authz.RbacBootstrapService;
 import com.onggijonggi.api.authz.RbacPolicyRefresh;
+import com.onggijonggi.api.authz.RbacStateConflictException;
 import com.onggijonggi.api.authz.WorkspaceManagementService;
 import com.onggijonggi.api.authz.WorkspaceManagementService.Actor;
 import com.onggijonggi.common.authz.OrgUnitStatus;
@@ -201,6 +202,27 @@ class WorkspaceManagementPostgresTest extends PostgresSpringTestBase {
 		service.reactivateNode(hrAdmin, parent);
 		assertThat(status(parent)).isEqualTo("ACTIVE");
 		assertThat(status(child)).as("비활성 자식은 자동으로 되살리지 않는다").isEqualTo("INACTIVE");
+	}
+
+	@Test
+	void anAttachedKnowledgeDocumentBlocksTheWholeSubtreeWithItsOwnCodeUntilItIsDeleted() {
+		UUID parent = service.createNode(hrAdmin, hr, WorkspaceNodeKind.WORK, "상위");
+		UUID child = service.createNode(hrAdmin, parent, WorkspaceNodeKind.WORK, "하위");
+		UUID sibling = service.createNode(hrAdmin, parent, WorkspaceNodeKind.WORK, "옆 하위");
+		UUID document = UUID.randomUUID();
+		jdbc.update("insert into knw_doc(id, wrk_node_id, status) values (?, ?, 'ACTIVE')", document, child);
+		int auditsBefore = events().size();
+
+		for (UUID node : List.of(parent, child))
+			assertThatThrownBy(() -> service.deactivateSubtree(hrAdmin, node)).isInstanceOfSatisfying(RbacStateConflictException.class,
+					error -> assertThat(error.getCode()).isEqualTo("WORKSPACE_HAS_KNOWLEDGE"));
+		assertStatus(HttpStatus.FORBIDDEN, () -> service.deactivateSubtree(opsAdmin, child));
+		assertThat(List.of(status(parent), status(child), status(sibling))).containsOnly("ACTIVE");
+		assertThat(events()).hasSize(auditsBefore);
+
+		jdbc.update("update knw_doc set status = 'DELETED' where id = ?", document);
+		service.deactivateSubtree(hrAdmin, parent);
+		assertThat(List.of(status(parent), status(child), status(sibling))).containsOnly("INACTIVE");
 	}
 
 	@Test

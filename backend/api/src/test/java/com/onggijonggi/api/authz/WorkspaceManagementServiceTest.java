@@ -69,7 +69,7 @@ class WorkspaceManagementServiceTest {
 	private final EntityManager entityManager = mock(EntityManager.class);
 	private final PlatformTransactionManager manager = mock(PlatformTransactionManager.class);
 	private final WorkspaceManagementService service = new WorkspaceManagementService(tenants, nodes, grants, rankGrants, units,
-			members, users, threads, audits, manage, config, refresh, entityManager, new JsonMapper(), manager);
+			members, users, threads, mock(WorkspaceKnowledge.class), audits, manage, config, refresh, entityManager, new JsonMapper(), manager);
 
 	@BeforeEach
 	void setUp() {

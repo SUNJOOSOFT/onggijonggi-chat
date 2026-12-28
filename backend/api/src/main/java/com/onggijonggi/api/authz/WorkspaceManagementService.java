@@ -67,6 +67,7 @@ public class WorkspaceManagementService {
 	private final MemberAttributes members;
 	private final AppUserRepository users;
 	private final ThrRepository threads;
+	private final WorkspaceKnowledge knowledge;
 	private final AuthorizationAuditRepository audits;
 	private final DirectManageAuthorizer manage;
 	private final RbacBootstrapConfigReader config;
@@ -91,7 +92,7 @@ public class WorkspaceManagementService {
 	public WorkspaceManagementService(TenantRepository tenants, WorkspaceNodeRepository nodes,
 			WorkspaceGrantRepository grants, RankGrantRepository rankGrants, OrgUnitRepository orgUnits,
 			MemberAttributes members,
-			AppUserRepository users, ThrRepository threads, AuthorizationAuditRepository audits,
+			AppUserRepository users, ThrRepository threads, WorkspaceKnowledge knowledge, AuthorizationAuditRepository audits,
 			DirectManageAuthorizer manage, RbacBootstrapConfigReader config, RbacPolicyRefresh refresh,
 			EntityManager entityManager, ObjectMapper json, PlatformTransactionManager transactionManager) {
 		this.tenants = tenants;
@@ -102,6 +103,7 @@ public class WorkspaceManagementService {
 		this.members = members;
 		this.users = users;
 		this.threads = threads;
+		this.knowledge = knowledge;
 		this.audits = audits;
 		this.manage = manage;
 		this.config = config;
@@ -180,6 +182,7 @@ public class WorkspaceManagementService {
 				manage.require(actor.subject(), current);
 				undeclaredNode(declared, current);
 				if (threads.existsByWorkspaceNodeId(current.getId())) throw conflict();
+				if (knowledge.attachedTo(current.getId())) throw RbacStateConflictException.knowledgeAttached();
 			}
 			for (WorkspaceNode current : subtree) {
 				Map<String, Object> before = nodeSnapshot(current);

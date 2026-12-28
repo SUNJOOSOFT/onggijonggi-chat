@@ -69,14 +69,14 @@ public class ThreadDocumentService {
 	 * 원본 저장 시간 경계(설계 11.4). 예약은 DB 예약 변경 시각부터 RESERVATION_SECONDS 동안만 유효하고, 워커는 그보다
 	 * 5초 넘게 먼 만료를 거부한다(워커 source_files.py의 125). 정리 유예는 예약에 워커 호출 대기(ThreadSourceStorage의
 	 * 60초)를 더한 값이라 진행 중인 정상 저장을 정리가 앞지르지 않는다. 선점은 삭제 대기(60초)보다 길어야 같은 작업을
-	 * 두 번 집지 않는다. 하나를 바꾸면 이 관계를 함께 맞춘다.
+	 * 두 번 집지 않는다. 하나를 바꾸면 이 관계를 함께 맞춘다. 서류철 원본(KnowledgeSources)도 같은 값을 쓴다.
 	 */
-	private static final int RESERVATION_SECONDS = 120;
-	private static final int CLEANUP_GRACE_SECONDS = 180;
-	private static final int CLEANUP_LEASE_SECONDS = 90;
-	private static final int CLEANUP_RETRY_SECONDS = 30;
+	static final int RESERVATION_SECONDS = 120;
+	static final int CLEANUP_GRACE_SECONDS = 180;
+	static final int CLEANUP_LEASE_SECONDS = 90;
+	static final int CLEANUP_RETRY_SECONDS = 30;
 	/** 이 횟수부터 정리 실패를 error로 올린다(30초 간격이라 약 5분). */
-	private static final int CLEANUP_ALERT_ATTEMPTS = 10;
+	static final int CLEANUP_ALERT_ATTEMPTS = 10;
 	/** 원본이 아직 없거나(업로드 중) 이미 지운 문서. 고정·열람·관리 대상이 아니다. */
 	private static final Set<String> UNSETTLED = Set.of("UPLOADING", "DELETED");
 	/** 사용자 변경 종류. REPROCESSED는 처리 실패(FAILED) 문서를 보관된 원본으로 다시 처리하는 요청이다(#340). */
@@ -253,7 +253,7 @@ public class ThreadDocumentService {
 	}
 
 	public ThreadDocumentView upload(UUID thread, UUID id, CurrentActor actor, String fileName, byte[] content) {
-		validate(fileName, content);
+		validate(fileName, content, MAX_FILE_BYTES);
 		String digest = digest(content);
 		Document reservation = reserve(thread, id, actor, fileName, content, digest);
 		if (!reservation.status().equals("UPLOADING")) return transactions.execute(tx -> view(reservation, access(thread, actor, false)));
@@ -598,7 +598,8 @@ public class ThreadDocumentService {
 				writable && registered ? gradeTargets(graded.grade(), own || access.owner(), access.user().equals(graded.setBy()), graded.previous(), manager)
 						: List.of(), doc.created());
 	}
-	private void validate(String name, byte[] content) {
+	/** 서류철도 같은 규칙을 쓰고 크기 상한만 다르다(#536). */
+	static void validate(String name, byte[] content, long maxBytes) {
 		// 방향 제어 문자는 목록·내려받은 이름의 확장자를 다르게 보이게 한다(예: 오른쪽→왼쪽 재정렬 문자로 .pdf가 .txt처럼 보임).
 		if (name == null || name.isBlank() || name.length() > 255 || name.chars().anyMatch(Character::isISOControl)
 				|| name.chars().anyMatch(ThreadDocumentService::bidiControl)
@@ -607,7 +608,7 @@ public class ThreadDocumentService {
 		if (dot < 0 || !EXTENSIONS.contains(name.substring(dot + 1).toLowerCase(Locale.ROOT)))
 			throw ThreadDocumentException.unsupportedFile();
 		if (content.length == 0) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
-		if (content.length > MAX_FILE_BYTES) throw ThreadDocumentException.tooLarge();
+		if (content.length > maxBytes) throw ThreadDocumentException.tooLarge();
 	}
 	private static boolean bidiControl(int c) {
 		return c == 0x061C || c == 0x200E || c == 0x200F || (c >= 0x202A && c <= 0x202E) || (c >= 0x2066 && c <= 0x2069);

@@ -1,8 +1,11 @@
 package com.onggijonggi.api.common;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import com.onggijonggi.api.auth.keycloak.KeycloakAdminUnavailableException;
+import com.onggijonggi.api.authz.RbacStateConflictException;
 import com.onggijonggi.common.knowledge.KnowledgeRequestConflictException;
 import org.junit.jupiter.api.Test;
 import org.springframework.dao.OptimisticLockingFailureException;
@@ -76,5 +79,25 @@ class GlobalExceptionHandlerTest {
 		var response = handler.handleIdempotencyKeyConflict(conflict, exchange);
 		assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
 		assertThat(response.getBody().error().code()).isEqualTo("IDEMPOTENCY_KEY_CONFLICT");
+	}
+
+	/** 권한 구성 충돌은 지금 코드를 지키고, 예외가 든 코드와 문구를 그대로 낸다(#536이 코드를 하나 더 둔다). */
+	@Test
+	void mapsAnRbacStateConflictToTheCodeItCarries() {
+		MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/api/x"));
+
+		var response = handler.handleRbacStateConflict(new RbacStateConflictException(), exchange);
+
+		assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+		assertThat(response.getBody().error().code()).isEqualTo("RBAC_STATE_CONFLICT");
+		assertThat(response.getBody().error().message()).isEqualTo("권한 구성 상태 때문에 요청을 처리할 수 없습니다.");
+
+		RbacStateConflictException attached = mock(RbacStateConflictException.class);
+		when(attached.getCode()).thenReturn("WORKSPACE_HAS_KNOWLEDGE");
+		when(attached.getReason()).thenReturn("서류철이 붙어 있습니다.");
+		var refused = handler.handleRbacStateConflict(attached, exchange);
+		assertThat(refused.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+		assertThat(refused.getBody().error().code()).isEqualTo("WORKSPACE_HAS_KNOWLEDGE");
+		assertThat(refused.getBody().error().message()).isEqualTo("서류철이 붙어 있습니다.");
 	}
 }

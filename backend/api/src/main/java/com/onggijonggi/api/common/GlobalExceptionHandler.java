@@ -153,7 +153,7 @@ public class GlobalExceptionHandler {
 	@ExceptionHandler(RbacStateConflictException.class)
 	public ResponseEntity<ErrorResponse> handleRbacStateConflict(RbacStateConflictException ex, ServerWebExchange exchange) {
 		return ResponseEntity.status(HttpStatus.CONFLICT)
-				.body(ErrorResponse.of("RBAC_STATE_CONFLICT", "권한 구성 상태 때문에 요청을 처리할 수 없습니다.", traceId(exchange)));
+				.body(ErrorResponse.of(ex.getCode(), ex.getReason(), traceId(exchange)));
 	}
 
 	/**
