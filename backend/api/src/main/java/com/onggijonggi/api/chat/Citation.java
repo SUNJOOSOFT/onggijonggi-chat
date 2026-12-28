@@ -25,9 +25,11 @@ import tools.jackson.databind.ObjectMapper;
  *        읽을 수 있게 boolean이 아니라 Boolean으로 받는다 — Jackson 3는 없는 primitive 필드를 거부한다
  *        (FAIL_ON_NULL_FOR_PRIMITIVES 기본 켬).
  * @param msgId 방 대화 출처가 가리키는 메시지 id. 누르면 그 메시지로 이동한다. 다른 종류는 null이다
+ * @param grade 답할 때 이 방 문서의 보안 등급(이슈 #544) — NORMAL·INTERNAL·SECRET, 판정 전이면 PENDING. 웹·방 대화 출처, 등급을 읽지 못한
+ *        근거, 이 필드가 없던 과거 근거는 null이다. null이거나 PENDING이면 화면이 방 문서 목록에서 지금 등급을 찾는다
  */
 public record Citation(String kind, String docId, String title, String snippet, double score, String chunkId,
-		String loc, String url, String query, Boolean read, String msgId) {
+		String loc, String url, String query, Boolean read, String msgId, String grade) {
 
 	public static final String DOCUMENT = "DOCUMENT";
 	public static final String WEB = "WEB";
@@ -41,18 +43,18 @@ public record Citation(String kind, String docId, String title, String snippet, 
 	}
 
 	/** 방 문서 근거. */
-	public Citation(String docId, String title, String snippet, double score, String chunkId, String loc) {
-		this(DOCUMENT, docId, title, snippet, score, chunkId, loc, null, null, false, null);
+	public Citation(String docId, String title, String snippet, double score, String chunkId, String loc, String grade) {
+		this(DOCUMENT, docId, title, snippet, score, chunkId, loc, null, null, false, null, grade);
 	}
 
 	/** 웹 출처(이슈 #401). */
 	static Citation web(String url, String title, String snippet, String query, boolean read) {
-		return new Citation(WEB, null, title, snippet, 0.0, null, null, url, query, read, null);
+		return new Citation(WEB, null, title, snippet, 0.0, null, null, url, query, read, null, null);
 	}
 
 	/** 방 대화 출처(이슈 #531). title은 누가 언제 한 말인지(`12/21 14:03 황정민 대리`)다. */
 	static Citation conversation(String title, String snippet, UUID msgId) {
-		return new Citation(CONVERSATION, null, title, snippet, 0.0, null, null, null, null, false, msgId.toString());
+		return new Citation(CONVERSATION, null, title, snippet, 0.0, null, null, null, null, false, msgId.toString(), null);
 	}
 
 	/**

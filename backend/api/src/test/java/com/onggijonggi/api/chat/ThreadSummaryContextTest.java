@@ -99,7 +99,7 @@ class ThreadSummaryContextTest {
 	@Test
 	void itemsInsideTheWindowAreLeftOut() {
 		List<Item> items = List.of(item(Kind.DECISION, "걸친 안건", null, "가", 8, 12), item(Kind.DECISION, "창 안", null, "나", 10, 11));
-		assertThat(ThreadSummaryContext.render(new ThreadSummary(12, items), 10, List.of(), labels(), 8000))
+		assertThat(ThreadSummaryContext.render(new ThreadSummary(12, items), 10, List.of(), labels(), 8000).text())
 				.contains("걸친 안건").doesNotContain("창 안");
 		assertThat(ThreadSummaryContext.render(new ThreadSummary(12, items), 8, List.of(), labels(), 8000)).isNull();
 	}
@@ -122,12 +122,33 @@ class ThreadSummaryContextTest {
 		verifyNoInteractions(store);
 	}
 
+	/** 등급(이슈 #544)은 글에 드러난 안건의 끝까지 물려받는다. 제목만 남았어도 드러난 것이고, 개수로만 남은 안건은 아니다. */
+	@Test
+	void theLastNumberOfTheTopicsThatAreStillShownIsKept() {
+		List<Item> items = List.of(item(Kind.DECISION, "오래된 안건", null, "가".repeat(300), 1, 15),
+				item(Kind.DECISION, "새 안건", null, "나".repeat(300), 10, 12), offWork(20, 22), Item.skipped("못 함", 30, 31));
+		ThreadSummary summary = new ThreadSummary(40, items);
+		int full = ThreadSummaryContext.render(summary, 41, List.of(), labels(), 100_000).text().length();
+
+		assertThat(ThreadSummaryContext.render(summary, 41, List.of(), labels(), 100_000).shownUpTo()).isEqualTo(15);
+		boolean collapsed = false;
+		boolean omitted = false;
+		for (int limit = full; limit > full - 900; limit--) {
+			ThreadSummaryContext.Rendered rendered = ThreadSummaryContext.render(summary, 41, List.of(), labels(), limit);
+			boolean shown = rendered.text().contains("오래된 안건]");
+			assertThat(rendered.shownUpTo()).as("한도 %d", limit).isEqualTo(shown ? 15 : rendered.text().contains("새 안건]") ? 12 : -1);
+			collapsed |= shown && !rendered.text().contains("가가가");
+			omitted |= !shown;
+		}
+		assertThat(collapsed && omitted).as("제목만 남은 때와 빠진 때를 모두 보았다").isTrue();
+	}
+
 	private static List<String> topics(String text) {
 		return text.lines().filter(line -> line.startsWith("[안건: ")).map(line -> line.substring(5, line.indexOf(']'))).toList();
 	}
 
 	private static String render(List<Item> items, List<String> own, int maxChars) {
-		return ThreadSummaryContext.render(new ThreadSummary(5000, items), 5001, own, labels(), maxChars);
+		return ThreadSummaryContext.render(new ThreadSummary(5000, items), 5001, own, labels(), maxChars).text();
 	}
 
 	private static SpeakerLabels labels() {

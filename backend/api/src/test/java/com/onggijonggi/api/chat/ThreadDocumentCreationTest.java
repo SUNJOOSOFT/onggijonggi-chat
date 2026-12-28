@@ -64,13 +64,13 @@ class ThreadDocumentCreationTest {
 	}
 
 	private ThreadOutputView view(String fileName) {
-		return new ThreadOutputView(UUID.randomUUID(), fileName, "DOCX", 4096, "s", Instant.now());
+		return new ThreadOutputView(UUID.randomUUID(), fileName, "DOCX", 4096, "s", Instant.now(), "NORMAL");
 	}
 
 	private void writable() {
 		when(outputs.writableTenant(eq(room), any())).thenReturn(tenant);
 		when(outputs.findByRequestKey(eq(room), any())).thenReturn(Optional.empty());
-		when(outputs.register(eq(room), any(), any(), anyString(), anyString(), anyLong(), anyString()))
+		when(outputs.register(eq(room), any(), any(), anyString(), anyString(), anyLong(), anyString(), any()))
 				.thenAnswer(call -> view(call.getArgument(3)));
 	}
 
@@ -78,7 +78,7 @@ class ThreadDocumentCreationTest {
 	void createsTheFileThroughTheWorkerAndRegistersItAsAnOutput() {
 		writable();
 
-		ThreadDocumentCreation.Result result = creation(HttpStatus.CREATED, CREATED).create(room, actor, "turn-1", plan, turn);
+		ThreadDocumentCreation.Result result = creation(HttpStatus.CREATED, CREATED).create(room, actor, "turn-1", plan, turn, SeenGrade.NONE);
 
 		ClientRequest sent = requests.get(0);
 		assertThat(sent.url().toString()).isEqualTo("http://worker" + ThreadDocumentCreation.DOCUMENTS_PATH);
@@ -86,7 +86,7 @@ class ThreadDocumentCreationTest {
 		assertThat(sent.headers().getFirst("X-Internal-Api-Key")).isEqualTo("key");
 		assertThat(sent.headers().getFirst("X-Tenant-Id")).isEqualTo(tenant.toString());
 		verify(outputs).register(eq(room), any(), eq(actor.userId()), eq("주간 보고.docx"), eq("DOCX"), eq(4096L),
-				eq("documents/t/2026/10/19/01ARZ3NDEKTSV4RRFFQ69G5FAV/주간 보고.docx"));
+				eq("documents/t/2026/10/19/01ARZ3NDEKTSV4RRFFQ69G5FAV/주간 보고.docx"), eq(SeenGrade.NONE));
 		assertThat(result.registered()).isTrue();
 		assertThat(result.message()).contains("'주간 보고.docx'").contains("등록했습니다").contains("출력 구역");
 		assertThat(turn).hasSize(1);
@@ -97,9 +97,9 @@ class ThreadDocumentCreationTest {
 		writable();
 		ThreadDocumentPlan markdown = new ThreadDocumentPlan("회의록", "md", plan.blocks());
 
-		creation(HttpStatus.CREATED, CREATED.replace("주간 보고.docx", "회의록.md")).create(room, actor, "turn-1", markdown, turn);
+		creation(HttpStatus.CREATED, CREATED.replace("주간 보고.docx", "회의록.md")).create(room, actor, "turn-1", markdown, turn, SeenGrade.NONE);
 
-		verify(outputs).register(eq(room), any(), any(), eq("회의록.md"), eq("MD"), anyLong(), anyString());
+		verify(outputs).register(eq(room), any(), any(), eq("회의록.md"), eq("MD"), anyLong(), anyString(), eq(SeenGrade.NONE));
 		assertThat(ThreadDocumentCreation.fileName(markdown)).isEqualTo("회의록.md");
 	}
 
@@ -128,7 +128,7 @@ class ThreadDocumentCreationTest {
 		ThreadDocumentPlan over = new ThreadDocumentPlan("제목", "DOCX",
 				List.of(new Block("paragraph", null, "가".repeat(ThreadDocumentPlan.MAX_TEXT_LENGTH + 1), null, null, null)));
 
-		ThreadDocumentCreation.Result result = creation(HttpStatus.CREATED, CREATED).create(room, actor, "turn-1", over, turn);
+		ThreadDocumentCreation.Result result = creation(HttpStatus.CREATED, CREATED).create(room, actor, "turn-1", over, turn, SeenGrade.NONE);
 
 		assertThat(result.registered()).isFalse();
 		assertThat(result.message()).startsWith(ThreadDocumentCreation.FAILED).contains("1번째 요소").contains("10000자");
@@ -144,7 +144,7 @@ class ThreadDocumentCreationTest {
 		for (int i = 0; i < 400; i++) blocks.add(new Block("paragraph", null, "가".repeat(ThreadDocumentPlan.MAX_TEXT_LENGTH), null, null, null));
 
 		ThreadDocumentCreation.Result result = creation(HttpStatus.CREATED, CREATED).create(room, actor, "turn-1",
-				new ThreadDocumentPlan("큰 문서", "DOCX", blocks), turn);
+				new ThreadDocumentPlan("큰 문서", "DOCX", blocks), turn, SeenGrade.NONE);
 
 		assertThat(result.message()).startsWith(ThreadDocumentCreation.FAILED).contains("너무 큽니다");
 		assertThat(requests).isEmpty();
@@ -153,25 +153,25 @@ class ThreadDocumentCreationTest {
 	@Test
 	void aLockedRoomOrAnOutsiderGetsNoDocument() {
 		when(outputs.writableTenant(eq(room), any())).thenThrow(new ResponseStatusException(HttpStatus.CONFLICT));
-		ThreadDocumentCreation.Result locked = creation(HttpStatus.CREATED, CREATED).create(room, actor, "turn-1", plan, turn);
+		ThreadDocumentCreation.Result locked = creation(HttpStatus.CREATED, CREATED).create(room, actor, "turn-1", plan, turn, SeenGrade.NONE);
 		assertThat(locked.message()).startsWith(ThreadDocumentCreation.FAILED).contains("잠기거나 보관된 방");
 
 		when(outputs.writableTenant(eq(room), any())).thenThrow(new ResponseStatusException(HttpStatus.NOT_FOUND));
-		ThreadDocumentCreation.Result outsider = creation(HttpStatus.CREATED, CREATED).create(room, actor, "turn-1", plan, turn);
+		ThreadDocumentCreation.Result outsider = creation(HttpStatus.CREATED, CREATED).create(room, actor, "turn-1", plan, turn, SeenGrade.NONE);
 		assertThat(outsider.message()).startsWith(ThreadDocumentCreation.FAILED).contains("만들 수 없습니다");
 
 		assertThat(requests).isEmpty();
-		verify(outputs, never()).register(any(), any(), any(), anyString(), anyString(), anyLong(), anyString());
+		verify(outputs, never()).register(any(), any(), any(), anyString(), anyString(), anyLong(), anyString(), any());
 	}
 
 	@Test
 	void theSamePlanInTheSameTurnReturnsTheEarlierOutputWithoutCallingTheWorker() {
 		writable();
 		ThreadDocumentCreation creation = creation(HttpStatus.CREATED, CREATED);
-		creation.create(room, actor, "turn-1", plan, turn);
+		creation.create(room, actor, "turn-1", plan, turn, SeenGrade.NONE);
 		when(outputs.findByRequestKey(eq(room), any())).thenReturn(Optional.of(view("주간 보고.docx")));
 
-		ThreadDocumentCreation.Result again = creation.create(room, actor, "turn-1", plan, turn);
+		ThreadDocumentCreation.Result again = creation.create(room, actor, "turn-1", plan, turn, SeenGrade.NONE);
 
 		assertThat(requests).hasSize(1);
 		assertThat(again.registered()).isTrue();
@@ -196,16 +196,16 @@ class ThreadDocumentCreationTest {
 		for (int i = 0; i < 4; i++)
 			plans.add(new ThreadDocumentPlan("문서" + i, "DOCX", List.of(new Block("paragraph", null, "내용" + i, null, null, null))));
 		for (int i = 0; i < ThreadDocumentCreation.MAX_PER_TURN; i++)
-			assertThat(creation.create(room, actor, "turn-1", plans.get(i), turn).registered()).isTrue();
+			assertThat(creation.create(room, actor, "turn-1", plans.get(i), turn, SeenGrade.NONE).registered()).isTrue();
 
-		ThreadDocumentCreation.Result fourth = creation.create(room, actor, "turn-1", plans.get(3), turn);
+		ThreadDocumentCreation.Result fourth = creation.create(room, actor, "turn-1", plans.get(3), turn, SeenGrade.NONE);
 
 		assertThat(fourth.registered()).isFalse();
 		assertThat(fourth.message()).startsWith(ThreadDocumentCreation.FAILED).contains("최대 3개");
 		assertThat(requests).hasSize(ThreadDocumentCreation.MAX_PER_TURN);
 
 		when(outputs.findByRequestKey(eq(room), any())).thenReturn(Optional.of(view("문서0.docx")));
-		assertThat(creation.create(room, actor, "turn-1", plans.get(0), turn).registered()).isTrue();
+		assertThat(creation.create(room, actor, "turn-1", plans.get(0), turn, SeenGrade.NONE).registered()).isTrue();
 	}
 
 	@Test
@@ -213,12 +213,12 @@ class ThreadDocumentCreationTest {
 		writable();
 		String detail = "{\"code\":\"VALIDATION_ERROR\",\"message\":\"operations.0.text: too long\",\"requestId\":\"r\"}";
 		for (HttpStatus status : new HttpStatus[] {HttpStatus.BAD_REQUEST, HttpStatus.UNPROCESSABLE_ENTITY}) {
-			ThreadDocumentCreation.Result result = creation(status, detail).create(room, actor, "turn-" + status.value(), plan, turn);
+			ThreadDocumentCreation.Result result = creation(status, detail).create(room, actor, "turn-" + status.value(), plan, turn, SeenGrade.NONE);
 			assertThat(result.registered()).isFalse();
 			assertThat(result.message()).startsWith(ThreadDocumentCreation.FAILED).contains("검증을 통과하지 못했습니다")
 					.contains("operations.0.text: too long").contains("다시 부르세요");
 		}
-		verify(outputs, never()).register(any(), any(), any(), anyString(), anyString(), anyLong(), anyString());
+		verify(outputs, never()).register(any(), any(), any(), anyString(), anyString(), anyLong(), anyString(), any());
 	}
 
 	@Test
@@ -226,23 +226,23 @@ class ThreadDocumentCreationTest {
 		writable();
 		for (HttpStatus status : new HttpStatus[] {HttpStatus.UNAUTHORIZED, HttpStatus.FORBIDDEN, HttpStatus.BAD_GATEWAY, HttpStatus.SERVICE_UNAVAILABLE}) {
 			ThreadDocumentCreation.Result result = creation(status, "{\"code\":\"X\",\"message\":\"secret detail\"}").create(room, actor,
-					"turn-" + status.value(), plan, turn);
+					"turn-" + status.value(), plan, turn, SeenGrade.NONE);
 			assertThat(result.registered()).isFalse();
 			assertThat(result.message()).startsWith(ThreadDocumentCreation.FAILED).contains("문서 저장소 문제").doesNotContain("secret");
 		}
-		ThreadDocumentCreation.Result noKey = creation(HttpStatus.CREATED, CREATED, "").create(room, actor, "turn-key", plan, turn);
+		ThreadDocumentCreation.Result noKey = creation(HttpStatus.CREATED, CREATED, "").create(room, actor, "turn-key", plan, turn, SeenGrade.NONE);
 		assertThat(noKey.message()).startsWith(ThreadDocumentCreation.FAILED).doesNotContain("API key");
 		assertThat(turn).isEmpty();
-		verify(outputs, never()).register(any(), any(), any(), anyString(), anyString(), anyLong(), anyString());
+		verify(outputs, never()).register(any(), any(), any(), anyString(), anyString(), anyLong(), anyString(), any());
 	}
 
 	@Test
 	void aRegistrationFailureAfterTheWorkerMadeTheFileIsReportedAsNotCreated() {
 		writable();
-		when(outputs.register(eq(room), any(), any(), anyString(), anyString(), anyLong(), anyString()))
+		when(outputs.register(eq(room), any(), any(), anyString(), anyString(), anyLong(), anyString(), any()))
 				.thenThrow(new IllegalArgumentException("출력 등록 값이 올바르지 않다"));
 
-		ThreadDocumentCreation.Result result = creation(HttpStatus.CREATED, CREATED).create(room, actor, "turn-1", plan, turn);
+		ThreadDocumentCreation.Result result = creation(HttpStatus.CREATED, CREATED).create(room, actor, "turn-1", plan, turn, SeenGrade.NONE);
 
 		assertThat(result.registered()).isFalse();
 		assertThat(result.message()).startsWith(ThreadDocumentCreation.FAILED);
@@ -252,11 +252,11 @@ class ThreadDocumentCreationTest {
 	@Test
 	void aConcurrentCallThatRegisteredFirstIsReturnedInsteadOfAFailure() {
 		writable();
-		when(outputs.register(eq(room), any(), any(), anyString(), anyString(), anyLong(), anyString()))
+		when(outputs.register(eq(room), any(), any(), anyString(), anyString(), anyLong(), anyString(), any()))
 				.thenThrow(new IllegalStateException("같은 요청 키로 다른 파일이 이미 등록되어 있다"));
 		when(outputs.findByRequestKey(eq(room), any())).thenReturn(Optional.empty(), Optional.of(view("주간 보고.docx")));
 
-		ThreadDocumentCreation.Result result = creation(HttpStatus.CREATED, CREATED).create(room, actor, "turn-1", plan, turn);
+		ThreadDocumentCreation.Result result = creation(HttpStatus.CREATED, CREATED).create(room, actor, "turn-1", plan, turn, SeenGrade.NONE);
 
 		assertThat(result.registered()).isTrue();
 		assertThat(result.message()).contains("'주간 보고.docx'").contains("등록했습니다");

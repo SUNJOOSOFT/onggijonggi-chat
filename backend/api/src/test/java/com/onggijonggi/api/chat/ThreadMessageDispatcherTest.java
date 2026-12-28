@@ -9,6 +9,8 @@ import com.onggijonggi.common.chat.domain.Msg;
 import com.onggijonggi.common.chat.domain.MsgFile;
 import com.onggijonggi.common.chat.domain.MsgStatus;
 import com.onggijonggi.common.chat.domain.ThrKind;
+import com.onggijonggi.common.document.DocumentGrade;
+import com.onggijonggi.common.document.Grade;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
@@ -88,6 +90,9 @@ class ThreadMessageDispatcherTest {
 
 	/** 회사 지침이 없는 방에서 `@AI`나 1:1이 답하기 시작한 답변의 추적(이슈 #534). */
 	private static final String PLAIN_TRACE = "{\"model\":\"test-model\",\"instructions\":{}}";
+
+	/** 방 문서를 하나도 보지 않은 답변의 등급(이슈 #544). */
+	private static final String NO_DOCS = "{\"grade\":\"NORMAL\",\"docs\":{}}";
 
 	/** 프레임 비교에서 무시하는 값 — id·seq는 전용 테스트가, 조각 위치·요청자·받는 사람별 mine은 #413 전용 테스트가 본다. */
 	private static final String[] IGNORED_FRAME_FIELDS = {"msgId", "seq", "offset", "requesterSubject", "mine", "askedMsgId",
@@ -1016,7 +1021,7 @@ class ThreadMessageDispatcherTest {
 				.allSatisfy(frame -> assertThat(frame.citations()).isEmpty());
 		ArgumentCaptor<String> citationsJson = ArgumentCaptor.forClass(String.class);
 		verify(msgPersistenceService, timeout(1000)).completeBlocking(eq(pending.getId()), eq("답"),
-				citationsJson.capture(), eq(PLAIN_TRACE));
+				citationsJson.capture(), eq(PLAIN_TRACE), eq(NO_DOCS));
 		assertThat(Citation.fromSrcJson(new ObjectMapper(), citationsJson.getValue())).containsExactly(web);
 	}
 
@@ -1203,7 +1208,7 @@ class ThreadMessageDispatcherTest {
 				.containsOnly(Agent.LAW);
 		verify(msgPersistenceService, timeout(1000)).completeBlocking(eq(pending.getId()), eq("답"), isNull(),
 				eq(new AnswerTrace(Agent.LAW, "test-model", new AgentDefinitions().get(Agent.LAW).version(), Map.of())
-						.toPylJson(new ObjectMapper())));
+						.toPylJson(new ObjectMapper())), eq(NO_DOCS));
 	}
 
 	@Test
@@ -1647,8 +1652,8 @@ class ThreadMessageDispatcherTest {
 		source.tryEmitNext("첫 답");
 		source.tryEmitComplete();
 
-		verify(msgPersistenceService, timeout(1000)).completeBlocking(any(), eq("첫 답"), isNull(), eq(PLAIN_TRACE));
-		verify(msgPersistenceService, timeout(1000)).completeBlocking(any(), eq("둘째 답"), isNull(), eq(PLAIN_TRACE));
+		verify(msgPersistenceService, timeout(1000)).completeBlocking(any(), eq("첫 답"), isNull(), eq(PLAIN_TRACE), eq(NO_DOCS));
+		verify(msgPersistenceService, timeout(1000)).completeBlocking(any(), eq("둘째 답"), isNull(), eq(PLAIN_TRACE), eq(NO_DOCS));
 		assertThat(cancelled).isFalse();
 		eventually(() -> {
 			dispatcher.allocateSeqBlocking(room.threadId);
@@ -1680,7 +1685,7 @@ class ThreadMessageDispatcherTest {
 		assertThat(cancelled).isTrue();
 		// 종료는 저장을 기다리고 돌아온다.
 		verify(msgPersistenceService).failBlocking(pending.getId(), MsgStatus.FAILED, PLAIN_TRACE);
-		verify(msgPersistenceService, never()).cancelBlocking(any(), any(), any());
+		verify(msgPersistenceService, never()).cancelBlocking(any(), any(), any(), any());
 	}
 
 	/** 일반 협업 메시지도 워커가 꺼내야 방송·저장된다 — 방이 비는 순간 워커 앞에 있던 메시지도 저장된다(이슈 #413). */
@@ -1730,8 +1735,8 @@ class ThreadMessageDispatcherTest {
 		awaitTrue(cancelled);
 		assertThat(cancelled).isTrue();
 		verify(msgPersistenceService, never()).failBlocking(any(), any(), any());
-		verify(msgPersistenceService, never()).cancelBlocking(any(), any(), any());
-		verify(msgPersistenceService, never()).completeBlocking(any(), any(), any(), any());
+		verify(msgPersistenceService, never()).cancelBlocking(any(), any(), any(), any());
+		verify(msgPersistenceService, never()).completeBlocking(any(), any(), any(), any(), any());
 	}
 
 	@Test
@@ -1858,7 +1863,7 @@ class ThreadMessageDispatcherTest {
 
 		dispatcher.dispatch(command(room, "@AI hi"));
 
-		verify(msgPersistenceService, timeout(1000)).completeBlocking(pending.getId(), "hello world", null, PLAIN_TRACE);
+		verify(msgPersistenceService, timeout(1000)).completeBlocking(pending.getId(), "hello world", null, PLAIN_TRACE, NO_DOCS);
 	}
 
 	@Test
@@ -2191,11 +2196,11 @@ class ThreadMessageDispatcherTest {
 				List.of(Mono.just(new SearchResult(SearchResult.Status.FOUND, null, "연차 신청 기한", false, List.of(chunk)))));
 
 		assertThat(turn.done().citations()).containsExactly(
-				new Citation(docId.toString(), "규정.pdf", "연차는 사흘 전에 신청한다.", 0.9, "doc:1:0", "page=1"));
+				new Citation(docId.toString(), "규정.pdf", "연차는 사흘 전에 신청한다.", 0.9, "doc:1:0", "page=1", null));
 		verify(turn.documents()).search(eq(turn.room().threadId), any(), eq("연차 신청 기한"), eq(List.of()), eq("test-model"));
 		ArgumentCaptor<String> citationsJson = ArgumentCaptor.forClass(String.class);
 		verify(turn.persistence(), timeout(1000)).completeBlocking(eq(turn.pending().getId()), eq("답"),
-				citationsJson.capture(), eq(PLAIN_TRACE));
+				citationsJson.capture(), eq(PLAIN_TRACE), eq(graded(docId, null)));
 		assertThat(citationsJson.getValue()).contains(docId.toString()).contains("규정.pdf");
 	}
 
@@ -2352,7 +2357,7 @@ class ThreadMessageDispatcherTest {
 		ThreadDocumentSearch documents = mock(ThreadDocumentSearch.class);
 		when(documents.searchableDocuments(eq(room.threadId), any())).thenReturn(Mono.just(List.of()));
 		ThreadDocumentCreation creation = mock(ThreadDocumentCreation.class);
-		when(creation.create(eq(room.threadId), any(), anyString(), eq(plan), any()))
+		when(creation.create(eq(room.threadId), any(), anyString(), eq(plan), any(), any()))
 				.thenReturn(new ThreadDocumentCreation.Result(true, "등록했습니다"));
 		ThreadMessageDispatcher dispatcher = new ThreadMessageDispatcher(room.registry, llm, msgPersistenceService, documents,
 				new ObjectMapper(), "test-model", Duration.ofSeconds(120), 20, 20, VirtualTimeScheduler.create(), true, null, creation);
@@ -2362,7 +2367,7 @@ class ThreadMessageDispatcherTest {
 		awaitDone(room);
 		assertThat(toolResult).hasValue("등록했습니다");
 		ArgumentCaptor<CurrentActor> actor = ArgumentCaptor.forClass(CurrentActor.class);
-		verify(creation).create(eq(room.threadId), actor.capture(), anyString(), eq(plan), any());
+		verify(creation).create(eq(room.threadId), actor.capture(), anyString(), eq(plan), any(), any());
 		assertThat(actor.getValue().userId()).isEqualTo(room.userId);
 	}
 
@@ -2577,7 +2582,7 @@ class ThreadMessageDispatcherTest {
 		dispatcher.closeAfterBroadcastFailure(room.threadId, room.membership.generation());
 
 		verify(msgPersistenceService, timeout(1000)).failBlocking(pending.getId(), MsgStatus.FAILED, PLAIN_TRACE);
-		verify(msgPersistenceService, never()).cancelBlocking(any(), any(), any());
+		verify(msgPersistenceService, never()).cancelBlocking(any(), any(), any(), any());
 	}
 
 	/** 비었다 다시 생긴 방에 옛 세대의 늦은 실패 알림이 와도 이어지고 있는 턴을 닫지 않는다(이슈 #413). */
@@ -2623,8 +2628,8 @@ class ThreadMessageDispatcherTest {
 		// 오가는 경로라 스케줄링 편차가 누적되는데, 같은 JVM에서 클래스 전체를 연달아 돌리는 CI에서는
 		// 1초 창이 빠듯해 10회 중 1~2회 간헐 실패했다. 프로덕션 순서·로직 결함이 아니라는 것은
 		// 이슈에서 반복 측정으로 확인됐다(#207, Refs #197).
-		verify(msgPersistenceService, timeout(5000)).completeBlocking(pending.getId(), "answer", null, PLAIN_TRACE);
-		verify(msgPersistenceService, never()).cancelBlocking(eq(pending.getId()), any(), any());
+		verify(msgPersistenceService, timeout(5000)).completeBlocking(pending.getId(), "answer", null, PLAIN_TRACE, NO_DOCS);
+		verify(msgPersistenceService, never()).cancelBlocking(eq(pending.getId()), any(), any(), any());
 	}
 
 	/** 클라이언트가 실은 clientMsgId·turnId가 에코에, turnId와 쓴 모델이 그 발화가 부른 답변에 돌아온다(이슈 #160). */
@@ -2675,7 +2680,7 @@ class ThreadMessageDispatcherTest {
 
 		awaitTrue(upstreamCancelled);
 		assertThat(upstreamCancelled).isTrue();
-		verify(msgPersistenceService, timeout(1000)).cancelBlocking(pending.getId(), "부분", PLAIN_TRACE);
+		verify(msgPersistenceService, timeout(1000)).cancelBlocking(pending.getId(), "부분", PLAIN_TRACE, NO_DOCS);
 		verify(llm, timeout(1000).times(2)).streamChat(any());
 		awaitFrameCount(room.frames, 7);
 		assertThat(room.frames).filteredOn(ChatAnswerFrame.class::isInstance)
@@ -2750,7 +2755,7 @@ class ThreadMessageDispatcherTest {
 
 		dispatcher.dispatch(command(room, "@AI 아무도 없음", UUID.randomUUID()));
 
-		verify(msgPersistenceService, timeout(1000)).completeBlocking(any(), eq("abc"), isNull(), eq(PLAIN_TRACE));
+		verify(msgPersistenceService, timeout(1000)).completeBlocking(any(), eq("abc"), isNull(), eq(PLAIN_TRACE), eq(NO_DOCS));
 		assertThat(upstreamCancelled).isFalse();
 	}
 
@@ -3209,7 +3214,7 @@ class ThreadMessageDispatcherTest {
 
 		awaitTrue(upstreamCancelled);
 		assertThat(upstreamCancelled).isTrue();
-		verify(msgPersistenceService, timeout(1000)).cancelBlocking(eq(reserved.agentMsgId()), any(), any());
+		verify(msgPersistenceService, timeout(1000)).cancelBlocking(eq(reserved.agentMsgId()), any(), any(), eq(NO_DOCS));
 		eventually(() -> assertThat(room.frames).filteredOn(frame -> frame instanceof ChatAnswerFrame answerFrame
 						&& answerFrame.msgId().equals(reserved.agentMsgId()))
 				.extracting(frame -> ((ChatAnswerFrame) frame).status())
@@ -3237,7 +3242,7 @@ class ThreadMessageDispatcherTest {
 
 		dispatcher.cancel(room.threadId, secondTurnId, room.participant.subject());
 
-		verify(msgPersistenceService, timeout(1000)).cancelBlocking(second.agentMsgId(), "", null);
+		verify(msgPersistenceService, timeout(1000)).cancelBlocking(second.agentMsgId(), "", null, null);
 		eventually(() -> assertThat(room.frames).filteredOn(frame -> frame instanceof ChatAnswerFrame answerFrame
 						&& answerFrame.msgId().equals(second.agentMsgId()))
 				.extracting(frame -> ((ChatAnswerFrame) frame).status())
@@ -3301,8 +3306,8 @@ class ThreadMessageDispatcherTest {
 				.ifPresent(generation -> dispatcher.roomVacated(room.threadId));
 		registry.releaseWorker.countDown();
 
-		verify(persistence, timeout(1000)).completeBlocking(eq(reserved.agentMsgId()), eq("답"), isNull(), eq(PLAIN_TRACE));
-		verify(persistence, never()).cancelBlocking(any(), any(), any());
+		verify(persistence, timeout(1000)).completeBlocking(eq(reserved.agentMsgId()), eq("답"), isNull(), eq(PLAIN_TRACE), eq(NO_DOCS));
+		verify(persistence, never()).cancelBlocking(any(), any(), any(), any());
 	}
 
 	@Test
@@ -3325,8 +3330,8 @@ class ThreadMessageDispatcherTest {
 				.ifPresent(generation -> dispatcher.roomVacated(room.threadId));
 		firstResponse.tryEmitValue("첫째");
 
-		verify(persistence, timeout(1000)).completeBlocking(eq(queued.agentMsgId()), eq("둘째"), isNull(), eq(PLAIN_TRACE));
-		verify(persistence, never()).cancelBlocking(any(), any(), any());
+		verify(persistence, timeout(1000)).completeBlocking(eq(queued.agentMsgId()), eq("둘째"), isNull(), eq(PLAIN_TRACE), eq(NO_DOCS));
+		verify(persistence, never()).cancelBlocking(any(), any(), any(), any());
 	}
 
 	@Test
@@ -4104,9 +4109,9 @@ class ThreadMessageDispatcherTest {
 				.isEqualTo(FrontSystemPrompt.of(true, ThreadConversationTool.MINUTES_GUIDE, definitions.get(Agent.SOL), sol));
 		assertThat(agents.system(1)).isEqualTo(FrontSystemPrompt.of(true, null, definitions.get(Agent.FIN), fin));
 		verify(agents.persistence, timeout(1000)).completeBlocking(any(), eq("솔 답"), isNull(),
-				contains("\"agent\":\"sol\",\"model\":\"test-model\""));
+				contains("\"agent\":\"sol\",\"model\":\"test-model\""), eq(NO_DOCS));
 		verify(agents.persistence, timeout(1000)).completeBlocking(any(), eq("핀 답"), isNull(),
-				contains("\"instructions\":{\"common\":3,\"fin\":2}"));
+				contains("\"instructions\":{\"common\":3,\"fin\":2}"), eq(NO_DOCS));
 	}
 
 	/** 지침이 없거나 읽지 못하면 지침 기능이 없을 때와 같은 메시지로 답한다. 읽지 못한 답변은 추적에서 지침 칸을 빼, 없던 답변과 가른다. */
@@ -4154,9 +4159,9 @@ class ThreadMessageDispatcherTest {
 				.satisfiesExactly(content -> assertThat(content).contains("옛 지침"),
 						content -> assertThat(content).contains("새 지침").doesNotContain("옛 지침"));
 		verify(persistence, timeout(1000)).completeBlocking(any(), eq("첫 답"), any(),
-				eq("{\"model\":\"test-model\",\"instructions\":{\"common\":1}}"));
+				eq("{\"model\":\"test-model\",\"instructions\":{\"common\":1}}"), eq(NO_DOCS));
 		verify(persistence, timeout(1000)).completeBlocking(any(), eq("둘째 답"), any(),
-				eq("{\"model\":\"test-model\",\"instructions\":{\"common\":2}}"));
+				eq("{\"model\":\"test-model\",\"instructions\":{\"common\":2}}"), eq(NO_DOCS));
 	}
 
 	/** 실패하거나 중지한 답변에도 무엇으로 답하던 중이었는지 남는다. */
@@ -4179,7 +4184,7 @@ class ThreadMessageDispatcherTest {
 		dispatcher.dispatch(command(stopping, "@AI 질문", turnId));
 		verify(silent, timeout(1000)).streamChat(any());
 		dispatcher.cancel(stopping.threadId, turnId, stopping.participant.subject());
-		verify(stopped, timeout(1000)).cancelBlocking(any(), eq(""), eq(trace));
+		verify(stopped, timeout(1000)).cancelBlocking(any(), eq(""), eq(trace), eq(NO_DOCS));
 	}
 
 	/** 지침은 회사 내부 글이라 웹 검색어로 나가지 않는다. 문서가 없는 1:1에서도 막고, 사용자가 직접 쓴 말이면 막지 않는다. */
@@ -4228,7 +4233,7 @@ class ThreadMessageDispatcherTest {
 			MsgPersistenceService persistence, AgentInstructionStore store) {
 		return new ThreadMessageDispatcher(room.registry, llm, persistence, noOpDocumentSearch(), new ObjectMapper(), "test-model",
 				Duration.ofSeconds(120), 20, 20, VirtualTimeScheduler.create(), true, null, null, new AgentDefinitions(),
-				new CurrentTimeTool("Asia/Seoul"), ids -> Mono.just(Map.of()), conversation(), store, null, 3);
+				new CurrentTimeTool("Asia/Seoul"), ids -> Mono.just(Map.of()), conversation(), store, null, null, 3);
 	}
 
 	/** 이 지침을 가진 회사의 방에서 답을 하나 받는다. 모델은 webQueries를 차례로 웹에서 찾는다. */
@@ -4250,7 +4255,7 @@ class ThreadMessageDispatcherTest {
 		instructedDispatcher(room, llm, persistence, store).dispatch(command);
 		awaitDone(room);
 		ArgumentCaptor<String> trace = ArgumentCaptor.forClass(String.class);
-		verify(persistence, timeout(1000)).completeBlocking(any(), eq("답"), any(), trace.capture());
+		verify(persistence, timeout(1000)).completeBlocking(any(), eq("답"), any(), trace.capture(), eq(NO_DOCS));
 		return new InstructedTurn(request.get(), trace.getValue(), webResults, store);
 	}
 
@@ -4272,7 +4277,7 @@ class ThreadMessageDispatcherTest {
 				.extracting(ChatAnswerFrame::delta).containsExactly("계약서를 ", "보세요", "");
 		assertThat(room.frames).filteredOn(ChatAnswerFrame.class::isInstance).map(ChatAnswerFrame.class::cast)
 				.last().extracting(ChatAnswerFrame::content).isEqualTo("계약서를 보세요");
-		verify(msgPersistenceService, timeout(1000)).completeBlocking(any(), eq("계약서를 보세요"), any(), any());
+		verify(msgPersistenceService, timeout(1000)).completeBlocking(any(), eq("계약서를 보세요"), any(), any(), eq(NO_DOCS));
 	}
 
 	/**
@@ -4586,7 +4591,7 @@ class ThreadMessageDispatcherTest {
 		assertThat(answers).extracting(ChatAnswerFrame::turnId)
 				.containsExactly(turnId, agents.queued().get(0).turnId()).doesNotHaveDuplicates();
 		for (ChatAnswerFrame answer : answers) {
-			verify(agents.persistence, timeout(1000)).completeBlocking(eq(answer.msgId()), eq(answer.content()), any(), any());
+			verify(agents.persistence, timeout(1000)).completeBlocking(eq(answer.msgId()), eq(answer.content()), any(), any(), eq(NO_DOCS));
 			verify(agents.persistence).createPendingAgentMessageBlocking(eq(answer.msgId()), eq(answer.seq()), any(), eq(asked));
 		}
 		verify(agents.persistence, times(1)).persistHumanMessageAndFetchContextBlocking(eq(asked), anyLong(), any(), any(), any(),
@@ -4605,7 +4610,7 @@ class ThreadMessageDispatcherTest {
 				numbered(2, agent(Agent.SOL, now.plusSeconds(60).toString(), "예전 답 둘"))), conversation(), 20, 3);
 		CountDownLatch store = new CountDownLatch(1);
 		doAnswer(invocation -> store.await(5, TimeUnit.SECONDS)).when(agents.persistence)
-				.completeBlocking(any(), any(), any(), any());
+				.completeBlocking(any(), any(), any(), any(), any());
 
 		try {
 			agents.send("@SOL @FIN 회의록 만들어줘", UUID.randomUUID());
@@ -4879,6 +4884,12 @@ class ThreadMessageDispatcherTest {
 
 		AgentsRoom(List<Msg> window, ThreadConversationReader reader, AgentInstructionStore instructions, int maxPending,
 				int maxAgents) {
+			this(window, reader, instructions, maxPending, maxAgents, noOpDocumentSearch(), null, null, null);
+		}
+
+		AgentsRoom(List<Msg> window, ThreadConversationReader reader, AgentInstructionStore instructions, int maxPending,
+				int maxAgents, ThreadDocumentSearch documents, ThreadDocumentCreation creation, ThreadSummaryContext summary,
+				DocumentGrades grades) {
 			when(llm.streamChat(any())).thenAnswer(invocation -> {
 				Sinks.Many<String> reply = Sinks.many().unicast().onBackpressureBuffer();
 				replies.add(reply);
@@ -4890,10 +4901,10 @@ class ThreadMessageDispatcherTest {
 					any(), anyInt())).thenReturn(window);
 			when(persistence.createPendingAgentMessageBlocking(any(), anyLong(), any(), any())).thenAnswer(invocation -> Msg
 					.pendingAgent(invocation.getArgument(0), room.threadId, invocation.getArgument(1)));
-			dispatcher = new ThreadMessageDispatcher(room.registry, llm, persistence, noOpDocumentSearch(), new ObjectMapper(),
-					"test-model", Duration.ofSeconds(120), maxPending, 20, VirtualTimeScheduler.create(), true, null, null,
-					new AgentDefinitions(), new CurrentTimeTool("Asia/Seoul"), ids -> Mono.just(Map.of()), reader, instructions, null,
-					maxAgents);
+			dispatcher = new ThreadMessageDispatcher(room.registry, llm, persistence, documents, new ObjectMapper(),
+					"test-model", Duration.ofSeconds(120), maxPending, 20, VirtualTimeScheduler.create(), true, null, creation,
+					new AgentDefinitions(), new CurrentTimeTool("Asia/Seoul"), ids -> Mono.just(Map.of()), reader, instructions, summary,
+					grades, maxAgents);
 		}
 
 		Optional<ErrorFrame> send(String content, UUID turnId) {
@@ -4934,6 +4945,332 @@ class ThreadMessageDispatcherTest {
 			return withoutLabels(requests.get(turn)).stream().filter(message -> !message.role().equals("system"))
 					.map(ChatMessage::content).toList();
 		}
+	}
+
+	// --- 답변이 물려받는 등급(이슈 #544) ---
+
+	/** 근거마다 답할 때의 등급이 붙고, 답변에는 모델에 돌려준 조각이 나온 문서가 모두 남는다. 출처로 추려지지 않은 조각의 문서도 센다. */
+	@Test
+	void anAnswerInheritsEveryDocumentTheSearchReturned() {
+		GradedRoom graded = new GradedRoom();
+		UUID normal = graded.document(Grade.NORMAL);
+		UUID pending = graded.document(null);
+		UUID secret = graded.document(Grade.SECRET);
+		graded.send("@SOL 예산 알려줘");
+
+		// 조각 id가 같으면 출처는 하나로 합쳐진다 — 기밀 문서는 인용에 나오지 않는다.
+		graded.search(0, chunk("a", normal), chunk("b", pending), chunk("a", secret));
+		graded.agents.reply(0, "답");
+
+		assertThat(graded.stored("답")).isEqualTo(graded(normal, Grade.NORMAL, pending, null, secret, Grade.SECRET));
+		assertThat(graded.agents.ended().get(0).citations()).extracting(Citation::docId, Citation::grade)
+				.containsExactly(tuple(normal.toString(), "NORMAL"), tuple(pending.toString(), "PENDING"));
+	}
+
+	/** 답하는 사이 판정이 끝나면 저장할 때 그 등급으로 적는다. 이미 알던 등급은 그 사이 바뀌어도 답할 때의 것이다. */
+	@Test
+	void aJudgementThatFinishesWhileAnsweringIsStored() {
+		GradedRoom graded = new GradedRoom();
+		UUID pending = graded.document(null);
+		UUID known = graded.document(Grade.INTERNAL);
+		graded.send("@SOL 예산 알려줘");
+		graded.search(0, chunk("a", pending), chunk("b", known));
+		graded.now.put(pending, Grade.NORMAL);
+		graded.now.put(known, Grade.NORMAL);
+		graded.agents.reply(0, "답");
+
+		assertThat(graded.stored("답")).isEqualTo(graded(pending, Grade.NORMAL, known, Grade.INTERNAL));
+	}
+
+	/** 등급을 읽지 못해도 근거를 돌려주고 답변을 저장한다. 판정 전으로 적으므로 기밀이다. */
+	@Test
+	void anAnswerIsStoredEvenWhenGradesCannotBeRead() {
+		GradedRoom graded = new GradedRoom();
+		UUID document = graded.document(Grade.NORMAL);
+		graded.broken = true;
+		graded.send("@SOL 예산 알려줘");
+
+		assertThat(graded.search(0, chunk("a", document))).contains("조각 a");
+		graded.agents.reply(0, "답");
+
+		assertThat(graded.stored("답")).isEqualTo("{\"grade\":\"SECRET\",\"docs\":{\"" + document + "\":null}}");
+		assertThat(graded.agents.ended().get(0)).satisfies(done -> {
+			assertThat(done.status()).isEqualTo(ChatAnswerStatus.DONE);
+			assertThat(done.citations()).extracting(Citation::grade).containsOnlyNulls();
+		});
+	}
+
+	/** 문맥에 실린 앞 답변의 등급이 이어진다. 등급을 남기기 전의 옛 답변은 근거로 남은 방 문서로 센다. 웹 근거와 모델에 싣지 않은 답은 세지 않는다. */
+	@Test
+	void theGradeOfEarlierAnswersInTheContextIsCarried() {
+		GradedRoom graded = new GradedRoom();
+		UUID secret = UUID.randomUUID();
+		UUID cited = graded.document(Grade.INTERNAL);
+		UUID hidden = graded.document(Grade.SECRET);
+		Msg old = answered("옛 답", null);
+		ReflectionTestUtils.setField(old, "srcJson", "[{\"kind\":\"DOCUMENT\",\"docId\":\"" + cited + "\",\"title\":\"규정\",\"score\":1},"
+				+ "{\"kind\":\"DOCUMENT\",\"docId\":\"doc-1\",\"title\":\"아주 옛 근거\",\"score\":1},"
+				+ "{\"kind\":\"WEB\",\"title\":\"웹\",\"url\":\"https://example.com\",\"score\":0}]");
+		Msg onlyCall = answered("", graded(hidden, Grade.SECRET));
+		graded.window(answered("앞 답", graded(secret, Grade.SECRET)), old, onlyCall);
+		graded.send("@SOL 이어서");
+		graded.agents.reply(0, "답");
+
+		assertThat(graded.stored("답")).isEqualTo(graded(secret, Grade.SECRET, cited, Grade.INTERNAL));
+	}
+
+	@Test
+	void aDirectAnswerInheritsItsContextToo() {
+		GradedRoom graded = new GradedRoom();
+		UUID secret = UUID.randomUUID();
+		Msg earlier = answered("앞 답", graded(secret, Grade.SECRET));
+		when(graded.agents.persistence.recentCompleteContextBlocking(any(), anyInt())).thenReturn(List.of(earlier));
+
+		graded.agents.dispatcher.dispatch(directCommand(graded.agents.room, "이어서", UUID.randomUUID(), reservedTurn()));
+		graded.agents.awaitTurns(1);
+		graded.agents.reply(0, "답");
+
+		assertThat(graded.stored("답")).isEqualTo(graded(secret, Grade.SECRET));
+	}
+
+	/** 같은 메시지를 받은 뒤 전문가는 앞 답을 저장된 행이 아니라 메모리에서 받는다. 등급도 함께 온다. */
+	@Test
+	void theNextExpertInheritsWhatTheEarlierOneSaw() {
+		GradedRoom graded = new GradedRoom();
+		UUID secret = graded.document(Grade.SECRET);
+		graded.send("@SOL @FIN 검토해줘");
+		graded.search(0, chunk("a", secret));
+		graded.agents.reply(0, "솔 답");
+		graded.agents.awaitTurns(2);
+		graded.agents.reply(1, "핀 답");
+
+		assertThat(graded.stored("핀 답")).isEqualTo(graded(secret, Grade.SECRET));
+	}
+
+	/** 이어받은 앞 답은 문맥 창 밖에 있어도 센다. */
+	@Test
+	void theAnswerHandedOverIsCounted() {
+		GradedRoom graded = new GradedRoom();
+		UUID secret = UUID.randomUUID();
+		Handoff handoff = finHandoff(Instant.now().toString());
+		ReflectionTestUtils.setField(handoff.answer(), "grdJson", graded(secret, Grade.SECRET));
+
+		graded.agents.dispatcher.dispatch(handoffCommand(graded.agents.room, "@LAW 검토해줘", null, UUID.randomUUID(), handoff));
+		graded.agents.awaitTurns(1);
+		graded.agents.reply(0, "답");
+
+		assertThat(graded.stored("답")).isEqualTo(graded(secret, Grade.SECRET));
+	}
+
+	/** 구간 읽기 도구로 읽은 답변의 등급도 물려받는다. 읽지 않았으면 물려받지 않는다. */
+	@Test
+	void answersReadFromTheConversationAreCounted() {
+		UUID secret = UUID.randomUUID();
+		SeenGrade seen = new SeenGrade(Grade.NORMAL, Map.of(secret, Grade.SECRET));
+		for (boolean reads : List.of(true, false)) {
+			GradedRoom graded = new GradedRoom(conversation(new ThreadConversationReader.Entry(3, UUID.randomUUID(), Instant.EPOCH,
+					"12/24 09:00 @FIN의 답변", "3억입니다", false, seen)));
+			graded.send("@SOL 정리해줘");
+			if (reads) graded.agents.requests.get(0).conversationTool().readConversation(null, null, null, null);
+			graded.agents.reply(0, "답");
+
+			assertThat(graded.stored("답")).isEqualTo(reads ? graded(secret, Grade.SECRET) : NO_DOCS);
+		}
+	}
+
+	/** 글이 프롬프트에 실린 첨부는 방 문서로도 등록된 것만 그 등급을 센다. */
+	@Test
+	void anAttachmentCountsOnlyWhenItIsAlsoARoomDocument() {
+		GradedRoom graded = new GradedRoom();
+		UUID registered = graded.document(Grade.SECRET);
+		UUID sentNow = graded.document(Grade.INTERNAL);
+		Msg earlier = human(UUID.randomUUID(), Instant.now().toString(), "규정 올려요");
+		graded.window(earlier);
+		when(graded.agents.persistence.filesByMessageBlocking(any())).thenReturn(Map.of(earlier.getId(),
+				List.of(file(registered), file(UUID.randomUUID()))));
+
+		graded.agents.dispatcher.dispatch(new ChatMessageCommand(graded.agents.room.threadId, ThrKind.COLLAB, graded.agents.room.userId,
+				graded.agents.room.participant.subject(), graded.agents.room.participant.displayName(), "@SOL 요약해줘",
+				List.of(file(sentNow)), null, null, null, null, graded.agents.room.connectionId, "trace", null));
+		graded.agents.awaitTurns(1);
+		graded.agents.reply(0, "답");
+
+		assertThat(graded.stored("답")).isEqualTo(graded(registered, Grade.SECRET, sentNow, Grade.INTERNAL));
+	}
+
+	/** 요약이 물려주는 등급을 센다. 요약 뒤에 붙은 원문은 문맥과 같은 길로 센다. */
+	@Test
+	void theSummaryAndTheMessagesAfterItAreCounted() {
+		UUID summarized = UUID.randomUUID();
+		UUID between = UUID.randomUUID();
+		Msg tail = answered("사이의 답", graded(between, Grade.INTERNAL));
+		GradedRoom graded = new GradedRoom(conversation(), summary(new ThreadSummaryContext.Background(List.of(tail), "요약 글", null,
+				new SeenGrade(Grade.NORMAL, Map.of(summarized, Grade.SECRET)))));
+		graded.send("@SOL 앞서 정한 것은?");
+		graded.agents.reply(0, "답");
+
+		assertThat(graded.stored("답")).isEqualTo(graded(summarized, Grade.SECRET, between, Grade.INTERNAL));
+	}
+
+	/** 멈춘 답변도 그때까지 본 등급을 남긴다. 대화를 읽는 도구가 DB를 기다리고 있어도 멈추는 사람은 기다리지 않는다. */
+	@Test
+	void aStoppedAnswerKeepsItsGradeWithoutWaitingForARunningTool() throws Exception {
+		CountDownLatch reading = new CountDownLatch(1);
+		CountDownLatch release = new CountDownLatch(1);
+		ThreadConversationReader reader = conversation();
+		when(reader.read(any(), any(), any(), anyBoolean(), any())).thenAnswer(invocation -> {
+			reading.countDown();
+			release.await(10, TimeUnit.SECONDS);
+			return new ThreadConversationReader.Slice(List.of(), 1, 0, null);
+		});
+		GradedRoom graded = new GradedRoom(reader);
+		UUID secret = graded.document(Grade.SECRET);
+		UUID turnId = UUID.randomUUID();
+		graded.agents.send("@SOL 정리해줘", turnId);
+		graded.agents.awaitTurns(1);
+		graded.search(0, chunk("a", secret));
+		graded.agents.replies.get(0).tryEmitNext("부분");
+		Thread tool = new Thread(() -> graded.agents.requests.get(0).conversationTool().readConversation(null, null, null, null));
+		tool.start();
+		try {
+			assertThat(reading.await(2, TimeUnit.SECONDS)).isTrue();
+			graded.agents.dispatcher.cancel(graded.agents.room.threadId, turnId, graded.agents.room.participant.subject());
+
+			verify(graded.agents.persistence, timeout(2000)).cancelBlocking(any(), eq("부분"), any(),
+					eq(graded(secret, Grade.SECRET)));
+			assertThat(tool.isAlive()).as("도구는 아직 읽는 중이다").isTrue();
+		} finally {
+			release.countDown();
+			tool.join(2000);
+		}
+	}
+
+	/** 답변이 끝난 뒤 늦게 끝난 도구가 본 것은 저장이 밀려 있어도 그 답변에 섞이지 않는다. 첫 답의 자리 만들기를 막으면 모델 시작까지 밀릴 수
+	 * 있어 둘째 답에서 본다. */
+	@Test
+	void aToolThatFinishesAfterTheAnswerDoesNotChangeItsGrade() {
+		GradedRoom graded = new GradedRoom();
+		CountDownLatch created = new CountDownLatch(1);
+		AtomicInteger answers = new AtomicInteger();
+		when(graded.agents.persistence.createPendingAgentMessageBlocking(any(), anyLong(), any(), any())).thenAnswer(invocation -> {
+			if (answers.incrementAndGet() == 2) created.await(5, TimeUnit.SECONDS);
+			return Msg.pendingAgent(invocation.getArgument(0), graded.agents.room.threadId, invocation.getArgument(1));
+		});
+		UUID early = graded.document(Grade.INTERNAL);
+		UUID late = graded.document(Grade.SECRET);
+		graded.send("@SOL @FIN 예산 알려줘");
+		graded.agents.reply(0, "첫 답");
+		graded.agents.awaitTurns(2);
+		graded.search(1, chunk("a", early));
+		graded.agents.reply(1, "답");
+		eventually(() -> assertThat(graded.agents.ended()).hasSize(2));
+		graded.search(1, chunk("b", late));
+		created.countDown();
+
+		assertThat(graded.stored("답")).isEqualTo(graded(early, Grade.INTERNAL));
+	}
+
+	/** 만든 문서는 도구가 불린 순간의 등급을 물려받는다. 그 뒤에 읽은 것은 파일에 들어갈 수 없다. */
+	@Test
+	void aCreatedDocumentInheritsWhatWasSeenBeforeTheCall() {
+		GradedRoom graded = new GradedRoom();
+		UUID internal = graded.document(Grade.INTERNAL);
+		UUID secret = graded.document(Grade.SECRET);
+		graded.send("@SOL 보고서 만들어줘");
+		graded.search(0, chunk("a", internal));
+		graded.agents.requests.get(0).createTool().createThreadDocument("보고서", "MD", List.of());
+		graded.search(0, chunk("b", secret));
+		graded.agents.reply(0, "답");
+
+		verify(graded.creation).create(any(), any(), any(), any(), any(),
+				eq(new SeenGrade(Grade.NORMAL, Map.of(internal, Grade.INTERNAL))));
+		assertThat(graded.stored("답")).contains(secret.toString());
+	}
+
+	/** 방 문서를 검색할 수 있고, 문서의 등급을 테스트가 정하는 방. */
+	private static final class GradedRoom {
+
+		private final Map<UUID, Grade> now = java.util.Collections.synchronizedMap(new java.util.HashMap<>());
+
+		private volatile boolean broken;
+
+		private final ThreadDocumentSearch documents = mock(ThreadDocumentSearch.class);
+
+		private final ThreadDocumentCreation creation = mock(ThreadDocumentCreation.class);
+
+		private final AgentsRoom agents;
+
+		GradedRoom() {
+			this(conversation());
+		}
+
+		GradedRoom(ThreadConversationReader reader) {
+			this(reader, null);
+		}
+
+		GradedRoom(ThreadConversationReader reader, ThreadSummaryContext summary) {
+			when(documents.searchableDocuments(any(), any())).thenReturn(Mono.just(List.of(SearchableDocument.untagged("규정.pdf"))));
+			when(creation.create(any(), any(), any(), any(), any(), any())).thenReturn(new ThreadDocumentCreation.Result(true, "등록했습니다"));
+			agents = new AgentsRoom(List.of(), reader, null, 20, 3, documents, creation, summary, new DocumentGrades(null, null) {
+				@Override
+				Map<UUID, Row> find(java.util.Collection<UUID> ids) {
+					if (broken) throw new IllegalStateException("db down");
+					return ids.stream().filter(now::containsKey).collect(Collectors.toMap(id -> id,
+							id -> new Row(new DocumentGrade(now.get(id), null, null), null, null, null)));
+				}
+			});
+		}
+
+		/** grade가 null이면 판정 전이다. */
+		UUID document(Grade grade) {
+			UUID id = UUID.randomUUID();
+			now.put(id, grade);
+			return id;
+		}
+
+		void window(Msg... context) {
+			when(agents.persistence.persistHumanMessageAndFetchContextBlocking(any(), anyLong(), any(), any(), any(), anyList(), any(),
+					any(), anyInt())).thenReturn(List.of(context));
+		}
+
+		void send(String content) {
+			agents.send(content, UUID.randomUUID());
+			agents.awaitTurns(1);
+		}
+
+		/** 모델이 검색 도구를 불러 이 조각들을 받는다. */
+		String search(int turn, SearchResult.Chunk... chunks) {
+			when(documents.search(any(), any(), any(), any(), any())).thenReturn(Mono.just(
+					new SearchResult(SearchResult.Status.FOUND, null, "q", false, List.of(chunks))));
+			return agents.requests.get(turn).documentTool().searchThreadDocuments("q");
+		}
+
+		String stored(String content) {
+			ArgumentCaptor<String> grade = ArgumentCaptor.forClass(String.class);
+			verify(agents.persistence, timeout(2000)).completeBlocking(any(), eq(content), any(), any(), grade.capture());
+			return grade.getValue();
+		}
+	}
+
+	private static SearchResult.Chunk chunk(String id, UUID document) {
+		return new SearchResult.Chunk(id, document, "규정.pdf", 1, 0, "page=1", "조각 " + id, 0.9, null);
+	}
+
+	private static MsgFile file(UUID id) {
+		return new MsgFile(id, UUID.randomUUID(), "규정.txt", "연차는 사흘 전에 신청한다.");
+	}
+
+	private static Msg answered(String content, String gradeJson) {
+		Msg msg = agent(Agent.FIN, Instant.now().toString(), content);
+		ReflectionTestUtils.setField(msg, "grdJson", gradeJson);
+		return msg;
+	}
+
+	/** 저장되는 모양. 문서와 등급을 번갈아 적는다. */
+	private static String graded(Object... documentsAndGrades) {
+		Map<UUID, Grade> docs = new java.util.HashMap<>();
+		for (int i = 0; i < documentsAndGrades.length; i += 2) docs.put((UUID) documentsAndGrades[i], (Grade) documentsAndGrades[i + 1]);
+		return new SeenGrade(Grade.NORMAL, docs).toJson(new ObjectMapper());
 	}
 
 	/** `@FIN`에게 물어 받은 끝난 답변(4번)과 그 원 질문(3번). */
@@ -5026,7 +5363,7 @@ class ThreadMessageDispatcherTest {
 		Msg shown = numbered(41, human(UUID.randomUUID(), at, "창 안의 말"));
 		ThreadConversationReader reader = conversation();
 		when(reader.extent(any(), any(), any())).thenReturn(new ThreadConversationReader.Extent(28, 0, 30, Instant.now(), Instant.now()));
-		ThreadSummaryContext summary = summary(new ThreadSummaryContext.Background(List.of(between, failed, shown), "요약 글", null));
+		ThreadSummaryContext summary = summary(new ThreadSummaryContext.Background(List.of(between, failed, shown), "요약 글", null, SeenGrade.NONE));
 
 		ConversationTurn turn = summaryTurn("@FIN 월세가 얼마였지?", List.of(shown), reader, summary, Set.of(failed.getId()));
 
@@ -5050,7 +5387,7 @@ class ThreadMessageDispatcherTest {
 		when(reader.extent(any(), any(), any())).thenReturn(new ThreadConversationReader.Extent(110, 0, 112, Instant.now(), Instant.now()));
 
 		List<ChatMessage> messages = summaryTurn("@AI 오늘 회의록", List.of(shown), reader,
-				summary(new ThreadSummaryContext.Background(List.of(shown), "요약 글", "밀렸다")), Set.of()).request().messages();
+				summary(new ThreadSummaryContext.Background(List.of(shown), "요약 글", "밀렸다", SeenGrade.NONE)), Set.of()).request().messages();
 
 		assertThat(messages).extracting(ChatMessage::role).containsExactly("system", "user", "user", "system", "system", "user");
 		assertThat(messages.get(3).content()).isEqualTo("밀렸다");
@@ -5098,7 +5435,7 @@ class ThreadMessageDispatcherTest {
 		when(persistence.unansweredRequestIdsBlocking(any(), any())).thenReturn(unanswered);
 		new ThreadMessageDispatcher(room.registry, llm, persistence, noOpDocumentSearch(), new ObjectMapper(), "test-model",
 				Duration.ofSeconds(120), 20, 20, VirtualTimeScheduler.create(), true, null, null, new AgentDefinitions(),
-				new CurrentTimeTool("Asia/Seoul"), ids -> Mono.just(Map.of()), reader, null, summary, 3).dispatch(command(room, content));
+				new CurrentTimeTool("Asia/Seoul"), ids -> Mono.just(Map.of()), reader, null, summary, null, 3).dispatch(command(room, content));
 		awaitDone(room);
 		return new ConversationTurn(room, sent.get(), persistence);
 	}
@@ -5158,7 +5495,7 @@ class ThreadMessageDispatcherTest {
 			assertThat(done.groundingNotice()).isEqualTo(GroundingNotice.NO_EVIDENCE);
 		});
 		ArgumentCaptor<String> stored = ArgumentCaptor.forClass(String.class);
-		verify(turn.persistence(), timeout(1000)).completeBlocking(any(), eq(expected), stored.capture(), any());
+		verify(turn.persistence(), timeout(1000)).completeBlocking(any(), eq(expected), stored.capture(), any(), eq(NO_DOCS));
 		assertThat(Citation.fromSrcJson(new ObjectMapper(), stored.getValue())).isEqualTo(lastAnswer(turn.room()).citations());
 	}
 
@@ -5221,7 +5558,7 @@ class ThreadMessageDispatcherTest {
 			assertThat(range.title()).isEqualTo("읽은 대화 범위");
 			assertThat(range.msgId()).isEqualTo(first.msgId().toString());
 		});
-		verify(turn.persistence(), timeout(1000)).completeBlocking(any(), eq(expected), any(), any());
+		verify(turn.persistence(), timeout(1000)).completeBlocking(any(), eq(expected), any(), any(), eq(NO_DOCS));
 	}
 
 	/** 문맥 사이에 빠진 메시지(대기하는 동안 끝난 앞 턴의 답변)는 모델이 보지 못했으므로, 읽지 못했으면 그것도 알린다(이슈 #531). */
@@ -5249,7 +5586,7 @@ class ThreadMessageDispatcherTest {
 	@Test
 	void theNumbersDoNotEndUpInFiles() {
 		ThreadDocumentCreation creation = mock(ThreadDocumentCreation.class);
-		when(creation.create(any(), any(), any(), any(), any())).thenReturn(new ThreadDocumentCreation.Result(true, "등록했습니다"));
+		when(creation.create(any(), any(), any(), any(), any(), any())).thenReturn(new ThreadDocumentCreation.Result(true, "등록했습니다"));
 		ThreadDocumentRevision revision = mock(ThreadDocumentRevision.class);
 		when(revision.revise(any(), any(), any(), any())).thenReturn("등록했습니다");
 		ThreadDocumentSearch documents = mock(ThreadDocumentSearch.class);
@@ -5267,7 +5604,7 @@ class ThreadMessageDispatcherTest {
 				}));
 
 		ArgumentCaptor<ThreadDocumentPlan> plans = ArgumentCaptor.forClass(ThreadDocumentPlan.class);
-		verify(creation, times(2)).create(any(), any(), any(), plans.capture(), any());
+		verify(creation, times(2)).create(any(), any(), any(), plans.capture(), any(), any());
 		assertThat(plans.getAllValues()).extracting(plan -> plan.title() + "|" + plan.blocks().get(0).text())
 				.containsExactly("읽기 전 [[8]]|A사로 결정 [[8]]", "회의록|A사로 결정");
 		verify(revision).revise(any(), any(), eq("규정.docx"), eq(List.of(new ThreadDocumentTool.Edit("표", "표 고침"),
@@ -5305,7 +5642,7 @@ class ThreadMessageDispatcherTest {
 
 	private static ThreadConversationReader.Entry entry(long seq, String body) {
 		return new ThreadConversationReader.Entry(seq, UUID.randomUUID(), Instant.parse("2025-12-24T00:00:00Z"),
-				"2025/12/24 09:00 황정민 대리", body, false);
+				"2025/12/24 09:00 황정민 대리", body, false, SeenGrade.NONE);
 	}
 
 	private static ConversationTurn conversationTurn(String content, List<Msg> context, ThreadConversationReader reader,

@@ -519,6 +519,29 @@ describe('CollabRoom — 방 대화 출처를 눌러 그 메시지로 이동(이
       },
     ],
   });
+  it('기밀 문서를 인용한 답변 아래에 등급을 보인다(이슈 #544)', () => {
+    const answer = answerCiting('m1');
+    useRoom.mockReturnValue(
+      room([
+        {
+          ...answer,
+          citations: [
+            {
+              docId: 'd1',
+              title: '예산안',
+              snippet: '3억',
+              score: 1,
+              grade: 'SECRET',
+            },
+          ],
+        },
+      ]),
+    );
+    render(<CollabRoom threadId="room-1" />);
+
+    expect(screen.getByText('기밀 근거 포함')).toBeTruthy();
+  });
+
   const openSource = () => {
     fireEvent.click(screen.getByRole('button', { name: '방 대화 (1건)' }));
     fireEvent.click(screen.getByRole('button', { name: /근거가 된 말/ }));

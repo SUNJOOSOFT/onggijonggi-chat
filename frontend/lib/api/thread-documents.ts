@@ -58,6 +58,8 @@ export interface ThreadOutput {
   fileSize: number;
   authorSubject: string;
   createdAt: string;
+  /** 만들 때 AI가 본 방 문서에서 물려받은 등급(이슈 #544). 등급을 남기기 전에 만든 출력은 null이다. */
+  grade: DocumentGrade | null;
 }
 export interface ThreadDocumentsListing {
   threadStatus: string;

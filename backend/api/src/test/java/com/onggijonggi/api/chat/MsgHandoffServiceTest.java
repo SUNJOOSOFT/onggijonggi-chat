@@ -27,7 +27,7 @@ class MsgHandoffServiceTest {
 	@Test
 	void takesOverAFinishedAgentAnswerWithItsQuestion() {
 		Msg answer = answer(threadId, question.getId());
-		answer.complete("재무로는 괜찮습니다", null, new AnswerTrace(Agent.FIN, null, null, null).toPylJson(json));
+		answer.complete("재무로는 괜찮습니다", null, new AnswerTrace(Agent.FIN, null, null, null).toPylJson(json), null);
 
 		Handoff handoff = service.resolveBlocking(threadId, answer.getId());
 
@@ -39,7 +39,7 @@ class MsgHandoffServiceTest {
 	@Test
 	void takesOverAnOldAnswerWithoutItsQuestion() {
 		Msg answer = answer(threadId, null);
-		answer.complete("재무로는 괜찮습니다", null, new AnswerTrace(Agent.FIN, null, null, null).toPylJson(json));
+		answer.complete("재무로는 괜찮습니다", null, new AnswerTrace(Agent.FIN, null, null, null).toPylJson(json), null);
 
 		assertThat(service.resolveBlocking(threadId, answer.getId()).messages()).containsExactly(answer);
 	}
@@ -49,16 +49,16 @@ class MsgHandoffServiceTest {
 	void ignoresEverythingElse() {
 		String fin = new AnswerTrace(Agent.FIN, null, null, null).toPylJson(json);
 		Msg elsewhere = answer(UUID.randomUUID(), null);
-		elsewhere.complete("다른 방의 답", null, fin);
+		elsewhere.complete("다른 방의 답", null, fin, null);
 		Msg plainAi = answer(threadId, question.getId());
-		plainAi.complete("@AI의 답", null, null);
+		plainAi.complete("@AI의 답", null, null, null);
 		Msg saving = answer(threadId, question.getId());
 		Msg failed = answer(threadId, question.getId());
 		failed.fail(MsgStatus.FAILED, fin);
 		Msg denied = answer(threadId, question.getId());
 		denied.fail(MsgStatus.DENIED, fin);
 		Msg cancelled = answer(threadId, question.getId());
-		cancelled.cancel("쓰다 만 답", fin);
+		cancelled.cancel("쓰다 만 답", fin, null);
 		// 이어받은 사람 메시지도 pyl_json에 전문가가 적혀 있다.
 		Msg human = stored(Msg.human(UUID.randomUUID(), threadId, 9, UUID.randomUUID(), "위 FIN 답변 봐주세요", null,
 				HandoffRef.toPylJson(json, new HandoffRef(UUID.randomUUID(), Agent.FIN))));

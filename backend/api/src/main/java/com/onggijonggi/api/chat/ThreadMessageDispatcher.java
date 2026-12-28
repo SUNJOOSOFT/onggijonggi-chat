@@ -11,6 +11,7 @@ import com.onggijonggi.common.chat.domain.Msg;
 import com.onggijonggi.common.chat.domain.MsgFile;
 import com.onggijonggi.common.chat.domain.MsgStatus;
 import com.onggijonggi.common.chat.domain.ThrKind;
+import com.onggijonggi.common.document.DocumentGrade;
 import com.openai.errors.OpenAIServiceException;
 import jakarta.annotation.PreDestroy;
 import java.time.Duration;
@@ -88,6 +89,9 @@ public class ThreadMessageDispatcher {
 
 	/** 배경 요약(이슈 #532). 없으면(테스트용 생성자) 요약 없이 답한다. */
 	private final ThreadSummaryContext summaryContext;
+
+	/** 방 문서의 지금 등급(이슈 #544). 없으면(테스트용 생성자) 판정 전으로 둔다. */
+	private final DocumentGrades documentGrades;
 
 	private final ObjectMapper json;
 
@@ -179,6 +183,7 @@ public class ThreadMessageDispatcher {
 			ThreadConversationReader conversationReader,
 			AgentInstructionStore agentInstructions,
 			ThreadSummaryContext summaryContext,
+			DocumentGrades documentGrades,
 			ObjectMapper json,
 			@Value("${app.thread.ai.model:${spring.ai.openai.chat.options.model}}") String modelId,
 			@Value("${app.thread.ai.turn-timeout:120s}") Duration turnTimeout,
@@ -188,7 +193,7 @@ public class ThreadMessageDispatcher {
 		this(roomSessionRegistry, llmChatStreamService, msgPersistenceService, threadDocumentSearch, json, modelId,
 				turnTimeout, maxPendingPerRoom, maxContextMessages, Schedulers.parallel(), webTools.enabled(), documentRevision,
 				documentCreation, agentDefinitions, currentTimeTool, speakerNames, conversationReader, agentInstructions,
-				summaryContext, maxAgentsPerMessage);
+				summaryContext, documentGrades, maxAgentsPerMessage);
 	}
 
 	/** 웹 도구가 켜진 배포(기본값)로 만든다. */
@@ -237,7 +242,7 @@ public class ThreadMessageDispatcher {
 			SpeakerNames speakerNames, ThreadConversationReader conversationReader) {
 		this(roomSessionRegistry, llmChatStreamService, msgPersistenceService, threadDocumentSearch, json, modelId,
 				turnTimeout, maxPendingPerRoom, maxContextMessages, deadlineScheduler, webEnabled, documentRevision,
-				documentCreation, agentDefinitions, currentTimeTool, speakerNames, conversationReader, null, null, 3);
+				documentCreation, agentDefinitions, currentTimeTool, speakerNames, conversationReader, null, null, null, 3);
 	}
 
 	ThreadMessageDispatcher(RoomSessionRegistry roomSessionRegistry, LlmChatStreamService llmChatStreamService,
@@ -246,7 +251,7 @@ public class ThreadMessageDispatcher {
 			Scheduler deadlineScheduler, boolean webEnabled, ThreadDocumentRevision documentRevision,
 			ThreadDocumentCreation documentCreation, AgentDefinitions agentDefinitions, CurrentTimeTool currentTimeTool,
 			SpeakerNames speakerNames, ThreadConversationReader conversationReader, AgentInstructionStore agentInstructions,
-			ThreadSummaryContext summaryContext, int maxAgentsPerMessage) {
+			ThreadSummaryContext summaryContext, DocumentGrades documentGrades, int maxAgentsPerMessage) {
 		if (modelId == null || modelId.isBlank()) {
 			throw new IllegalArgumentException("app.thread.ai.model must not be blank");
 		}
@@ -283,6 +288,7 @@ public class ThreadMessageDispatcher {
 		this.conversationReader = conversationReader;
 		this.agentInstructions = agentInstructions;
 		this.summaryContext = summaryContext;
+		this.documentGrades = documentGrades;
 		// 방 프레임은 registry의 대기열에서 비동기로 나가 실패를 방송한 자리로 돌려받을 수 없다(이슈 #405) — 실패한
 		// 프레임의 세대를 registry가 알려 주면 그 방의 AI 작업을 실패로 닫는다(예전에 방송이 예외를 던질 때 하던 처리와 같다).
 		roomSessionRegistry.onBroadcastFailure(this::closeAfterBroadcastFailure);
@@ -671,7 +677,7 @@ public class ThreadMessageDispatcher {
 		}
 		return started(Mono.<Void>fromRunnable(() -> {
 					if (terminalStatus == MsgStatus.CANCELLED) {
-						msgPersistenceService.cancelBlocking(reserved.agentMsgId(), "", null);
+						msgPersistenceService.cancelBlocking(reserved.agentMsgId(), "", null, null);
 					} else {
 						msgPersistenceService.failBlocking(reserved.agentMsgId(), terminalStatus, null);
 					}
@@ -1141,6 +1147,7 @@ public class ThreadMessageDispatcher {
 		return Mono.fromCallable(() -> summaryContext.load(turn.threadId(), window, activeTurn.seq, turn.humanMsgId(), turn.agent(),
 						turn.labels()))
 				.subscribeOn(Schedulers.boundedElastic())
+				.doOnNext(background -> activeTurn.see(background.seen()))
 				.onErrorResume(error -> {
 					log.warn("대화 요약 조회 실패 — 요약 없이 답한다 threadId={} traceId={}", turn.threadId(), turn.traceId(), error);
 					return Mono.just(none);
@@ -1292,7 +1299,7 @@ public class ThreadMessageDispatcher {
 				});
 		return Mono.zip(attachments, speakerNames(turn, context), companyInstructions(activeTurn))
 				.doOnNext(found -> guardPromptTexts(activeTurn.webGuard, context, found.getT1(), turn))
-				.map(found -> buildPromptMessages(context, found.getT1(), found.getT2(), found.getT3(), turn));
+				.map(found -> buildPromptMessages(context, found.getT1(), found.getT2(), found.getT3(), activeTurn));
 	}
 
 	/**
@@ -1459,11 +1466,12 @@ public class ThreadMessageDispatcher {
 			log.error("방 문서 검색 호출 실패로 안내를 보낸다 threadId={} traceId={}", turn.threadId(), turn.traceId(), error);
 			result = null;
 		}
+		Map<UUID, DocumentGrade> grades = foundGrades(activeTurn, result);
 		synchronized (activeTurn) {
 			if (result != null && result.status() == SearchResult.Status.FOUND) {
 				Set<String> seen = activeTurn.citations.stream().map(Citation::chunkId).collect(Collectors.toSet());
 				List<Citation> citations = new ArrayList<>(activeTurn.citations);
-				result.chunks().stream().map(this::toCitation).filter(citation -> seen.add(citation.chunkId()))
+				result.chunks().stream().map(chunk -> toCitation(chunk, grades.get(chunk.documentId()))).filter(citation -> seen.add(citation.chunkId()))
 						.forEach(citations::add);
 				activeTurn.citations = List.copyOf(citations);
 				result.chunks().forEach(chunk -> activeTurn.webGuard.addEvidence(chunk.content()));
@@ -1482,6 +1490,27 @@ public class ThreadMessageDispatcher {
 			}
 			return unavailable ? unavailablePrompt(webEnabled) : NO_EVIDENCE_RESULT;
 		}
+	}
+
+	/**
+	* 찾은 조각이 나온 문서들의 지금 등급(이슈 #544). 인용 목록이 아니라 모델에 돌려줄 조각에서 모아 이 답변의 등급에 더한다 — 인용하지 않은
+	* 조각도 답에 섞일 수 있다. 등급을 읽지 못해도 근거는 돌려주고, 등급은 답변을 저장할 때 다시 푼다.
+	*/
+	private Map<UUID, DocumentGrade> foundGrades(ActiveTurn activeTurn, SearchResult result) {
+		if (result == null || result.status() != SearchResult.Status.FOUND) return Map.of();
+		SeenGrade found = SeenGrade.unjudged(result.chunks().stream().map(SearchResult.Chunk::documentId).toList());
+		Map<UUID, DocumentGrades.Row> rows = Map.of();
+		if (documentGrades != null) {
+			try {
+				rows = documentGrades.find(found.unjudged());
+				found = found.resolved(rows);
+			} catch (RuntimeException error) {
+				log.error("근거 문서의 등급 조회 실패 — 등급 없이 답한다 threadId={} traceId={}", activeTurn.turn.threadId(),
+						activeTurn.turn.traceId(), error);
+			}
+		}
+		activeTurn.see(found);
+		return rows.entrySet().stream().collect(Collectors.toMap(Map.Entry::getKey, row -> row.getValue().grade()));
 	}
 
 	/**
@@ -1520,7 +1549,7 @@ public class ThreadMessageDispatcher {
 		PendingTurn turn = activeTurn.turn;
 		Object key = turn.turnId() != null ? turn.turnId() : turn.traceId() != null ? turn.traceId() : turn.humanMsgId();
 		return new ThreadDocumentCreateTool(documentCreation, turn.threadId(), actorOf(turn), String.valueOf(key),
-				activeTurn::withoutMarks);
+				activeTurn::withoutMarks, activeTurn::seen);
 	}
 
 	private static CurrentActor actorOf(PendingTurn turn) {
@@ -1592,10 +1621,11 @@ public class ThreadMessageDispatcher {
 	}
 
 	/** 화면·재접속 복구가 쓸 citations 형태로 좁힌다 — 점수는 통과한 채널 것(둘 다 있으면 벡터)을 쓴다. */
-	private Citation toCitation(SearchResult.Chunk chunk) {
+	private Citation toCitation(SearchResult.Chunk chunk, DocumentGrade grade) {
 		Double score = chunk.vectorScore() != null ? chunk.vectorScore() : chunk.keywordScore();
 		return new Citation(chunk.documentId().toString(), chunk.fileName(), chunk.content(),
-				score == null ? 0.0 : score, chunk.chunkId(), chunk.loc());
+				score == null ? 0.0 : score, chunk.chunkId(), chunk.loc(),
+				grade == null ? null : DocumentGrade.name(grade.settled()));
 	}
 
 	/**
@@ -1606,9 +1636,12 @@ public class ThreadMessageDispatcher {
 	* COLLAB은 메시지마다 이름표를 붙인다(이슈 #530). assistant로 넘기는 것은 지금 부른 쪽이 예전에 한 답뿐이고, 다른
 	* 전문가의 답은 user로 넘긴다 — 모두 assistant면 모델이 남의 답을 자기가 한 말로 보고 그 역할을 이어 간다.
 	* DIRECT(labels가 null)는 상대가 하나라 이름표 없이 그대로 넘긴다.
+	*
+	* 실제로 실은 앞 답변과 첨부 글의 등급을 이 답변이 물려받는다(이슈 #544).
 	*/
 	private List<ChatMessage> buildPromptMessages(List<Msg> context, Map<UUID, List<MsgFile>> files,
-			Map<UUID, String> names, AgentInstructions instructions, PendingTurn turn) {
+			Map<UUID, String> names, AgentInstructions instructions, ActiveTurn activeTurn) {
+		PendingTurn turn = activeTurn.turn;
 		SpeakerLabels labels = turn.labels();
 		List<ChatMessage> messages = new ArrayList<>(context.size() + 2);
 		// 역할별 페르소나(이슈 #357)와 회사 지침(이슈 #534)은 대화 이력보다 앞에 둬 전체 발화를 그 역할의 관점으로 보게 한다.
@@ -1628,12 +1661,14 @@ public class ThreadMessageDispatcher {
 			humanInContext |= msg.getId().equals(turn.humanMsgId());
 			List<MsgFile> attached = files.get(msg.getId());
 			if (msg.getAthKind() == AthKind.HUMAN) {
+				activeTurn.seeFiles(attached);
 				String body = MsgFileService.withFiles(msg.getContent(), attached);
 				messages.add(new ChatMessage("user", labels == null ? body
 						: labels.human(names.get(msg.getThrMbrId()), msg.getCreatedAt(), body, attached != null)));
 				continue;
 			}
 			if (msg.getAthKind() == AthKind.SYSTEM) {
+				activeTurn.seeFiles(attached);
 				messages.add(new ChatMessage("system", MsgFileService.withFiles(msg.getContent(), attached)));
 				continue;
 			}
@@ -1642,6 +1677,8 @@ public class ThreadMessageDispatcher {
 			if (answer == null) {
 				continue;
 			}
+			activeTurn.see(SeenGrade.of(json, msg));
+			activeTurn.seeFiles(attached);
 			answer = MsgFileService.withFiles(answer, attached);
 			if (labels == null) {
 				messages.add(new ChatMessage("assistant", answer));
@@ -1653,6 +1690,7 @@ public class ThreadMessageDispatcher {
 					: new ChatMessage("user", labels.other(author, msg.getCreatedAt(), answer), true));
 		}
 		boolean withFiles = !humanInContext && !turn.files().isEmpty();
+		if (withFiles) activeTurn.seeFiles(turn.files());
 		String body = withFiles ? MsgFileService.withFiles(turn.prompt(), turn.files()) : turn.prompt();
 		messages.add(new ChatMessage("user", labels == null ? body
 				: labels.human(turn.fromDisplayName(), turn.sentAt(), body, withFiles)));
@@ -1723,16 +1761,17 @@ public class ThreadMessageDispatcher {
 	private void handleTurnComplete(RoomAiState state, ActiveTurn activeTurn, String content) {
 		if (!activeTurn.claimTerminal()) return;
 		List<Citation> citations = answerCitations(activeTurn);
+		SeenGrade seen = activeTurn.seen();
 		try {
 			roomSessionRegistry.broadcastToRoom(activeTurn.turn.threadId(),
 					activeTurn.end(endFrame(activeTurn, ChatAnswerStatus.DONE, content, citations)));
 		} catch (RuntimeException ignored) {
-			persistAgentCompletion(activeTurn, content, citations);
+			persistAgentCompletion(activeTurn, content, citations, seen);
 			closeRoom(state, Closing.FAILURE);
 			return;
 		}
-		persistAgentCompletion(activeTurn, content, citations);
-		activeTurn.turn.answers().add(activeTurn.answered(content));
+		persistAgentCompletion(activeTurn, content, citations, seen);
+		activeTurn.turn.answers().add(activeTurn.answered(content, seen));
 		advance(state, activeTurn);
 	}
 
@@ -2050,7 +2089,7 @@ public class ThreadMessageDispatcher {
 	* terminalPersisted CAS로 같은 턴에 대해 완료/실패 저장이 두 번 이상 시도되는 것을 막는다 —
 	* completed_at·status 전이는 한 번만 유효하고, DB 트리거도 두 번째 UPDATE를 거부한다.
 	*/
-	private void persistAgentCompletion(ActiveTurn activeTurn, String content, List<Citation> citations) {
+	private void persistAgentCompletion(ActiveTurn activeTurn, String content, List<Citation> citations, SeenGrade seen) {
 		if (!activeTurn.terminalPersisted.compareAndSet(false, true)) {
 			return;
 		}
@@ -2058,7 +2097,7 @@ public class ThreadMessageDispatcher {
 		String traceJson = traceJson(activeTurn);
 		activeTurn.pendingMsgId
 				.flatMap(msgId -> Mono
-						.fromRunnable(() -> msgPersistenceService.completeBlocking(msgId, content, citationsJson, traceJson))
+						.fromRunnable(() -> msgPersistenceService.completeBlocking(msgId, content, citationsJson, traceJson, gradeJson(seen)))
 						.subscribeOn(Schedulers.boundedElastic())
 						.doOnError(e -> log.error("agent 메시지 완료 저장 실패 msgId={}", msgId, e)))
 				.onErrorComplete()
@@ -2099,6 +2138,11 @@ public class ThreadMessageDispatcher {
 				instructions == null ? null : instructions.versions(agent)).toPylJson(json);
 	}
 
+	/** 이 답변에 남길 등급(이슈 #544). 답하는 사이 판정이 끝난 문서를 저장 직전에 한 번 더 푼다. DB를 읽는다. */
+	private String gradeJson(SeenGrade seen) {
+		return (documentGrades == null ? seen : documentGrades.resolve(seen)).toJson(json);
+	}
+
 	/** 비어 있으면 null — 재접속 복구(ThreadWebSocketHandler)가 null을 "출처 없음"으로 본다. */
 	private String citationsJson(List<Citation> citations) {
 		if (citations.isEmpty()) return null;
@@ -2122,15 +2166,16 @@ public class ThreadMessageDispatcher {
 				.onErrorComplete());
 	}
 
-	/** 중단된 턴을 그때까지 생성된 내용과 함께 CANCELLED로 닫는다. 내용은 구독을 끊은 뒤 읽는다. */
+	/** 중단된 턴을 그때까지 생성된 내용과 함께 CANCELLED로 닫는다. 내용과 등급은 구독을 끊은 뒤 읽는다. */
 	private void persistAgentCancellation(ActiveTurn activeTurn) {
 		if (!activeTurn.terminalPersisted.compareAndSet(false, true)) {
 			return;
 		}
 		String partialContent = activeTurn.content.toString();
 		String traceJson = traceJson(activeTurn);
+		SeenGrade seen = activeTurn.seen();
 		activeTurn.pendingMsgId
-				.flatMap(msgId -> Mono.fromRunnable(() -> msgPersistenceService.cancelBlocking(msgId, partialContent, traceJson))
+				.flatMap(msgId -> Mono.fromRunnable(() -> msgPersistenceService.cancelBlocking(msgId, partialContent, traceJson, gradeJson(seen)))
 						.subscribeOn(Schedulers.boundedElastic())
 						.doOnError(e -> log.error("agent 메시지 취소 저장 실패 msgId={}", msgId, e)))
 				.onErrorComplete()
@@ -2288,6 +2333,9 @@ public class ThreadMessageDispatcher {
 		/** 이 턴에 들어간 회사 지침(이슈 #534). 읽지 못했거나 읽기 전에 끝났으면 null이다. 중지·실패를 저장하는 스레드도 읽는다. */
 		private volatile AgentInstructions instructions;
 
+		/** 모델이 이 턴에 본 방 문서들의 등급(이슈 #544). 대화 구간 읽기 도구가 읽은 몫은 그 도구가 들고 있다. */
+		private final AtomicReference<SeenGrade> seen = new AtomicReference<>(SeenGrade.NONE);
+
 		/** 메시지 번호 표시를 지우기 시작할 자리. marksFrom()이 정한다. */
 		private int marksFrom = ModelOutputFilter.NO_MARKS;
 
@@ -2360,13 +2408,28 @@ public class ThreadMessageDispatcher {
 					: ConversationMarks.numbers(ModelOutputFilter.finished(raw, ownLabelName()), marksFrom);
 		}
 
+		/** 모델에 글을 넘기기 전에 부른다 — 넘긴 뒤에 더하면 그 사이 만든 문서나 끝난 답변이 등급을 놓친다. */
+		void see(SeenGrade more) {
+			seen.updateAndGet(current -> current.plus(more));
+		}
+
+		/** 프롬프트에 글이 실린 첨부. 방 문서로도 등록된 첨부는 방 문서와 id가 같다. */
+		void seeFiles(List<MsgFile> files) {
+			if (files != null) see(SeenGrade.unjudged(files.stream().map(MsgFile::getId).toList()));
+		}
+
+		SeenGrade seen() {
+			ThreadConversationTool read = conversation;
+			return read == null ? seen.get() : seen.get().plus(read.seen());
+		}
+
 		boolean claimTerminal() {
 			return terminalClaimed.compareAndSet(false, true);
 		}
 
 		/** 끝난 답을 같은 메시지를 받은 다음 전문가의 문맥에 실을 모양으로 만든다(이슈 #548). */
-		Msg answered(String finished) {
-			answer.complete(finished, null, traceJson(this));
+		Msg answered(String finished, SeenGrade inherited) {
+			answer.complete(finished, null, traceJson(this), inherited.toJson(json));
 			return answer;
 		}
 

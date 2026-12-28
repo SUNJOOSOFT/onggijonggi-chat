@@ -68,8 +68,10 @@ public class ThreadDocumentCreation {
 	/**
 	 * turnKey는 같은 답변(턴)을 가리키는 값이고, turnKeys는 그 턴에서 이미 만든 계획의 요청 키 모음이다(턴마다 도구가 하나씩
 	 * 들고 있다). 호출하는 쪽이 방 접근을 확인하지 않아도 되도록 쓰기 권한은 여기서 확인한다.
+	 * seen은 이 파일이 물려받을 등급(이슈 #544)이다.
 	 */
-	public Result create(UUID thread, CurrentActor actor, String turnKey, ThreadDocumentPlan plan, Set<UUID> turnKeys) {
+	public Result create(UUID thread, CurrentActor actor, String turnKey, ThreadDocumentPlan plan, Set<UUID> turnKeys,
+			SeenGrade seen) {
 		String problem = plan == null ? "문서 계획을 넘기세요." : plan.problem();
 		if (problem != null) return Result.failed(problem);
 		UUID requestKey = requestKey(turnKey, plan);
@@ -99,7 +101,7 @@ public class ThreadDocumentCreation {
 			String objectKey = created.path("objectKey").asString("");
 			String createdName = created.path("fileName").asString(fileName);
 			long size = created.path("size").asLong(0);
-			ThreadOutputView view = register(thread, requestKey, actor, createdName, plan.normalizedFormat(), size, objectKey);
+			ThreadOutputView view = register(thread, requestKey, actor, createdName, plan.normalizedFormat(), size, objectKey, seen);
 			return new Result(true, "'" + view.fileName() + "'을 방의 출력에 등록했습니다. " + guide());
 		} catch (Rejected rejected) {
 			forget(turnKeys, requestKey, reserved);
@@ -175,9 +177,9 @@ public class ThreadDocumentCreation {
 
 	/** 다른 요청이 같은 키로 먼저 남겼으면(동시 호출) 그 건을 돌려준다. 이쪽 파일은 저장소에만 남는다. */
 	private ThreadOutputView register(UUID thread, UUID requestKey, CurrentActor actor, String fileName, String kind,
-			long size, String objectKey) {
+			long size, String objectKey, SeenGrade seen) {
 		try {
-			return outputs.register(thread, requestKey, actor.userId(), fileName, kind, size, objectKey);
+			return outputs.register(thread, requestKey, actor.userId(), fileName, kind, size, objectKey, seen);
 		} catch (IllegalStateException conflict) {
 			return outputs.findByRequestKey(thread, requestKey).orElseThrow(() -> conflict);
 		}

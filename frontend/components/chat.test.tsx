@@ -62,11 +62,13 @@ vi.mock('./multimodal-input', () => ({
 vi.mock('./messages', () => ({
   Messages: ({
     messages,
+    citationsByMessageId,
     failedMessageIds,
     onResendFailedMessage,
     onDiscardFailedMessage,
   }: {
     messages: Array<{ id: string; content: string }>;
+    citationsByMessageId: Record<string, { citations?: unknown[] }>;
     failedMessageIds: string[];
     onResendFailedMessage: (id: string) => void;
     onDiscardFailedMessage: (id: string) => void;
@@ -75,6 +77,8 @@ vi.mock('./messages', () => ({
       {messages.map((message) => (
         <div key={message.id}>
           {message.content}
+          {citationsByMessageId[message.id] &&
+            ` 근거 ${citationsByMessageId[message.id].citations?.length}건`}
           {failedMessageIds.includes(message.id) && (
             <button
               type="button"
@@ -196,6 +200,29 @@ describe('새 대화 첫 전송', () => {
       useChatSessionsStore.getState().sessions.map((session) => session.id),
     ).toEqual([props.id]);
   });
+});
+
+it('근거를 부른 질문(패널)과 답변 자신(보안 등급, 이슈 #544)에 함께 건다', () => {
+  mocks.messages = [
+    { id: 'q', from: 'owner', content: '질문', attachments: [] },
+    {
+      id: 'a',
+      from: null,
+      content: '답변',
+      attachments: [],
+      citations: [{ docId: 'd', title: '규정', snippet: '', score: 1 }],
+      groundingNotice: null,
+    },
+  ];
+  render(<Chat {...props} />);
+  expect(screen.getByText('질문 근거 1건')).toBeTruthy();
+  expect(screen.getByText('답변 근거 1건')).toBeTruthy();
+
+  // 질문이 아직 불러오지 않은 이전 대화에 있어도 답변에는 건다.
+  cleanup();
+  mocks.messages = mocks.messages.slice(1);
+  render(<Chat {...props} />);
+  expect(screen.getByText('답변 근거 1건')).toBeTruthy();
 });
 
 describe('이력을 못 읽었을 때의 토스트(이슈 #442)', () => {

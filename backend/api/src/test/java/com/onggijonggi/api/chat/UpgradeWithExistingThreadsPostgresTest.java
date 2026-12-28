@@ -113,10 +113,11 @@ class UpgradeWithExistingThreadsPostgresTest {
 		assertThat(jdbc.queryForObject("select tnn_id from thr_mbr where thr_id = ? limit 1", UUID.class, DIRECT)).isEqualTo(tenant);
 		assertThat(jdbc.queryForObject("select count(*) from msg where tnn_id = ?", Integer.class, tenant)).isEqualTo(messages);
 		assertThat(jdbc.queryForObject("select count(*) from msg where content = 'legacy question'", Integer.class)).isEqualTo(1);
-		// 앱이 올린 뒤의 스키마로 기존 대화를 읽는다. 뒤에 더한 칸은 비어 있다(#564).
+		// 앱이 올린 뒤의 스키마로 기존 대화를 읽는다. 뒤에 더한 칸은 비어 있다(#564·#544).
 		assertThat(msgRepository.findByThrIdOrderBySeqAsc(DIRECT)).singleElement().satisfies(msg -> {
 			assertThat(msg.getContent()).isEqualTo("legacy question");
 			assertThat(msg.getClientMsgId()).isNull();
+			assertThat(msg.getGrdJson()).isNull();
 		});
 		// 배포 전의 대화는 모두 읽은 것으로 채운다(#236).
 		assertThat(jdbc.queryForObject("select last_read_seq from thr_mbr where thr_id = ?", Long.class, DIRECT)).isEqualTo(1);

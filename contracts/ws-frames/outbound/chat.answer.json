@@ -17,7 +17,8 @@
     "url" : null,
     "query" : null,
     "read" : false,
-    "msgId" : null
+    "msgId" : null,
+    "grade" : "SECRET"
   }, {
     "kind" : "WEB",
     "docId" : null,
@@ -29,7 +30,8 @@
     "url" : "https://example.com/a",
     "query" : "검색어",
     "read" : true,
-    "msgId" : null
+    "msgId" : null,
+    "grade" : null
   }, {
     "kind" : "CONVERSATION",
     "docId" : null,
@@ -41,7 +43,8 @@
     "url" : null,
     "query" : null,
     "read" : false,
-    "msgId" : "77777777-7777-4777-8777-777777777777"
+    "msgId" : "77777777-7777-4777-8777-777777777777",
+    "grade" : null
   } ],
   "restrictedResultsOmitted" : false,
   "status" : "streaming",

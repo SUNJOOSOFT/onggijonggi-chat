@@ -5,6 +5,7 @@ import static com.onggijonggi.common.document.Grade.NORMAL;
 import static com.onggijonggi.common.document.Grade.SECRET;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.entry;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doNothing;
@@ -12,9 +13,11 @@ import static org.mockito.Mockito.doNothing;
 import com.onggijonggi.api.auth.CurrentActor;
 import com.onggijonggi.api.authz.DirectManageAuthorizer;
 import com.onggijonggi.api.authz.RbacBootstrapService;
+import com.onggijonggi.common.chat.domain.Msg;
 import com.onggijonggi.common.chat.domain.Thr;
 import com.onggijonggi.common.chat.domain.ThrMbr;
 import com.onggijonggi.common.chat.domain.ThrMbrRole;
+import com.onggijonggi.common.chat.persistence.MsgRepository;
 import com.onggijonggi.common.chat.persistence.ThrMbrRepository;
 import com.onggijonggi.common.chat.persistence.ThrRepository;
 import com.onggijonggi.common.document.Grade;
@@ -24,6 +27,7 @@ import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -44,10 +48,12 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.server.ResponseStatusException;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * Class Name : ThreadDocumentGradePostgresTest.java
@@ -77,6 +83,10 @@ class ThreadDocumentGradePostgresTest {
 
 	@Autowired ThreadDocumentService service;
 	@Autowired DocumentGrades grades;
+	@Autowired ThreadOutputService outputs;
+	@Autowired MsgPersistenceService persistence;
+	@Autowired MsgRepository messages;
+	@Autowired ObjectMapper json;
 	@Autowired JdbcTemplate jdbc;
 	@Autowired ThrRepository threads;
 	@Autowired ThrMbrRepository members;
@@ -415,6 +425,75 @@ class ThreadDocumentGradePostgresTest {
 				"prv_grd='NORMAL'", "hmn_grd='NORMAL', hmn_grd_user_id=user_id, prv_grd='INTERNAL'", "last_grd='NORMAL'"))
 			assertThatThrownBy(() -> jdbc.update("update thr_doc set " + set + " where id=?", document)).as(set)
 					.isInstanceOf(DataIntegrityViolationException.class);
+	}
+
+	// ------------------------------------------------------------------ 답변과 출력이 물려받는 등급
+
+	/** 저장하고 다시 읽은 답변에서 등급을 이어받는다. 판정 전이던 문서는 다시 읽을 때의 등급으로 풀린다. */
+	@Test void aStoredAnswerHandsItsGradeOnAndResolvesLater() {
+		SeenGrade seen = grades.resolve(SeenGrade.unjudged(List.of(document, UUID.randomUUID())));
+		assertThat(seen.docs()).as("방 문서가 아닌 id는 빠진다").containsOnlyKeys(document);
+		UUID completed = answer(1);
+		persistence.completeBlocking(completed, "답", null, null, seen.toJson(json));
+		UUID stopped = answer(2);
+		persistence.cancelBlocking(stopped, "부분", null, seen.toJson(json));
+		assertThat(jdbc.queryForObject("select grd_json->>'grade' from msg where id=?", String.class, completed)).isEqualTo("SECRET");
+		assertThat(jdbc.queryForObject("select jsonb_exists(grd_json->'docs', ?) from msg where id=?", Boolean.class,
+				document.toString(), stopped)).isTrue();
+
+		SeenGrade carried = SeenGrade.of(json, messages.findById(completed).orElseThrow());
+		assertThat(carried.unjudged()).containsExactly(document);
+		judge(NORMAL, null);
+		assertThat(grades.resolve(carried).effective()).isEqualTo(NORMAL);
+	}
+
+	/** 만든 문서의 등급은 남길 때의 것이다. 판정 전이던 문서가 있으면 목록을 읽을 때 푼다. */
+	@Test void anOutputKeepsTheGradeItWasMadeWith() {
+		UUID judged = upload(room, uploader);
+		judge(judged, 1, INTERNAL, null);
+		UUID key = UUID.randomUUID();
+		output("대기.md", key, SeenGrade.unjudged(List.of(document, judged)));
+		output("대기.md", key, SeenGrade.NONE);
+		output("정해짐.md", UUID.randomUUID(), SeenGrade.unjudged(List.of(judged)));
+		output("이미 기밀.md", UUID.randomUUID(), new SeenGrade(NORMAL, Map.of(judged, SECRET)).plus(SeenGrade.unjudged(List.of(document))));
+		output("모름.md", UUID.randomUUID(), SeenGrade.NONE);
+		output("옛것.md", UUID.randomUUID(), SeenGrade.NONE);
+		jdbc.update("update thr_out set grd_json = null where file_name = '옛것.md'");
+
+		assertThat(outputGrades()).containsOnly(entry("대기.md", "PENDING"), entry("정해짐.md", "INTERNAL"),
+				entry("이미 기밀.md", "SECRET"), entry("모름.md", "NORMAL"), entry("옛것.md", null));
+
+		judge(NORMAL, null);
+		judge(judged, 1, SECRET, null);
+		assertThat(outputGrades()).containsEntry("대기.md", "INTERNAL").containsEntry("정해짐.md", "INTERNAL");
+	}
+
+	/** 등급을 읽지 못해도 등록과 목록은 된다. 파일은 남았는데 만들지 못했다고 답하면 안 된다. */
+	@Test void anOutputIsRegisteredEvenWhenGradesCannotBeRead() {
+		judge(NORMAL, null);
+		// 데이터소스가 없어 조회마다 예외가 난다.
+		ReflectionTestUtils.setField(outputs, "grades", new DocumentGrades(new JdbcTemplate(), null));
+		try {
+			output("보고.md", UUID.randomUUID(), SeenGrade.unjudged(List.of(document)));
+			assertThat(outputGrades()).containsOnly(entry("보고.md", "PENDING"));
+		} finally {
+			ReflectionTestUtils.setField(outputs, "grades", grades);
+		}
+		assertThat(outputGrades()).containsOnly(entry("보고.md", "NORMAL"));
+	}
+
+	private Map<String, String> outputGrades() {
+		Map<String, String> found = new java.util.HashMap<>();
+		outputs.list(room, member).forEach(view -> found.put(view.fileName(), view.grade()));
+		return found;
+	}
+
+	private void output(String name, UUID key, SeenGrade seen) {
+		outputs.register(room, key, owner.userId(), name, "MD", 5, "documents/t/" + name, seen);
+	}
+
+	private UUID answer(long seq) {
+		return messages.saveAndFlush(Msg.pendingAgent(UUID.randomUUID(), room, seq)).getId();
 	}
 
 	// ------------------------------------------------------------------ 도우미

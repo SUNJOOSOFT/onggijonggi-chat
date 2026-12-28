@@ -84,8 +84,9 @@ public class ThreadConversationReader {
 		}
 	}
 
-	/** 메시지 하나. label은 이름표의 대괄호 안 글(`12/21 14:03 황정민 대리`)이고, partial은 길어서 앞부분만 읽었는지다. */
-	record Entry(long seq, UUID msgId, Instant at, String label, String body, boolean partial) { }
+	/** 메시지 하나. label은 이름표의 대괄호 안 글(`12/21 14:03 황정민 대리`)이고, partial은 길어서 앞부분만 읽었는지, seen은 AI
+	 * 답변이 답할 때 본 방 문서들의 등급(이슈 #544)이다. */
+	record Entry(long seq, UUID msgId, Instant at, String label, String body, boolean partial, SeenGrade seen) { }
 
 	/** 구간의 크기와 양끝. */
 	record Extent(long total, long firstSeq, long lastSeq, Instant firstAt, Instant lastAt) { }
@@ -181,7 +182,7 @@ public class ThreadConversationReader {
 		}
 		String label = human ? labels.humanLabel(names.get(msg.getThrMbrId()), msg.getCreatedAt())
 				: labels.answerLabel(Agent.fromPylJson(json, msg.getPylJson()), msg.getCreatedAt());
-		return new Entry(msg.getSeq(), msg.getId(), msg.getCreatedAt(), label, body, false);
+		return new Entry(msg.getSeq(), msg.getId(), msg.getCreatedAt(), label, body, false, SeenGrade.of(json, msg));
 	}
 
 	/** 이름표까지 maxChars자가 되게 앞부분만 남긴다. */
@@ -190,7 +191,7 @@ public class ThreadConversationReader {
 		int end = Math.max(1, Math.min(body.length(), maxChars - entry.label().length()));
 		if (end < body.length() && Character.isHighSurrogate(body.charAt(end - 1))) end--;
 		return new Entry(entry.seq(), entry.msgId(), entry.at(), entry.label(),
-				body.substring(0, end) + "\n(메시지가 길어 전체 " + body.length() + "자 가운데 앞 " + end + "자만 읽었다. 뒷부분은 읽을 수 없다.)", true);
+				body.substring(0, end) + "\n(메시지가 길어 전체 " + body.length() + "자 가운데 앞 " + end + "자만 읽었다. 뒷부분은 읽을 수 없다.)", true, entry.seen());
 	}
 
 	/** 이름을 못 찾아도 대화는 읽는다 — 이름표에 "알 수 없는 참여자"로 적힌다. */

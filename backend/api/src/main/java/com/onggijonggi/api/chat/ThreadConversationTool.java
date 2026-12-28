@@ -112,6 +112,8 @@ public class ThreadConversationTool {
 	private SeqSpans before = SeqSpans.EMPTY;
 	private String unreadNote = "";
 	private volatile boolean used;
+	/** 이 턴에서 돌려준 답변들이 물려주는 등급(이슈 #544). 대화를 읽는 중에도 중지가 기다리지 않게 잠그지 않고 읽는다. */
+	private volatile SeenGrade seen = SeenGrade.NONE;
 
 	ThreadConversationTool(ThreadConversationReader reader, UUID threadId, CurrentActor actor, SpeakerLabels labels,
 			UUID requestId, long turnSeq, SeqSpans visible) {
@@ -195,6 +197,7 @@ public class ThreadConversationTool {
 		StringBuilder text = new StringBuilder(HEAD);
 		for (Entry entry : slice.entries()) {
 			shown.put(entry.seq(), entry);
+			seen = seen.plus(entry.seen());
 			text.append('#').append(entry.seq()).append(' ').append(line(entry)).append('\n');
 		}
 		Extent rest = slice.rest();
@@ -260,6 +263,10 @@ public class ThreadConversationTool {
 	/** 이 턴에서 메시지를 하나라도 돌려주었는지. 이때부터 답변의 번호 표시(ConversationMarks)를 지운다. */
 	boolean used() {
 		return used;
+	}
+
+	SeenGrade seen() {
+		return seen;
 	}
 
 	/**

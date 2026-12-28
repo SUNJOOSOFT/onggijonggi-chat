@@ -1,0 +1,147 @@
+package com.onggijonggi.api.chat;
+
+import com.onggijonggi.common.chat.domain.AthKind;
+import com.onggijonggi.common.chat.domain.Msg;
+import com.onggijonggi.common.document.Grade;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.UUID;
+import java.util.stream.Collectors;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
+
+/**
+ * Class Name : SeenGrade.java
+ * Description : 모델이 답하면서 본 방 문서들의 등급(#544). 답변과 AI가 만든 문서가 이것을 물려받아 grd_json에 남긴다.
+ *               저장하는 모양은 {"grade":"SECRET","docs":{"<id>":"INTERNAL","<id>":null}}이다. 모델이 봤지만 인용하지 않은 문서도 들어가므로
+ *               화면·로그·프레임에 싣지 않는다. 판정 전 문서가 있어 grade로 알 수 없을 때만 "floor":"INTERNAL"을 함께 적는다.
+ * @param floor 문서로 설명되지 않아도 지켜야 하는 등급. 깨진 저장값(기밀)과, 앞 답변이 이어 준 뒤 다시 판정 중이 된 문서의 앞 등급이 남는다
+ * @param docs  본 방 문서와 그 등급. null이면 아직 판정 전이다
+ */
+record SeenGrade(Grade floor, Map<UUID, Grade> docs) {
+
+	static final SeenGrade NONE = new SeenGrade(Grade.NORMAL, Map.of());
+
+	private static final SeenGrade UNREADABLE = new SeenGrade(Grade.SECRET, Map.of());
+
+	private static final Logger log = LoggerFactory.getLogger(SeenGrade.class);
+
+	SeenGrade {
+		// 판정 전을 null로 두므로 Map.copyOf를 쓸 수 없다.
+		docs = Collections.unmodifiableMap(new TreeMap<>(docs));
+	}
+
+	/** 등급을 아직 모르는 문서들. 방 문서가 아닌 id(채팅에만 올린 첨부)가 섞여 있어도 된다 — 풀 때(resolved) 빠진다. */
+	static SeenGrade unjudged(Collection<UUID> documents) {
+		Map<UUID, Grade> docs = new TreeMap<>();
+		documents.forEach(id -> docs.put(id, null));
+		return new SeenGrade(Grade.NORMAL, docs);
+	}
+
+	/** 이 메시지를 읽은 모델이 물려받을 등급. AI 답변에만 있다. */
+	static SeenGrade of(ObjectMapper json, Msg msg) {
+		return msg.getAthKind() == AthKind.AGENT ? of(json, msg.getGrdJson(), msg.getSrcJson()) : NONE;
+	}
+
+	/** gradeJson이 없는 옛 답변은 근거로 남은 방 문서로 계산한다. 그 답변이 다시 앞 답변에서 이어받은 몫은 남은 것이 없어 알 수 없다. */
+	static SeenGrade of(ObjectMapper json, String gradeJson, String citationsJson) {
+		if (gradeJson != null) return fromJson(json, gradeJson);
+		return unjudged(Citation.fromSrcJson(json, citationsJson).stream()
+				.filter(citation -> Citation.DOCUMENT.equals(citation.kind())).map(citation -> uuid(citation.docId()))
+				.filter(Objects::nonNull).toList());
+	}
+
+	/** 읽을 수 없는 값은 기밀로 본다. */
+	static SeenGrade fromJson(ObjectMapper json, String gradeJson) {
+		try {
+			JsonNode saved = json.readTree(gradeJson);
+			Map<UUID, Grade> docs = new TreeMap<>();
+			saved.path("docs").properties().forEach(doc -> docs.put(UUID.fromString(doc.getKey()),
+					doc.getValue().isNull() ? null : Grade.valueOf(doc.getValue().asString())));
+			Grade grade = Grade.valueOf(saved.path("grade").asString());
+			// 판정 전 문서가 있으면 grade는 그 때문에 기밀이라, docs와 floor로 다시 계산한다.
+			return new SeenGrade(docs.containsValue(null) ? Grade.valueOf(saved.path("floor").asString(Grade.NORMAL.name())) : grade, docs);
+		} catch (RuntimeException e) {
+			log.error("저장된 등급 역직렬화 실패 — 기밀로 본다", e);
+			return UNREADABLE;
+		}
+	}
+
+	/** 답변을 끝내는 길에서 부르므로 예외를 던지지 않는다. null은 옛 답변이라는 뜻이라, 실패하면 기밀로 적는다. */
+	String toJson(ObjectMapper json) {
+		try {
+			ObjectNode saved = json.createObjectNode().put("grade", effective().name());
+			if (docs.containsValue(null) && floor != Grade.NORMAL) saved.put("floor", floor.name());
+			ObjectNode documents = saved.putObject("docs");
+			docs.forEach((id, grade) -> documents.put(id.toString(), grade == null ? null : grade.name()));
+			return json.writeValueAsString(saved);
+		} catch (RuntimeException e) {
+			log.error("등급 직렬화 실패 — 기밀로 적는다", e);
+			return "{\"grade\":\"SECRET\",\"docs\":{}}";
+		}
+	}
+
+	/** 같은 문서를 등급을 아는 채로도 모르는 채로도 봤으면 모르는 것으로 두고, 알던 등급은 floor로 지킨다. 기밀이면 더 높아질 수 없으니 그대로 둔다. */
+	SeenGrade plus(SeenGrade other) {
+		Grade floor = Grade.max(this.floor, other.floor);
+		Map<UUID, Grade> merged = new TreeMap<>(docs);
+		for (Map.Entry<UUID, Grade> doc : other.docs.entrySet()) {
+			UUID id = doc.getKey();
+			Grade theirs = doc.getValue();
+			if (!merged.containsKey(id)) {
+				merged.put(id, theirs);
+				continue;
+			}
+			Grade ours = merged.get(id);
+			if (ours != null && theirs != null) {
+				merged.put(id, Grade.max(ours, theirs));
+			} else {
+				Grade known = ours == null ? theirs : ours;
+				if (known != null) floor = Grade.max(floor, known);
+				merged.put(id, known == Grade.SECRET ? known : null);
+			}
+		}
+		return new SeenGrade(floor, merged);
+	}
+
+	/** 아직 등급을 모르는 문서. */
+	Set<UUID> unjudged() {
+		return docs.entrySet().stream().filter(doc -> doc.getValue() == null).map(Map.Entry::getKey).collect(Collectors.toSet());
+	}
+
+	/** 모르던 문서를 지금 등급으로 푼다. 이미 적힌 등급은 바꾸지 않고(등급 변경은 그 뒤의 사용에만 적용한다), 방 문서가 아닌 id는 뺀다. */
+	SeenGrade resolved(Map<UUID, DocumentGrades.Row> now) {
+		Map<UUID, Grade> resolved = new TreeMap<>(docs);
+		for (UUID id : unjudged()) {
+			DocumentGrades.Row row = now.get(id);
+			if (row == null) resolved.remove(id);
+			else resolved.put(id, row.grade().settled());
+		}
+		return new SeenGrade(floor, resolved);
+	}
+
+	/** 확정된 것만 본 최고 등급. */
+	Grade known() {
+		return docs.values().stream().filter(Objects::nonNull).reduce(floor, Grade::max);
+	}
+
+	/** 판정 전 문서가 하나라도 있으면 기밀이다. */
+	Grade effective() {
+		return docs.containsValue(null) ? Grade.SECRET : known();
+	}
+
+	private static UUID uuid(String id) {
+		try {
+			return id == null ? null : UUID.fromString(id);
+		} catch (IllegalArgumentException notDocument) {
+			return null;
+		}
+	}
+}

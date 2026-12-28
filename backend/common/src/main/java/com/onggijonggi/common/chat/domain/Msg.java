@@ -75,6 +75,12 @@ public class Msg {
 	@Column(name = "pyl_json")
 	private String pylJson;
 
+	/** AGENT가 답할 때 본 방 문서들의 등급(api의 SeenGrade, 이슈 #544). 이 칸이 생기기 전의 답변과 본문 없이 끝난 답변, AGENT가 아닌
+	 * 메시지는 null이다. src_json과 같은 이유로 JSON 타입으로 바인딩한다. */
+	@JdbcTypeCode(SqlTypes.JSON)
+	@Column(name = "grd_json")
+	private String grdJson;
+
 	/** 보낸 화면이 발화에 실은 임시 메시지 id(이슈 #564). 이력에 함께 돌려줘, 연결이 끊겨 에코를 놓친 화면이 자기 메시지가
 	 * 서버에 닿았는지 안다. HUMAN이 아니거나 화면이 싣지 않았거나 이 칸이 생기기 전의 메시지면 null이다. */
 	@Column(name = "idm_key")
@@ -153,19 +159,21 @@ public class Msg {
 	}
 
 	public void complete(String content) {
-		complete(content, null, null);
+		complete(content, null, null, null);
 	}
 
 	public void complete(String content, String citationsJson) {
-		complete(content, citationsJson, null);
+		complete(content, citationsJson, null, null);
 	}
 
 	/** citationsJson은 방 문서 검색으로 찾은 근거를 직렬화한 것이다(이슈 #347) — 없으면 null.
-	 * agentJson은 답변이 무엇으로 만들어졌는지를 직렬화한 것이다(이슈 #357·#534). */
-	public void complete(String content, String citationsJson, String agentJson) {
+	 * agentJson은 답변이 무엇으로 만들어졌는지를 직렬화한 것이다(이슈 #357·#534).
+	 * gradeJson은 답할 때 본 방 문서들의 등급이다(이슈 #544). */
+	public void complete(String content, String citationsJson, String agentJson, String gradeJson) {
 		this.content = content;
 		this.srcJson = citationsJson;
 		this.pylJson = agentJson;
+		this.grdJson = gradeJson;
 		this.status = MsgStatus.COMPLETE;
 		this.completedAt = Instant.now();
 	}
@@ -186,12 +194,14 @@ public class Msg {
 	* 사라지면 손실로 느낀다. 문맥 조회는 COMPLETE만 읽으므로 잘린 답변이 다음 LLM 문맥에 끼지 않는다.
 	*/
 	public void cancel(String partialContent) {
-		cancel(partialContent, null);
+		cancel(partialContent, null, null);
 	}
 
-	/** agentJson은 협업방 역할별 에이전트 표시다(이슈 #357) — 중단돼도 어느 에이전트의 답이었는지는 이력에 남긴다. */
-	public void cancel(String partialContent, String agentJson) {
+	/** agentJson은 협업방 역할별 에이전트 표시다(이슈 #357) — 중단돼도 어느 에이전트의 답이었는지는 이력에 남긴다.
+	 * gradeJson은 답할 때 본 방 문서들의 등급이다(이슈 #544). 시작하기 전에 중단돼 본문이 없으면 null이다. */
+	public void cancel(String partialContent, String agentJson, String gradeJson) {
 		this.pylJson = agentJson;
+		this.grdJson = gradeJson;
 		this.content = partialContent;
 		this.status = MsgStatus.CANCELLED;
 		this.completedAt = Instant.now();
@@ -239,6 +249,10 @@ public class Msg {
 
 	public String getPylJson() {
 		return pylJson;
+	}
+
+	public String getGrdJson() {
+		return grdJson;
 	}
 
 	public String getClientMsgId() {

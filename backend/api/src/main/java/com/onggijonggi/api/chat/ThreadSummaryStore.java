@@ -13,6 +13,7 @@ import java.util.UUID;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * Class Name : ThreadSummaryStore.java
@@ -23,9 +24,11 @@ import org.springframework.transaction.annotation.Transactional;
 class ThreadSummaryStore {
 
 	private final JdbcTemplate jdbc;
+	private final ObjectMapper json;
 
-	ThreadSummaryStore(JdbcTemplate jdbc) {
+	ThreadSummaryStore(JdbcTemplate jdbc, ObjectMapper json) {
 		this.jdbc = jdbc;
+		this.json = json;
 	}
 
 	/**
@@ -131,6 +134,19 @@ class ThreadSummaryStore {
 					return rs.getLong("cursor_seq");
 				}, threadId);
 		return cursor.isEmpty() || cursor.get(0) < 0 ? Optional.empty() : Optional.of(new ThreadSummary(cursor.get(0), List.copyOf(items)));
+	}
+
+	/**
+	 * 그 번호까지의 AI 답변들이 물려주는 등급(이슈 #544). 항목의 원문 구간만 보면 모자란다 — 요약하는 모델은 "그 안으로 하죠" 같은 말의 뜻을 구간
+	 * 앞의 답변에서 찾아 적고(ThreadSummaryPrompt의 참고 줄과 before), 그 답변은 구간에 들지 않는다. 끝난 메시지는 바뀌지 않으므로 요약할 때가
+	 * 아니라 실을 때 읽어도 같다.
+	 */
+	SeenGrade seenUpTo(UUID threadId, long lastSeq) {
+		return jdbc.query("""
+				select grd_json, case when grd_json is null then src_json end as old_src
+				from msg where thr_id = ? and seq <= ? and ath_kind = 'AGENT' and status = 'COMPLETE'""",
+				(rs, row) -> SeenGrade.of(json, rs.getString("grd_json"), rs.getString("old_src")), threadId, lastSeq)
+				.stream().reduce(SeenGrade.NONE, SeenGrade::plus);
 	}
 
 	private static OffsetDateTime utc(Instant at) {

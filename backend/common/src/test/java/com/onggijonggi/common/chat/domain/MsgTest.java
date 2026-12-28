@@ -67,7 +67,7 @@ class MsgTest {
 		Msg cancelled = Msg.pendingAgent(UUID.randomUUID(), thrId, 2);
 
 		failed.fail(MsgStatus.FAILED, "{\"agent\":\"SOL\"}");
-		cancelled.cancel("부분", "{\"agent\":\"FIN\"}");
+		cancelled.cancel("부분", "{\"agent\":\"FIN\"}", null);
 
 		assertThat(failed.getPylJson()).isEqualTo("{\"agent\":\"SOL\"}");
 		assertThat(cancelled.getPylJson()).isEqualTo("{\"agent\":\"FIN\"}");

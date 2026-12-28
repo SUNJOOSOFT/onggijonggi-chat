@@ -404,7 +404,7 @@ function ChatSession({
 
   /**
    * 근거 인용은 AI 답변이 들고 오지만 패널은 그 답변을 부른 사람 메시지 아래에 붙는다 —
-   * 그래서 직전 사람 메시지의 id로 옮겨 단다(이슈 #163).
+   * 그래서 직전 사람 메시지의 id로 옮겨 단다(이슈 #163). 답변 자신에게도 달아 보안 등급 표시(이슈 #544)에 쓴다.
    *
    * "검색 중" 표시는 두지 않는다. 검색은 LLM 호출 전에 끝나 스트리밍이 시작되는 시점에는
    * 이미 결과가 정해져 있으므로, 켤 이유가 없는 표시다 — PR #231이 없애려던 것이 바로
@@ -427,18 +427,20 @@ function ChatSession({
           break;
         }
       }
-      if (askedBy === undefined) return;
       if (
         message.citations.length > 0 ||
         message.restrictedResultsOmitted ||
         message.groundingNotice !== null
       ) {
-        byId[askedBy] = {
+        const state: CitationsState = {
           status: 'success',
           citations: message.citations,
           restrictedResultsOmitted: message.restrictedResultsOmitted,
           groundingNotice: message.groundingNotice,
         };
+        // 질문이 아직 불러오지 않은 이전 대화에 있으면 패널을 붙일 곳이 없다. 답변의 등급 표시는 그래도 붙인다.
+        if (askedBy !== undefined) byId[askedBy] = state;
+        byId[message.id] = state;
       }
     });
     return byId;

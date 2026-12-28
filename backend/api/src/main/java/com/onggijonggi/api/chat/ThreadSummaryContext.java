@@ -78,13 +78,20 @@ class ThreadSummaryContext {
 	 * @param context 문맥 창. 앞에 사이 원문이 붙었을 수 있다
 	 * @param summary 요약 글. 없으면 null이다
 	 * @param lagGuide 요약되지 않은 구간이 있다는 안내. 없으면 null이다
+	 * @param seen 요약이 물려주는 등급(이슈 #544). 앞에 붙은 사이 원문의 몫은 문맥과 함께 센다
 	 */
-	record Background(List<Msg> context, String summary, String lagGuide) {
+	record Background(List<Msg> context, String summary, String lagGuide, SeenGrade seen) {
 
 		static Background none(List<Msg> window) {
-			return new Background(window, null, null);
+			return new Background(window, null, null, SeenGrade.NONE);
 		}
 	}
+
+	/**
+	 * 프롬프트에 실을 요약 글과, 드러난 안건의 마지막 메시지 번호. 안건 제목만 남았어도 드러난 것이고, 번호만 적히는 업무 외·요약되지 않은 구간은
+	 * 세지 않는다. 드러난 안건이 없으면 -1이다.
+	 */
+	record Rendered(String text, long shownUpTo) { }
 
 	boolean enabled() {
 		return properties.enabled();
@@ -99,20 +106,22 @@ class ThreadSummaryContext {
 		if (found.isEmpty()) return Background.none(window);
 		ThreadSummary summary = found.get();
 		long before = window.isEmpty() ? turnSeq : window.get(0).getSeq();
-		String text = render(summary, before, agent == null ? List.of() : agentDefinitions.get(agent).categories(), labels,
+		Rendered rendered = render(summary, before, agent == null ? List.of() : agentDefinitions.get(agent).categories(), labels,
 				properties.maxChars());
-		if (summary.lastSeq() + 1 >= before) return new Background(window, text, null);
+		String text = rendered == null ? null : rendered.text();
+		SeenGrade seen = rendered == null ? SeenGrade.NONE : store.seenUpTo(threadId, rendered.shownUpTo());
+		if (summary.lastSeq() + 1 >= before) return new Background(window, text, null, seen);
 
 		Range gap = Range.seqs(summary.lastSeq() + 1, before - 1);
 		List<Msg> tail = messages.findConversation(threadId, gap.fromSeq(), gap.toSeq(), gap.from(), gap.to(), requestId,
 				PageRequest.of(0, MAX_TAIL + 1, Sort.by("seq")));
-		if (tail.isEmpty()) return new Background(window, text, null);
+		if (tail.isEmpty()) return new Background(window, text, null, seen);
 		if (tail.size() <= MAX_TAIL && chars(tail) <= properties.maxTailChars()) {
 			List<Msg> context = new ArrayList<>(tail);
 			context.addAll(window);
-			return new Background(context, text, null);
+			return new Background(context, text, null, seen);
 		}
-		return new Background(window, text, lagGuide(summary.lastSeq(), reader.extent(threadId, gap, requestId)));
+		return new Background(window, text, lagGuide(summary.lastSeq(), reader.extent(threadId, gap, requestId)), seen);
 	}
 
 	private long chars(List<Msg> tail) {
@@ -133,7 +142,7 @@ class ThreadSummaryContext {
 	 * 자기 분야의 안건을 먼저, 나머지는 번호 순서로 둔다. maxChars를 넘으면 업무 외 → 논의·애매함 → 안건의 내용(제목과 번호만 남긴다) 순으로
 	 * 줄이고, 각 단계에서 다른 분야의 오래된 것부터 줄인다. 요약하지 못한 구간은 줄이지 않는다 — 빠지면 AI가 그런 구간이 있는지 모른다.
 	 */
-	static String render(ThreadSummary summary, long before, List<String> ownCategories, SpeakerLabels labels, int maxChars) {
+	static Rendered render(ThreadSummary summary, long before, List<String> ownCategories, SpeakerLabels labels, int maxChars) {
 		List<Item> items = summary.items().stream().filter(item -> item.firstSeq() < before).toList();
 		if (items.isEmpty()) return null;
 		String skipped = spans("요약되지 않은 구간: 메시지 ", items, Kind.SKIPPED);
@@ -175,7 +184,8 @@ class ThreadSummaryContext {
 		StringBuilder text = new StringBuilder(HEAD).append(skipped).append(note);
 		own.forEach(section -> text.append(section.text()));
 		others.forEach(section -> text.append(section.text()));
-		return text.append(offWork).toString().strip();
+		return new Rendered(text.append(offWork).toString().strip(), shrinking.stream().filter(section -> !section.omitted)
+				.mapToLong(section -> section.lastSeq).max().orElse(-1));
 	}
 
 	/** 한 종류의 구간을 한 줄로 모은다. 이어진 구간은 합친다. */

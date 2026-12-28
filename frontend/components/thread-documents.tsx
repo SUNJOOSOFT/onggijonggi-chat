@@ -30,7 +30,12 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
-import { GradeChip } from '@/components/grade-chip';
+import {
+  GradeChip,
+  GradeTag,
+  GradesContext,
+  NO_GRADES,
+} from '@/components/grade-chip';
 import { GradeDialog } from '@/components/grade-dialog';
 import { Button } from '@/components/ui/button';
 import {
@@ -821,19 +826,22 @@ export function ThreadDocumentsProvider({
                     >
                       {output.fileName}
                     </p>
-                    <p className="mt-1 text-xs text-muted-foreground">
-                      {[
-                        output.fileKind,
-                        `${Math.ceil(output.fileSize / 1024)}KB`,
-                        senderNames?.get(output.authorSubject) ?? null,
-                        new Date(output.createdAt).toLocaleString('ko-KR', {
-                          dateStyle: 'short',
-                          timeStyle: 'short',
-                        }),
-                      ]
-                        .filter(Boolean)
-                        .join(' · ')}
-                    </p>
+                    <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+                      {output.grade && <GradeTag grade={output.grade} />}
+                      <span>
+                        {[
+                          output.fileKind,
+                          `${Math.ceil(output.fileSize / 1024)}KB`,
+                          senderNames?.get(output.authorSubject) ?? null,
+                          new Date(output.createdAt).toLocaleString('ko-KR', {
+                            dateStyle: 'short',
+                            timeStyle: 'short',
+                          }),
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </span>
+                    </div>
                   </div>
                   <Button
                     type="button"
@@ -968,7 +976,9 @@ export function ThreadDocumentsProvider({
         setPanelActive,
       }}
     >
-      {children}
+      <GradesContext.Provider value={listing ?? NO_GRADES}>
+        {children}
+      </GradesContext.Provider>
       <AlertDialog
         open={confirmation !== null}
         onOpenChange={(next) => {

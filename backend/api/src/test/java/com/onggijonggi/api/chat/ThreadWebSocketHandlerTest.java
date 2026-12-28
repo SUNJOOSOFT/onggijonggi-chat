@@ -397,7 +397,7 @@ class ThreadWebSocketHandlerTest {
 	private UUID savedAnswer(UUID threadId, String pylJson) {
 		// 방이 나눠 줄 번호와 겹치지 않게 뒤쪽 번호를 쓴다.
 		Msg answer = Msg.pendingAgent(UUID.randomUUID(), threadId, 100_000 + msgRepository.count());
-		answer.complete("앞 답", null, pylJson);
+		answer.complete("앞 답", null, pylJson, null);
 		return msgRepository.save(answer).getId();
 	}
 

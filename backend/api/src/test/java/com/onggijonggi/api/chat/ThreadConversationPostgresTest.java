@@ -208,8 +208,8 @@ class ThreadConversationPostgresTest {
 	private UUID agent(long seq, int minute, Msg request, String content, MsgStatus status) {
 		UUID id = messages.saveAndFlush(at(Msg.pendingAgent(UUID.randomUUID(), room, seq, request.getId()), minute)).getId();
 		String fin = new AnswerTrace(Agent.FIN, null, null, null).toPylJson(new ObjectMapper());
-		if (status == MsgStatus.COMPLETE) service.completeBlocking(id, content, null, fin);
-		else if (status == MsgStatus.CANCELLED) service.cancelBlocking(id, "중지 전까지의 답", fin);
+		if (status == MsgStatus.COMPLETE) service.completeBlocking(id, content, null, fin, null);
+		else if (status == MsgStatus.CANCELLED) service.cancelBlocking(id, "중지 전까지의 답", fin, null);
 		else service.failBlocking(id, status, fin);
 		return id;
 	}
