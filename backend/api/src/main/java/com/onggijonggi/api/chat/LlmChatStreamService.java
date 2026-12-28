@@ -24,7 +24,7 @@ import java.util.Map;
  * Class Name : LlmChatStreamService.java
  * Description : ChatClient.prompt().advisors().stream() 오케스트레이션을 거쳐 실제 LLM(vLLM 등
  *               OpenAI 호환 엔드포인트) 응답을 텍스트 청크 스트림으로 생성하는 구현체. RAG Advisor
- *               Chain은 아직 없어 .advisors()는 빈 채로 호출한다(추후 advisor 삽입 지점).
+ *               Chain은 아직 없다. advisor는 기억 저장·스킬 초안 뒤의 요청을 고치는 SavedAnswerAdvisor(이슈 #541)뿐이다.
  *               도구는 TurnToolExecutions로 감싸 붙여 모든 도구 호출이 한 곳을 지나게 한다(이슈 #390).
  */
 @Service
@@ -100,7 +100,7 @@ public class LlmChatStreamService {
 				// toolCallbacks(…)는 Spring AI 2.0에서 제거 예정이라 tools(…)로 넘긴다 — 감싼 ToolCallback은 그대로 담긴다.
 				.tools((Object[]) callbacks)
 				.toolContext(toolContext)
-				.advisors()
+				.advisors(new SavedAnswerAdvisor())
 				.stream()
 				.content()
 				.onErrorMap(LlmChatStreamService::unwrapGatewayRejection);

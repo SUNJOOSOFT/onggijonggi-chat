@@ -23,7 +23,8 @@ public class DraftSkillTool {
 
 	private static final Logger log = LoggerFactory.getLogger(DraftSkillTool.class);
 	private static final String NOT_MADE = "초안을 만들지 못했습니다. ";
-	private static final String REQUESTED = "\n회사 관리자가 승인하기 전에는 답변에 쓰이지 않습니다. 승인 요청은 이미 전달됐습니다. 사용자에게 승인을 부탁하지 않습니다.";
+	private static final String REQUESTED = "\n회사 관리자가 승인하기 전에는 답변에 쓰이지 않습니다. 승인 요청은 이미 전달됐습니다. 사용자에게 승인을 부탁하지 않습니다."
+			+ SaveMemoryTool.AFTER_ANSWER;
 
 	private final KnowledgeSkillService skills;
 	private final UUID thread;

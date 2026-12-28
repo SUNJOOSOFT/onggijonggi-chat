@@ -1159,6 +1159,7 @@ public class ThreadMessageDispatcher {
 						// 모델이 본문에 섞는 생각 글·실행되지 않은 도구 호출문은 화면·저장·다음 문맥에 남기지 않는다(이슈 #441).
 						// content는 걸러낸 본문(화면에 나간 것)이고, 받은 그대로는 raw에 쌓는다. 걸러낸 본문은 앞부분이 변하지 않고
 						// 늘어나기만 하므로 새로 늘어난 부분만 방송한다.
+						activeTurn.breakAfterSaving();
 						activeTurn.raw.append(delta);
 						String visible = ModelOutputFilter.streaming(activeTurn.raw, activeTurn.ownLabelName(), activeTurn.marksFrom());
 						int offset = activeTurn.content.length();
@@ -2733,6 +2734,9 @@ public class ThreadMessageDispatcher {
 		/** 메시지 번호 표시를 지우기 시작할 자리. marksFrom()이 정한다. */
 		private int marksFrom = ModelOutputFilter.NO_MARKS;
 
+		/** breakAfterSaving이 이미 본 도구 실행 수. */
+		private int seenTools;
+
 		/** 이 턴의 개정본 만들기를 한 줄로 세운다. revisionResult는 이 잠금 안에서만 읽고 쓴다. */
 		private final Object revisionLock = new Object();
 
@@ -2821,6 +2825,18 @@ public class ThreadMessageDispatcher {
 				marksFrom = content.length();
 			}
 			return marksFrom;
+		}
+
+		/**
+		* 기억이나 스킬 초안을 만든 뒤에 쓰는 글은 앞의 답과 문단을 나눈다(이슈 #541). 모델은 새 메시지로 알고 써서 줄바꿈으로 시작하지 않는다. 새 조각을
+		* raw에 붙이기 전에, 조각을 받는 스레드만 부른다.
+		*/
+		void breakAfterSaving() {
+			List<ToolExecution> executions = toolExecutions.executions();
+			if (executions.size() == seenTools) return;
+			boolean saved = executions.subList(seenTools, executions.size()).stream().anyMatch(execution -> SavedAnswerAdvisor.saves(execution.toolName()));
+			seenTools = executions.size();
+			if (saved && !raw.toString().isBlank() && raw.charAt(raw.length() - 1) != '\n') raw.append("\n\n");
 		}
 
 		/** 문서나 기억으로 남길 글에 섞인 메시지 번호 표시를 지운다. 답변에만 적으라고 해도 모델이 거기에도 적을 수 있다. */

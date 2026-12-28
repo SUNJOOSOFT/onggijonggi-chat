@@ -13,6 +13,7 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
+import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.tool.annotation.Tool;
@@ -30,6 +31,8 @@ public class SaveMemoryTool {
 
 	private static final Logger log = LoggerFactory.getLogger(SaveMemoryTool.class);
 	private static final String NOT_SAVED = "저장하지 못했습니다. ";
+	/** 답을 쓰고 나서 부른 모델이 결과를 알리면서 그 답을 다시 쓰지 않게 한다. 앞의 답은 이미 화면에 나갔다. */
+	static final String AFTER_ANSWER = "\n이 도구를 부르기 전에 답을 이미 썼으면 그 답을 다시 쓰지 않습니다. 위 결과를 한 문장으로만 알리고 끝냅니다. 아직 답하지 않은 질문이 있으면 그 답은 씁니다.";
 	/** 저장하지 않는 부탁의 종류. 거절하는 문구를 도구 설명에 적어 두면 모델이 도구를 부르지 않고 사실 앞에서도 그 문구를 따라 써서, 결과로만 준다. */
 	private static final String STYLE = "STYLE";
 	private static final String PERSONAL = "PERSONAL";
@@ -153,19 +156,22 @@ public class SaveMemoryTool {
 		String result = memory.status().equals("CONFIRMED") ? "저장했습니다: " + memory.fact()
 				: "승인 요청을 남겼습니다. " + (memory.secret() ? "기밀 근거가 쓰인 대화라 회사 관리자가" : "워크스페이스 관리자가")
 						+ " 확인하기 전에는 답변에 쓰이지 않습니다: " + memory.fact();
-		return similarityChecked ? result : result + "\n비슷한 기억이 이미 있는지는 확인하지 못했습니다. 이 사실도 사용자에게 알립니다.";
+		return result + (similarityChecked ? "" : "\n비슷한 기억이 이미 있는지는 확인하지 못했습니다. 이 사실도 사용자에게 알립니다.") + AFTER_ANSWER;
 	}
 
 	/** @param allWaiting 모두 승인을 기다리는 중이라 대체할 것이 없는가. @param answered 앞 답변에서 이미 물은 기억뿐인가 */
 	private static String similarMessage(List<ThreadMemoryService.Similar> similar, boolean allWaiting, boolean answered) {
+		if (allWaiting) return NOT_SAVED + "비슷한 기억이 이미 관리자의 승인을 기다리고 있습니다: "
+				+ similar.stream().map(ThreadMemoryService.Similar::fact).collect(Collectors.joining(" / ")) + AFTER_ANSWER;
 		StringBuilder message = new StringBuilder("비슷한 기억이 있습니다. 저장하지 않았습니다.");
+		// 물을 때는 id를 주지 않는다 — 모델이 답에 옮겨 적는다. 사용자가 답하면 문장으로 찾는다.
 		for (ThreadMemoryService.Similar memory : similar)
-			message.append("\n- ").append(memory.fact()).append(" (id ").append(memory.id()).append(", ").append(memory.savedOn()).append(" 저장")
+			message.append("\n- ").append(memory.fact()).append(" (").append(answered ? "id " + memory.id() + ", " : "").append(memory.savedOn()).append(" 저장")
 					.append(memory.waiting() ? ", 관리자 승인을 기다리는 중이라 대체할 수 없음" : "").append(')');
-		if (allWaiting) return message.append("\n같은 내용이 이미 승인을 기다리고 있으니 대체할지 묻지 말고 그렇게만 알립니다.").toString();
 		if (answered) return message.append("\n앞 답변에서 이미 물은 기억입니다. 사용자가 이번 메시지에서 대체하라고 했으면 replaces에 위 id를, 따로 남기라고 했으면 ")
 				.append("keepBoth를 넣어 다시 부릅니다. 답하지 않았으면 한 번 더 묻습니다.").toString();
-		return message.append("\n답변에 위 문장을 id 없이 그대로 적고, 대체할지 따로 남길지 사용자에게 묻습니다. 이번 답변에서는 다시 저장하지 않습니다.").toString();
+		return message.append("\n답변에 위 문장을 그대로 적고, 대체할지 따로 남길지 사용자에게 묻습니다. 이번 답변에서는 다시 저장하지 않습니다.")
+				.append(" 이 도구를 부르기 전에 답을 이미 썼으면 그 답은 다시 쓰지 않고 이 물음만 이어 씁니다.").toString();
 	}
 
 	private static LocalDate date(String text) {
