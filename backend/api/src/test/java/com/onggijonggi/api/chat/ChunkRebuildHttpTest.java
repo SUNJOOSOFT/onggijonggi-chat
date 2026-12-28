@@ -1,5 +1,6 @@
 package com.onggijonggi.api.chat;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
@@ -8,12 +9,14 @@ import static org.mockito.Mockito.when;
 
 import com.onggijonggi.api.rag.ChunkRebuildInProgressException;
 import com.onggijonggi.api.rag.ChunkRebuildService;
+import com.onggijonggi.common.user.AppUserRepository;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Import;
@@ -39,6 +42,9 @@ class ChunkRebuildHttpTest {
 	@MockitoBean
 	private ChunkRebuildService service;
 
+	@Autowired
+	private AppUserRepository users;
+
 	private RestTestClient client;
 	private final UUID id = UUID.randomUUID();
 
@@ -53,6 +59,8 @@ class ChunkRebuildHttpTest {
 
 		post(admin(), "{\"scope\":\"OUTDATED\"}").expectStatus().isAccepted()
 				.expectBody().jsonPath("$.id").isEqualTo(id.toString()).jsonPath("$.status").isEqualTo("PENDING");
+		// 운영 도구의 계정이 부르기도 한다. 부른 것만으로 사용자 행이 생기지 않는다.
+		assertThat(users.findByKeycloakSubj("rebuild-admin")).isEmpty();
 	}
 
 	@Test
@@ -81,7 +89,7 @@ class ChunkRebuildHttpTest {
 
 		post(admin(), "{\"scope\":\"ALL\"}").expectStatus().isEqualTo(409)
 				.expectBody().jsonPath("$.error.code").isEqualTo("REBUILD_IN_PROGRESS")
-				.jsonPath("$.error.message").value(message -> org.assertj.core.api.Assertions.assertThat((String) message).contains(id.toString()));
+				.jsonPath("$.error.message").value(message -> assertThat((String) message).contains(id.toString()));
 	}
 
 	@Test

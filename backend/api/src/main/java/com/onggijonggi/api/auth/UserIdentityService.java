@@ -42,6 +42,17 @@ public class UserIdentityService {
 				.subscribeOn(Schedulers.boundedElastic());
 	}
 
+	/**
+	* isDeactivated: 비활성으로 바뀐 계정인가. resolveOrProvision과 달리 행이 없으면 만들지 않고 아니라고 답한다 — 설치 직후나 복구할 때의
+	* 관리자, 운영 도구의 계정이 그렇다.
+	* @param keycloakSubj JWT sub 클레임
+	*/
+	public Mono<Boolean> isDeactivated(String keycloakSubj) {
+		return Mono.fromCallable(() -> appUserRepository.findByKeycloakSubj(keycloakSubj)
+						.filter(user -> user.getStatus() != AppUserStatus.ACTIVE).isPresent())
+				.subscribeOn(Schedulers.boundedElastic());
+	}
+
 	private UUID resolveOrProvisionBlocking(String keycloakSubj) {
 		return appUserRepository.findByKeycloakSubj(keycloakSubj)
 				.map(this::activeUserId)

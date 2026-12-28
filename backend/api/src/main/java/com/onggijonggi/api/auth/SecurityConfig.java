@@ -6,10 +6,16 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
+import org.springframework.security.authorization.AuthorityReactiveAuthorizationManager;
+import org.springframework.security.authorization.AuthorizationDecision;
+import org.springframework.security.authorization.AuthorizationResult;
+import org.springframework.security.authorization.ReactiveAuthorizationManager;
 import org.springframework.security.config.annotation.web.reactive.EnableWebFluxSecurity;
 import org.springframework.security.config.web.server.SecurityWebFiltersOrder;
 import org.springframework.security.config.web.server.ServerHttpSecurity;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.security.web.server.SecurityWebFilterChain;
+import org.springframework.security.web.server.authorization.AuthorizationContext;
 import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.reactive.CorsConfigurationSource;
 import org.springframework.web.cors.reactive.UrlBasedCorsConfigurationSource;
@@ -30,6 +36,7 @@ public class SecurityConfig {
 	private final EdgeAccessDeniedHandler accessDeniedHandler;
 	private final ObjectMapper objectMapper;
 	private final IdentityProviderService identityProviderService;
+	private final UserIdentityService userIdentityService;
 	private final Clock rateLimitClock;
 
 	@Value("${app.cors.allowed-origins}")
@@ -46,11 +53,12 @@ public class SecurityConfig {
 
 	public SecurityConfig(EdgeAuthenticationEntryPoint authenticationEntryPoint,
 			EdgeAccessDeniedHandler accessDeniedHandler, ObjectMapper objectMapper,
-			IdentityProviderService identityProviderService, Clock rateLimitClock) {
+			IdentityProviderService identityProviderService, UserIdentityService userIdentityService, Clock rateLimitClock) {
 		this.authenticationEntryPoint = authenticationEntryPoint;
 		this.accessDeniedHandler = accessDeniedHandler;
 		this.objectMapper = objectMapper;
 		this.identityProviderService = identityProviderService;
+		this.userIdentityService = userIdentityService;
 		this.rateLimitClock = rateLimitClock;
 	}
 
@@ -68,7 +76,7 @@ public class SecurityConfig {
 				.authorizeExchange(exchange -> exchange
 						.pathMatchers(HttpMethod.OPTIONS).permitAll()
 						.pathMatchers("/actuator/health").permitAll()
-						.pathMatchers("/api/platform/**").hasRole("PLATFORM_ADMIN")
+						.pathMatchers("/api/platform/**").access(activeWithRole("PLATFORM_ADMIN"))
 						.pathMatchers("/api/**").hasRole("USER")
 						.anyExchange().denyAll())
 				.oauth2ResourceServer(oauth2 -> oauth2
@@ -80,6 +88,17 @@ public class SecurityConfig {
 						.accessDeniedHandler(accessDeniedHandler))
 				.addFilterAfter(rateLimitWebFilter(), SecurityWebFiltersOrder.AUTHORIZATION)
 				.build();
+	}
+
+	/** 관리 API의 문. 토큰은 만료될 때까지 역할을 들고 있어, 그사이 비활성이 된 계정은 역할이 맞아도 거절한다. */
+	private ReactiveAuthorizationManager<AuthorizationContext> activeWithRole(String role) {
+		ReactiveAuthorizationManager<AuthorizationContext> hasRole = AuthorityReactiveAuthorizationManager.hasRole(role);
+		return (authentication, context) -> hasRole.authorize(authentication, context)
+				.filter(AuthorizationResult::isGranted)
+				.flatMap(granted -> authentication.cast(JwtAuthenticationToken.class))
+				.flatMap(token -> userIdentityService.isDeactivated(token.getToken().getSubject()))
+				.<AuthorizationResult>map(deactivated -> new AuthorizationDecision(!deactivated))
+				.defaultIfEmpty(new AuthorizationDecision(false));
 	}
 
 	private RateLimitWebFilter rateLimitWebFilter() {
