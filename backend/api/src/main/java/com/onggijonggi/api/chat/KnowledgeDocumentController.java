@@ -7,7 +7,6 @@ import jakarta.validation.constraints.NotNull;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.Callable;
 import java.util.function.Function;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.buffer.DataBufferLimitException;
@@ -59,7 +58,7 @@ public class KnowledgeDocumentController {
 
 	@GetMapping
 	public Mono<List<KnowledgeDocumentView>> list(@PathVariable String tenantKey, @RequestParam UUID nodeId) {
-		return blocking(() -> documents.list(tenantKey, nodeId));
+		return as(actor -> documents.list(tenantKey, nodeId));
 	}
 
 	@PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
@@ -80,7 +79,8 @@ public class KnowledgeDocumentController {
 	@PostMapping("/{documentId}/versions/{versionId}/reprocess")
 	@ResponseStatus(HttpStatus.NO_CONTENT)
 	public Mono<Void> reprocess(@PathVariable String tenantKey, @PathVariable UUID documentId, @PathVariable UUID versionId) {
-		return Mono.<Void>fromRunnable(() -> documents.reprocess(tenantKey, documentId, versionId)).subscribeOn(Schedulers.boundedElastic());
+		return actors.currentActor().flatMap(actor -> Mono.<Void>fromRunnable(() -> documents.reprocess(tenantKey, documentId, versionId))
+				.subscribeOn(Schedulers.boundedElastic()));
 	}
 
 	@PutMapping("/{documentId}/agents")
@@ -103,20 +103,17 @@ public class KnowledgeDocumentController {
 
 	@GetMapping("/{documentId}/versions")
 	public Mono<List<KnowledgeDocumentView.Version>> versions(@PathVariable String tenantKey, @PathVariable UUID documentId) {
-		return blocking(() -> documents.versions(tenantKey, documentId));
+		return as(actor -> documents.versions(tenantKey, documentId));
 	}
 
 	@GetMapping("/{documentId}/history")
 	public Mono<List<KnowledgeDocumentView.Event>> history(@PathVariable String tenantKey, @PathVariable UUID documentId) {
-		return blocking(() -> documents.history(tenantKey, documentId));
+		return as(actor -> documents.history(tenantKey, documentId));
 	}
 
+	/** 읽기도 이 길로 한다. 요청자를 해석할 때 비활성 계정이 거절된다 — 토큰의 역할만으로는 비활성이 된 관리자를 막지 못한다. */
 	private <T> Mono<T> as(Function<CurrentActor, T> work) {
-		return actors.currentActor().flatMap(actor -> blocking(() -> work.apply(actor)));
-	}
-
-	private static <T> Mono<T> blocking(Callable<T> work) {
-		return Mono.fromCallable(work).subscribeOn(Schedulers.boundedElastic());
+		return actors.currentActor().flatMap(actor -> Mono.fromCallable(() -> work.apply(actor)).subscribeOn(Schedulers.boundedElastic()));
 	}
 
 	private Mono<byte[]> bytes(FilePart file) {

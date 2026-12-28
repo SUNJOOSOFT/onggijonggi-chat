@@ -98,7 +98,8 @@ public class KnowledgeDocumentService {
 	public List<KnowledgeDocumentView.Event> history(String tenantKey, UUID document) {
 		UUID tenant = tenant(tenantKey);
 		requireDocument(tenant, document);
-		return jdbc.query("select * from knw_adt where tnn_id = ? and trg_kind = ? and trg_id = ? order by seq desc", KnowledgeAuditEntry.MAPPER,
+		return jdbc.query("select " + KnowledgeAuditEntry.COLUMNS
+				+ " from knw_adt where tnn_id = ? and trg_kind = ? and trg_id = ? order by seq desc", KnowledgeAuditEntry.MAPPER,
 				tenant, KnowledgeTargetKind.FOLDER.name(), document).stream()
 				.map(entry -> new KnowledgeDocumentView.Event(entry.seq(), entry.action(), entry.actorUserId(),
 						entry.beforeJson() == null ? null : json.readTree(entry.beforeJson()),
