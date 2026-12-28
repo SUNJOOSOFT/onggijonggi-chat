@@ -32,22 +32,9 @@ public enum Agent {
 		return name().toLowerCase(Locale.ROOT);
 	}
 
-	/** `@AI`로 답했으면(agent == null) pyl_json에 남길 게 없다(이슈 #357). */
-	static String toPylJson(ObjectMapper objectMapper, Agent agent) {
-		if (agent == null) {
-			return null;
-		}
-		try {
-			return objectMapper.writeValueAsString(new AgentPayload(agent));
-		} catch (RuntimeException e) {
-			log.error("agent 직렬화 실패", e);
-			return null;
-		}
-	}
-
 	/**
-	* Msg.pylJson(이슈 #357)을 역직렬화한다. toPylJson이 쓴 것과 같은 `{"agent": "..."}` 모양이다.
-	* null·빈 문자열이거나 역직렬화가 깨지면 조용히 null로 — `@AI`로 답한 메시지가 대부분이라 null이
+	* Msg.pylJson(이슈 #357)에서 답한 전문가를 읽는다. AnswerTrace가 쓴 모양이고 다른 칸은 보지 않는다.
+	* agent 칸이 없거나 null·빈 문자열이거나 역직렬화가 깨지면 조용히 null로 — `@AI`로 답한 메시지가 대부분이라 null이
 	* 정상값이다.
 	*/
 	static Agent fromPylJson(ObjectMapper objectMapper, String pylJson) {

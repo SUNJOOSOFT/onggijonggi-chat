@@ -68,8 +68,8 @@ public class Msg {
 	@Column(name = "src_json")
 	private String srcJson;
 
-	/** 협업방에서 `@SOL`·`@FIN`·`@LAW` 역할별 에이전트가 답했을 때 그 표시를 담아 둔다(이슈 #357)
-	 * — `@AI`로 답했으면 null이다. SYSTEM은 입퇴장·승인 줄의 내용을, HUMAN은 이어받은 앞 전문가 답변(이슈 #547)을
+	/** AGENT는 답변이 무엇으로 만들어졌는지(답한 전문가·모델·지침 버전, 이슈 #357·#534)를 담는다. `@AI`와 1:1 답변에는 전문가 칸이
+	 * 없고, #534 전의 답변에는 전문가 칸만 있거나 null이다. SYSTEM은 입퇴장·승인 줄의 내용을, HUMAN은 이어받은 앞 전문가 답변(이슈 #547)을
 	 * 담고 없으면 null이다. src_json과 같은 이유로 JSON 타입으로 바인딩한다. */
 	@JdbcTypeCode(SqlTypes.JSON)
 	@Column(name = "pyl_json")
@@ -161,7 +161,7 @@ public class Msg {
 	}
 
 	/** citationsJson은 방 문서 검색으로 찾은 근거를 직렬화한 것이다(이슈 #347) — 없으면 null.
-	 * agentJson은 협업방 역할별 에이전트 표시를 직렬화한 것이다(이슈 #357) — `@AI`로 답했으면 null. */
+	 * agentJson은 답변이 무엇으로 만들어졌는지를 직렬화한 것이다(이슈 #357·#534). */
 	public void complete(String content, String citationsJson, String agentJson) {
 		this.content = content;
 		this.srcJson = citationsJson;
@@ -174,7 +174,7 @@ public class Msg {
 		fail(terminalStatus, null);
 	}
 
-	/** agentJson은 협업방 역할별 에이전트 표시다(이슈 #357) — 실패해도 어느 에이전트의 답이었는지는 이력에 남긴다. `@AI`면 null. */
+	/** agentJson은 답변이 무엇으로 만들어졌는지다(이슈 #357·#534) — 실패해도 어느 에이전트의 답이었는지는 이력에 남긴다. */
 	public void fail(MsgStatus terminalStatus, String agentJson) {
 		this.pylJson = agentJson;
 		this.status = terminalStatus;

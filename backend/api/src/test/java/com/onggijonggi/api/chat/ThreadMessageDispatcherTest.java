@@ -66,11 +66,13 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.after;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -83,6 +85,9 @@ import static org.mockito.Mockito.when;
  * Description : 협업방 AI FIFO 실행, timeout, generation 취소 계약을 단위 테스트로 검증한다.
  */
 class ThreadMessageDispatcherTest {
+
+	/** 회사 지침이 없는 방에서 `@AI`나 1:1이 답하기 시작한 답변의 추적(이슈 #534). */
+	private static final String PLAIN_TRACE = "{\"model\":\"test-model\",\"instructions\":{}}";
 
 	/** 프레임 비교에서 무시하는 값 — id·seq는 전용 테스트가, 조각 위치·요청자·받는 사람별 mine은 #413 전용 테스트가 본다. */
 	private static final String[] IGNORED_FRAME_FIELDS = {"msgId", "seq", "offset", "requesterSubject", "mine", "askedMsgId",
@@ -1009,7 +1014,7 @@ class ThreadMessageDispatcherTest {
 				.allSatisfy(frame -> assertThat(frame.citations()).isEmpty());
 		ArgumentCaptor<String> citationsJson = ArgumentCaptor.forClass(String.class);
 		verify(msgPersistenceService, timeout(1000)).completeBlocking(eq(pending.getId()), eq("답"),
-				citationsJson.capture(), isNull());
+				citationsJson.capture(), eq(PLAIN_TRACE));
 		assertThat(Citation.fromSrcJson(new ObjectMapper(), citationsJson.getValue())).containsExactly(web);
 	}
 
@@ -1193,7 +1198,8 @@ class ThreadMessageDispatcherTest {
 				.extracting(frame -> ((ChatAnswerFrame) frame).agent())
 				.containsOnly(Agent.LAW);
 		verify(msgPersistenceService, timeout(1000)).completeBlocking(eq(pending.getId()), eq("답"), isNull(),
-				eq("{\"agent\":\"law\"}"));
+				eq(new AnswerTrace(Agent.LAW, "test-model", new AgentDefinitions().get(Agent.LAW).version(), Map.of())
+						.toPylJson(new ObjectMapper())));
 	}
 
 	@Test
@@ -1637,8 +1643,8 @@ class ThreadMessageDispatcherTest {
 		source.tryEmitNext("첫 답");
 		source.tryEmitComplete();
 
-		verify(msgPersistenceService, timeout(1000)).completeBlocking(any(), eq("첫 답"), isNull(), isNull());
-		verify(msgPersistenceService, timeout(1000)).completeBlocking(any(), eq("둘째 답"), isNull(), isNull());
+		verify(msgPersistenceService, timeout(1000)).completeBlocking(any(), eq("첫 답"), isNull(), eq(PLAIN_TRACE));
+		verify(msgPersistenceService, timeout(1000)).completeBlocking(any(), eq("둘째 답"), isNull(), eq(PLAIN_TRACE));
 		assertThat(cancelled).isFalse();
 		eventually(() -> {
 			dispatcher.allocateSeqBlocking(room.threadId);
@@ -1669,7 +1675,7 @@ class ThreadMessageDispatcherTest {
 		awaitTrue(cancelled);
 		assertThat(cancelled).isTrue();
 		// 종료는 저장을 기다리고 돌아온다.
-		verify(msgPersistenceService).failBlocking(pending.getId(), MsgStatus.FAILED, null);
+		verify(msgPersistenceService).failBlocking(pending.getId(), MsgStatus.FAILED, PLAIN_TRACE);
 		verify(msgPersistenceService, never()).cancelBlocking(any(), any(), any());
 	}
 
@@ -1848,7 +1854,7 @@ class ThreadMessageDispatcherTest {
 
 		dispatcher.dispatch(command(room, "@AI hi"));
 
-		verify(msgPersistenceService, timeout(1000)).completeBlocking(pending.getId(), "hello world", null, null);
+		verify(msgPersistenceService, timeout(1000)).completeBlocking(pending.getId(), "hello world", null, PLAIN_TRACE);
 	}
 
 	@Test
@@ -2185,7 +2191,7 @@ class ThreadMessageDispatcherTest {
 		verify(turn.documents()).search(eq(turn.room().threadId), any(), eq("연차 신청 기한"), eq(List.of()), eq("test-model"));
 		ArgumentCaptor<String> citationsJson = ArgumentCaptor.forClass(String.class);
 		verify(turn.persistence(), timeout(1000)).completeBlocking(eq(turn.pending().getId()), eq("답"),
-				citationsJson.capture(), isNull());
+				citationsJson.capture(), eq(PLAIN_TRACE));
 		assertThat(citationsJson.getValue()).contains(docId.toString()).contains("규정.pdf");
 	}
 
@@ -2547,7 +2553,7 @@ class ThreadMessageDispatcherTest {
 		dispatcher.dispatch(command(room, "@AI first"));
 		firstResponse.tryEmitError(new IllegalStateException("gateway failure"));
 
-		verify(msgPersistenceService, timeout(1000)).failBlocking(pending.getId(), MsgStatus.FAILED, null);
+		verify(msgPersistenceService, timeout(1000)).failBlocking(pending.getId(), MsgStatus.FAILED, PLAIN_TRACE);
 	}
 
 	/** 방송 통로가 고장 나 방을 닫으면 진행 턴은 사람이 멈춘 것이 아니라 실패로 남는다(이슈 #413 결정 10). */
@@ -2566,7 +2572,7 @@ class ThreadMessageDispatcherTest {
 		verify(llm, timeout(1000)).streamChat(any());
 		dispatcher.closeAfterBroadcastFailure(room.threadId, room.membership.generation());
 
-		verify(msgPersistenceService, timeout(1000)).failBlocking(pending.getId(), MsgStatus.FAILED, null);
+		verify(msgPersistenceService, timeout(1000)).failBlocking(pending.getId(), MsgStatus.FAILED, PLAIN_TRACE);
 		verify(msgPersistenceService, never()).cancelBlocking(any(), any(), any());
 	}
 
@@ -2613,7 +2619,7 @@ class ThreadMessageDispatcherTest {
 		// 오가는 경로라 스케줄링 편차가 누적되는데, 같은 JVM에서 클래스 전체를 연달아 돌리는 CI에서는
 		// 1초 창이 빠듯해 10회 중 1~2회 간헐 실패했다. 프로덕션 순서·로직 결함이 아니라는 것은
 		// 이슈에서 반복 측정으로 확인됐다(#207, Refs #197).
-		verify(msgPersistenceService, timeout(5000)).completeBlocking(pending.getId(), "answer", null, null);
+		verify(msgPersistenceService, timeout(5000)).completeBlocking(pending.getId(), "answer", null, PLAIN_TRACE);
 		verify(msgPersistenceService, never()).cancelBlocking(eq(pending.getId()), any(), any());
 	}
 
@@ -2665,7 +2671,7 @@ class ThreadMessageDispatcherTest {
 
 		awaitTrue(upstreamCancelled);
 		assertThat(upstreamCancelled).isTrue();
-		verify(msgPersistenceService, timeout(1000)).cancelBlocking(pending.getId(), "부분", null);
+		verify(msgPersistenceService, timeout(1000)).cancelBlocking(pending.getId(), "부분", PLAIN_TRACE);
 		verify(llm, timeout(1000).times(2)).streamChat(any());
 		awaitFrameCount(room.frames, 7);
 		assertThat(room.frames).filteredOn(ChatAnswerFrame.class::isInstance)
@@ -2740,7 +2746,7 @@ class ThreadMessageDispatcherTest {
 
 		dispatcher.dispatch(command(room, "@AI 아무도 없음", UUID.randomUUID()));
 
-		verify(msgPersistenceService, timeout(1000)).completeBlocking(any(), eq("abc"), isNull(), isNull());
+		verify(msgPersistenceService, timeout(1000)).completeBlocking(any(), eq("abc"), isNull(), eq(PLAIN_TRACE));
 		assertThat(upstreamCancelled).isFalse();
 	}
 
@@ -3288,7 +3294,7 @@ class ThreadMessageDispatcherTest {
 				.ifPresent(generation -> dispatcher.roomVacated(room.threadId));
 		registry.releaseWorker.countDown();
 
-		verify(persistence, timeout(1000)).completeBlocking(eq(reserved.agentMsgId()), eq("답"), isNull(), isNull());
+		verify(persistence, timeout(1000)).completeBlocking(eq(reserved.agentMsgId()), eq("답"), isNull(), eq(PLAIN_TRACE));
 		verify(persistence, never()).cancelBlocking(any(), any(), any());
 	}
 
@@ -3312,7 +3318,7 @@ class ThreadMessageDispatcherTest {
 				.ifPresent(generation -> dispatcher.roomVacated(room.threadId));
 		firstResponse.tryEmitValue("첫째");
 
-		verify(persistence, timeout(1000)).completeBlocking(eq(queued.agentMsgId()), eq("둘째"), isNull(), isNull());
+		verify(persistence, timeout(1000)).completeBlocking(eq(queued.agentMsgId()), eq("둘째"), isNull(), eq(PLAIN_TRACE));
 		verify(persistence, never()).cancelBlocking(any(), any(), any());
 	}
 
@@ -4038,6 +4044,209 @@ class ThreadMessageDispatcherTest {
 		assertThat(results).containsExactly("결과");
 	}
 
+	// ------------------------------------------------------------------ 회사 지침(이슈 #534)
+
+	/** 공통 지침은 모든 답변에, 추가 지침은 그 전문가의 답변에만 들어가고, 답변에는 무엇이 들어갔는지 남는다. */
+	@Test
+	void theCompanysInstructionsGoIntoEveryAnswerAndAreLeftInItsTrace() {
+		AgentDefinition fin = new AgentDefinitions().get(Agent.FIN);
+		AgentInstructions both = instructions("존댓말로 쓴다", "품의는 기안이라고 부른다");
+
+		TestRoom expert = new TestRoom();
+		InstructedTurn answered = instructedTurn(expert, command(expert, "@FIN 검토해줘"), stored(both));
+		assertThat(answered.request().messages().get(0).content())
+				.isEqualTo(FrontSystemPrompt.of(true, ThreadConversationTool.MINUTES_GUIDE, fin, both));
+		assertThat(answered.trace()).isEqualTo("{\"agent\":\"fin\",\"model\":\"test-model\",\"baseVersion\":\"" + fin.version()
+				+ "\",\"instructions\":{\"common\":3,\"fin\":2}}");
+		verify(answered.store()).currentBlocking(expert.threadId, Agent.FIN);
+
+		AgentInstructions common = instructions("존댓말로 쓴다", null);
+		TestRoom ai = new TestRoom();
+		answered = instructedTurn(ai, command(ai, "@AI 검토해줘"), stored(common));
+		assertThat(answered.request().messages().get(0).content())
+				.isEqualTo(FrontSystemPrompt.of(true, ThreadConversationTool.MINUTES_GUIDE, null, common));
+		assertThat(answered.trace()).isEqualTo("{\"model\":\"test-model\",\"instructions\":{\"common\":3}}");
+		verify(answered.store()).currentBlocking(ai.threadId, null);
+
+		TestRoom direct = new TestRoom();
+		answered = instructedTurn(direct, directCommand(direct, "검토해줘", UUID.randomUUID(), reservedTurn()), stored(common));
+		assertThat(answered.request().messages()).containsExactly(
+				new ChatMessage("system", FrontSystemPrompt.PRODUCT_RULES_FIRST + "\n\n회사 공통 지침:\n존댓말로 쓴다"),
+				new ChatMessage("user", "검토해줘"));
+		assertThat(answered.trace()).isEqualTo("{\"model\":\"test-model\",\"instructions\":{\"common\":3}}");
+	}
+
+	/** 한 메시지에서 여럿을 불러도(이슈 #548) 각자 자기 지침만 받고, 자기 답변에 자기 추적이 남는다. */
+	@Test
+	void expertsCalledTogetherEachGetTheirOwnInstructions() {
+		AgentInstructionStore store = mock(AgentInstructionStore.class);
+		AgentInstructions sol = instructions("존댓말로 쓴다", "제안서는 두 쪽으로 쓴다");
+		AgentInstructions fin = instructions("존댓말로 쓴다", "품의는 기안이라고 부른다");
+		when(store.currentBlocking(any(), eq(Agent.SOL))).thenReturn(sol);
+		when(store.currentBlocking(any(), eq(Agent.FIN))).thenReturn(fin);
+		AgentsRoom agents = new AgentsRoom(List.of(), conversation(), store, 20, 3);
+
+		agents.send("@SOL @FIN 검토해줘", UUID.randomUUID());
+		agents.awaitTurns(1);
+		agents.reply(0, "솔 답");
+		agents.awaitTurns(2);
+		agents.reply(1, "핀 답");
+
+		AgentDefinitions definitions = new AgentDefinitions();
+		assertThat(agents.system(0))
+				.isEqualTo(FrontSystemPrompt.of(true, ThreadConversationTool.MINUTES_GUIDE, definitions.get(Agent.SOL), sol));
+		assertThat(agents.system(1)).isEqualTo(FrontSystemPrompt.of(true, null, definitions.get(Agent.FIN), fin));
+		verify(agents.persistence, timeout(1000)).completeBlocking(any(), eq("솔 답"), isNull(),
+				contains("\"agent\":\"sol\",\"model\":\"test-model\""));
+		verify(agents.persistence, timeout(1000)).completeBlocking(any(), eq("핀 답"), isNull(),
+				contains("\"instructions\":{\"common\":3,\"fin\":2}"));
+	}
+
+	/** 지침이 없거나 읽지 못하면 지침 기능이 없을 때와 같은 메시지로 답한다. 읽지 못한 답변은 추적에서 지침 칸을 빼, 없던 답변과 가른다. */
+	@Test
+	void withoutInstructionsTheAnswerIsAskedForAsBefore() {
+		AgentInstructionStore broken = mock(AgentInstructionStore.class);
+		when(broken.currentBlocking(any(), any())).thenThrow(new IllegalStateException("db down"));
+		String front = SpeakerLabels.GUIDE + "\n\n" + ThreadConversationTool.MINUTES_GUIDE + "\n\n"
+				+ new AgentDefinitions().get(Agent.FIN).systemPrompt();
+
+		for (AgentInstructionStore store : List.of(stored(AgentInstructions.NONE), broken)) {
+			TestRoom expert = new TestRoom();
+			InstructedTurn answered = instructedTurn(expert, command(expert, "@FIN 검토해줘"), store);
+			assertThat(answered.request().messages()).filteredOn(message -> message.role().equals("system"))
+					.extracting(ChatMessage::content).containsExactly(front);
+			assertThat(answered.trace().contains("\"instructions\":{}")).isEqualTo(store != broken);
+			assertThat(answered.trace().contains("instructions")).isEqualTo(store != broken);
+
+			TestRoom direct = new TestRoom();
+			answered = instructedTurn(direct, directCommand(direct, "검토해줘", UUID.randomUUID(), reservedTurn()), store);
+			assertThat(answered.request().messages()).containsExactly(new ChatMessage("user", "검토해줘"));
+		}
+	}
+
+	/** 턴마다 답을 시작할 때 읽는다. 앞 답변을 기다리는 동안 저장된 지침은 다음 답변에 들어가고, 진행 중인 답변의 추적은 바뀌지 않는다. */
+	@Test
+	void instructionsSavedWhileATurnWaitsReachThatTurn() {
+		TestRoom room = new TestRoom();
+		Sinks.One<String> first = Sinks.one();
+		LlmChatStreamService llm = mock(LlmChatStreamService.class);
+		when(llm.streamChat(any())).thenReturn(first.asMono().flux(), Flux.just("둘째 답"));
+		AgentInstructionStore store = stored(new AgentInstructions(new AgentInstructions.Text(1, "옛 지침"), null));
+		MsgPersistenceService persistence = instructedPersistence(room);
+		ThreadMessageDispatcher dispatcher = instructedDispatcher(room, llm, persistence, store);
+
+		dispatcher.dispatch(command(room, "@AI 첫 질문"));
+		dispatcher.dispatch(command(room, "@AI 둘째 질문"));
+		verify(llm, timeout(1000)).streamChat(any());
+		doReturn(new AgentInstructions(new AgentInstructions.Text(2, "새 지침"), null)).when(store).currentBlocking(any(), any());
+		first.tryEmitValue("첫 답");
+
+		ArgumentCaptor<ChatStreamRequest> requests = ArgumentCaptor.forClass(ChatStreamRequest.class);
+		verify(llm, timeout(1000).times(2)).streamChat(requests.capture());
+		assertThat(requests.getAllValues()).extracting(request -> request.messages().get(0).content())
+				.satisfiesExactly(content -> assertThat(content).contains("옛 지침"),
+						content -> assertThat(content).contains("새 지침").doesNotContain("옛 지침"));
+		verify(persistence, timeout(1000)).completeBlocking(any(), eq("첫 답"), any(),
+				eq("{\"model\":\"test-model\",\"instructions\":{\"common\":1}}"));
+		verify(persistence, timeout(1000)).completeBlocking(any(), eq("둘째 답"), any(),
+				eq("{\"model\":\"test-model\",\"instructions\":{\"common\":2}}"));
+	}
+
+	/** 실패하거나 중지한 답변에도 무엇으로 답하던 중이었는지 남는다. */
+	@Test
+	void aFailedOrStoppedAnswerKeepsItsTrace() {
+		String trace = "{\"model\":\"test-model\",\"instructions\":{\"common\":3}}";
+		TestRoom failing = new TestRoom();
+		LlmChatStreamService broken = mock(LlmChatStreamService.class);
+		when(broken.streamChat(any())).thenReturn(Flux.error(new IllegalStateException("gateway failure")));
+		MsgPersistenceService failed = instructedPersistence(failing);
+		instructedDispatcher(failing, broken, failed, stored(instructions("존댓말로 쓴다", null))).dispatch(command(failing, "@AI 질문"));
+		verify(failed, timeout(1000)).failBlocking(any(), eq(MsgStatus.FAILED), eq(trace));
+
+		TestRoom stopping = new TestRoom();
+		LlmChatStreamService silent = mock(LlmChatStreamService.class);
+		when(silent.streamChat(any())).thenReturn(Flux.never());
+		MsgPersistenceService stopped = instructedPersistence(stopping);
+		ThreadMessageDispatcher dispatcher = instructedDispatcher(stopping, silent, stopped, stored(instructions("존댓말로 쓴다", null)));
+		UUID turnId = UUID.randomUUID();
+		dispatcher.dispatch(command(stopping, "@AI 질문", turnId));
+		verify(silent, timeout(1000)).streamChat(any());
+		dispatcher.cancel(stopping.threadId, turnId, stopping.participant.subject());
+		verify(stopped, timeout(1000)).cancelBlocking(any(), eq(""), eq(trace));
+	}
+
+	/** 지침은 회사 내부 글이라 웹 검색어로 나가지 않는다. 문서가 없는 1:1에서도 막고, 사용자가 직접 쓴 말이면 막지 않는다. */
+	@Test
+	void instructionTextIsNotSentToTheWebUnlessTheUserTypedIt() {
+		String common = "임원 보수는 기본급의 두 배를 넘지 않으며 성과급은 이사회가 분기마다 따로 정한다";
+		String forFin = "해외 법인 송금은 재무이사와 준법감시인이 함께 결재한 뒤에만 집행할 수 있다";
+		AgentInstructionStore store = stored(instructions(common, forFin));
+
+		TestRoom direct = new TestRoom();
+		assertThat(instructedTurn(direct, directCommand(direct, "보수 규정 알려줘", UUID.randomUUID(), reservedTurn()),
+				stored(instructions(common, null)), common)
+				.webResults()).singleElement().asString().contains("웹으로 보내지 않았다");
+		TestRoom expert = new TestRoom();
+		assertThat(instructedTurn(expert, command(expert, "@FIN 송금 절차 알려줘"), store, common, forFin, "해외 송금 절차").webResults())
+				.satisfiesExactly(blocked -> assertThat(blocked).contains("웹으로 보내지 않았다"),
+						blocked -> assertThat(blocked).contains("웹으로 보내지 않았다"),
+						passed -> assertThat(passed).isEqualTo("결과"));
+		TestRoom typed = new TestRoom();
+		assertThat(instructedTurn(typed, command(typed, "@FIN " + forFin + " 이 말 웹에서 찾아줘"), store, forFin).webResults())
+				.containsExactly("결과");
+	}
+
+	private record InstructedTurn(ChatStreamRequest request, String trace, List<String> webResults, AgentInstructionStore store) {
+	}
+
+	private static AgentInstructions instructions(String common, String expert) {
+		return new AgentInstructions(new AgentInstructions.Text(3, common),
+				expert == null ? null : new AgentInstructions.Text(2, expert));
+	}
+
+	private static AgentInstructionStore stored(AgentInstructions found) {
+		AgentInstructionStore store = mock(AgentInstructionStore.class);
+		when(store.currentBlocking(any(), any())).thenReturn(found);
+		return store;
+	}
+
+	private static MsgPersistenceService instructedPersistence(TestRoom room) {
+		MsgPersistenceService persistence = mock(MsgPersistenceService.class);
+		when(persistence.createPendingAgentMessageBlocking(any(), anyLong(), eq(room.threadId), any()))
+				.thenAnswer(invocation -> Msg.pendingAgent(invocation.getArgument(0), room.threadId, invocation.getArgument(1)));
+		return persistence;
+	}
+
+	private static ThreadMessageDispatcher instructedDispatcher(TestRoom room, LlmChatStreamService llm,
+			MsgPersistenceService persistence, AgentInstructionStore store) {
+		return new ThreadMessageDispatcher(room.registry, llm, persistence, noOpDocumentSearch(), new ObjectMapper(), "test-model",
+				Duration.ofSeconds(120), 20, 20, VirtualTimeScheduler.create(), true, null, null, new AgentDefinitions(),
+				new CurrentTimeTool("Asia/Seoul"), ids -> Mono.just(Map.of()), conversation(), store, 3);
+	}
+
+	/** 이 지침을 가진 회사의 방에서 답을 하나 받는다. 모델은 webQueries를 차례로 웹에서 찾는다. */
+	private static InstructedTurn instructedTurn(TestRoom room, ChatMessageCommand command, AgentInstructionStore store,
+			String... webQueries) {
+		AtomicReference<ChatStreamRequest> request = new AtomicReference<>();
+		List<String> webResults = new CopyOnWriteArrayList<>();
+		LlmChatStreamService llm = mock(LlmChatStreamService.class);
+		when(llm.streamChat(any())).thenAnswer(invocation -> {
+			ChatStreamRequest sent = invocation.getArgument(0);
+			request.set(sent);
+			for (String query : webQueries) {
+				ToolCallback web = sent.toolExecutions().wrap(new ToolCallback[] { fakeTool("webSearch") })[0];
+				webResults.add(web.call("{\"query\":\"" + query + "\"}"));
+			}
+			return Flux.just("답");
+		});
+		MsgPersistenceService persistence = instructedPersistence(room);
+		instructedDispatcher(room, llm, persistence, store).dispatch(command);
+		awaitDone(room);
+		ArgumentCaptor<String> trace = ArgumentCaptor.forClass(String.class);
+		verify(persistence, timeout(1000)).completeBlocking(any(), eq("답"), any(), trace.capture());
+		return new InstructedTurn(request.get(), trace.getValue(), webResults, store);
+	}
+
 	/** 모델이 흉내 낸 이름표는 화면에도 저장에도 남지 않는다(이슈 #530). 처음 불린 전문가는 문맥의 "@…의 답변" 꼴을 따라 한다. */
 	@Test
 	void aMimickedLabelIsNeitherShownNorKept() {
@@ -4658,6 +4867,11 @@ class ThreadMessageDispatcherTest {
 		}
 
 		AgentsRoom(List<Msg> window, ThreadConversationReader reader, int maxPending, int maxAgents) {
+			this(window, reader, null, maxPending, maxAgents);
+		}
+
+		AgentsRoom(List<Msg> window, ThreadConversationReader reader, AgentInstructionStore instructions, int maxPending,
+				int maxAgents) {
 			when(llm.streamChat(any())).thenAnswer(invocation -> {
 				Sinks.Many<String> reply = Sinks.many().unicast().onBackpressureBuffer();
 				replies.add(reply);
@@ -4671,7 +4885,8 @@ class ThreadMessageDispatcherTest {
 					.pendingAgent(invocation.getArgument(0), room.threadId, invocation.getArgument(1)));
 			dispatcher = new ThreadMessageDispatcher(room.registry, llm, persistence, noOpDocumentSearch(), new ObjectMapper(),
 					"test-model", Duration.ofSeconds(120), maxPending, 20, VirtualTimeScheduler.create(), true, null, null,
-					new AgentDefinitions(), new CurrentTimeTool("Asia/Seoul"), ids -> Mono.just(Map.of()), reader, maxAgents);
+					new AgentDefinitions(), new CurrentTimeTool("Asia/Seoul"), ids -> Mono.just(Map.of()), reader, instructions,
+					maxAgents);
 		}
 
 		Optional<ErrorFrame> send(String content, UUID turnId) {
@@ -5073,7 +5288,7 @@ class ThreadMessageDispatcherTest {
 	private static Msg agent(Agent agent, String at, String content) {
 		Msg msg = Msg.pendingAgent(UUID.randomUUID(), UUID.randomUUID(), 0);
 		msg.complete(content);
-		ReflectionTestUtils.setField(msg, "pylJson", Agent.toPylJson(new ObjectMapper(), agent));
+		ReflectionTestUtils.setField(msg, "pylJson", new AnswerTrace(agent, null, null, null).toPylJson(new ObjectMapper()));
 		return at(msg, at);
 	}
 

@@ -207,7 +207,7 @@ class ThreadConversationPostgresTest {
 	/** 저장 경로 그대로 PENDING에서 끝난 상태로 바꾼다. */
 	private UUID agent(long seq, int minute, Msg request, String content, MsgStatus status) {
 		UUID id = messages.saveAndFlush(at(Msg.pendingAgent(UUID.randomUUID(), room, seq, request.getId()), minute)).getId();
-		String fin = Agent.toPylJson(new ObjectMapper(), Agent.FIN);
+		String fin = new AnswerTrace(Agent.FIN, null, null, null).toPylJson(new ObjectMapper());
 		if (status == MsgStatus.COMPLETE) service.completeBlocking(id, content, null, fin);
 		else if (status == MsgStatus.CANCELLED) service.cancelBlocking(id, "중지 전까지의 답", fin);
 		else service.failBlocking(id, status, fin);
