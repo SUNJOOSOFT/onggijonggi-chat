@@ -7,7 +7,7 @@ import org.springframework.web.server.ResponseStatusException;
  * Class Name : ThreadDocumentException.java
  * Description : 방 문서 요청이 문서 고유의 이유로 거부된 경우. 참여자 상태 충돌(409)·서버 설정 문제(503)와 원인이
  *               달라 별도 code를 붙인다 — 같은 code면 화면이 "참여자 정보가 바뀌었다"처럼 잘못 안내한다.
- *               상태 코드는 ResponseStatusException 그대로라 호출부·테스트는 상태만 보면 된다.
+ *               상태 코드는 ResponseStatusException 그대로라 호출부·테스트는 상태만 보면 된다. 서류철(#536)도 함께 쓴다.
  */
 public class ThreadDocumentException extends ResponseStatusException {
 
@@ -35,6 +35,21 @@ public class ThreadDocumentException extends ResponseStatusException {
 
 	public static ThreadDocumentException tooLarge() {
 		return new ThreadDocumentException(HttpStatus.CONTENT_TOO_LARGE, "FILE_TOO_LARGE", "파일이 너무 큽니다.", null);
+	}
+
+	/** 같은 노드에 내용이 같은 서류철이 있다. 등록·버전 교체·이동·다시 처리가 함께 쓴다. */
+	static ThreadDocumentException duplicateFile() {
+		return new ThreadDocumentException(HttpStatus.CONFLICT, "KNOWLEDGE_DUPLICATE_FILE", "이 워크스페이스에 내용이 같은 파일이 이미 있습니다.", null);
+	}
+
+	/** 서류철을 처리하는 중이라 새 버전이나 다시 처리를 받지 않는다. 처리가 끝나면 풀린다. */
+	static ThreadDocumentException processing() {
+		return new ThreadDocumentException(HttpStatus.CONFLICT, "KNOWLEDGE_PROCESSING", "처리 중인 문서입니다.", null);
+	}
+
+	/** ROOT이거나 비활성인 노드에는 서류철을 붙일 수 없다. */
+	static ThreadDocumentException nodeNotAttachable() {
+		return new ThreadDocumentException(HttpStatus.CONFLICT, "KNOWLEDGE_NODE_NOT_ATTACHABLE", "문서를 붙일 수 없는 워크스페이스입니다.", null);
 	}
 
 	public String getCode() {

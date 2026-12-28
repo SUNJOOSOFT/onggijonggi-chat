@@ -422,6 +422,31 @@ class RbacBootstrapPostgresTest extends PostgresSpringTestBase {
 	}
 
 	@Test
+	void reconcileSkipsOnlyTheNodeWithKnowledgeDocumentsAndAppliesTheRest() throws Exception {
+		run(new Cfg(key).legacy("ACTIVE", true).takenName("Taken"));
+		Tenant tenant = tenants.findByKey(key).orElseThrow();
+		attachKnowledge(node(tenant, "legacy").getId());
+
+		// 끄라고 선언한 경우: 그 노드만 남기고 이름 변경과 다른 노드의 비활성화는 적용한다.
+		String yaml = new Cfg(key).reconcile("K1").tenantName("ACME Korea").legacy("INACTIVE", false).takenName("Taken").yaml()
+				.replace("name: \"Taken\", status: ACTIVE", "name: \"Taken\", status: INACTIVE")
+				.replace("      - { org_unit: dev, role: ADMIN, node: taken }\n", "");
+		RbacBootstrapResult skipped = runRaw(yaml);
+
+		assertThat(skipped.failures()).isEmpty();
+		assertThat(skipped.warnings()).filteredOn(warning -> warning.contains("legacy") && warning.contains("서류철")).hasSize(1);
+		assertThat(node(tenant, "legacy").getStatus()).isEqualTo(WorkspaceNodeStatus.ACTIVE);
+		assertThat(node(tenant, "taken").getStatus()).isEqualTo(WorkspaceNodeStatus.INACTIVE);
+		assertThat(tenants.findByKey(key).orElseThrow().getName()).isEqualTo("ACME Korea");
+
+		// 선언에서 뺀 경우: 노드는 그대로고 나머지는 적용한다.
+		RbacBootstrapResult omitted = run(new Cfg(key).reconcile("K2").tenantName("ACME 2"));
+		assertThat(omitted.failures()).isEmpty();
+		assertThat(node(tenant, "legacy").getStatus()).isEqualTo(WorkspaceNodeStatus.ACTIVE);
+		assertThat(tenants.findByKey(key).orElseThrow().getName()).isEqualTo("ACME 2");
+	}
+
+	@Test
 	void renameAndReactivationConvergeInASingleReconcile() throws Exception {
 		run(new Cfg(key).legacy("ACTIVE", true));
 		Tenant tenant = tenants.findByKey(key).orElseThrow();
@@ -522,6 +547,15 @@ class RbacBootstrapPostgresTest extends PostgresSpringTestBase {
 			}
 		} catch (SQLException exception) {
 			throw new IllegalStateException(exception);
+		}
+	}
+
+	private void attachKnowledge(UUID nodeId) throws SQLException {
+		try (Connection connection = dataSource.getConnection();
+				PreparedStatement insert = connection.prepareStatement("insert into knw_doc(id, wrk_node_id, status) values (?, ?, 'ACTIVE')")) {
+			insert.setObject(1, UUID.randomUUID());
+			insert.setObject(2, nodeId);
+			insert.executeUpdate();
 		}
 	}
 

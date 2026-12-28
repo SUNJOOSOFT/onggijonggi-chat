@@ -78,6 +78,7 @@ public class RbacBootstrapService {
 	private final RankGrantRepository rankGrantRepository;
 	private final AuthorizationAuditRepository authorizationAuditRepository;
 	private final ThrRepository threadRepository;
+	private final WorkspaceKnowledge knowledge;
 	private final ObjectMapper objectMapper;
 	private final TransactionTemplate transactions;
 	private final Set<String> failClosedTenants = ConcurrentHashMap.newKeySet();
@@ -86,7 +87,7 @@ public class RbacBootstrapService {
 			TenantRepository tenantRepository, OrgUnitRepository orgUnitRepository,
 			WorkspaceNodeRepository workspaceNodeRepository, WorkspaceGrantRepository workspaceGrantRepository,
 			RankGrantRepository rankGrantRepository, AuthorizationAuditRepository authorizationAuditRepository, ThrRepository threadRepository,
-			ObjectMapper objectMapper, PlatformTransactionManager transactionManager) {
+			WorkspaceKnowledge knowledge, ObjectMapper objectMapper, PlatformTransactionManager transactionManager) {
 		this.configReader = configReader;
 		this.validator = validator;
 		this.tenantRepository = tenantRepository;
@@ -96,6 +97,7 @@ public class RbacBootstrapService {
 		this.rankGrantRepository = rankGrantRepository;
 		this.authorizationAuditRepository = authorizationAuditRepository;
 		this.threadRepository = threadRepository;
+		this.knowledge = knowledge;
 		this.objectMapper = objectMapper;
 		this.transactions = new TransactionTemplate(transactionManager);
 	}
@@ -220,7 +222,8 @@ public class RbacBootstrapService {
 		// 노드는 두 번에 나눠 만든다. reconcile이 비활성 부모를 재활성화하거나 새로 만든 부모 아래로 옮긴 뒤에야
 		// 만들 수 있는 노드가 있어서, 첫 번째에서 막힌 것은 버리고 reconcile 뒤에 다시 시도해 남는 것만 blocked로 본다.
 		createMissingNodes(run, tenant, spec, model, new ArrayList<>());
-		if (reconcileNow) applyReconcile(run, tenant, spec, model);
+		List<String> warnings = new ArrayList<>();
+		if (reconcileNow) applyReconcile(run, tenant, spec, model, warnings);
 		List<DriftItem> blocked = new ArrayList<>();
 		createMissingNodes(run, tenant, spec, model, blocked);
 		createMissingGrants(run, tenant, spec, model);
@@ -228,7 +231,7 @@ public class RbacBootstrapService {
 
 		List<DriftItem> drift = new ArrayList<>(drift(tenant, spec, model));
 		drift.addAll(blocked);
-		List<String> warnings = nameWarnings(tenant, spec, model);
+		warnings.addAll(nameWarnings(tenant, spec, model));
 		if (!drift.isEmpty()) {
 			recordDrift(run, tenant, drift);
 			warnings.add(spec.key() + ": drift=" + drift.stream().map(DriftItem::summary).toList());
@@ -428,7 +431,7 @@ public class RbacBootstrapService {
 	 * 승인된 배포 reconcile: 선언과 다른 권한 구조·표시명을 선언대로 맞춘다. 노드 규칙(0001 6.4)에 막히는 변경은 적용하지 않고
 	 * 건너뛴다 — 건너뛴 차이는 이후 drift 계산에 그대로 남아 그 Tenant가 fail-closed로 남는다.
 	 */
-	private void applyReconcile(Run run, Tenant tenant, RbacBootstrapSpec.TenantSpec spec, Model model) {
+	private void applyReconcile(Run run, Tenant tenant, RbacBootstrapSpec.TenantSpec spec, Model model, List<String> warnings) {
 		if (!tenant.getName().equals(spec.name())) {
 			Map<String, Object> before = tenantSnapshot(tenant);
 			tenant.rename(spec.name());
@@ -446,7 +449,7 @@ public class RbacBootstrapService {
 					AuthorizationAuditTargetKind.TENANT, tenantRef(tenant), null, before, tenantSnapshot(tenant));
 		}
 		for (RbacBootstrapSpec.OrgUnitSpec declared : spec.orgUnits()) reconcileOrgUnit(run, tenant, model, declared);
-		reconcileNodes(run, tenant, spec, model);
+		reconcileNodes(run, tenant, spec, model, warnings);
 	}
 
 	private void reconcileOrgUnit(Run run, Tenant tenant, Model model, RbacBootstrapSpec.OrgUnitSpec declared) {
@@ -476,7 +479,7 @@ public class RbacBootstrapService {
 	 * 옛 부모가 꺼져 있어도 새 부모 아래에서 되살릴 수 있다. 각 단계는 선언 트리 기준으로 부모부터 처리하고
 	 * (비활성화만 자식부터), 규칙에 막히는 변경은 건너뛰어 drift로 남긴다.
 	 */
-	private void reconcileNodes(Run run, Tenant tenant, RbacBootstrapSpec.TenantSpec spec, Model model) {
+	private void reconcileNodes(Run run, Tenant tenant, RbacBootstrapSpec.TenantSpec spec, Model model, List<String> warnings) {
 		Map<String, RbacBootstrapSpec.NodeSpec> declaredByKey = new HashMap<>();
 		spec.nodes().forEach(node -> declaredByKey.put(node.key(), node));
 		List<RbacBootstrapSpec.NodeSpec> topDown = new ArrayList<>(spec.nodes());
@@ -530,6 +533,11 @@ public class RbacBootstrapService {
 			WorkspaceNode actual = model.nodesByKey.get(node.key());
 			if (actual == null || !node.status().equals("INACTIVE") || actual.getStatus() != WorkspaceNodeStatus.ACTIVE) continue;
 			if (model.activeSubtree(actual).size() > 1 || threadRepository.existsByWorkspaceNodeId(actual.getId())) continue;
+			// 그대로 끄면 DB 트리거가 예외를 내 이 Tenant의 설정 적용이 통째로 되돌려진다(#536).
+			if (knowledge.attachedTo(actual.getId())) {
+				warnings.add(spec.key() + ": node " + node.key() + "에 서류철이 붙어 있어 비활성화하지 않았다");
+				continue;
+			}
 			deactivateNode(run, tenant, actual);
 		}
 	}

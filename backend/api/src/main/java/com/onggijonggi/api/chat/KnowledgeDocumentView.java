@@ -1,0 +1,21 @@
+package com.onggijonggi.api.chat;
+
+import java.time.Instant;
+import java.util.List;
+import java.util.UUID;
+import tools.jackson.databind.JsonNode;
+
+/**
+ * Class Name : KnowledgeDocumentView.java
+ * Description : 서류철 관리 API의 응답(#536). current는 처리가 끝나 쓰이는 버전이라 첫 처리가 끝나기 전에는 null이고, latest는 가장 최근에
+ *               올린 버전이다. 둘이 다르면 새 버전이 처리 중이거나 실패한 것이다.
+ */
+public record KnowledgeDocumentView(UUID id, UUID nodeId, String title, List<String> agents, Version current, Version latest,
+		UUID userId, Instant createdAt, Instant updatedAt) {
+
+	/** error는 마지막 처리가 실패한 이유다. 현재 버전은 다시 처리하다 실패해도 READY로 남으므로 status만으로는 알 수 없다. */
+	public record Version(UUID id, int seq, String fileName, long fileSize, String status, String error, UUID userId, Instant createdAt) { }
+
+	/** 공통 지식 변경 기록 한 줄. before·after에는 바뀐 속성만 있고 파일 내용은 없다. */
+	public record Event(long seq, String action, UUID actorUserId, JsonNode before, JsonNode after, Instant createdAt) { }
+}
