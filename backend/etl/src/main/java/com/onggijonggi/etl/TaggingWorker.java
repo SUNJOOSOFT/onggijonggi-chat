@@ -154,14 +154,15 @@ public class TaggingWorker implements SmartLifecycle {
 		try {
 			TagPrompt.Tags tags = tagger.tag(target.job());
 			index.write(target, tags, fingerprint);
-			if (!store.saveDone(target, tags, fingerprint)) {
+			if (!store.saveDone(target, tags, fingerprint, settings.permanentRetryDelay())) {
 				// 태깅하는 동안 문서가 지워졌거나 회차가 정리됐다. 방금 쓴 태그 문서를 거둔다.
 				index.delete(target.document(), target.runSeq());
 				log.info("태깅 중 정리된 회차라 태그를 버린다: doc={} run={}", target.document(), target.runSeq());
 				return true;
 			}
-			log.info("문서 태깅 완료: doc={} run={} 분류={} 키워드 {}개 ({}ms)", target.document(), target.runSeq(),
-					tags.classified() ? "됨" : "미분류", tags.keywords().size(), (System.nanoTime() - started) / 1_000_000);
+			log.info("문서 태깅 완료: doc={} run={} 분류={} 키워드 {}개 등급={} ({}ms)", target.document(), target.runSeq(),
+					tags.classified() ? "됨" : "미분류", tags.keywords().size(), tags.grade() == null ? "빠짐" : "판정됨",
+					(System.nanoTime() - started) / 1_000_000);
 			return true;
 		} catch (EtlFailure failure) {
 			// 영구 실패는 기록했으면 다음 문서로 간다. 기록하지 못했으면 같은 문서가 곧바로 다시 잡히므로 쉰다.

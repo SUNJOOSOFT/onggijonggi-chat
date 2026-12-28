@@ -82,6 +82,40 @@ class TagPromptTest {
 		}
 	}
 
+	@Test
+	void theGradeAndItsReasonAreReadInEnglishOrKorean() {
+		var tags = TagPrompt.parse("{\"category\":\"기타\",\"grade\":\"SECRET\",\"gradeReason\":\" 급여표가 있다. \"}", settings);
+		assertThat(tags.grade()).isEqualTo(Grade.SECRET);
+		assertThat(tags.gradeReason()).isEqualTo("급여표가 있다.");
+		assertThat(grade("일반")).isEqualTo(Grade.NORMAL);
+		assertThat(grade("대외비")).isEqualTo(Grade.INTERNAL);
+		assertThat(grade("기밀")).isEqualTo(Grade.SECRET);
+		assertThat(grade(" internal ")).isEqualTo(Grade.INTERNAL);
+	}
+
+	@Test
+	void aMissingOrUnknownGradeLeavesOnlyTheGradeEmpty() {
+		for (String field : List.of("", ",\"grade\":\"TOP\"", ",\"grade\":null", ",\"grade\":[\"SECRET\"]")) {
+			var tags = TagPrompt.parse("{\"category\":\"기타\",\"summary\":\"요약\",\"gradeReason\":\"이유\"" + field + "}", settings);
+			assertThat(tags).as(field).isEqualTo(new TagPrompt.Tags("기타", List.of(), "요약", null, null));
+		}
+		assertThat(TagPrompt.parse("{\"category\":\"기타\",\"grade\":\"NORMAL\",\"gradeReason\":\" \"}", settings).gradeReason()).isNull();
+		assertThat(TagPrompt.parse("{\"category\":\"기타\",\"grade\":\"NORMAL\",\"gradeReason\":\"" + "가".repeat(300) + "\"}", settings).gradeReason())
+				.hasSize(200);
+	}
+
+	/** 나눠 요약하는 긴 문서는 최종 판정이 본문을 보지 못한다. 요약이 등급의 단서를 넘겨야 한다. */
+	@Test
+	void thePromptsAskForTheGradeAndPartSummariesCarryItsClues() {
+		assertThat(TagPrompt.system(settings)).contains("\"grade\"").contains("\"gradeReason\"").contains("확신이 없으면 더 높은 쪽");
+		assertThat(TagPrompt.partSystem()).contains("대외비·기밀 표시");
+		assertThat(settings.fingerprint("m")).as("기존 문서도 다시 판정된다").startsWith("tag-v2:");
+	}
+
+	private Grade grade(String value) {
+		return TagPrompt.parse("{\"category\":\"기타\",\"grade\":\"" + value + "\"}", settings).grade();
+	}
+
 	/** 모델이 형식을 조금 어겨도 영구 미분류로 굳지 않게 너그럽게 읽는다. */
 	@Test
 	void slightlyMalformedAnswersAreStillRead() {

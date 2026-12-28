@@ -71,6 +71,7 @@
 | `error` | 오류 |
 | `file` | 파일 |
 | `first` | 첫 |
+| `grade` | 등급 |
 | `hash` | 해시 |
 | `human` | 사람 |
 | `idempotency` | 멱등성 |

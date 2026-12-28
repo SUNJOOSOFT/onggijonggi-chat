@@ -97,20 +97,20 @@ class ThreadDocumentPostgresTest {
 		assertThat(events(id)).isEqualTo(1);
 		when(storage.read(eq(tenant), eq(room), eq(id), eq(ThreadDocumentService.digest(bytes)), any())).thenReturn(bytes);
 		assertThat(service.original(room, id, owner).bytes()).isEqualTo(bytes);
-		assertThat(service.list(room, member).documents()).hasSize(1);
+		assertThat(service.list(room, member, false).documents()).hasSize(1);
 	}
 
 	@Test void participantCanPinOthersButOnlyUploaderOrOwnerCanUnpinOrDelete() {
 		UUID id = UUID.randomUUID(); upload(id, owner);
 		service.change(room, id, member, "PINNED", UUID.randomUUID());
-		assertThat(service.list(room, member).documents().get(0).pinned()).isTrue();
+		assertThat(service.list(room, member, false).documents().get(0).pinned()).isTrue();
 		status(() -> service.change(room, id, member, "UNPINNED", UUID.randomUUID()), HttpStatus.FORBIDDEN);
 		status(() -> service.change(room, id, member, "DELETED", UUID.randomUUID()), HttpStatus.FORBIDDEN);
 		UUID request = UUID.randomUUID();
 		service.change(room, id, owner, "DELETED", request);
 		service.change(room, id, owner, "DELETED", request);
 		assertThat(events(id)).isEqualTo(3);
-		assertThat(service.list(room, owner).documents()).isEmpty();
+		assertThat(service.list(room, owner, false).documents()).isEmpty();
 		status(() -> service.original(room, id, owner), HttpStatus.NOT_FOUND);
 		assertThat(service.processing(id, "PENDING", "PROCESSING")).isFalse();
 	}
@@ -118,18 +118,18 @@ class ThreadDocumentPostgresTest {
 	@Test void departureKeepsDocumentButRemovesUploaderAccess() {
 		UUID id = UUID.randomUUID(); upload(id, member);
 		jdbc.update("update thr_mbr set status='LEFT',ended_at=now(),end_rsn='LEFT' where thr_id=? and user_id=?", room, member.userId());
-		status(() -> service.list(room, member), HttpStatus.NOT_FOUND);
-		assertThat(service.list(room, owner).documents()).hasSize(1);
+		status(() -> service.list(room, member, false), HttpStatus.NOT_FOUND);
+		assertThat(service.list(room, owner, false).documents()).hasSize(1);
 		service.change(room, id, owner, "PINNED", UUID.randomUUID());
 		jdbc.update("update app_user set status='INACTIVE', inactive_at=now() where id=?", member.userId());
-		assertThat(service.list(room, owner).documents()).hasSize(1);
+		assertThat(service.list(room, owner, false).documents()).hasSize(1);
 	}
 
 	@Test void lockedAndArchivedRoomsAreReadableButNeverWritable() {
 		UUID id = UUID.randomUUID(); upload(id, owner);
 		for (String state : new String[]{"LOCKED", "ARCHIVED"}) {
 			jdbc.update("update thr set status=?,locked_at=now(),archived_at=case when ?='ARCHIVED' then now() else null end where id=?", state, state, room);
-			var listing = service.list(room, owner);
+			var listing = service.list(room, owner, false);
 			assertThat(listing.canUpload()).isFalse();
 			assertThat(listing.documents().get(0).canPin()).isFalse();
 			status(() -> upload(UUID.randomUUID(), owner), HttpStatus.CONFLICT);
@@ -171,8 +171,8 @@ class ThreadDocumentPostgresTest {
 		status(() -> service.change(other.getId(), foreign, stranger, "PINNED", UUID.randomUUID()), HttpStatus.NOT_FOUND);
 		status(() -> service.change(other.getId(), foreign, stranger, "DELETED", UUID.randomUUID()), HttpStatus.NOT_FOUND);
 		status(() -> service.upload(other.getId(), foreign, stranger, "guide.txt", bytes), HttpStatus.NOT_FOUND);
-		assertThat(service.list(other.getId(), stranger).documents()).isEmpty();
-		assertThat(service.list(room, owner).documents()).singleElement()
+		assertThat(service.list(other.getId(), stranger, false).documents()).isEmpty();
+		assertThat(service.list(room, owner, false).documents()).singleElement()
 				.satisfies(doc -> assertThat(doc.pinned()).isFalse());
 		verify(storage, never()).read(any(), any(), any(), any(), any());
 	}
@@ -218,9 +218,9 @@ class ThreadDocumentPostgresTest {
 		failProcessing(id);
 		CurrentActor other = actor();
 		members.saveAndFlush(new ThrMbr(room, other.userId(), ThrMbrRole.MEMBER, owner.userId()));
-		assertThat(service.list(room, member).documents().get(0).canReprocess()).isTrue();
-		assertThat(service.list(room, owner).documents().get(0).canReprocess()).isTrue();
-		assertThat(service.list(room, other).documents().get(0).canReprocess()).isFalse();
+		assertThat(service.list(room, member, false).documents().get(0).canReprocess()).isTrue();
+		assertThat(service.list(room, owner, false).documents().get(0).canReprocess()).isTrue();
+		assertThat(service.list(room, other, false).documents().get(0).canReprocess()).isFalse();
 		status(() -> service.change(room, id, other, "REPROCESSED", UUID.randomUUID()), HttpStatus.FORBIDDEN);
 		status(() -> service.change(room, id, actor(), "REPROCESSED", UUID.randomUUID()), HttpStatus.NOT_FOUND);
 
@@ -229,7 +229,7 @@ class ThreadDocumentPostgresTest {
 		service.change(room, id, owner, "REPROCESSED", request);
 		assertThat(jdbc.queryForObject("select status from thr_doc where id=?", String.class, id)).isEqualTo("PENDING");
 		assertThat(jdbc.queryForList("select run_seq from thr_doc_run where doc_id=? and status='PENDING'", Integer.class, id)).containsExactly(2);
-		assertThat(service.list(room, member).documents().get(0).canReprocess()).isFalse();
+		assertThat(service.list(room, member, false).documents().get(0).canReprocess()).isFalse();
 		status(() -> service.change(room, id, member, "REPROCESSED", UUID.randomUUID()), HttpStatus.CONFLICT);
 	}
 
@@ -247,7 +247,7 @@ class ThreadDocumentPostgresTest {
 		UUID unregistered = UUID.randomUUID();
 		doThrow(new IllegalStateException("저장 실패")).when(storage).save(any(), any(), any(), any(), any(), any(), any());
 		assertThatThrownBy(() -> upload(unregistered, owner)).isInstanceOf(IllegalStateException.class);
-		assertThat(service.list(room, owner).documents()).filteredOn(doc -> doc.id().equals(unregistered))
+		assertThat(service.list(room, owner, false).documents()).filteredOn(doc -> doc.id().equals(unregistered))
 				.singleElement().satisfies(doc -> assertThat(doc.canReprocess()).isFalse());
 		status(() -> service.change(room, unregistered, owner, "REPROCESSED", UUID.randomUUID()), HttpStatus.CONFLICT);
 	}
@@ -257,9 +257,9 @@ class ThreadDocumentPostgresTest {
 		UUID second = UUID.randomUUID(); service.upload(room, second, member, "second.txt", "둘째 원문".getBytes(StandardCharsets.UTF_8));
 		service.change(room, first, owner, "PINNED", UUID.randomUUID());
 		service.change(room, second, member, "PINNED", UUID.randomUUID());
-		assertThat(service.list(room, owner).documents()).allMatch(ThreadDocumentView::pinned).hasSize(2);
+		assertThat(service.list(room, owner, false).documents()).allMatch(ThreadDocumentView::pinned).hasSize(2);
 		service.change(room, first, owner, "UNPINNED", UUID.randomUUID());
-		assertThat(service.list(room, owner).documents())
+		assertThat(service.list(room, owner, false).documents())
 				.extracting(ThreadDocumentView::id, ThreadDocumentView::pinned)
 				.containsExactly(tuple(first, false), tuple(second, true));
 	}
@@ -299,7 +299,7 @@ class ThreadDocumentPostgresTest {
 	@Test void latestWorkspaceAndAccountAuthorizationIsRequiredIncludingOriginalSecondCheck() {
 		UUID id = UUID.randomUUID(); upload(id, owner);
 		when(authorizer.canViewBlocking(anyString(), any())).thenReturn(false);
-		status(() -> service.list(room, owner), HttpStatus.NOT_FOUND);
+		status(() -> service.list(room, owner, false), HttpStatus.NOT_FOUND);
 		when(authorizer.canViewBlocking(anyString(), any())).thenReturn(true);
 		when(storage.read(any(), any(), any(), any(), any())).thenAnswer(invocation -> {
 			jdbc.update("update app_user set status='INACTIVE', inactive_at=now() where id=?", owner.userId());
@@ -313,8 +313,8 @@ class ThreadDocumentPostgresTest {
 		doThrow(new IllegalStateException("저장 실패")).when(storage).save(any(), any(), any(), any(), any(), any(), any());
 		assertThatThrownBy(() -> upload(id, owner)).isInstanceOf(IllegalStateException.class);
 		assertThat(events(id)).isZero();
-		assertThat(service.list(room, owner).documents().get(0).canPin()).isFalse();
-		assertThat(service.list(room, owner).documents().get(0).canReadOriginal()).isFalse();
+		assertThat(service.list(room, owner, false).documents().get(0).canPin()).isFalse();
+		assertThat(service.list(room, owner, false).documents().get(0).canReadOriginal()).isFalse();
 		status(() -> service.change(room, id, owner, "PINNED", UUID.randomUUID()), HttpStatus.CONFLICT);
 		jdbc.update("update thr_doc_end set next_at=now()-interval '1 second'");
 		doThrow(new IllegalStateException("정리 실패")).when(storage).delete(any(), any(), any(), any(), any());
@@ -354,7 +354,7 @@ class ThreadDocumentPostgresTest {
 		assertThat(service.processing(id, "PENDING", "PROCESSING")).isTrue();
 		assertThat(service.processing(id, "PROCESSING", "FAILED")).isTrue();
 		assertThat(upload(id, owner).status()).isEqualTo("FAILED");
-		assertThat(service.list(room, owner).documents().get(0).canReadOriginal()).isTrue();
+		assertThat(service.list(room, owner, false).documents().get(0).canReadOriginal()).isTrue();
 		verify(storage, times(1)).save(any(), any(), any(), any(), any(), any(), any());
 		service.change(room, id, owner, "DELETED", UUID.randomUUID());
 		assertThat(service.processing(id, "PROCESSING", "READY")).isFalse();
@@ -377,7 +377,7 @@ class ThreadDocumentPostgresTest {
 		try {
 			assertThatThrownBy(() -> service.change(room, id, owner, "PINNED", UUID.randomUUID()))
 					.isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
-			assertThat(service.list(room, owner).documents().get(0).pinned()).isFalse();
+			assertThat(service.list(room, owner, false).documents().get(0).pinned()).isFalse();
 			assertThat(events(id)).isEqualTo(1);
 		} finally { jdbc.execute("alter table thr_doc_evt drop constraint test_event_failure"); }
 		jdbc.execute("alter table thr_doc_evt add constraint test_registration_failure check (evt_kind <> 'REGISTERED') not valid");
@@ -398,10 +398,10 @@ class ThreadDocumentPostgresTest {
 		members.saveAndFlush(new ThrMbr(direct.getId(), member.userId(), ThrMbrRole.MEMBER, owner.userId()));
 		UUID id = UUID.randomUUID();
 		service.upload(direct.getId(), id, owner, "guide.txt", bytes);
-		status(() -> service.list(direct.getId(), member), HttpStatus.NOT_FOUND);
+		status(() -> service.list(direct.getId(), member, false), HttpStatus.NOT_FOUND);
 		assertThatThrownBy(() -> jdbc.update("update thr_doc set tnn_id=? where id=?", UUID.randomUUID(), id))
 				.isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
-		assertThat(service.list(direct.getId(), owner).documents()).hasSize(1);
+		assertThat(service.list(direct.getId(), owner, false).documents()).hasSize(1);
 	}
 
 	@Test void simultaneousRegistrationCannotOverwriteUploadingReservation() {
@@ -432,7 +432,7 @@ class ThreadDocumentPostgresTest {
 	@Test void nonParticipantCannotReadOrWriteEvenWithKnownDocumentId() {
 		UUID id = UUID.randomUUID(); upload(id, owner);
 		CurrentActor outsider = actor();
-		status(() -> service.list(room, outsider), HttpStatus.NOT_FOUND);
+		status(() -> service.list(room, outsider, false), HttpStatus.NOT_FOUND);
 		status(() -> service.original(room, id, outsider), HttpStatus.NOT_FOUND);
 		status(() -> service.upload(room, UUID.randomUUID(), outsider, "guide.txt", bytes), HttpStatus.NOT_FOUND);
 		status(() -> service.change(room, id, outsider, "PINNED", UUID.randomUUID()), HttpStatus.NOT_FOUND);
@@ -446,7 +446,7 @@ class ThreadDocumentPostgresTest {
 		status(() -> service.change(room, id, owner, "PINNED", UUID.randomUUID()), HttpStatus.CONFLICT);
 		service.change(room, id, owner, "UNPINNED", UUID.randomUUID());
 		service.change(room, id, owner, "PINNED", pinRequest);
-		assertThat(service.list(room, owner).documents().get(0).pinned()).isFalse();
+		assertThat(service.list(room, owner, false).documents().get(0).pinned()).isFalse();
 		assertThat(events(id)).isEqualTo(3);
 	}
 
@@ -495,7 +495,7 @@ class ThreadDocumentPostgresTest {
 		assertThat(jdbc.queryForObject("select src_att_id from thr_doc where id=?", UUID.class, id)).isNotEqualTo(oldAttempt);
 		assertThat(service.processing(id, "PENDING", "PROCESSING")).isTrue();
 		assertThat(service.processing(id, "PROCESSING", "READY")).isTrue();
-		assertThat(service.list(room, owner).documents().get(0).pinned()).isFalse();
+		assertThat(service.list(room, owner, false).documents().get(0).pinned()).isFalse();
 		// READY→FAILED는 ETL 자동 복구 전용이다(#348). BFF 경로로는 열지 않는다.
 		assertThatThrownBy(() -> service.processing(id, "READY", "FAILED")).isInstanceOf(IllegalArgumentException.class);
 	}
@@ -529,7 +529,7 @@ class ThreadDocumentPostgresTest {
 		pin.get(10, TimeUnit.SECONDS);
 		assertThat(jdbc.update("update thr_mbr set status='REVOKED',ended_at=now(),end_rsn='OWNER_REVOKED' where thr_id=? and user_id=?", room, member.userId())).isEqualTo(1);
 		status(() -> service.change(room, id, member, "UNPINNED", UUID.randomUUID()), HttpStatus.NOT_FOUND);
-		assertThat(service.list(room, owner).documents().get(0).pinned()).isTrue();
+		assertThat(service.list(room, owner, false).documents().get(0).pinned()).isTrue();
 	}
 
 	/** 다른 연결이 행 잠금을 기다리기 시작할 때까지 본다(시간 추측 대신 DB의 잠금 대기 상태로 확인). */
@@ -652,7 +652,7 @@ class ThreadDocumentPostgresTest {
 
 	@Test void sentAttachmentIsListedAndDownloadableByOtherParticipants() {
 		UUID file = attach(member, room, "근로기준법.txt", bytes);
-		var attachment = service.list(room, owner).attachments();
+		var attachment = service.list(room, owner, false).attachments();
 		assertThat(attachment).singleElement().satisfies(value -> {
 			assertThat(value.id()).isEqualTo(file);
 			assertThat(value.fileName()).isEqualTo("근로기준법.txt");
@@ -662,7 +662,7 @@ class ThreadDocumentPostgresTest {
 			assertThat(value.canReadOriginal()).isTrue();
 			assertThat(value.canRegister()).isTrue();
 		});
-		assertThat(service.list(room, member).attachments().get(0).own()).isTrue();
+		assertThat(service.list(room, member, false).attachments().get(0).own()).isTrue();
 		assertThat(service.attachmentOriginal(room, file, owner).bytes()).isEqualTo(bytes);
 		status(() -> service.attachmentOriginal(room, file, actor()), HttpStatus.NOT_FOUND);
 	}
@@ -674,14 +674,14 @@ class ThreadDocumentPostgresTest {
 		threads.saveAndFlush(other);
 		members.saveAndFlush(new ThrMbr(other.getId(), owner.userId(), ThrMbrRole.OWNER, owner.userId()));
 		UUID elsewhere = attach(owner, other.getId(), "다른.txt", bytes);
-		assertThat(service.list(room, owner).attachments()).isEmpty();
+		assertThat(service.list(room, owner, false).attachments()).isEmpty();
 		status(() -> service.attachmentOriginal(room, unsent, member), HttpStatus.NOT_FOUND);
 		status(() -> service.attachmentOriginal(room, elsewhere, owner), HttpStatus.NOT_FOUND);
 	}
 
 	@Test void attachmentWithoutOriginalIsListedButNotDownloadable() {
 		UUID file = attach(member, room, "예전.txt", null);
-		assertThat(service.list(room, owner).attachments()).singleElement().satisfies(value -> {
+		assertThat(service.list(room, owner, false).attachments()).singleElement().satisfies(value -> {
 			assertThat(value.size()).isNull();
 			assertThat(value.canReadOriginal()).isFalse();
 			assertThat(value.canRegister()).isFalse();
@@ -697,8 +697,8 @@ class ThreadDocumentPostgresTest {
 		assertThat(document.own()).isTrue();
 		assertThat(service.registerAttachment(room, file, owner)).isEqualTo(document);
 		verify(storage, times(1)).save(eq(tenant), eq(room), eq(file), eq(ThreadDocumentService.digest(bytes)), eq(bytes), any(), any());
-		assertThat(service.list(room, owner).documents()).singleElement().extracting(ThreadDocumentView::fileName).isEqualTo("근로기준법.txt");
-		assertThat(service.list(room, member).attachments()).singleElement().satisfies(value -> {
+		assertThat(service.list(room, owner, false).documents()).singleElement().extracting(ThreadDocumentView::fileName).isEqualTo("근로기준법.txt");
+		assertThat(service.list(room, member, false).attachments()).singleElement().satisfies(value -> {
 			assertThat(value.registered()).isTrue();
 			assertThat(value.canRegister()).isFalse();
 		});
@@ -707,7 +707,7 @@ class ThreadDocumentPostgresTest {
 	@Test void lockedRoomAttachmentIsDownloadableButNotRegistrable() {
 		UUID file = attach(member, room, "근로기준법.txt", bytes);
 		jdbc.update("update thr set status='LOCKED',locked_at=now() where id=?", room);
-		assertThat(service.list(room, owner).attachments().get(0).canRegister()).isFalse();
+		assertThat(service.list(room, owner, false).attachments().get(0).canRegister()).isFalse();
 		assertThat(service.attachmentOriginal(room, file, owner).bytes()).isEqualTo(bytes);
 		status(() -> service.registerAttachment(room, file, owner), HttpStatus.CONFLICT);
 	}

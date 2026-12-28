@@ -3,6 +3,11 @@ import { bffUrl } from './config';
 import { friendlyMessageForCode, parseErrorEnvelope } from './errors';
 import { authFetch } from './http';
 
+/** 보안 등급(백엔드 Grade, 이슈 #544). 화면 이름은 목록의 gradeNames에서 찾는다. */
+export type Grade = 'NORMAL' | 'INTERNAL' | 'SECRET';
+/** PENDING은 아직 판정되지 않은 것이다. */
+export type DocumentGrade = Grade | 'PENDING';
+
 export interface ThreadDocument {
   id: string;
   fileName: string;
@@ -15,6 +20,13 @@ export interface ThreadDocument {
   canDelete: boolean;
   canReadOriginal: boolean;
   canReprocess: boolean;
+  /** 최종 등급. AI 판정과 사람이 정한 등급으로 서버가 정한다. */
+  grade: DocumentGrade;
+  /** AI 판정(태깅이 꺼진 배포에서는 기본 등급). gradeReason은 이 판정의 이유다. */
+  judgedGrade: DocumentGrade;
+  gradeReason: string | null;
+  /** 지금 내가 바꿀 수 있는 등급. 비어 있으면 바꿀 수 없다. */
+  gradeTargets: Grade[];
   createdAt: string;
 }
 /** 처리 실패 문서를 보관된 원본으로 다시 처리하는 reprocess도 같은 요청 UUID 재시도 규칙을 따른다. */
@@ -52,6 +64,15 @@ export interface ThreadDocumentsListing {
   canUpload: boolean;
   documents: ThreadDocument[];
   attachments: ThreadAttachment[];
+  gradeNames: Record<Grade, string>;
+}
+/** expected·expectedJudged는 사용자가 보고 정한 값이다. 그사이 바뀌었으면 서버가 409로 답한다. */
+export interface ThreadDocumentGradeChange {
+  requestId: string;
+  grade: Grade;
+  expected: DocumentGrade;
+  expectedJudged: DocumentGrade;
+  reason: string | null;
 }
 const path = (thread: string) =>
   `/api/threads/${encodeURIComponent(thread)}/documents`;
@@ -173,6 +194,22 @@ export async function changeThreadDocument(
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ requestId, pinned: action === 'pin' }),
           },
+    ),
+  );
+}
+export async function changeThreadDocumentGrade(
+  thread: string,
+  id: string,
+  change: ThreadDocumentGradeChange,
+): Promise<void> {
+  await checked(
+    await fetchDocument(
+      bffUrl(`${path(thread)}/${encodeURIComponent(id)}/grade`),
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(change),
+      },
     ),
   );
 }

@@ -83,7 +83,7 @@ class ThreadDocumentHttpTest {
 	@Test
 	void uploadPassesTheFileNameAndBytesAndAMissingRequestIdIsRejected() {
 		when(documents.upload(any(), any(), any(), anyString(), any())).thenReturn(new ThreadDocumentView(document, "회의록.txt", 6,
-				"PENDING", false, true, false, false, true, false, false, java.time.Instant.now()));
+				"PENDING", false, true, false, false, true, false, false, "PENDING", "PENDING", null, List.of(), java.time.Instant.now()));
 		MultipartBodyBuilder body = new MultipartBodyBuilder();
 		body.part("file", new ByteArrayResource("본문".getBytes(StandardCharsets.UTF_8)) {
 			@Override public String getFilename() { return "회의록.txt"; }
@@ -103,6 +103,25 @@ class ThreadDocumentHttpTest {
 				.exchange()
 				.expectStatus().isBadRequest();
 		verify(documents, never()).change(any(), any(), any(), any(), any());
+	}
+
+	/** 회사 관리자 여부는 토큰의 역할에서만 온다. 목록과 등급 변경(#544)이 그 값을 서비스에 넘긴다. */
+	@Test
+	void gradeRequestsCarryWhatTheScreenSawAndWhetherTheCallerIsAPlatformAdmin() {
+		UUID key = UUID.randomUUID();
+		String body = "{\"requestId\":\"" + key + "\",\"grade\":\"NORMAL\",\"expected\":\"SECRET\",\"expectedJudged\":\"PENDING\",\"reason\":\"공개됐다\"}";
+		var change = new ThreadDocumentService.GradeChange(key, com.onggijonggi.common.document.Grade.NORMAL, "SECRET", "PENDING", "공개됐다");
+		for (boolean admin : new boolean[] {false, true}) {
+			String token = "Bearer " + TestJwtSupport.signedJwt("doc-http-user", admin ? List.of("USER", "PLATFORM_ADMIN") : List.of("USER"));
+			client.put().uri("/api/threads/" + room + "/documents/" + document + "/grade").header(HttpHeaders.AUTHORIZATION, token)
+					.contentType(MediaType.APPLICATION_JSON).body(body).exchange().expectStatus().isNoContent();
+			client.get().uri("/api/threads/" + room + "/documents").header(HttpHeaders.AUTHORIZATION, token).exchange();
+			verify(documents).changeGrade(eq(room), eq(document), any(), eq(admin), eq(change));
+			verify(documents).list(eq(room), any(), eq(admin));
+		}
+		for (String broken : List.of(body.replace("\"NORMAL\"", "\"TOP\""), body.replace("\"expected\":\"SECRET\",", "")))
+			client.put().uri("/api/threads/" + room + "/documents/" + document + "/grade").header(HttpHeaders.AUTHORIZATION, bearer())
+					.contentType(MediaType.APPLICATION_JSON).body(broken).exchange().expectStatus().isBadRequest();
 	}
 
 	/** 참여자 상태 충돌(PARTICIPANT_STATE_CONFLICT)로 나가면 화면이 "참여자 정보가 바뀌었다"고 잘못 안내한다. */

@@ -2,6 +2,7 @@ package com.onggijonggi.etl;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.onggijonggi.common.document.Grade;
 import com.onggijonggi.common.document.TagPrompt;
 import java.sql.DriverManager;
 import java.sql.SQLException;
@@ -24,7 +25,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
  * Class Name : TagStoreTest.java
  * Description : 처리 회차별 태그(#362)의 대상 조회와 저장을 실제 최신 스키마(PostgreSQL)에서 확인한다 — 현재 회차만, READY만, 태그 없음 →
  *               설정이 바뀐 태그 → 실패 재시도 순서, 미분류·같은 설정은 다시 하지 않음, 재태깅 실패가 기존 태그를 지우지 않음, 정리된
- *               회차에는 태그를 남기지 않음.
+ *               회차에는 태그를 남기지 않음. 보안 등급(#544)의 저장·다시 판정·빠뜨린 등급의 재시도도 본다.
  */
 @Testcontainers(disabledWithoutDocker = true)
 class TagStoreTest {
@@ -34,6 +35,7 @@ class TagStoreTest {
 	static JdbcTemplate jdbc;
 	static TagStore store;
 	static final String CURRENT = "tag-v1:m:now";
+	static final Duration WEEK = Duration.ofDays(7);
 
 	@BeforeAll
 	static void setUp() {
@@ -55,7 +57,7 @@ class TagStoreTest {
 		UUID upToDate = readyDocument();
 		tag(upToDate, 1, "DONE", CURRENT, "now() - interval '1 hour'");
 		UUID unclassified = readyDocument();
-		jdbc.update("insert into thr_doc_tag(id, doc_id, tnn_id, thr_id, run_seq, status, ctg, tag_cnf) values (?, ?, ?, ?, 1, 'DONE', ?, ?)",
+		jdbc.update("insert into thr_doc_tag(id, doc_id, tnn_id, thr_id, run_seq, status, ctg, tag_cnf, grd) values (?, ?, ?, ?, 1, 'DONE', ?, ?, 'NORMAL')",
 				UUID.randomUUID(), unclassified, UUID.randomUUID(), UUID.randomUUID(), TagPrompt.UNCLASSIFIED, CURRENT);
 		UUID outdated = readyDocument();
 		tag(outdated, 1, "DONE", "tag-v1:m:old", "now() - interval '1 hour'");
@@ -85,7 +87,7 @@ class TagStoreTest {
 		UUID document = readyDocument();
 		TagStore.Target target = store.targets(CURRENT, 10).get(0);
 
-		assertThat(store.saveDone(target, new TagPrompt.Tags("기타", List.of("연차", "이월"), "요약"), CURRENT)).isTrue();
+		assertThat(store.saveDone(target, new TagPrompt.Tags("기타", List.of("연차", "이월"), "요약"), CURRENT, WEEK)).isTrue();
 		Map<String, Object> row = jdbc.queryForMap("select status, ctg, array_to_string(kyw, ',') as kyw, smm, tag_cnf from thr_doc_tag where doc_id = ?", document);
 		assertThat(row).containsEntry("status", "DONE").containsEntry("ctg", "기타").containsEntry("kyw", "연차,이월").containsEntry("smm", "요약");
 
@@ -96,7 +98,7 @@ class TagStoreTest {
 		assertThat(store.targets("tag-v1:m:newer", 10)).as("간격이 지나기 전에는 다시 잡지 않는다").isEmpty();
 
 		jdbc.update("update thr_doc set status = 'DELETED', pnn = false, deleted_at = now() where id = ?", document);
-		assertThat(store.saveDone(target, TagPrompt.Tags.unclassified(), CURRENT)).as("지워진 문서에는 남기지 않는다").isFalse();
+		assertThat(store.saveDone(target, TagPrompt.Tags.unclassified(), CURRENT, WEEK)).as("지워진 문서에는 남기지 않는다").isFalse();
 		store.delete(document, 1);
 		assertThat(jdbc.queryForObject("select count(*) from thr_doc_tag", Integer.class)).isZero();
 	}
@@ -122,7 +124,7 @@ class TagStoreTest {
 		UUID failed = readyDocument();
 		UUID retagged = readyDocument();
 		for (TagStore.Target target : store.targets(CURRENT, 10)) {
-			if (target.document().equals(retagged)) store.saveDone(target, new TagPrompt.Tags("기타", List.of(), "요약"), "tag-v1:m:old");
+			if (target.document().equals(retagged)) store.saveDone(target, new TagPrompt.Tags("기타", List.of(), "요약"), "tag-v1:m:old", WEEK);
 			store.saveFailed(target, "TAGGING_REJECTED", CURRENT, Duration.ofDays(7), Duration.ofDays(7));
 		}
 		assertThat(store.targets(CURRENT, 10)).isEmpty();
@@ -145,7 +147,7 @@ class TagStoreTest {
 		UUID deleted = readyDocument();
 		for (TagStore.Target target : store.targets(CURRENT, 10)) {
 			if (target.document().equals(failed)) store.saveFailed(target, "TAGGING_REJECTED", CURRENT, Duration.ofDays(7), Duration.ofDays(7));
-			else store.saveDone(target, new TagPrompt.Tags("기타", List.of("연차", "이월"), "요약"), CURRENT);
+			else store.saveDone(target, new TagPrompt.Tags("기타", List.of("연차", "이월"), "요약"), CURRENT, WEEK);
 		}
 		jdbc.update("update thr_doc set status = 'DELETED', pnn = false, deleted_at = now() where id = ?", deleted);
 		// id 첫 바이트가 0x00·0xff인 경우를 둔다 — PostgreSQL uuid 순서(바이트, 부호 없음)의 양 끝을 모두 읽는지 본다.
@@ -176,15 +178,97 @@ class TagStoreTest {
 		}
 		assertThat(jdbc.queryForObject("select att_cnt from thr_doc_tag", Integer.class)).isEqualTo(4);
 
-		assertThat(store.saveDone(target, new TagPrompt.Tags("기타", List.of("연차"), "요약"), CURRENT)).isTrue();
+		assertThat(store.saveDone(target, graded(Grade.NORMAL, null), CURRENT, WEEK)).isTrue();
 		assertThat(jdbc.queryForMap("select status, att_cnt, err from thr_doc_tag")).containsEntry("status", "DONE").containsEntry("att_cnt", 0)
 				.containsEntry("err", null);
 	}
 
+	/** 등급이 없던 버전의 태그도 설정 지문이 달라져 다시 판정된다. 판정은 등급·이유로 남고 공통 기록(knw_adt)은 쌓이지 않는다. */
+	@Test
+	void anOldTagIsJudgedAgainAndTheJudgementLeavesNoCommonRecord() throws SQLException {
+		UUID document = readyDocument();
+		tag(document, 1, "DONE", new TagPrompt.Settings(List.of("기타"), 10, 200).fingerprint("m").replace("tag-v" + TagPrompt.VERSION, "tag-v1"),
+				"now() - interval '1 hour'");
+		String now = new TagPrompt.Settings(List.of("기타"), 10, 200).fingerprint("m");
+		TagStore.Target target = store.targets(now, 10).get(0);
+
+		for (Grade grade : List.of(Grade.INTERNAL, Grade.SECRET)) store.saveDone(target, graded(grade, grade + " 이유"), now, WEEK);
+
+		assertThat(jdbc.queryForMap("select grd, grd_rsn, err from thr_doc_tag where doc_id = ?", document)).containsEntry("grd", "SECRET")
+				.containsEntry("grd_rsn", "SECRET 이유").containsEntry("err", null);
+		assertThat(store.targets(now, 10)).isEmpty();
+		assertThat(jdbc.queryForObject("select count(*) from knw_adt", Integer.class)).isZero();
+	}
+
+	/** 모델이 등급을 빠뜨려도 태그는 살리고, 쉬지 않고 다시 부르지 않게 간격을 둔 뒤 다시 한다. */
+	@Test
+	void aMissingGradeKeepsTheTagsAndIsRetriedOnlyAfterTheDelay() throws SQLException {
+		UUID document = readyDocument();
+		TagStore.Target target = store.targets(CURRENT, 10).get(0);
+
+		// 처음 저장(insert)과 다시 저장(on conflict) 둘 다 바로 다시 잡히면 안 된다.
+		for (int attempt = 0; attempt < 2; attempt++) {
+			store.saveDone(target, new TagPrompt.Tags("기타", List.of("연차"), "요약"), CURRENT, WEEK);
+			assertThat(store.targets(CURRENT, 10)).as("저장 %d번째", attempt + 1).isEmpty();
+			assertThat(jdbc.queryForMap("select status, smm, grd, err from thr_doc_tag where doc_id = ?", document)).containsEntry("status", "DONE")
+					.containsEntry("smm", "요약").containsEntry("grd", null).containsEntry("err", "GRADE_MISSING");
+			jdbc.update("update thr_doc_tag set next_at = now() - interval '1 second'");
+			assertThat(store.targets(CURRENT, 10)).hasSize(1);
+		}
+
+		store.saveDone(target, graded(Grade.NORMAL, null), CURRENT, WEEK);
+		assertThat(jdbc.queryForMap("select grd, grd_rsn, err from thr_doc_tag where doc_id = ?", document)).containsEntry("grd", "NORMAL")
+				.containsEntry("grd_rsn", null).containsEntry("err", null);
+		assertThat(store.targets(CURRENT, 10)).isEmpty();
+	}
+
+	@Test
+	void aRetagWithoutAGradeKeepsTheJudgementOfTheSameRunAndANewReasonNeverMixesWithTheOldOne() throws SQLException {
+		UUID document = readyDocument();
+		TagStore.Target target = store.targets(CURRENT, 10).get(0);
+		store.saveDone(target, graded(Grade.SECRET, "급여가 있다"), "tag-v1:m:old", WEEK);
+
+		store.saveDone(target, new TagPrompt.Tags("기타", List.of(), "새 요약"), CURRENT, WEEK);
+		assertThat(jdbc.queryForMap("select smm, grd, grd_rsn, err from thr_doc_tag where doc_id = ?", document)).containsEntry("smm", "새 요약")
+				.containsEntry("grd", "SECRET").containsEntry("grd_rsn", "급여가 있다").containsEntry("err", null);
+		assertThat(store.targets(CURRENT, 10)).isEmpty();
+
+		store.saveDone(target, graded(Grade.INTERNAL, null), CURRENT, WEEK);
+		assertThat(jdbc.queryForMap("select grd, grd_rsn from thr_doc_tag where doc_id = ?", document)).containsEntry("grd", "INTERNAL")
+				.containsEntry("grd_rsn", null);
+	}
+
+	/** 판정 전에 낮춘 것은 첫 판정까지만이다. 남아 있으면 다시 만들기로 새 회차를 기다리는 동안 낮춘 등급이 되살아난다. */
+	@Test
+	void theFirstJudgementEndsALoweringMadeBeforeIt() throws SQLException {
+		UUID document = readyDocument();
+		TagStore.Target target = store.targets(CURRENT, 10).get(0);
+		asReplica("update thr_doc set hmn_grd = 'NORMAL', hmn_grd_user_id = gen_random_uuid(), chc_grd = 'PENDING'");
+
+		store.saveDone(target, new TagPrompt.Tags("기타", List.of(), "요약"), CURRENT, WEEK);
+		assertThat(jdbc.queryForObject("select chc_grd from thr_doc where id = ?", String.class, document)).as("아직 판정이 없다").isEqualTo("PENDING");
+		store.saveDone(target, graded(Grade.SECRET, "이유"), CURRENT, WEEK);
+		assertThat(jdbc.queryForMap("select hmn_grd, chc_grd from thr_doc where id = ?", document)).containsEntry("hmn_grd", "NORMAL")
+				.containsEntry("chc_grd", null);
+	}
+
+	private static TagPrompt.Tags graded(Grade grade, String reason) {
+		return new TagPrompt.Tags("기타", List.of("연차"), "요약", grade, reason);
+	}
+
 	private static void tag(UUID document, int runSeq, String status, String fingerprint, String nextAt) {
-		jdbc.update("insert into thr_doc_tag(id, doc_id, tnn_id, thr_id, run_seq, status, ctg, tag_cnf, next_at) values (?, ?, ?, ?, ?, ?, ?, ?, "
-				+ nextAt + ")", UUID.randomUUID(), document, UUID.randomUUID(), UUID.randomUUID(), runSeq, status, "DONE".equals(status) ? "기타" : null,
-				fingerprint);
+		boolean done = "DONE".equals(status);
+		jdbc.update("insert into thr_doc_tag(id, doc_id, tnn_id, thr_id, run_seq, status, ctg, tag_cnf, grd, next_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, "
+				+ nextAt + ")", UUID.randomUUID(), document, UUID.randomUUID(), UUID.randomUUID(), runSeq, status, done ? "기타" : null,
+				fingerprint, done ? "NORMAL" : null);
+	}
+
+	private static void asReplica(String sql) throws SQLException {
+		try (var connection = DriverManager.getConnection(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+				var statement = connection.createStatement()) {
+			statement.execute("set session_replication_role = replica");
+			statement.execute(sql);
+		}
 	}
 
 	/** READY 문서와 그 1회차(DONE). 방·사용자 FK는 이 저장소와 무관해 픽스처 연결에서만 건너뛴다. */

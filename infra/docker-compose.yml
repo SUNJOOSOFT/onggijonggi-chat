@@ -268,6 +268,11 @@ services:
       # 태그 채널(#362) — 문서 태그(키워드·요약)로 관련 문서를 찾아 순위에 더한다. 실제 방 문서로 평가해 이득을 확인한 뒤 켠다.
       # 태깅(TAGGING_URL)이 꺼져 태그 색인이 없으면 1분마다 경고를 남기고 태그 채널만 건너뛴다.
       APP_RAG_TAG_ENABLED: ${RAG_TAG_CHANNEL_ENABLED:-false}
+      # 방 문서 등급(#544). BFF는 태깅 서버를 부르지 않고, ETL과 같은 값으로 태깅이 켜졌는지만 본다 — 꺼져 있으면 기본 등급을 쓴다.
+      APP_DOCUMENT_GRADE_TAGGING_URL: ${TAGGING_URL:-}
+      APP_DOCUMENT_GRADE_TAGGING_MODEL: ${TAGGING_MODEL:-}
+      APP_DOCUMENT_GRADE_FALLBACK: ${DOCUMENT_GRADE_FALLBACK:-}
+      APP_DOCUMENT_GRADE_NAMES: ${DOCUMENT_GRADE_NAMES:-}
       # AI 턴의 웹 검색·웹 읽기 도구. 기본 공급자 duckduckgo는 키가 필요 없지만 비공식이라 차단될 수 있다.
       # searxng로 바꾸려면 COMPOSE_PROFILES에 searxng를 넣고 WEB_SEARCH_PROVIDER=searxng로 둔다.
       APP_WEB_ENABLED: ${WEB_TOOLS_ENABLED:-true}

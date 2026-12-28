@@ -30,6 +30,8 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
+import { GradeChip } from '@/components/grade-chip';
+import { GradeDialog } from '@/components/grade-dialog';
 import { Button } from '@/components/ui/button';
 import {
   DropdownMenu,
@@ -50,6 +52,7 @@ import { hoverScrollbar } from '@/lib/hover-scrollbar';
 import { cn } from '@/lib/utils';
 import {
   changeThreadDocument,
+  changeThreadDocumentGrade,
   downloadThreadAttachment,
   downloadThreadDocument,
   downloadThreadOutput,
@@ -59,6 +62,7 @@ import {
   uploadThreadDocument,
   type ThreadDocument,
   type ThreadDocumentAction,
+  type ThreadDocumentGradeChange,
   type ThreadDocumentsListing,
   type ThreadOutput,
 } from '@/lib/api/thread-documents';
@@ -175,6 +179,8 @@ export function ThreadDocumentsProvider({
   // 이유는 위쪽 배너가 알리므로 패널에는 문구를 두지 않고 흐리게 한 채, 마우스를 올리면 title로만 알린다.
   const uploadLimited = useRateLimit().writesLimited;
   const [confirmation, setConfirmation] = useState<string | null>(null);
+  // 등급 변경 창을 연 순간의 문서다. 폴링이 목록을 바꿔도 이 값은 그대로 둔다.
+  const [grading, setGrading] = useState<ThreadDocument | null>(null);
   // 방 문서·출력·채팅 첨부를 탭으로 나눠 한 번에 하나만 보인다. 좁은 패널에 셋을 쌓아 높이를 쪼개면 어느 것도 제대로 안 보여서다.
   const [tab, setTab] = useState<DocumentsTab>('documents');
   const sequence = useRef(0);
@@ -236,6 +242,11 @@ export function ThreadDocumentsProvider({
             ? id
             : null,
         );
+        setGrading((open) =>
+          open && next.documents.some((doc) => doc.id === open.id)
+            ? open
+            : null,
+        );
         setListError('');
         setListLimited(false);
         // 조회가 보여 준 최신 상태를 기준으로 다시 고르게 한다. 실패 뒤 재시도용으로 남긴 요청 UUID를 오래 두면,
@@ -249,6 +260,7 @@ export function ThreadDocumentsProvider({
           setOutputs(null);
           setOutputsDenied(true);
           setConfirmation(null);
+          setGrading(null);
         }
         const limited = rateLimited(cause);
         setListLimited(limited);
@@ -273,6 +285,7 @@ export function ThreadDocumentsProvider({
     setFile(null);
     setTab('documents');
     setConfirmation(null);
+    setGrading(null);
     setListError('');
     setError('');
     setListLimited(false);
@@ -344,6 +357,7 @@ export function ThreadDocumentsProvider({
       await action();
       if (!alive.current || generation !== scope.current) return;
       setConfirmation(null);
+      setGrading(null);
       if (uploaded) {
         setFile(null);
         uploadId.current = null;
@@ -402,6 +416,21 @@ export function ThreadDocumentsProvider({
     });
   }
 
+  function changeGrade(id: string, value: ThreadDocumentGradeChange) {
+    void mutate(async () => {
+      try {
+        await changeThreadDocumentGrade(threadId, id, value);
+      } catch (cause) {
+        // 창이 붙잡은 값이 이미 옛것이라 다시 보내도 같다. 새로 열어 지금 등급과 판정을 보게 한다.
+        if ((cause as { status?: unknown } | null)?.status === 409)
+          throw new Error(
+            '그사이 등급이나 문서 상태가 바뀌었어요. 창을 닫고 다시 열어 확인해 주세요.',
+          );
+        throw cause;
+      }
+    });
+  }
+
   /** 파일을 고르면 바로 등록한다. 실패하면 파일과 등록 UUID를 남겨 "다시 시도"가 같은 요청을 보낸다. */
   function upload(chosen: File, retry = false) {
     if (writing.current) return;
@@ -422,11 +451,11 @@ export function ThreadDocumentsProvider({
   }
 
   const target = listing?.documents.find((doc) => doc.id === confirmation);
-  // 삭제 확인창이 열려 있으면 변경 오류는 확인창 안에 보인다(뒤 화면은 화면 낭독기에서 가려진다).
+  // 삭제 확인창이나 등급 변경 창이 열려 있으면 변경 오류는 그 안에 보인다(뒤 화면은 화면 낭독기에서 가려진다).
   const errors = [
     { key: 'list', message: listError },
     { key: 'outputs', message: outputError },
-    { key: 'action', message: confirmation ? '' : error },
+    { key: 'action', message: confirmation || grading ? '' : error },
   ].filter((entry) => entry.message);
   const total = listing?.documents.length ?? 0;
   const pinned = listing?.documents.filter((doc) => doc.pinned).length ?? 0;
@@ -659,6 +688,7 @@ export function ThreadDocumentsProvider({
                     </p>
                     <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
                       <StatusBadge doc={doc} />
+                      <GradeChip doc={doc} names={listing.gradeNames} />
                       <span className="text-muted-foreground">
                         {Math.ceil(doc.size / 1024)}KB
                         {doc.pinned && doc.status !== 'READY'
@@ -734,6 +764,15 @@ export function ThreadDocumentsProvider({
                         }
                       >
                         원본 내려받기
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        disabled={busy || doc.gradeTargets.length === 0}
+                        onSelect={() => {
+                          setError('');
+                          setGrading(doc);
+                        }}
+                      >
+                        등급 변경
                       </DropdownMenuItem>
                       {doc.canDelete && (
                         <>
@@ -964,6 +1003,24 @@ export function ThreadDocumentsProvider({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+      {grading && listing && (
+        <GradeDialog
+          key={grading.id}
+          doc={grading}
+          names={listing.gradeNames}
+          busy={busy}
+          error={error}
+          onSubmit={(value) => changeGrade(grading.id, value)}
+          onClose={() => {
+            setGrading(null);
+            // 실패한 뒤 닫으면 다시 열 때 옛 등급이 보이지 않게 목록을 바로 다시 읽는다.
+            if (error) {
+              setError('');
+              void refresh().catch(() => {});
+            }
+          }}
+        />
+      )}
     </Context.Provider>
   );
 }

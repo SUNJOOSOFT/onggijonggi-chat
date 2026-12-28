@@ -12,6 +12,7 @@ import com.onggijonggi.api.auth.CurrentActor;
 import com.onggijonggi.api.authz.ThreadScopeFilter;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
@@ -55,9 +56,9 @@ class ThreadDocumentRevisionTest {
 	}
 
 	private void inRoom(String... fileNames) {
-		when(documents.list(eq(room), any())).thenReturn(new ThreadDocumentView.Listing("ACTIVE", true, List.of(fileNames).stream()
-				.map(name -> new ThreadDocumentView(UUID.randomUUID(), name, 1, "READY", false, true, true, false, true, true, false, null))
-				.toList(), List.of()));
+		when(documents.list(eq(room), any(), eq(false))).thenReturn(new ThreadDocumentView.Listing("ACTIVE", true, List.of(fileNames).stream()
+				.map(name -> new ThreadDocumentView(UUID.randomUUID(), name, 1, "READY", false, true, true, false, true, true, false, "PENDING", "PENDING", null, List.of(), null))
+				.toList(), List.of(), Map.of()));
 	}
 
 	@Test

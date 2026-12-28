@@ -91,14 +91,14 @@ class TaggingWorkerTest {
 	void aTaggedRunIsIndexedThenSaved() {
 		TagPrompt.Tags tags = new TagPrompt.Tags("기타", List.of("연차"), "요약");
 		when(tagger.tag(any(RunStore.Job.class))).thenReturn(tags);
-		when(store.saveDone(targets.get(0), tags, "fp")).thenReturn(true);
+		when(store.saveDone(targets.get(0), tags, "fp", settings.permanentRetryDelay())).thenReturn(true);
 		worker.start();
 
 		assertThat(worker.tag(targets.get(0), "fp")).isTrue();
 
 		var order = inOrder(index, store);
 		order.verify(index).write(targets.get(0), tags, "fp");
-		order.verify(store).saveDone(targets.get(0), tags, "fp");
+		order.verify(store).saveDone(targets.get(0), tags, "fp", settings.permanentRetryDelay());
 		verify(index, never()).delete(targets.get(0).document(), 1);
 	}
 
@@ -107,7 +107,7 @@ class TaggingWorkerTest {
 	void aRunRemovedWhileTaggingIsWithdrawnFromTheIndex() {
 		TagPrompt.Tags tags = new TagPrompt.Tags("기타", List.of("연차"), "요약");
 		when(tagger.tag(any(RunStore.Job.class))).thenReturn(tags);
-		when(store.saveDone(targets.get(1), tags, "fp")).thenReturn(false);
+		when(store.saveDone(targets.get(1), tags, "fp", settings.permanentRetryDelay())).thenReturn(false);
 		worker.start();
 
 		assertThat(worker.tag(targets.get(1), "fp")).isTrue();

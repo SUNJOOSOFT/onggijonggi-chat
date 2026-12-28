@@ -57,6 +57,11 @@ spec:
             - {name: APP_RAG_EMBEDDING_MODEL, valueFrom: {secretKeyRef: {name: ogjg-env, key: EMBEDDING_MODEL}}}
             - {name: APP_RAG_SEARCH_API_ENABLED, valueFrom: {secretKeyRef: {name: ogjg-env, key: RAG_SEARCH_API_ENABLED}}}
             - {name: APP_RAG_TAG_ENABLED, valueFrom: {secretKeyRef: {name: ogjg-env, key: RAG_TAG_CHANNEL_ENABLED}}}
+            # 방 문서 등급(#544). 키가 없는 기존 시크릿으로도 뜨게 optional이다(없으면 애플리케이션 기본값).
+            - {name: APP_DOCUMENT_GRADE_TAGGING_URL, valueFrom: {secretKeyRef: {name: ogjg-env, key: TAGGING_URL, optional: true}}}
+            - {name: APP_DOCUMENT_GRADE_TAGGING_MODEL, valueFrom: {secretKeyRef: {name: ogjg-env, key: TAGGING_MODEL, optional: true}}}
+            - {name: APP_DOCUMENT_GRADE_FALLBACK, valueFrom: {secretKeyRef: {name: ogjg-env, key: DOCUMENT_GRADE_FALLBACK, optional: true}}}
+            - {name: APP_DOCUMENT_GRADE_NAMES, valueFrom: {secretKeyRef: {name: ogjg-env, key: DOCUMENT_GRADE_NAMES, optional: true}}}
             - {name: APP_WEB_ENABLED, valueFrom: {secretKeyRef: {name: ogjg-env, key: WEB_TOOLS_ENABLED}}}
             - {name: APP_WEB_SEARCH_PROVIDER, valueFrom: {secretKeyRef: {name: ogjg-env, key: WEB_SEARCH_PROVIDER}}}
             - {name: APP_WEB_SEARXNG_URL, value: "http://searxng:8080"}
