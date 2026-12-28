@@ -31,6 +31,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * Class Name : AgentInstructionPostgresTest.java
@@ -75,6 +76,14 @@ class AgentInstructionPostgresTest {
 	@AfterEach
 	void tearDown() {
 		threads.shutdownNow();
+	}
+
+	/** 답변을 끝낼 때 추적을 함께 저장한다. 모델 이름에 PostgreSQL이 받지 않는 글자가 있어도 저장이 실패해 답이 진행 중으로 남지 않는다. */
+	@Test
+	void anAnswersTraceIsAlwaysStorable() {
+		String trace = new AnswerTrace(Agent.FIN, "m\u0000", null, Map.of("common", 1)).toPylJson(new ObjectMapper());
+
+		assertThat(jdbc.queryForObject("select cast(? as jsonb) ->> 'agent'", String.class, trace)).isEqualTo("fin");
 	}
 
 	// ------------------------------------------------------------------ 저장과 이력

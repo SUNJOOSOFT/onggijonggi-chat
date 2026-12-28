@@ -27,7 +27,7 @@ class MsgHandoffServiceTest {
 	@Test
 	void takesOverAFinishedAgentAnswerWithItsQuestion() {
 		Msg answer = answer(threadId, question.getId());
-		answer.complete("재무로는 괜찮습니다", null, Agent.toPylJson(json, Agent.FIN));
+		answer.complete("재무로는 괜찮습니다", null, new AnswerTrace(Agent.FIN, null, null, null).toPylJson(json));
 
 		Handoff handoff = service.resolveBlocking(threadId, answer.getId());
 
@@ -39,7 +39,7 @@ class MsgHandoffServiceTest {
 	@Test
 	void takesOverAnOldAnswerWithoutItsQuestion() {
 		Msg answer = answer(threadId, null);
-		answer.complete("재무로는 괜찮습니다", null, Agent.toPylJson(json, Agent.FIN));
+		answer.complete("재무로는 괜찮습니다", null, new AnswerTrace(Agent.FIN, null, null, null).toPylJson(json));
 
 		assertThat(service.resolveBlocking(threadId, answer.getId()).messages()).containsExactly(answer);
 	}
@@ -47,7 +47,7 @@ class MsgHandoffServiceTest {
 	/** 저장 중(PENDING)인 답변도 기다리지 않고 참조 없이 보낸다. */
 	@Test
 	void ignoresEverythingElse() {
-		String fin = Agent.toPylJson(json, Agent.FIN);
+		String fin = new AnswerTrace(Agent.FIN, null, null, null).toPylJson(json);
 		Msg elsewhere = answer(UUID.randomUUID(), null);
 		elsewhere.complete("다른 방의 답", null, fin);
 		Msg plainAi = answer(threadId, question.getId());

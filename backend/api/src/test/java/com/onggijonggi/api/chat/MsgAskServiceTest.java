@@ -66,7 +66,7 @@ class MsgAskServiceTest {
 		ObjectMapper json = new ObjectMapper();
 		Msg question = Msg.human(UUID.randomUUID(), threadId, 1L, mbrId, "@FIN 장비 사도 돼?");
 		Msg answer = Msg.pendingAgent(UUID.randomUUID(), threadId, 2L, question.getId());
-		answer.complete("재무로는 괜찮습니다", null, Agent.toPylJson(json, Agent.FIN));
+		answer.complete("재무로는 괜찮습니다", null, new AnswerTrace(Agent.FIN, null, null, null).toPylJson(json));
 		HandoffRef ref = new HandoffRef(answer.getId(), Agent.FIN);
 		Msg msg = Msg.human(msgId, threadId, 3L, mbrId, "법률 관점에서 봐주세요", null, HandoffRef.toPylJson(json, ref));
 		for (Msg stored : List.of(question, answer, msg)) {

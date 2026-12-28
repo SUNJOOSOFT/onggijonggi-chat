@@ -488,7 +488,7 @@ class ThreadConversationToolTest {
 
 	private Msg answer(long seq, String at, Agent agent, String content) {
 		Msg msg = Msg.pendingAgent(UUID.randomUUID(), thread, seq);
-		msg.complete(content, null, Agent.toPylJson(new ObjectMapper(), agent));
+		msg.complete(content, null, new AnswerTrace(agent, null, null, null).toPylJson(new ObjectMapper()));
 		return add(msg, at);
 	}
 

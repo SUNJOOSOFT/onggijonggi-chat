@@ -19,8 +19,8 @@ import tools.jackson.databind.json.JsonMapper;
 /**
  * Class Name : WebLeakGuard.java
  * Description : 웹 검색어·웹 읽기 주소로 사내 문서 내용이 밖으로 나가기 직전의 규칙 검사(이슈 #445 1단계). 턴마다 새로 만든다 —
- *               그 턴 프롬프트에 들어간 문서 근거가 턴마다 다르다. 근거는 둘로 모은다: 모델이 방 문서를 검색해 받은 청크 원문과,
- *               턴 처음부터 프롬프트에 있는 고정 문서의 파일명·요약이다.
+ *               그 턴 프롬프트에 들어간 문서 근거가 턴마다 다르다. 근거는 셋으로 모은다: 모델이 방 문서를 검색해 받은 청크 원문,
+ *               턴 처음부터 프롬프트에 있는 고정 문서의 파일명·요약, 회사 지침(이슈 #534)이다.
  *               막는 것은 네 가지다. ① 문서 근거 글귀가 OVERLAP_CHARS자 이상 이어서 검색어·주소에 들어 있다. ② 주민등록번호·전화번호·
  *               이메일 형태가 있다. ③ 고정 문서의 파일명(확장자 뺀 이름)이 들어 있다. ④ 문서 근거의 짧은 문장(MIN_SENTENCE_CHARS자 이상,
  *               OVERLAP_CHARS자 미만) 하나가 통째로 들어 있다 — 짧은 조항은 문장 전체가 ①의 길이에 못 미쳐, 그대로 옮겨도 통과했다
@@ -86,7 +86,7 @@ public final class WebLeakGuard {
 		this.searchedUrl = searchedUrl;
 	}
 
-	/** 방 문서 근거를 더한다 — 모델이 받은 검색 청크, 프롬프트에 실은 문서 요약. */
+	/** 사내 글을 더한다 — 모델이 받은 검색 청크, 프롬프트에 실은 문서 요약과 회사 지침. */
 	public void addEvidence(String text) {
 		if (text == null) return;
 		String squashed = squash(text);

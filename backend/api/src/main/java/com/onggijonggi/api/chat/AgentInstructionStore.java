@@ -120,7 +120,7 @@ class AgentInstructionStore {
 		});
 	}
 
-	private static String keyOf(Agent agent) {
+	static String keyOf(Agent agent) {
 		return agent == null ? COMMON : agent.key();
 	}
 

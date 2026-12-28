@@ -143,7 +143,7 @@ class MsgHandoffPostgresTest {
 	private UUID answerOf(UUID question, String content) {
 		UUID id = UUID.randomUUID();
 		service.createPendingAgentMessageBlocking(id, nextSeq++, room, question);
-		service.completeBlocking(id, content, null, Agent.toPylJson(new ObjectMapper(), Agent.FIN));
+		service.completeBlocking(id, content, null, new AnswerTrace(Agent.FIN, null, null, null).toPylJson(new ObjectMapper()));
 		return id;
 	}
 

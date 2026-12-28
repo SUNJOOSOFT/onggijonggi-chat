@@ -83,6 +83,9 @@ public class ThreadMessageDispatcher {
 	/** 협업방 대화 구간 읽기(이슈 #531). 없으면(테스트용 생성자) 도구를 붙이지 않는다. */
 	private final ThreadConversationReader conversationReader;
 
+	/** 회사 지침(이슈 #534). 없으면(테스트용 생성자) 지침이 없는 회사로 본다. */
+	private final AgentInstructionStore agentInstructions;
+
 	private final ObjectMapper json;
 
 	private final String modelId;
@@ -171,6 +174,7 @@ public class ThreadMessageDispatcher {
 			CurrentTimeTool currentTimeTool,
 			SpeakerNames speakerNames,
 			ThreadConversationReader conversationReader,
+			AgentInstructionStore agentInstructions,
 			ObjectMapper json,
 			@Value("${app.thread.ai.model:${spring.ai.openai.chat.options.model}}") String modelId,
 			@Value("${app.thread.ai.turn-timeout:120s}") Duration turnTimeout,
@@ -179,7 +183,8 @@ public class ThreadMessageDispatcher {
 			@Value("${app.thread.ai.max-agents-per-message:3}") int maxAgentsPerMessage) {
 		this(roomSessionRegistry, llmChatStreamService, msgPersistenceService, threadDocumentSearch, json, modelId,
 				turnTimeout, maxPendingPerRoom, maxContextMessages, Schedulers.parallel(), webTools.enabled(), documentRevision,
-				documentCreation, agentDefinitions, currentTimeTool, speakerNames, conversationReader, maxAgentsPerMessage);
+				documentCreation, agentDefinitions, currentTimeTool, speakerNames, conversationReader, agentInstructions,
+				maxAgentsPerMessage);
 	}
 
 	/** 웹 도구가 켜진 배포(기본값)로 만든다. */
@@ -228,7 +233,7 @@ public class ThreadMessageDispatcher {
 			SpeakerNames speakerNames, ThreadConversationReader conversationReader) {
 		this(roomSessionRegistry, llmChatStreamService, msgPersistenceService, threadDocumentSearch, json, modelId,
 				turnTimeout, maxPendingPerRoom, maxContextMessages, deadlineScheduler, webEnabled, documentRevision,
-				documentCreation, agentDefinitions, currentTimeTool, speakerNames, conversationReader, 3);
+				documentCreation, agentDefinitions, currentTimeTool, speakerNames, conversationReader, null, 3);
 	}
 
 	ThreadMessageDispatcher(RoomSessionRegistry roomSessionRegistry, LlmChatStreamService llmChatStreamService,
@@ -236,7 +241,8 @@ public class ThreadMessageDispatcher {
 			String modelId, Duration turnTimeout, int maxPendingPerRoom, int maxContextMessages,
 			Scheduler deadlineScheduler, boolean webEnabled, ThreadDocumentRevision documentRevision,
 			ThreadDocumentCreation documentCreation, AgentDefinitions agentDefinitions, CurrentTimeTool currentTimeTool,
-			SpeakerNames speakerNames, ThreadConversationReader conversationReader, int maxAgentsPerMessage) {
+			SpeakerNames speakerNames, ThreadConversationReader conversationReader, AgentInstructionStore agentInstructions,
+			int maxAgentsPerMessage) {
 		if (modelId == null || modelId.isBlank()) {
 			throw new IllegalArgumentException("app.thread.ai.model must not be blank");
 		}
@@ -271,6 +277,7 @@ public class ThreadMessageDispatcher {
 		this.currentTimeTool = currentTimeTool;
 		this.speakerNames = speakerNames;
 		this.conversationReader = conversationReader;
+		this.agentInstructions = agentInstructions;
 		// 방 프레임은 registry의 대기열에서 비동기로 나가 실패를 방송한 자리로 돌려받을 수 없다(이슈 #405) — 실패한
 		// 프레임의 세대를 registry가 알려 주면 그 방의 AI 작업을 실패로 닫는다(예전에 방송이 예외를 던질 때 하던 처리와 같다).
 		roomSessionRegistry.onBroadcastFailure(this::closeAfterBroadcastFailure);
@@ -1026,7 +1033,7 @@ public class ThreadMessageDispatcher {
 				.flatMap(context -> {
 					// 차례로 도는 턴이라, 같은 메시지를 받은 앞 전문가의 답은 이미 모두 들어 있다.
 					List<Msg> seen = withMessages(withHandoff(context, activeTurn.turn.handoff()), activeTurn.turn.answers());
-					return promptMessages(activeTurn.turn, seen, activeTurn.webGuard)
+					return promptMessages(activeTurn, seen)
 							.flatMap(messages -> withDocumentTool(activeTurn, messages))
 							.flatMap(prompt -> withConversationTool(activeTurn, context, seen, prompt))
 							.map(prompt -> withHandoffGuide(activeTurn.turn, context, seen, prompt))
@@ -1230,7 +1237,8 @@ public class ThreadMessageDispatcher {
 	* 문맥 메시지에 붙은 첨부를 읽어 프롬프트를 만든다. 첨부를 못 읽으면 첨부 없이 계속한다 — 문맥 조회
 	* 실패를 빈 문맥으로 넘기는 것(fetchContextOnlyBlocking)과 같은 결이다.
 	*/
-	private Mono<List<ChatMessage>> promptMessages(PendingTurn turn, List<Msg> context, WebLeakGuard webGuard) {
+	private Mono<List<ChatMessage>> promptMessages(ActiveTurn activeTurn, List<Msg> context) {
+		PendingTurn turn = activeTurn.turn;
 		List<UUID> msgIds = context.stream().map(Msg::getId).toList();
 		Mono<Map<UUID, List<MsgFile>>> attachments = Mono.fromCallable(() -> msgPersistenceService.filesByMessageBlocking(msgIds))
 				.subscribeOn(Schedulers.boundedElastic())
@@ -1238,9 +1246,33 @@ public class ThreadMessageDispatcher {
 					log.error("문맥 첨부 조회 실패 threadId={} traceId={}", turn.threadId(), turn.traceId(), e);
 					return Mono.just(Map.of());
 				});
-		return Mono.zip(attachments, speakerNames(turn, context))
-				.doOnNext(found -> guardPromptTexts(webGuard, context, found.getT1(), turn))
-				.map(found -> buildPromptMessages(context, found.getT1(), found.getT2(), turn));
+		return Mono.zip(attachments, speakerNames(turn, context), companyInstructions(activeTurn))
+				.doOnNext(found -> guardPromptTexts(activeTurn.webGuard, context, found.getT1(), turn))
+				.map(found -> buildPromptMessages(context, found.getT1(), found.getT2(), found.getT3(), turn));
+	}
+
+	/**
+	* 이 방 회사의 지금 지침(이슈 #534). 턴을 시작할 때 읽어, 기다리는 동안 저장된 지침도 들어간다. 읽은 값 하나를 시스템 메시지·웹 가드·답변
+	* 추적이 함께 쓴다. 읽지 못하면 지침 없이 답한다.
+	*/
+	private Mono<AgentInstructions> companyInstructions(ActiveTurn activeTurn) {
+		if (agentInstructions == null) {
+			activeTurn.instructions = AgentInstructions.NONE;
+			return Mono.just(AgentInstructions.NONE);
+		}
+		PendingTurn turn = activeTurn.turn;
+		return Mono.fromCallable(() -> agentInstructions.currentBlocking(turn.threadId(), turn.agent()))
+				.subscribeOn(Schedulers.boundedElastic())
+				.doOnNext(found -> {
+					activeTurn.instructions = found;
+					// 회사 내부 글이다. 웹 검색어·주소로 나가지 않게 문서 근거와 똑같이 검사한다.
+					if (found.common() != null) activeTurn.webGuard.addEvidence(found.common().content());
+					if (found.expert() != null) activeTurn.webGuard.addEvidence(found.expert().content());
+				})
+				.onErrorResume(e -> {
+					log.error("회사 지침 조회 실패 — 지침 없이 답한다 threadId={} traceId={}", turn.threadId(), turn.traceId(), e);
+					return Mono.just(AgentInstructions.NONE);
+				});
 	}
 
 	/**
@@ -1532,16 +1564,16 @@ public class ThreadMessageDispatcher {
 	* DIRECT(labels가 null)는 상대가 하나라 이름표 없이 그대로 넘긴다.
 	*/
 	private List<ChatMessage> buildPromptMessages(List<Msg> context, Map<UUID, List<MsgFile>> files,
-			Map<UUID, String> names, PendingTurn turn) {
+			Map<UUID, String> names, AgentInstructions instructions, PendingTurn turn) {
 		SpeakerLabels labels = turn.labels();
 		List<ChatMessage> messages = new ArrayList<>(context.size() + 2);
-		if (labels != null) {
-			// 역할별 페르소나(이슈 #357)는 대화 이력보다 앞에 둬 전체 발화를 그 역할의 관점으로 보게 한다.
-			// 회의록 지시문(이슈 #531)은 누가 불려도 같아야 해서 @AI에도 넣는다. 여럿을 불렀으면 첫 전문가만 회의록을 쓴다(이슈 #548).
-			String guide = conversationReader == null || !turn.earlierAgents().isEmpty() ? SpeakerLabels.GUIDE
-					: SpeakerLabels.GUIDE + "\n\n" + ThreadConversationTool.MINUTES_GUIDE;
-			messages.add(new ChatMessage("system", turn.agent() == null ? guide
-					: guide + "\n\n" + agentDefinitions.get(turn.agent()).systemPrompt()));
+		// 역할별 페르소나(이슈 #357)와 회사 지침(이슈 #534)은 대화 이력보다 앞에 둬 전체 발화를 그 역할의 관점으로 보게 한다.
+		// 회의록 지시문(이슈 #531)은 누가 불려도 같아야 해서 @AI에도 넣는다. 여럿을 불렀으면 첫 전문가만 회의록을 쓴다(이슈 #548).
+		String minutes = conversationReader == null || !turn.earlierAgents().isEmpty() ? null : ThreadConversationTool.MINUTES_GUIDE;
+		String front = FrontSystemPrompt.of(labels != null, minutes,
+				turn.agent() == null ? null : agentDefinitions.get(turn.agent()), instructions);
+		if (front != null) {
+			messages.add(new ChatMessage("system", front));
 		}
 		boolean humanInContext = false;
 		for (Msg msg : context) {
@@ -1979,10 +2011,10 @@ public class ThreadMessageDispatcher {
 			return;
 		}
 		String citationsJson = citationsJson(citations);
-		String agentJson = Agent.toPylJson(json, activeTurn.turn.agent());
+		String traceJson = traceJson(activeTurn);
 		activeTurn.pendingMsgId
 				.flatMap(msgId -> Mono
-						.fromRunnable(() -> msgPersistenceService.completeBlocking(msgId, content, citationsJson, agentJson))
+						.fromRunnable(() -> msgPersistenceService.completeBlocking(msgId, content, citationsJson, traceJson))
 						.subscribeOn(Schedulers.boundedElastic())
 						.doOnError(e -> log.error("agent 메시지 완료 저장 실패 msgId={}", msgId, e)))
 				.onErrorComplete()
@@ -2015,6 +2047,14 @@ public class ThreadMessageDispatcher {
 		return List.copyOf(citations);
 	}
 
+	/** 이 답변이 무엇으로 만들어졌는지(이슈 #534). 끝나는 길마다 저장할 때 만든다. */
+	private String traceJson(ActiveTurn activeTurn) {
+		Agent agent = activeTurn.turn.agent();
+		AgentInstructions instructions = activeTurn.instructions;
+		return new AnswerTrace(agent, modelIdFor(activeTurn.turn), agent == null ? null : agentDefinitions.get(agent).version(),
+				instructions == null ? null : instructions.versions(agent)).toPylJson(json);
+	}
+
 	/** 비어 있으면 null — 재접속 복구(ThreadWebSocketHandler)가 null을 "출처 없음"으로 본다. */
 	private String citationsJson(List<Citation> citations) {
 		if (citations.isEmpty()) return null;
@@ -2030,9 +2070,9 @@ public class ThreadMessageDispatcher {
 		if (!activeTurn.terminalPersisted.compareAndSet(false, true)) {
 			return Mono.empty();
 		}
-		String agentJson = Agent.toPylJson(json, activeTurn.turn.agent());
+		String traceJson = traceJson(activeTurn);
 		return started(activeTurn.pendingMsgId
-				.flatMap(msgId -> Mono.<Void>fromRunnable(() -> msgPersistenceService.failBlocking(msgId, terminalStatus, agentJson))
+				.flatMap(msgId -> Mono.<Void>fromRunnable(() -> msgPersistenceService.failBlocking(msgId, terminalStatus, traceJson))
 						.subscribeOn(Schedulers.boundedElastic())
 						.doOnError(e -> log.error("agent 메시지 실패 저장 실패 msgId={}", msgId, e)))
 				.onErrorComplete());
@@ -2044,9 +2084,9 @@ public class ThreadMessageDispatcher {
 			return;
 		}
 		String partialContent = activeTurn.content.toString();
-		String agentJson = Agent.toPylJson(json, activeTurn.turn.agent());
+		String traceJson = traceJson(activeTurn);
 		activeTurn.pendingMsgId
-				.flatMap(msgId -> Mono.fromRunnable(() -> msgPersistenceService.cancelBlocking(msgId, partialContent, agentJson))
+				.flatMap(msgId -> Mono.fromRunnable(() -> msgPersistenceService.cancelBlocking(msgId, partialContent, traceJson))
 						.subscribeOn(Schedulers.boundedElastic())
 						.doOnError(e -> log.error("agent 메시지 취소 저장 실패 msgId={}", msgId, e)))
 				.onErrorComplete()
@@ -2201,6 +2241,9 @@ public class ThreadMessageDispatcher {
 		/** 이 턴의 대화 구간 읽기 도구(이슈 #531). 모델을 부르기 전에 정하고, 읽은 기록은 답변이 끝날 때 출처가 된다. 1:1이면 null이다. */
 		private volatile ThreadConversationTool conversation;
 
+		/** 이 턴에 들어간 회사 지침(이슈 #534). 읽지 못했거나 읽기 전에 끝났으면 null이다. 중지·실패를 저장하는 스레드도 읽는다. */
+		private volatile AgentInstructions instructions;
+
 		/** 메시지 번호 표시를 지우기 시작할 자리. marksFrom()이 정한다. */
 		private int marksFrom = ModelOutputFilter.NO_MARKS;
 
@@ -2279,7 +2322,7 @@ public class ThreadMessageDispatcher {
 
 		/** 끝난 답을 같은 메시지를 받은 다음 전문가의 문맥에 실을 모양으로 만든다(이슈 #548). */
 		Msg answered(String finished) {
-			answer.complete(finished, null, Agent.toPylJson(json, turn.agent()));
+			answer.complete(finished, null, traceJson(this));
 			return answer;
 		}
 
