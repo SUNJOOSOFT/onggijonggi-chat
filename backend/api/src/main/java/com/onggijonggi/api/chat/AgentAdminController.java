@@ -20,7 +20,7 @@ import reactor.core.publisher.Mono;
  * Class Name : AgentAdminController.java
  * Description : 전문가 지침 관리 API(이슈 #535). `/api/platform/**`이라 PLATFORM_ADMIN만 들어온다(SecurityConfig). 권한 판정(casbin)이
  *               꺼진 배포에서도 쓰므로 프로필을 붙이지 않는다. requestId는 재전송 식별자이고, expectedVersion은 관리자가 보고 고친
- *               버전이다.
+ *               버전이다. 읽기도 요청자를 해석한다 — 토큰의 역할만으로는 비활성이 된 관리자를 막지 못한다.
  */
 @RestController
 @RequestMapping("/api/platform/agents/tenants")
@@ -40,12 +40,12 @@ public class AgentAdminController {
 
 	@GetMapping
 	public Mono<List<AgentAdminView.Tenant>> tenants() {
-		return agents.tenants();
+		return actors.currentActor().flatMap(actor -> agents.tenants());
 	}
 
 	@GetMapping("/{tenantKey}")
 	public Mono<AgentAdminView> overview(@PathVariable String tenantKey) {
-		return agents.overview(tenantKey);
+		return actors.currentActor().flatMap(actor -> agents.overview(tenantKey));
 	}
 
 	@PutMapping("/{tenantKey}/{key}/instruction")
@@ -56,7 +56,7 @@ public class AgentAdminController {
 
 	@GetMapping("/{tenantKey}/{key}/instruction/versions")
 	public Mono<List<AgentAdminView.Version>> versions(@PathVariable String tenantKey, @PathVariable String key) {
-		return agents.versions(tenantKey, key);
+		return actors.currentActor().flatMap(actor -> agents.versions(tenantKey, key));
 	}
 
 	@PostMapping("/{tenantKey}/{key}/instruction/restore")

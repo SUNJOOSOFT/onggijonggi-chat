@@ -7,12 +7,15 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import com.onggijonggi.common.user.AppUser;
+import com.onggijonggi.common.user.AppUserRepository;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Import;
@@ -42,6 +45,8 @@ class AgentAdminHttpTest {
 	private int port;
 	@MockitoBean
 	private AgentAdminService agents;
+	@Autowired
+	private AppUserRepository users;
 
 	private RestTestClient client;
 	private final UUID request = UUID.randomUUID();
@@ -65,6 +70,21 @@ class AgentAdminHttpTest {
 					.expectStatus().isEqualTo(HttpStatus.FORBIDDEN);
 			client.method(method).uri(BASE + path).exchange().expectStatus().isEqualTo(HttpStatus.UNAUTHORIZED);
 		});
+		verifyNoInteractions(agents);
+	}
+
+	/** 토큰은 만료될 때까지 관리자 역할을 들고 있다. 계정이 비활성이 되면 읽기도 바로 막혀야 한다. */
+	@Test
+	void aDeactivatedAdministratorCannotRead() {
+		AppUser retired = new AppUser("agents-retired");
+		retired.deactivate();
+		users.save(retired);
+
+		for (String path : List.of("", "/acme", "/acme/fin/instruction/versions")) {
+			client.get().uri(BASE + path)
+					.header(HttpHeaders.AUTHORIZATION, "Bearer " + TestJwtSupport.signedJwt("agents-retired", List.of("PLATFORM_ADMIN")))
+					.exchange().expectStatus().isEqualTo(HttpStatus.FORBIDDEN);
+		}
 		verifyNoInteractions(agents);
 	}
 
