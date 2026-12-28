@@ -11,6 +11,7 @@ import static org.mockito.Mockito.when;
 import com.onggijonggi.api.auth.CurrentActor;
 import com.onggijonggi.api.authz.RbacBootstrapService;
 import com.onggijonggi.api.authz.WorkspaceAuthorizer;
+import com.onggijonggi.api.rag.MemorySearcher;
 import com.onggijonggi.api.rag.SearchResult;
 import com.onggijonggi.api.rag.StubHttpServer;
 import com.onggijonggi.api.rag.ThreadDocumentSearch;
@@ -20,6 +21,7 @@ import com.onggijonggi.common.chat.domain.ThrMbrRole;
 import com.onggijonggi.common.chat.persistence.ThrMbrRepository;
 import com.onggijonggi.common.chat.persistence.ThrRepository;
 import com.onggijonggi.common.document.ChunkIndexContract;
+import com.onggijonggi.common.document.MemoryIndexContract;
 import com.onggijonggi.common.document.TagIndexContract;
 import java.io.IOException;
 import java.io.InputStream;
@@ -124,6 +126,7 @@ class ThreadDocumentSearchIntegrationTest {
 	}
 
 	@Autowired ThreadDocumentSearch search;
+	@Autowired MemorySearcher memories;
 	@Autowired ThreadDocumentService documents;
 	@Autowired JdbcTemplate jdbc;
 	@Autowired ThrRepository threads;
@@ -176,6 +179,25 @@ class ThreadDocumentSearchIntegrationTest {
 			assertThat(chunk.loc()).isEqualTo("para=1");
 			assertThat(chunk.vectorScore()).isGreaterThan(0.99);
 		});
+	}
+
+	/** 비슷한 기억 검색(#541)의 요청을 실제 색인 매핑이 받아들이는지. 넘긴 id 안에서, 같은 회사·같은 모델의 기준 이상인 것만 찾는다. */
+	@Test void similarMemoriesAreFoundOnlyAmongTheGivenOnesOfTheTenant() throws IOException {
+		recreateIndex("knw_mem_v1", MemoryIndexContract.ALIAS, MemoryIndexContract.MAPPING);
+		UUID same = memory(tenant, "bge-m3", 0), unrelated = memory(tenant, "bge-m3", 1), notGiven = memory(tenant, "bge-m3", 0);
+		UUID otherTenant = memory(UUID.randomUUID(), "bge-m3", 0), otherModel = memory(tenant, "other-model", 0);
+		List<UUID> given = List.of(same, unrelated, otherTenant, otherModel);
+
+		assertThat(memories.similar(tenant, given, "연차 이월은 3월까지다")).containsExactly(same).doesNotContain(notGiven);
+		assertThat(memories.similar(tenant, given, "휴가 이월은 3월까지다")).as("코사인 0.45는 기준 0.85에 못 미친다").isEmpty();
+	}
+
+	private UUID memory(UUID owner, String model, int axis) {
+		UUID id = UUID.randomUUID();
+		es().put().uri("/" + MemoryIndexContract.ALIAS + "/_doc/{id}?refresh=true", id).contentType(MediaType.APPLICATION_JSON)
+				.body(json.writeValueAsBytes(Map.of(MemoryIndexContract.MEM_ID, id.toString(), ChunkIndexContract.TNN_ID, owner.toString(),
+						MemoryIndexContract.FACT, "이월 기한", ChunkIndexContract.EMB, unit(axis), ChunkIndexContract.EMB_MDL, model))).retrieve().toBodilessEntity();
+		return id;
 	}
 
 	@Test void aProperNounFoundOnlyByKeywordIsKeptAndAnUnrelatedQuestionHasNoEvidence() {

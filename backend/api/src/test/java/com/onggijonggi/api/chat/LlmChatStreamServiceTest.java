@@ -126,7 +126,7 @@ class LlmChatStreamServiceTest {
 				mock(WebTools.class));
 
 		service.streamChat(new ChatStreamRequest(UUID.randomUUID(), "test-model", List.of(new ChatMessage("user", "연차")), null, null,
-				null, null, null, null, null, new KnowledgeTool(query -> "근거: " + query))).blockLast();
+				null, null, null, null, null, new KnowledgeTool(query -> "근거: " + query), null)).blockLast();
 
 		assertThat(((ToolCallingChatOptions) received.get().getOptions()).getToolCallbacks())
 				.extracting(tool -> tool.getToolDefinition().name()).containsExactlyInAnyOrder(CurrentTimeTool.NAME, KnowledgeTool.NAME);
@@ -202,6 +202,33 @@ class LlmChatStreamServiceTest {
 		service.streamChat(new ChatStreamRequest(UUID.randomUUID(), "test-model", messages, null)).blockLast();
 		assertThat(((ToolCallingChatOptions) received.get().getOptions()).getToolCallbacks())
 				.extracting(candidate -> candidate.getToolDefinition().name()).doesNotContain(ThreadConversationTool.NAME);
+	}
+
+	/** 기억 저장 도구(이슈 #541)는 문장만 꼭 받고, 붙이지 않는 턴의 모델에는 보이지 않는다. */
+	@Test
+	void attachesTheMemoryToolOnlyWhenTheTurnHasOne() {
+		AtomicReference<Prompt> received = new AtomicReference<>();
+		ChatModel model = mock(ChatModel.class);
+		when(model.getOptions()).thenReturn(ToolCallingChatOptions.builder().build());
+		when(model.stream(any(Prompt.class))).thenAnswer(call -> {
+			received.set(call.getArgument(0));
+			return Flux.empty();
+		});
+		LlmChatStreamService service = new LlmChatStreamService(ChatClient.builder(model), new CurrentTimeTool("Asia/Seoul"), mock(WebTools.class));
+		List<ChatMessage> messages = List.of(new ChatMessage("user", "기억해줘"));
+		SaveMemoryTool memory = new SaveMemoryTool(mock(ThreadMemoryService.class), UUID.randomUUID(), new CurrentActor(UUID.randomUUID(), "kc-1", "황정민"),
+				UUID.randomUUID(), UUID.randomUUID(), null, () -> true, text -> text);
+
+		service.streamChat(new ChatStreamRequest(UUID.randomUUID(), "test-model", messages, null, null, null, null, null, null, null, null, memory)).blockLast();
+		ToolCallback save = ((ToolCallingChatOptions) received.get().getOptions()).getToolCallbacks().stream()
+				.filter(candidate -> candidate.getToolDefinition().name().equals(SaveMemoryTool.NAME)).findFirst().orElseThrow();
+		assertThat(save.getToolDefinition().description()).contains("답변 방식에 대한 요청은 기억으로 남기지 않아요");
+		assertThat(save.getToolDefinition().inputSchema()).containsPattern("\"required\"\\s*:\\s*\\[\\s*\"fact\"\\s*]");
+		assertThat(save.call("{\"fact\":\"하나\"}")).contains("답변이 이미 끝났습니다");
+
+		service.streamChat(new ChatStreamRequest(UUID.randomUUID(), "test-model", messages, null)).blockLast();
+		assertThat(((ToolCallingChatOptions) received.get().getOptions()).getToolCallbacks())
+				.extracting(candidate -> candidate.getToolDefinition().name()).doesNotContain(SaveMemoryTool.NAME);
 	}
 
 	/** 스킬 불러오기 도구(이슈 #539)는 설명을 턴마다 새로 만든 그대로 실리고, 다른 도구처럼 턴의 공통 지점을 지난다. */

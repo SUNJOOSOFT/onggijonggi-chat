@@ -36,7 +36,7 @@ class ThreadMessageQueryServiceNamesTest {
 		when(users.findAllById(any())).thenReturn(List.of(named.user, nameless.user));
 		when(names.displayName("kc-named")).thenReturn(Mono.just(Optional.of("황정민 대리")));
 		when(names.displayName("kc-nameless")).thenReturn(Mono.just(Optional.empty()));
-		ThreadMessageQueryService service = new ThreadMessageQueryService(null, members, users, names, null, null);
+		ThreadMessageQueryService service = new ThreadMessageQueryService(null, members, users, names, null, null, null);
 
 		assertThat(service.namesOf(Arrays.asList(named.memberId, nameless.memberId, null)).block())
 				.containsOnlyKeys(named.memberId).containsEntry(named.memberId, "황정민 대리");
@@ -58,7 +58,7 @@ class ThreadMessageQueryServiceNamesTest {
 		when(names.displayName("kc-slow"))
 				.thenReturn(Mono.<Optional<String>>never().doOnCancel(() -> cancelled.set(true)));
 		when(names.displayName("kc-failing")).thenReturn(Mono.error(new IllegalStateException("db down")));
-		ThreadMessageQueryService service = new ThreadMessageQueryService(null, members, users, names, null, null);
+		ThreadMessageQueryService service = new ThreadMessageQueryService(null, members, users, names, null, null, null);
 
 		StepVerifier.withVirtualTime(() -> service.namesOf(List.of(named.memberId, slow.memberId, failing.memberId)))
 				.thenAwait(Duration.ofSeconds(2))

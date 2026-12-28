@@ -6,8 +6,9 @@ import org.springframework.stereotype.Component;
 
 /**
  * Class Name : WorkspaceKnowledge.java
- * Description : 노드에 활성 서류철이 붙어 있는지 본다(#536). 노드를 비활성화하는 두 길(권한 관리, 배포 설정)이 DB 트리거에 걸리기 전에
- *               함께 쓴다. 두 길 모두 고객사 행을 FOR UPDATE로 잠근 뒤 부르므로, 그 행을 FOR SHARE로 잠그는 서류철 등록·이동과 겹치지 않는다.
+ * Description : 노드에 활성 서류철(#536)이나 유효한 확정 기억(#541)이 붙어 있는지 본다. 노드를 비활성화하는 두 길(권한 관리, 배포 설정)이 DB
+ *               트리거에 걸리기 전에 함께 쓴다. 두 길 모두 고객사 행을 FOR UPDATE로 잠근 뒤 부르므로, 그 행을 FOR SHARE로 잠그는 서류철
+ *               등록·이동, 기억 저장과 겹치지 않는다.
  */
 @Component
 class WorkspaceKnowledge {
@@ -19,7 +20,9 @@ class WorkspaceKnowledge {
 	}
 
 	boolean attachedTo(UUID node) {
-		return Boolean.TRUE.equals(jdbc.queryForObject(
-				"select exists(select 1 from knw_doc where wrk_node_id = ? and status = 'ACTIVE')", Boolean.class, node));
+		return Boolean.TRUE.equals(jdbc.queryForObject("""
+				select exists(select 1 from knw_doc where wrk_node_id = ? and status = 'ACTIVE')
+					or exists(select 1 from knw_mem where wrk_node_id = ? and status = 'CONFIRMED' and (vld_unt is null or vld_unt > now()))""",
+				Boolean.class, node, node));
 	}
 }

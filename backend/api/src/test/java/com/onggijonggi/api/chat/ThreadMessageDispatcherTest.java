@@ -4960,6 +4960,83 @@ class ThreadMessageDispatcherTest {
 				eq("{\"model\":\"test-model\",\"instructions\":{}}"), any());
 	}
 
+	/** 기억 저장 도구(이슈 #541)는 협업방의 첫 전문가에게만 붙는다. 기억을 찾을 수 없는 배포에는 아무에게도 붙지 않는다. */
+	@Test
+	void onlyTheFirstExpertOfACollabMessageCanSaveMemories(@TempDir Path folder) throws Exception {
+		ThreadMemoryService memories = mock(ThreadMemoryService.class);
+		when(memories.enabled()).thenReturn(true);
+		SkillsRoom room = new SkillsRoom(testSkills(folder), memories, request -> Flux.just("답"));
+
+		assertThat(room.ask("@AI 질문").memoryTool()).isNotNull();
+		room.dispatcher.dispatch(command(room.room, "@FIN @LAW 기억해줘"));
+		eventually(() -> assertThat(room.requests).hasSize(3));
+		assertThat(room.requests.get(1).memoryTool()).isNotNull();
+		assertThat(room.requests.get(2).memoryTool()).isNull();
+		room.dispatcher.dispatch(directCommand(room.room, "기억해줘", UUID.randomUUID(), reservedTurn()));
+		eventually(() -> assertThat(room.requests).hasSize(4));
+		assertThat(room.requests.get(3).memoryTool()).as("1:1").isNull();
+
+		SkillsRoom unconfigured = new SkillsRoom(testSkills(folder), mock(ThreadMemoryService.class), request -> Flux.just("답"));
+		assertThat(unconfigured.ask("@FIN 기억해줘").memoryTool()).isNull();
+	}
+
+	/** 확인 문구는 서버가 저장한 사실로 그린다(이슈 #541). 답이 끝났든 중지됐든 실패했든 저장한 기억이 끝 프레임에 실린다. */
+	@Test
+	void theEndFrameCarriesTheMemoriesSavedInTheTurn(@TempDir Path folder) throws Exception {
+		ThreadMemoryService memories = mock(ThreadMemoryService.class);
+		when(memories.enabled()).thenReturn(true);
+		List<ThreadMemoryService.Save> commands = new CopyOnWriteArrayList<>();
+		when(memories.save(any())).thenAnswer(call -> {
+			ThreadMemoryService.Save command = call.getArgument(0);
+			commands.add(command);
+			return new ThreadMemoryService.Outcome(new MemoryView(command.key(), command.mark(), "재무팀", command.fact(), "CONFIRMED", true), List.of(), true);
+		});
+		List<Flux<String>> endings = List.of(Flux.just("답"), Flux.error(new IllegalStateException("gateway failure")), Flux.never());
+		List<ChatAnswerStatus> statuses = List.of(ChatAnswerStatus.DONE, ChatAnswerStatus.FAILED, ChatAnswerStatus.CANCELLED);
+		for (int i = 0; i < endings.size(); i++) {
+			Flux<String> ending = endings.get(i);
+			ChatAnswerStatus status = statuses.get(i);
+			commands.clear();
+			SkillsRoom room = new SkillsRoom(testSkills(folder), memories, request -> {
+				request.memoryTool().saveMemory("기준은 500만 원이다", null, null, null, null);
+				return ending;
+			});
+			UUID turnId = UUID.randomUUID();
+			room.dispatcher.dispatch(command(room.room, "@FIN 기억해줘", turnId));
+			eventually(() -> assertThat(commands).hasSize(1));
+			eventually(() -> assertThat(room.requests.get(0).memoryTool().saved()).hasSize(1));
+			if (status == ChatAnswerStatus.CANCELLED) room.dispatcher.cancel(room.room.threadId, turnId, room.room.participant.subject());
+
+			eventually(() -> assertThat(room.room.frames.stream().filter(ChatAnswerFrame.class::isInstance).map(ChatAnswerFrame.class::cast)
+					.filter(answer -> answer.status() == status)).singleElement().satisfies(answer -> {
+						assertThat(answer.memories()).extracting(MemoryView::fact).containsExactly("기준은 500만 원이다");
+						assertThat(answer.msgId()).isEqualTo(commands.get(0).answerMsg());
+					}));
+			assertThat(commands.get(0).originMsg()).isEqualTo(messageId(room.room, "@FIN 기억해줘"));
+			assertThat(commands.get(0).actor().subject()).isEqualTo(room.room.participant.subject());
+			assertThat(room.requests.get(0).memoryTool().saveMemory("늦은 저장", null, null, null, null)).contains("답변이 이미 끝났습니다");
+		}
+	}
+
+	/** 답이 흐르는 동안 방에 다시 들어와도 이미 저장한 기억을 본다. 취소할 수 있다는 표시는 요청한 사람에게만 준다. */
+	@Test
+	void theSnapshotOfARunningAnswerCarriesTheMemoriesSavedSoFar(@TempDir Path folder) throws Exception {
+		ThreadMemoryService memories = mock(ThreadMemoryService.class);
+		when(memories.enabled()).thenReturn(true);
+		MemoryView memory = new MemoryView(UUID.randomUUID(), "fin", "재무팀", "기준은 500만 원이다", "CONFIRMED", true);
+		when(memories.save(any())).thenReturn(new ThreadMemoryService.Outcome(memory, List.of(), true));
+		SkillsRoom room = new SkillsRoom(testSkills(folder), memories, request -> {
+			request.memoryTool().saveMemory("기준은 500만 원이다", null, null, null, null);
+			return Flux.concat(Flux.just("답"), Flux.never());
+		});
+		room.dispatcher.dispatch(command(room.room, "@FIN 기억해줘"));
+
+		eventually(() -> assertThat(room.dispatcher.snapshotFor(room.room.threadId, room.room.participant.subject())).singleElement()
+				.isInstanceOfSatisfying(ChatAnswerFrame.class, frame -> assertThat(frame.memories()).containsExactly(memory)));
+		assertThat(room.dispatcher.snapshotFor(room.room.threadId, "subject-someone-else")).singleElement()
+				.isInstanceOfSatisfying(ChatAnswerFrame.class, frame -> assertThat(frame.memories()).containsExactly(memory.notCancellable()));
+	}
+
 	/** 공통 회의록 스킬 하나와 재무·법률 스킬 하나씩. */
 	private static SkillDefinitions testSkills(Path folder) throws IOException {
 		writeSkill(folder, "meeting-minutes", "회의록 작성", "common");
@@ -4991,6 +5068,10 @@ class ThreadMessageDispatcherTest {
 		private final ThreadMessageDispatcher dispatcher;
 
 		SkillsRoom(SkillDefinitions skills, java.util.function.Function<ChatStreamRequest, Flux<String>> model) {
+			this(skills, null, model);
+		}
+
+		SkillsRoom(SkillDefinitions skills, ThreadMemoryService memories, java.util.function.Function<ChatStreamRequest, Flux<String>> model) {
 			LlmChatStreamService llm = mock(LlmChatStreamService.class);
 			when(llm.streamChat(any())).thenAnswer(invocation -> {
 				ChatStreamRequest request = invocation.getArgument(0);
@@ -5000,7 +5081,7 @@ class ThreadMessageDispatcherTest {
 			dispatcher = new ThreadMessageDispatcher(room.registry, llm, persistence, noOpDocumentSearch(), new ObjectMapper(),
 					"test-model", Duration.ofSeconds(120), 20, 20, VirtualTimeScheduler.create(), true, null, null,
 					new AgentDefinitions(), skills, null, new CurrentTimeTool("Asia/Seoul"), ids -> Mono.just(Map.of()), conversation(),
-					null, null, null, 3);
+					null, null, null, memories, 3);
 		}
 
 		/** 답이 끝날 때까지 기다린다. */

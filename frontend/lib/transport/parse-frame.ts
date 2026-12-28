@@ -71,6 +71,19 @@ const chatAnswerFrameSchema = z.object({
   askedMsgId: z.string().nullable().optional(),
   // 이슈 #417 — 옛 서버·1:1은 보내지 않거나 null이다.
   createdAt: z.string().nullable().optional(),
+  // 이슈 #541 — 옛 서버는 보내지 않는다.
+  memories: z
+    .array(
+      z.object({
+        id: z.string(),
+        agent: z.string(),
+        nodeName: z.string(),
+        fact: z.string(),
+        status: z.string(),
+        cancellable: z.boolean(),
+      }),
+    )
+    .optional(),
 });
 
 const chatMessageFrameSchema = z.object({

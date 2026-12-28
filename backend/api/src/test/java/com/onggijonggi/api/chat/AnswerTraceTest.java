@@ -45,7 +45,7 @@ class AnswerTraceTest {
 
 		Msg answer = Msg.pendingAgent(UUID.randomUUID(), UUID.randomUUID(), 1);
 		answer.complete("답", null, trace, null);
-		assertThat(json.writeValueAsString(MsgItem.from(answer, null, null, List.of(), null, null, false, null, json)))
+		assertThat(json.writeValueAsString(MsgItem.from(answer, null, null, List.of(), null, null, false, null, List.of(), json)))
 				.contains("\"agent\":\"fin\"").doesNotContain("meeting-minutes").doesNotContain("skills");
 	}
 

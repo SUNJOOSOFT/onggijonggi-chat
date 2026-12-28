@@ -27,6 +27,7 @@
 | `reference` | 참조 |
 | `base` | 기본판 |
 | `before` | 이전 |
+| `call` | 호출 |
 | `category` | 카테고리 |
 | `configuration` | 구성 |
 | `current` | 현재 |
@@ -69,8 +70,11 @@
 | `end` | 종료 |
 | `ended` | 종료됨 |
 | `error` | 오류 |
+| `expiry` | 만료 |
+| `fact` | 사실 |
 | `file` | 파일 |
 | `first` | 첫 |
+| `from` | 시작 |
 | `grade` | 등급 |
 | `hash` | 해시 |
 | `human` | 사람 |
@@ -91,6 +95,7 @@
 | `locked` | 잠김 |
 | `log` | 로그 |
 | `member` | 회원 |
+| `memory` | 기억 |
 | `message` | 메시지 |
 | `model` | 모델 |
 | `name` | 이름 |
@@ -116,6 +121,7 @@
 | `risk` | 위험 |
 | `role` | 역할 |
 | `run` | 실행 |
+| `salt` | 해시에 섞는 값 |
 | `session` | 세션 |
 | `source` | 근거 |
 | `subject` | 주체 식별자 |
@@ -126,9 +132,11 @@
 | `title` | 제목 |
 | `topic` | 안건 |
 | `trace` | 추적 |
+| `until` | 끝나는 때 |
 | `updated` | 수정됨 |
 | `uploaded` | 업로드됨 |
 | `user` | 사용자 |
+| `valid` | 유효 |
 | `verification` | 검사 |
 | `version` | 버전 |
 
@@ -148,6 +156,7 @@
 | `message` | `msg` | 관용어 — 알고리즘은 `mss` |
 | `requester` | `req` | 관용어 — 알고리즘은 `rqs` |
 | `member` | `mbr` | 관용어 — 알고리즘은 `mmb` |
+| `memory` | `mem` | 관용어 — 알고리즘은 `mmr` |
 | `location` | `loc` | 관용어 — 알고리즘은 `lct` |
 | `subject` | `subj` | 관용어 — 알고리즘은 `sbj` |
 | `indexing` | `idx` | 관용어 — 알고리즘은 `ind`로 `indexed`와 충돌 |

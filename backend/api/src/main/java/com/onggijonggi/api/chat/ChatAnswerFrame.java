@@ -55,6 +55,9 @@ import java.util.UUID;
  *                 내보내는 자리(ThreadWebSocketHandler)가 requesterSubject와 받는 사람을 비교해 채운다. 화면은 이것으로
  *                 돌아온 요청자에게 중지 버튼을 띄운다.
  *               requesterSubject는 서버 안에서만 드는 요청자 subject다 — 직렬화하지 않는다.
+ *
+ *               memories는 이 답변이 저장한 기억(이슈 #541)이고 끝 프레임과 방에 들어올 때 받는 지금까지 내용에만 실린다. 저장한 사람은 늘 이 턴의 요청자라, 방 전체가 나눠 받는
+ *               프레임에서는 요청자에게만 취소할 수 있다고 알린다. 노드 관리자는 이력(MsgItem)을 다시 읽을 때 취소할 수 있다고 받는다.
  */
 public record ChatAnswerFrame(
 		UUID threadId,
@@ -73,7 +76,17 @@ public record ChatAnswerFrame(
 		Boolean mine,
 		@JsonIgnore String requesterSubject,
 		UUID askedMsgId,
-		Instant createdAt) implements WsFrame {
+		Instant createdAt,
+		List<MemoryView> memories) implements WsFrame {
+
+	/** 저장한 기억을 싣지 않는 프레임. */
+	public ChatAnswerFrame(UUID threadId, UUID msgId, UUID turnId, String model, long seq, String delta,
+			List<Citation> citations, boolean restrictedResultsOmitted, ChatAnswerStatus status,
+			GroundingNotice groundingNotice, Agent agent, Integer offset, String content, Boolean mine,
+			String requesterSubject, UUID askedMsgId, Instant createdAt) {
+		this(threadId, msgId, turnId, model, seq, delta, citations, restrictedResultsOmitted, status, groundingNotice,
+				agent, offset, content, mine, requesterSubject, askedMsgId, createdAt, List.of());
+	}
 
 	/** askedMsgId·생성 시각을 싣지 않는 프레임. */
 	public ChatAnswerFrame(UUID threadId, UUID msgId, UUID turnId, String model, long seq, String delta,
@@ -97,8 +110,9 @@ public record ChatAnswerFrame(
 		if (requesterSubject == null) {
 			return this;
 		}
+		boolean requester = requesterSubject.equals(subject);
 		return new ChatAnswerFrame(threadId, msgId, turnId, model, seq, delta, citations, restrictedResultsOmitted,
-				status, groundingNotice, agent, offset, content, requesterSubject.equals(subject), requesterSubject, askedMsgId,
-				createdAt);
+				status, groundingNotice, agent, offset, content, requester, requesterSubject, askedMsgId, createdAt,
+				requester ? memories : memories.stream().map(MemoryView::notCancellable).toList());
 	}
 }

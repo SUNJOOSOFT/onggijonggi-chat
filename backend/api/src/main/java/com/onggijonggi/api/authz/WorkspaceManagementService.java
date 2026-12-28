@@ -181,8 +181,9 @@ public class WorkspaceManagementService {
 			for (WorkspaceNode current : subtree) {
 				manage.require(actor.subject(), current);
 				undeclaredNode(declared, current);
-				if (threads.existsByWorkspaceNodeId(current.getId())) throw conflict();
+				// 방보다 먼저 알린다. 기억은 저장한 방에서 취소하므로, 방부터 지우면 취소할 길이 없어진다(#541).
 				if (knowledge.attachedTo(current.getId())) throw RbacStateConflictException.knowledgeAttached();
+				if (threads.existsByWorkspaceNodeId(current.getId())) throw conflict();
 			}
 			for (WorkspaceNode current : subtree) {
 				Map<String, Object> before = nodeSnapshot(current);

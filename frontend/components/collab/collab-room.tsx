@@ -108,6 +108,7 @@ import {
 } from './message-time';
 import { ParticipantActionDialog } from './participant-action-dialog';
 import { PresenceAvatars } from './presence-avatars';
+import { SavedMemories } from './saved-memories';
 import { extendSpeakerOrder, speakerColor } from './speaker-color';
 import { SpeakerColumn, SpeakerDrawer } from './speaker-panel';
 import { useParticipantManager } from './use-participant-manager';
@@ -179,6 +180,7 @@ function PendingAnswerRow({
 /** 사람 메시지는 보낸 사람 이름을, AI 답변은 "AI" 또는 역할별 에이전트 이름을 머리에 달고
  * 배경으로 구분한다(이슈 #357). */
 function MessageRow({
+  threadId,
   message,
   approval,
   onRequestApproval,
@@ -196,6 +198,7 @@ function MessageRow({
   speakerOrder,
   timeVisible = true,
 }: {
+  threadId: string;
   message: RoomMessage;
   /** 이 메시지에 대한 지금의 승인 상태. 승인 흐름에 없으면 null이다(이슈 #416). */
   approval: OriginApproval | null;
@@ -310,6 +313,9 @@ function MessageRow({
             )}
             {activity && <ActivityLine label={activity} className="" />}
             <TerminalStatusNote status={message.terminalStatus} />
+            {message.memories !== undefined && message.memories.length > 0 && (
+              <SavedMemories threadId={threadId} memories={message.memories} />
+            )}
           </>
         ) : (
           <>
@@ -794,6 +800,7 @@ export function CollabRoom({ threadId }: { threadId: string }) {
                     />
                   ) : (
                     <MessageRow
+                      threadId={threadId}
                       timeVisible={showsTime(state.messages, index)}
                       message={entry}
                       mine={self !== null && entry.from?.subject === self}

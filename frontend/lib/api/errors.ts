@@ -19,7 +19,7 @@ export type BffErrorCode =
   | 'IDEMPOTENCY_KEY_CONFLICT' // 409 CORE — 같은 Idempotency-Key에 이전과 다른 요청 내용
   | 'INVITEE_NO_WORKSPACE_ACCESS' // 409 CORE — 초대 대상이 그 방의 워크스페이스를 볼 수 없음
   | 'RBAC_STATE_CONFLICT' // 409 CORE — Workspace·부여 관리가 현재 권한 구성 때문에 거부됨(선언 리소스, 마지막 ADMIN 등)
-  | 'WORKSPACE_HAS_KNOWLEDGE' // 409 CORE — 비활성화하려는 노드나 그 하위 노드에 서류철이 붙어 있음(#536)
+  | 'WORKSPACE_HAS_KNOWLEDGE' // 409 CORE — 비활성화하려는 노드나 그 하위 노드에 서류철이나 확정된 기억이 붙어 있음(#536, #541)
   | 'KNOWLEDGE_DUPLICATE_FILE' // 409 CORE — 그 조직에 내용이 같은 서류철이 이미 있음(#536)
   | 'KNOWLEDGE_PROCESSING' // 409 CORE — 처리 중인 서류철이라 새 버전이나 다시 처리를 받지 않음(#536)
   | 'KNOWLEDGE_NODE_NOT_ATTACHABLE' // 409 CORE — 비활성 조직이라 서류철을 붙일 수 없음(#536)
@@ -42,6 +42,7 @@ export type BffErrorCode =
   | 'TOO_MANY_AGENTS' // WS CORE — 한 메시지에서 부른 전문가가 서버 상한보다 많음. 메시지는 방에 보이고 AI만 답하지 않음(이슈 #548)
   | 'INVALID_ATTACHMENT' // 400·WS CORE — 발화에 실은 첨부가 없거나 이미 쓰였거나 개수 초과
   | 'DOCUMENT_STATE_CONFLICT' // 409 CORE — 방 문서가 잠긴 방·업로드 중·이미 그 상태라 지금은 바꿀 수 없음
+  | 'MEMORY_STATE_CONFLICT' // 409 CORE — 이미 취소·대체됐거나 끝난 기억이라 바꿀 수 없음(#541)
   | 'APPROVAL_ALREADY_PENDING' // 409 CORE — 같은 글에 처리 전인 승인 요청이 이미 있음(#423)
   | 'APPROVER_NOT_ALLOWED' // 409 CORE — 지정한 사람의 직급이 승인권자 규칙에 맞지 않음(#418)
   | 'APPROVER_CHECK_UNAVAILABLE' // 503 CORE — 직급을 읽지 못해 승인권자 규칙을 확인하지 못함(#418)
@@ -81,9 +82,9 @@ const FRIENDLY_BY_CODE: Record<string, string> = {
   // 다시 시도해도 같다 — 배포 설정이 정한 리소스이거나, 마지막 관리자·남은 방·남은 배정을 먼저 정리해야 풀린다.
   RBAC_STATE_CONFLICT:
     '지금 권한 구성으로는 바꿀 수 없어요. 먼저 정리해야 할 항목이 있는지 확인해 주세요.',
-  // 다시 시도해도 같다 — 서류철을 치워야 풀린다(#536). 하위 조직에 붙은 것도 막는다.
+  // 다시 시도해도 같다 — 서류철과 기억을 치워야 풀린다(#536, #541). 하위 조직에 붙은 것도 막는다.
   WORKSPACE_HAS_KNOWLEDGE:
-    '이 조직이나 하위 조직에 서류철이 붙어 있어 비활성화할 수 없어요. 서류철을 다른 조직으로 옮기거나 삭제한 뒤 다시 시도해 주세요.',
+    '이 조직이나 하위 조직에 서류철이나 확정된 기억이 붙어 있어 비활성화할 수 없어요. 서류철은 옮기거나 삭제해 주세요. 기억은 저장한 방에서만 취소할 수 있으니, 방을 지우기 전에 취소해 주세요.',
   // 다시 시도해도 같다 — 다른 파일을 올리거나 다른 조직을 골라야 풀린다.
   KNOWLEDGE_DUPLICATE_FILE:
     '이 조직에 내용이 같은 파일이 이미 있어요. 등록된 서류철을 확인해 주세요.',
@@ -101,6 +102,8 @@ const FRIENDLY_BY_CODE: Record<string, string> = {
   // 남이 먼저 바꿨거나 방이 잠겼다 — 다시 불러오면 지금 할 수 있는 작업이 보인다.
   DOCUMENT_STATE_CONFLICT:
     '방이나 문서 상태가 방금 바뀌었어요. 목록을 새로고침한 뒤 다시 시도해 주세요.',
+  MEMORY_STATE_CONFLICT:
+    '이미 바뀌었거나 끝난 기억이에요. 방을 새로고침해 지금 상태를 확인해 주세요.',
   // 다시 시도해도 같다 — 방이 다시 열려야 풀린다(이슈 #561).
   THREAD_LOCKED: '잠기거나 보관된 방이라 메시지를 보낼 수 없어요.',
   // 같은 글에 대기 중인 요청이 있다 — 그 요청이 승인이나 반려로 끝나야 다시 요청할 수 있어 새로고침만으로는 풀리지 않는다.
