@@ -5,6 +5,7 @@ import com.onggijonggi.api.auth.CurrentActorProvider;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
@@ -42,12 +43,14 @@ public class KnowledgeDocumentController {
 
 	private final CurrentActorProvider actors;
 	private final KnowledgeDocumentService documents;
+	private final AdminNames names;
 	private final int maxFileBytes;
 
-	public KnowledgeDocumentController(CurrentActorProvider actors, KnowledgeDocumentService documents,
+	public KnowledgeDocumentController(CurrentActorProvider actors, KnowledgeDocumentService documents, AdminNames names,
 			@Value("${app.knowledge.max-file-size}") DataSize maxFileSize) {
 		this.actors = actors;
 		this.documents = documents;
+		this.names = names;
 		this.maxFileBytes = Math.toIntExact(maxFileSize.toBytes());
 	}
 
@@ -103,12 +106,16 @@ public class KnowledgeDocumentController {
 
 	@GetMapping("/{documentId}/versions")
 	public Mono<List<KnowledgeDocumentView.Version>> versions(@PathVariable String tenantKey, @PathVariable UUID documentId) {
-		return as(actor -> documents.versions(tenantKey, documentId));
+		return as(actor -> documents.versions(tenantKey, documentId))
+				.flatMap(versions -> names.ofUsers(versions.stream().map(KnowledgeDocumentView.Version::userId).toList())
+						.map(found -> versions.stream().map(version -> version.withUserName(found.get(version.userId()))).toList()));
 	}
 
 	@GetMapping("/{documentId}/history")
 	public Mono<List<KnowledgeDocumentView.Event>> history(@PathVariable String tenantKey, @PathVariable UUID documentId) {
-		return as(actor -> documents.history(tenantKey, documentId));
+		return as(actor -> documents.history(tenantKey, documentId))
+				.flatMap(events -> names.ofUsers(events.stream().map(KnowledgeDocumentView.Event::actorUserId).filter(Objects::nonNull).toList())
+						.map(found -> events.stream().map(event -> event.withActorName(found.get(event.actorUserId()))).toList()));
 	}
 
 	/** 읽기도 이 길로 한다. 요청자를 해석할 때 비활성 계정이 거절된다 — 토큰의 역할만으로는 비활성이 된 관리자를 막지 못한다. */

@@ -1,6 +1,6 @@
 /********************************************************
  파일명 : agents.ts (lib/api)
- 설 명 : AI 전문가의 회사 지침 관리(/admin/agents, 이슈 #535)와 역할 설명 조회의 BFF 호출. 관리 API는 PLATFORM_ADMIN만 부르고
+ 설 명 : AI 전문가의 회사 지침 관리(/admin/knowledge의 [지침] 탭, 이슈 #535)와 역할 설명 조회의 BFF 호출. 관리 API는 PLATFORM_ADMIN만 부르고
  (아니면 403), 역할 설명은 로그인한 사람 누구나 자기 회사 것을 읽는다. 저장·되돌리기는 requestId로 재전송을 가린다.
  *********************************************************/
 
@@ -56,6 +56,7 @@ const TENANTS_PATH = '/api/platform/agents/tenants';
 const tenantPath = (tenantKey: string) =>
   `${TENANTS_PATH}/${encodeURIComponent(tenantKey)}`;
 
+/** 플랫폼 관리자만 읽을 수 있고 권한 기능이 꺼진 배포에도 있어, 사이드바가 관리 메뉴를 보일지도 이것으로 정한다(이슈 #538). */
 export const listAgentTenants = () => rbacRequest<AgentTenant[]>(TENANTS_PATH);
 
 export const fetchAgentInstructions = (tenantKey: string) =>

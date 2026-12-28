@@ -9,10 +9,12 @@ import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import com.onggijonggi.api.auth.CurrentActor;
 import com.onggijonggi.api.authz.DirectManageAuthorizer;
@@ -27,6 +29,7 @@ import com.onggijonggi.common.authz.WorkspaceNodeKind;
 import com.onggijonggi.common.authz.WorkspaceNodeRepository;
 import com.onggijonggi.common.authz.WorkspaceNodeStatus;
 import com.onggijonggi.common.knowledge.KnowledgeRequestConflictException;
+import com.onggijonggi.common.user.AppUserRepository;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -36,6 +39,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Callable;
@@ -64,6 +68,7 @@ import org.springframework.web.server.ResponseStatusException;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
+import reactor.core.publisher.Mono;
 
 /**
  * Class Name : KnowledgeDocumentPostgresTest.java
@@ -97,6 +102,7 @@ class KnowledgeDocumentPostgresTest {
 	@Autowired TenantRepository tenants;
 	@Autowired WorkspaceNodeRepository nodes;
 	@Autowired JdbcTemplate jdbc;
+	@Autowired AppUserRepository users;
 	@MockitoBean ThreadSourceStorage storage;
 	@MockitoBean DirectManageAuthorizer manage;
 	@MockitoBean RbacPolicyRefresh refresh;
@@ -198,6 +204,40 @@ class KnowledgeDocumentPostgresTest {
 		jdbc.update("update tnn set status = 'INACTIVE', inactive_at = now() where id = ?", tenant);
 		status(HttpStatus.NOT_FOUND, () -> service.list(tenantKey, sales));
 		status(HttpStatus.NOT_FOUND, () -> register(sales, SECOND));
+	}
+
+	@Test void theNodeTreeShowsOnlyWhereDocumentsCanBeAttached() {
+		UUID sub = nodes.saveAndFlush(WorkspaceNode.child(tenant, sales, nodes.findById(sales).orElseThrow().getPath(), "sub",
+				WorkspaceNodeKind.WORK, "a-sub", WorkspaceNodeStatus.ACTIVE)).getId();
+		node("closed", WorkspaceNodeStatus.INACTIVE);
+		String otherKey = "t-" + UUID.randomUUID();
+		tenant(otherKey);
+		register(sales, FIRST);
+		register(sales, SECOND);
+		service.delete(tenantKey, register(dev, FIRST).id(), admin, UUID.randomUUID());
+		register(sub, FIRST);
+
+		assertThat(service.nodes(tenantKey)).isEqualTo(new KnowledgeNodesView(10 * 1024 * 1024, List.of(
+				new KnowledgeNodesView.Node(common, null, "공통", true, 0),
+				new KnowledgeNodesView.Node(sub, sales, "a-sub", false, 1),
+				new KnowledgeNodesView.Node(dev, null, "dev", false, 0),
+				new KnowledgeNodesView.Node(sales, null, "sales", false, 2))));
+		assertThat(service.nodes(otherKey).nodes()).as("다른 회사의 노드는 섞이지 않는다").isEmpty();
+
+		status(HttpStatus.NOT_FOUND, () -> service.nodes("없는-회사"));
+		jdbc.update("update tnn set status = 'INACTIVE', inactive_at = now() where id = ?", tenant);
+		status(HttpStatus.NOT_FOUND, () -> service.nodes(tenantKey));
+	}
+
+	/** Keycloak에서 이름을 못 찾은 사람은 빠질 뿐이고 이력은 보인다. */
+	@Test void namesAreFoundByUserAndMissingOnesAreLeftOut() {
+		CurrentActor other = actor();
+		RankedDisplayNames displayNames = mock(RankedDisplayNames.class);
+		when(displayNames.displayName(admin.subject())).thenReturn(Mono.just(Optional.of("황정민 대리")));
+		when(displayNames.displayName(other.subject())).thenReturn(Mono.error(new IllegalStateException("Keycloak 장애")));
+
+		assertThat(new AdminNames(displayNames, users).ofUsers(List.of(admin.userId(), other.userId(), admin.userId())).block())
+				.isEqualTo(Map.of(admin.userId(), "황정민 대리"));
 	}
 
 	@Test void badInputIsRefusedBeforeAnythingIsStored() {

@@ -26,7 +26,7 @@ handoff: [law, sol]
 | `key` | 멘션 키. `sol`·`fin`·`law` 중 하나 |
 | `label` | 화면에 보이는 이름 |
 | `color` | 배지 색(Tailwind 색 이름) |
-| `description` | 한 줄 역할. 회사가 관리 화면(`/admin/agents`)에서 바꾸면 화면에는 그 글이 보인다 |
+| `description` | 한 줄 역할. 회사가 관리 화면(`/admin/knowledge`)에서 바꾸면 화면에는 그 글이 보인다 |
 | `handoff` | 이 전문가의 답변을 넘겨줄 전문가의 `key` 목록. 답변 아래 [LAW에게도 물어보기] 버튼이 이 순서로 보인다 |
 | `categories` | 대화 요약에서 먼저 볼 안건의 분야 목록(이슈 #532). 문서 태깅의 분야 이름과 같게 적는다 |
 

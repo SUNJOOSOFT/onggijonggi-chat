@@ -29,7 +29,9 @@ import org.springframework.http.MediaType;
 import org.springframework.http.client.MultipartBodyBuilder;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.json.JsonCompareMode;
 import org.springframework.test.web.servlet.client.RestTestClient;
+import reactor.core.publisher.Mono;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
@@ -50,6 +52,8 @@ class KnowledgeDocumentHttpTest {
 	private KnowledgeDocumentService documents;
 	@Autowired
 	private AppUserRepository users;
+	@MockitoBean
+	private AdminNames names;
 
 	private RestTestClient client;
 	private final UUID document = UUID.randomUUID();
@@ -90,8 +94,9 @@ class KnowledgeDocumentHttpTest {
 		users.save(retired);
 		String token = "Bearer " + TestJwtSupport.signedJwt("knowledge-retired", List.of("PLATFORM_ADMIN"));
 
-		for (String path : List.of("?nodeId=" + node, "/" + document + "/versions", "/" + document + "/history")) {
-			client.get().uri(BASE + path).header(HttpHeaders.AUTHORIZATION, token).exchange().expectStatus().isEqualTo(HttpStatus.FORBIDDEN);
+		for (String path : List.of(BASE + "?nodeId=" + node, BASE + "/" + document + "/versions", BASE + "/" + document + "/history",
+				"/api/platform/knowledge/tenants/acme/nodes")) {
+			client.get().uri(path).header(HttpHeaders.AUTHORIZATION, token).exchange().expectStatus().isEqualTo(HttpStatus.FORBIDDEN);
 		}
 		client.post().uri(BASE + "/" + document + "/versions/" + version + "/reprocess").header(HttpHeaders.AUTHORIZATION, token)
 				.exchange().expectStatus().isEqualTo(HttpStatus.FORBIDDEN);
@@ -114,23 +119,35 @@ class KnowledgeDocumentHttpTest {
 
 		upload("/" + document + "/versions", "{\"requestId\":\"" + request + "\"}", content).expectStatus().isCreated();
 		verify(documents).replace(eq("acme"), eq(document), any(), eq(request), eq("규정.txt"), eq(content));
+
+		// 브라우저의 FormData는 JSON 조각(Blob)에도 파일 이름을 붙인다.
+		UUID again = UUID.randomUUID();
+		upload("/" + document + "/versions", new ByteArrayResource(("{\"requestId\":\"" + again + "\"}").getBytes(StandardCharsets.UTF_8)) {
+			@Override public String getFilename() { return "blob"; }
+		}, content).expectStatus().isCreated();
+		verify(documents).replace(eq("acme"), eq(document), any(), eq(again), eq("규정.txt"), eq(content));
 	}
 
 	@Test
 	void otherRequestsReachTheirOwnOperation() {
 		when(documents.list("acme", node)).thenReturn(List.of(view()));
-		when(documents.versions("acme", document)).thenReturn(List.of(view().latest()));
+		KnowledgeDocumentView.Version latest = view().latest();
+		UUID mover = UUID.randomUUID();
+		when(documents.versions("acme", document)).thenReturn(List.of(latest));
+		when(names.ofUsers(List.of(latest.userId()))).thenReturn(Mono.just(Map.of(latest.userId(), "황정민 대리")));
+		when(names.ofUsers(List.of(mover))).thenReturn(Mono.just(Map.of()));
 		when(documents.changeAgents(any(), any(), any(), any(), any())).thenReturn(view());
 		when(documents.move(any(), any(), any(), any(), any())).thenReturn(view());
 		var json = JsonMapper.builder().build();
-		when(documents.history("acme", document)).thenReturn(List.of(new KnowledgeDocumentView.Event(17, "NODE_MOVED", UUID.randomUUID(),
+		when(documents.history("acme", document)).thenReturn(List.of(new KnowledgeDocumentView.Event(17, "NODE_MOVED", mover, null,
 				json.readTree("{\"nodeId\":\"옛 노드\"}"), null, Instant.now())));
 
 		get("?nodeId=" + node).expectStatus().isOk().expectBody().jsonPath("$[0].id").isEqualTo(document.toString())
 				.jsonPath("$[0].category").isEqualTo("재무·회계");
-		get("/" + document + "/versions").expectStatus().isOk().expectBody().jsonPath("$[0].seq").isEqualTo(1);
+		get("/" + document + "/versions").expectStatus().isOk().expectBody().jsonPath("$[0].seq").isEqualTo(1)
+				.jsonPath("$[0].userName").isEqualTo("황정민 대리");
 		get("/" + document + "/history").expectStatus().isOk().expectBody()
-				.jsonPath("$[0].before.nodeId").isEqualTo("옛 노드").jsonPath("$[0].after").isEmpty();
+				.jsonPath("$[0].actorName").isEmpty().jsonPath("$[0].before.nodeId").isEqualTo("옛 노드").jsonPath("$[0].after").isEmpty();
 		put("/agents", "{\"requestId\":\"" + request + "\",\"agents\":[\"sol\"]}").expectStatus().isOk();
 		put("/node", "{\"requestId\":\"" + request + "\",\"nodeId\":\"" + node + "\"}").expectStatus().isOk();
 		client.post().uri(BASE + "/" + document + "/versions/" + version + "/reprocess").header(HttpHeaders.AUTHORIZATION, bearer("PLATFORM_ADMIN"))
@@ -142,6 +159,23 @@ class KnowledgeDocumentHttpTest {
 		verify(documents).move(eq("acme"), eq(document), any(), eq(request), eq(node));
 		verify(documents).reprocess("acme", document, version);
 		verify(documents).delete(eq("acme"), eq(document), any(), eq(request));
+	}
+
+	@Test
+	void theNodeTreeIsForPlatformAdministratorsOnlyAndNeedsNoCasbinProfile() {
+		String path = "/api/platform/knowledge/tenants/acme/nodes";
+		UUID common = UUID.randomUUID();
+		when(documents.nodes("acme")).thenReturn(new KnowledgeNodesView(10485760,
+				List.of(new KnowledgeNodesView.Node(common, null, "공통", true, 0), new KnowledgeNodesView.Node(node, common, "영업", false, 3))));
+
+		client.get().uri(path).exchange().expectStatus().isEqualTo(HttpStatus.UNAUTHORIZED);
+		client.get().uri(path).header(HttpHeaders.AUTHORIZATION, bearer("USER")).exchange().expectStatus().isEqualTo(HttpStatus.FORBIDDEN);
+		verifyNoInteractions(documents);
+
+		client.get().uri(path).header(HttpHeaders.AUTHORIZATION, bearer("PLATFORM_ADMIN")).exchange().expectStatus().isOk()
+				.expectBody().json("{\"maxFileBytes\":10485760,\"nodes\":[{\"id\":\"" + common
+						+ "\",\"parentId\":null,\"name\":\"공통\",\"common\":true,\"documentCount\":0},{\"id\":\"" + node + "\",\"parentId\":\"" + common
+						+ "\",\"name\":\"영업\",\"common\":false,\"documentCount\":3}]}", JsonCompareMode.STRICT);
 	}
 
 	@Test
@@ -172,7 +206,7 @@ class KnowledgeDocumentHttpTest {
 				.contentType(MediaType.APPLICATION_JSON).body(body).exchange();
 	}
 
-	private RestTestClient.ResponseSpec upload(String path, String meta, byte[] content) {
+	private RestTestClient.ResponseSpec upload(String path, Object meta, byte[] content) {
 		MultipartBodyBuilder body = new MultipartBodyBuilder();
 		body.part("meta", meta, MediaType.APPLICATION_JSON);
 		body.part("file", new ByteArrayResource(content) {
@@ -184,7 +218,7 @@ class KnowledgeDocumentHttpTest {
 
 	private KnowledgeDocumentView view() {
 		return new KnowledgeDocumentView(document, node, "예산 규정", List.of("common", "fin"), "재무·회계", null,
-				new KnowledgeDocumentView.Version(version, 1, "규정.txt", 6, "PROCESSING", null, UUID.randomUUID(), Instant.now()),
+				new KnowledgeDocumentView.Version(version, 1, "규정.txt", 6, "PROCESSING", null, UUID.randomUUID(), null, Instant.now()),
 				UUID.randomUUID(), Instant.now(), Instant.now());
 	}
 

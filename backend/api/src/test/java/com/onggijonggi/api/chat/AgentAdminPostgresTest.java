@@ -11,6 +11,7 @@ import com.onggijonggi.api.auth.CurrentActor;
 import com.onggijonggi.common.authz.WorkspaceNode;
 import com.onggijonggi.common.knowledge.KnowledgeAuditEntry;
 import com.onggijonggi.common.knowledge.KnowledgeAuditWriter;
+import com.onggijonggi.common.user.AppUserRepository;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.List;
@@ -69,7 +70,8 @@ class AgentAdminPostgresTest {
 	@BeforeEach
 	void setUp() {
 		store = new AgentInstructionStore(jdbc, manager, definitions, new KnowledgeAuditWriter(jdbc, manager));
-		service = new AgentAdminService(jdbc, store, definitions, names, workspaces);
+		service = new AgentAdminService(jdbc, store, definitions,
+				new AdminNames(names, mock(AppUserRepository.class)), workspaces);
 		tenant = newTenant("ACTIVE");
 		tenantId = idOf(tenant);
 		admin = newUser();
