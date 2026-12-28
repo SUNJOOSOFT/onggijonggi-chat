@@ -42,10 +42,10 @@ class SkillDefinitions {
 	private static final Set<String> FIELDS = Set.of("name", "description", "metadata", "license", "compatibility", "allowed-tools");
 
 	private static final Pattern NAME = Pattern.compile("[a-z0-9]+(-[a-z0-9]+)*");
-	private static final int MAX_NAME_LENGTH = 64;
-	private static final int MAX_DESCRIPTION_LENGTH = 1024;
+	static final int MAX_NAME_LENGTH = 64;
+	static final int MAX_DESCRIPTION_LENGTH = 1024;
 
-	private static final String COMMON = "common";
+	static final String COMMON = "common";
 
 	/** 이름순. */
 	private final List<SkillDefinition> definitions;
@@ -95,6 +95,15 @@ class SkillDefinitions {
 		return definitions.stream().filter(skill -> skill.usableBy(agent)).toList();
 	}
 
+	/** 내장 스킬의 이름인가. 조직 스킬(이슈 #540)은 이 이름을 쓸 수 없고, 겹치면 내장 스킬이 쓰인다. */
+	boolean contains(String name) {
+		return definitions.stream().anyMatch(skill -> skill.name().equals(name));
+	}
+
+	static boolean validName(String name) {
+		return name.length() <= MAX_NAME_LENGTH && NAME.matcher(name).matches();
+	}
+
 	private static List<Resource> resources(String pattern) {
 		try {
 			List<Resource> found = new ArrayList<>();
@@ -128,7 +137,7 @@ class SkillDefinitions {
 		if (!name.equals(folder)) {
 			throw broken(document, "name이 폴더 이름과 다르다");
 		}
-		if (name.length() > MAX_NAME_LENGTH || !NAME.matcher(name).matches()) {
+		if (!validName(name)) {
 			throw broken(document, "name은 영문 소문자·숫자·하이픈 " + MAX_NAME_LENGTH + "자까지이고, 하이픈은 글자 사이에 하나씩만 쓴다");
 		}
 		String description = oneLine(document.field("description"));

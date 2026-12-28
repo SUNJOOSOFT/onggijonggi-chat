@@ -84,6 +84,9 @@ public class ThreadMessageDispatcher {
 	/** 내장 스킬(이슈 #539). 없으면(테스트용 생성자) 스킬 도구를 붙이지 않는다. */
 	private final SkillDefinitions skillDefinitions;
 
+	/** 회사가 노드에 붙인 스킬(이슈 #540). 없으면(테스트용 생성자) 내장 스킬만 쓴다. */
+	private final OrganizationSkills organizationSkills;
+
 	/** 서류철 검색(이슈 #537). 없으면(테스트용 생성자) 쓸 수 있는 서류철이 없는 것으로 본다. */
 	private final KnowledgeSearch knowledgeSearch;
 
@@ -143,6 +146,9 @@ public class ThreadMessageDispatcher {
 	/** 문맥에 나오는 사람들의 이름 조회를 기다리는 상한(이슈 #530). 넘기면 이름 없이 답한다. 늦는 사람만 빼는 상한(ThreadMessageQueryService)보다 길어야 한다. */
 	private static final Duration SPEAKER_NAMES_TIMEOUT = Duration.ofSeconds(3);
 
+	/** 조직 스킬 목록(이슈 #540)을 기다리는 상한. 넘기면 내장 스킬만으로 답한다. */
+	private static final Duration ORGANIZATION_SKILLS_TIMEOUT = Duration.ofSeconds(3);
+
 	/**
 	* 웹이 켜진 배포의 UNAVAILABLE 지시에 붙는 규칙 — 요청받고도 도구를 부르지 않거나, 부르지 않고 웹에서 찾은 것처럼
 	* 말하는 경우가 실제로 있었다(이슈 #368). 지시는 모델 재량을 좁힐 뿐 강제하지 못한다.
@@ -194,6 +200,7 @@ public class ThreadMessageDispatcher {
 			WebTools webTools,
 			AgentDefinitions agentDefinitions,
 			SkillDefinitions skillDefinitions,
+			OrganizationSkills organizationSkills,
 			KnowledgeSearch knowledgeSearch,
 			CurrentTimeTool currentTimeTool,
 			SpeakerNames speakerNames,
@@ -210,7 +217,7 @@ public class ThreadMessageDispatcher {
 			@Value("${app.thread.ai.max-agents-per-message:3}") int maxAgentsPerMessage) {
 		this(roomSessionRegistry, llmChatStreamService, msgPersistenceService, threadDocumentSearch, json, modelId,
 				turnTimeout, maxPendingPerRoom, maxContextMessages, Schedulers.parallel(), webTools.enabled(), documentRevision,
-				documentCreation, agentDefinitions, skillDefinitions, knowledgeSearch, currentTimeTool, speakerNames, conversationReader, agentInstructions,
+				documentCreation, agentDefinitions, skillDefinitions, organizationSkills, knowledgeSearch, currentTimeTool, speakerNames, conversationReader, agentInstructions,
 				summaryContext, documentGrades, memories, maxAgentsPerMessage);
 	}
 
@@ -285,7 +292,7 @@ public class ThreadMessageDispatcher {
 			ThreadSummaryContext summaryContext, DocumentGrades documentGrades, int maxAgentsPerMessage) {
 		this(roomSessionRegistry, llmChatStreamService, msgPersistenceService, threadDocumentSearch, json, modelId,
 				turnTimeout, maxPendingPerRoom, maxContextMessages, deadlineScheduler, webEnabled, documentRevision,
-				documentCreation, agentDefinitions, skillDefinitions, knowledgeSearch, currentTimeTool, speakerNames, conversationReader, agentInstructions,
+				documentCreation, agentDefinitions, skillDefinitions, null, knowledgeSearch, currentTimeTool, speakerNames, conversationReader, agentInstructions,
 				summaryContext, documentGrades, null, maxAgentsPerMessage);
 	}
 
@@ -294,7 +301,8 @@ public class ThreadMessageDispatcher {
 			String modelId, Duration turnTimeout, int maxPendingPerRoom, int maxContextMessages,
 			Scheduler deadlineScheduler, boolean webEnabled, ThreadDocumentRevision documentRevision,
 			ThreadDocumentCreation documentCreation, AgentDefinitions agentDefinitions, SkillDefinitions skillDefinitions,
-			KnowledgeSearch knowledgeSearch, CurrentTimeTool currentTimeTool, SpeakerNames speakerNames, ThreadConversationReader conversationReader, AgentInstructionStore agentInstructions,
+			OrganizationSkills organizationSkills, KnowledgeSearch knowledgeSearch, CurrentTimeTool currentTimeTool, SpeakerNames speakerNames,
+			ThreadConversationReader conversationReader, AgentInstructionStore agentInstructions,
 			ThreadSummaryContext summaryContext, DocumentGrades documentGrades, ThreadMemoryService memories, int maxAgentsPerMessage) {
 		if (modelId == null || modelId.isBlank()) {
 			throw new IllegalArgumentException("app.thread.ai.model must not be blank");
@@ -328,6 +336,7 @@ public class ThreadMessageDispatcher {
 		this.documentCreation = documentCreation;
 		this.agentDefinitions = agentDefinitions;
 		this.skillDefinitions = skillDefinitions;
+		this.organizationSkills = organizationSkills;
 		this.knowledgeSearch = knowledgeSearch;
 		this.currentTimeTool = currentTimeTool;
 		this.speakerNames = speakerNames;
@@ -1346,8 +1355,11 @@ public class ThreadMessageDispatcher {
 					log.error("문맥 첨부 조회 실패 threadId={} traceId={}", turn.threadId(), turn.traceId(), e);
 					return Mono.just(Map.of());
 				});
-		return Mono.zip(attachments, speakerNames(turn, context), companyInstructions(activeTurn))
-				.doOnNext(found -> guardPromptTexts(activeTurn.webGuard, context, found.getT1(), turn))
+		return Mono.zip(attachments, speakerNames(turn, context), companyInstructions(activeTurn), organizationSkills(turn))
+				.doOnNext(found -> {
+					guardPromptTexts(activeTurn.webGuard, context, found.getT1(), turn);
+					activeTurn.skills = skillTool(activeTurn, found.getT4());
+				})
 				.map(found -> buildPromptMessages(context, found.getT1(), found.getT2(), found.getT3(), activeTurn));
 	}
 
@@ -1667,13 +1679,35 @@ public class ThreadMessageDispatcher {
 	}
 
 	/**
-	* 이 턴의 스킬 불러오기 도구(이슈 #539). 협업방에만 붙고, 쓸 수 있는 스킬이 없으면 만들지 않는다. 회의록은 첫 전문가만 쓰므로(이슈 #548)
-	* 뒤 전문가에게는 회의록 스킬을 보이지 않는다.
+	* 이 방에서 쓸 수 있는 조직 스킬(이슈 #540). 턴을 시작할 때 한 번 읽는다. 도구를 붙이지 않는 1:1은 읽지 않는다. 읽지 못하거나 늦으면
+	* 내장 스킬만으로 답한다.
 	*/
-	private LoadSkillTool skillTool(PendingTurn turn) {
-		if (skillDefinitions == null || turn.labels() == null) return null;
-		List<SkillDefinition> usable = skillDefinitions.usableBy(turn.agent()).stream()
-				.filter(skill -> turn.earlierAgents().isEmpty() || !skill.name().equals(SkillDefinitions.MEETING_MINUTES)).toList();
+	private Mono<List<SkillDefinition>> organizationSkills(PendingTurn turn) {
+		if (organizationSkills == null || turn.labels() == null) return Mono.just(List.of());
+		return Mono.fromCallable(() -> organizationSkills.usableBlocking(turn.threadId()))
+				.subscribeOn(Schedulers.boundedElastic())
+				.timeout(ORGANIZATION_SKILLS_TIMEOUT, deadlineScheduler)
+				.onErrorResume(e -> {
+					log.error("조직 스킬 조회 실패 — 내장 스킬만으로 답한다 threadId={} traceId={}", turn.threadId(), turn.traceId(), e);
+					return Mono.just(List.of());
+				});
+	}
+
+	/**
+	* 이 턴의 스킬 불러오기 도구(이슈 #539). 협업방에만 붙고, 쓸 수 있는 스킬이 없으면 만들지 않는다. 회의록은 첫 전문가만 쓰므로(이슈 #548)
+	* 뒤 전문가에게는 내장 회의록 스킬을 보이지 않는다. 조직 스킬(이슈 #540)은 내장 스킬 뒤에 온다. 이름이 겹치면 내장 스킬이 쓰이므로, 이
+	* 전문가에게 보이지 않는 내장 스킬과 겹쳐도 뺀다.
+	*/
+	private LoadSkillTool skillTool(ActiveTurn activeTurn, List<SkillDefinition> organization) {
+		PendingTurn turn = activeTurn.turn;
+		if (turn.labels() == null) return null;
+		List<SkillDefinition> usable = new ArrayList<>();
+		if (skillDefinitions != null) {
+			skillDefinitions.usableBy(turn.agent()).stream()
+					.filter(skill -> turn.earlierAgents().isEmpty() || !skill.name().equals(SkillDefinitions.MEETING_MINUTES)).forEach(usable::add);
+		}
+		organization.stream().filter(skill -> skill.usableBy(turn.agent()) && (skillDefinitions == null || !skillDefinitions.contains(skill.name())))
+				.map(skill -> guarded(activeTurn.webGuard, skill)).forEach(usable::add);
 		return usable.isEmpty() ? null : new LoadSkillTool(usable, json);
 	}
 
@@ -1685,6 +1719,17 @@ public class ThreadMessageDispatcher {
 		if (memories == null || turn.labels() == null || !turn.earlierAgents().isEmpty() || !memories.enabled()) return null;
 		return new SaveMemoryTool(memories, turn.threadId(), actorOf(turn), turn.humanMsgId(), answerMsgId, turn.agent(), ended,
 				withoutMarks);
+	}
+
+	/** 조직 스킬은 회사 내부 글이다. 웹 검색어·주소로 나가지 않게, 본문은 모델에 돌려주기 전에 검사 대상에 넣는다. */
+	private static SkillDefinition guarded(WebLeakGuard webGuard, SkillDefinition skill) {
+		webGuard.addEvidence(skill.label());
+		webGuard.addEvidence(skill.description());
+		return new SkillDefinition(skill.name(), skill.label(), skill.description(), skill.common(), skill.experts(), () -> {
+			String body = skill.body().get();
+			webGuard.addEvidence(body);
+			return body;
+		}, skill.version());
 	}
 
 	private static CurrentActor actorOf(PendingTurn turn) {
@@ -2528,8 +2573,9 @@ public class ThreadMessageDispatcher {
 		/** 이 턴의 대화 구간 읽기 도구(이슈 #531). 모델을 부르기 전에 정하고, 읽은 기록은 답변이 끝날 때 출처가 된다. 1:1이면 null이다. */
 		private volatile ThreadConversationTool conversation;
 
-		/** 이 턴의 스킬 불러오기 도구(이슈 #539). 진행 표시와 답변 추적도 여기서 읽는다. 1:1이거나 쓸 수 있는 스킬이 없으면 null이다. */
-		private final LoadSkillTool skills;
+		/** 이 턴의 스킬 불러오기 도구(이슈 #539). 모델을 부르기 전에 정하고, 진행 표시와 답변 추적도 여기서 읽는다. 1:1이거나 쓸 수 있는 스킬이
+		 * 없으면 null이다. */
+		private volatile LoadSkillTool skills;
 
 		/** 이 턴의 기억 저장 도구(이슈 #541). 끝 프레임이 저장한 기억을 여기서 읽는다. 붙이지 않는 턴이면 null이다. */
 		private final SaveMemoryTool memory;
@@ -2739,7 +2785,6 @@ public class ThreadMessageDispatcher {
 
 		ActiveTurn(PendingTurn turn, SeqBlock seqBlock) {
 			this.turn = turn;
-			this.skills = skillTool(turn);
 			this.terminalPersisted = turn.terminalPersisted();
 			this.startedAt = turn.reservedTurn() != null ? turn.reservedTurn().agentCreatedAt() : Instant.now();
 			this.toolExecutions = new TurnToolExecutions(turn.threadId(), turn.traceId(),

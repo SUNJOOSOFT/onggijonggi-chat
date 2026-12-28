@@ -424,8 +424,8 @@ class RbacBootstrapPostgresTest extends PostgresSpringTestBase {
 	}
 
 	@ParameterizedTest
-	@CsvSource({ "knw_doc, ACTIVE", "knw_mem, CONFIRMED" })
-	void reconcileSkipsOnlyTheNodeWithKnowledgeAndAppliesTheRest(String table, String status) throws Exception {
+	@CsvSource({ "knw_doc, ACTIVE, 서류철이나 확정 기억", "knw_mem, CONFIRMED, 서류철이나 확정 기억", "knw_skl, ACTIVE, 스킬" })
+	void reconcileSkipsOnlyTheNodeWithKnowledgeAndAppliesTheRest(String table, String status, String attached) throws Exception {
 		run(new Cfg(key).legacy("ACTIVE", true).takenName("Taken"));
 		Tenant tenant = tenants.findByKey(key).orElseThrow();
 		attachKnowledge(table, status, node(tenant, "legacy").getId());
@@ -437,7 +437,7 @@ class RbacBootstrapPostgresTest extends PostgresSpringTestBase {
 		RbacBootstrapResult skipped = runRaw(yaml);
 
 		assertThat(skipped.failures()).isEmpty();
-		assertThat(skipped.warnings()).filteredOn(warning -> warning.contains("legacy") && warning.contains("서류철이나 확정 기억")).hasSize(1);
+		assertThat(skipped.warnings()).filteredOn(warning -> warning.contains("legacy") && warning.contains(attached)).hasSize(1);
 		assertThat(node(tenant, "legacy").getStatus()).isEqualTo(WorkspaceNodeStatus.ACTIVE);
 		assertThat(node(tenant, "taken").getStatus()).isEqualTo(WorkspaceNodeStatus.INACTIVE);
 		assertThat(tenants.findByKey(key).orElseThrow().getName()).isEqualTo("ACME Korea");

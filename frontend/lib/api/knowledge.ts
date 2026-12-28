@@ -19,6 +19,8 @@ export interface KnowledgeNode {
   common: boolean;
   /** 이 조직에 바로 붙은 서류철 수. 하위 조직의 것은 세지 않는다. */
   documentCount: number;
+  /** 이 조직에 바로 붙은 스킬 수. 사용 안 함인 것도 센다. */
+  skillCount: number;
 }
 
 export interface KnowledgeNodes {
@@ -54,7 +56,7 @@ export interface KnowledgeDocument {
   updatedAt: string;
 }
 
-/** 변경 기록 한 줄. before·after에는 바뀐 속성만 있다. */
+/** 서류철이나 스킬의 변경 기록 한 줄. before·after에는 바뀐 속성만 있다. */
 export interface KnowledgeEvent {
   seq: number;
   action: string;
@@ -68,13 +70,14 @@ export interface KnowledgeEventValues {
   title?: string;
   agents?: KnowledgeMark[];
   version?: number;
+  restoredFrom?: number;
 }
 
 const key = encodeURIComponent;
-const tenantPath = (tenantKey: string) =>
+export const knowledgePath = (tenantKey: string) =>
   `/api/platform/knowledge/tenants/${key(tenantKey)}`;
 const documentPath = (tenantKey: string, id: string) =>
-  `${tenantPath(tenantKey)}/documents/${key(id)}`;
+  `${knowledgePath(tenantKey)}/documents/${key(id)}`;
 
 /** 서버는 meta 조각을 JSON으로 읽는다. 문자열로 넣으면 형식이 없어 거절된다. */
 function upload(meta: unknown, file: File) {
@@ -88,11 +91,11 @@ function upload(meta: unknown, file: File) {
 }
 
 export const fetchKnowledgeNodes = (tenantKey: string) =>
-  rbacRequest<KnowledgeNodes>(`${tenantPath(tenantKey)}/nodes`);
+  rbacRequest<KnowledgeNodes>(`${knowledgePath(tenantKey)}/nodes`);
 
 export const listKnowledgeDocuments = (tenantKey: string, nodeId: string) =>
   rbacRequest<KnowledgeDocument[]>(
-    `${tenantPath(tenantKey)}/documents?nodeId=${key(nodeId)}`,
+    `${knowledgePath(tenantKey)}/documents?nodeId=${key(nodeId)}`,
   );
 
 export const registerKnowledgeDocument = (
@@ -106,7 +109,7 @@ export const registerKnowledgeDocument = (
   file: File,
 ) =>
   rbacRequest<KnowledgeDocument>(
-    `${tenantPath(tenantKey)}/documents`,
+    `${knowledgePath(tenantKey)}/documents`,
     'POST',
     upload(meta, file),
   );

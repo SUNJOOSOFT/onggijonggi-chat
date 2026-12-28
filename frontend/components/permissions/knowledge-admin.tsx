@@ -2,7 +2,7 @@
 
 /********************************************************
  파일명 : knowledge-admin.tsx (components/permissions)
- 설 명 : 전문가 지식 관리 화면(/admin/knowledge, 이슈 #538)의 틀. 회사를 한 번 고르면 [지침]과 [서류철] 탭이 그 회사를 함께 쓴다.
+ 설 명 : 전문가 지식 관리 화면(/admin/knowledge, 이슈 #538)의 틀. 회사를 한 번 고르면 [지침], [서류철], [스킬] 탭이 그 회사를 함께 쓴다.
  탭은 주소(?tab=)에 담는다. 저장하지 않은 글이 있으면 회사나 탭을 바꾸거나 화면을 떠나기 전에 묻는다.
  *********************************************************/
 
@@ -15,6 +15,7 @@ import { type AgentTenant, listAgentTenants } from '@/lib/api/agents';
 import { cn } from '@/lib/utils';
 import { AgentInstructions, type MarkDirty } from './agent-instructions-admin';
 import { KnowledgeDocuments } from './knowledge-documents';
+import { KnowledgeSkills } from './knowledge-skills';
 import { fieldClass, messageOf } from './management-controls';
 
 const LEAVE_QUESTION =
@@ -24,6 +25,7 @@ const LEAVE_QUESTION =
 const TABS = [
   { key: 'instructions', label: '지침' },
   { key: 'documents', label: '서류철' },
+  { key: 'skills', label: '스킬' },
 ] as const;
 type Tab = (typeof TABS)[number]['key'];
 
@@ -154,6 +156,14 @@ export function KnowledgeAdmin() {
               )}
               {tab === 'documents' && (
                 <KnowledgeDocuments key={tenantKey} tenant={tenant} />
+              )}
+              {tab === 'skills' && (
+                <KnowledgeSkills
+                  key={tenantKey}
+                  tenant={tenant}
+                  onDirty={markDirty}
+                  mayLeave={mayLeave}
+                />
               )}
             </div>
           </>

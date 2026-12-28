@@ -6,21 +6,18 @@
  등록·교체·이동·삭제한다. 처리 중인 문서가 있는 동안만 방 문서 화면과 같은 간격으로 다시 읽는다.
  *********************************************************/
 
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { toast } from 'sonner';
+import { useCallback, useEffect, useState } from 'react';
 
 import { Button } from '@/components/ui/button';
 import type { AgentTenant } from '@/lib/api/agents';
 import {
   type KnowledgeDocument,
-  type KnowledgeEvent,
   type KnowledgeMark,
   type KnowledgeNode,
   type KnowledgeNodes,
   type KnowledgeVersion,
   changeKnowledgeAgents,
   deleteKnowledgeDocument,
-  fetchKnowledgeNodes,
   listKnowledgeDocuments,
   listKnowledgeHistory,
   listKnowledgeVersions,
@@ -49,8 +46,11 @@ import {
   RegisterDialog,
   ReplaceDialog,
 } from './knowledge-document-dialogs';
-import { NodeTree, nodePath } from './knowledge-node-tree';
+import { KnowledgeHistory, personOf, timeOf } from './knowledge-history';
+import { NodeScreen, NodeSection } from './knowledge-node-screen';
+import { nodePath } from './knowledge-node-tree';
 import { messageOf } from './management-controls';
+import { useKnowledgeList } from './use-knowledge-list';
 import { useResend } from './use-resend';
 
 const POLL_MS = 10_000;
@@ -61,82 +61,22 @@ const POLL_MS = 10_000;
 const CATEGORY_READS = 6;
 
 export function KnowledgeDocuments({ tenant }: { tenant: AgentTenant }) {
-  const [tree, setTree] = useState<KnowledgeNodes | null>(null);
-  const [error, setError] = useState('');
-  const [selected, setSelected] = useState<KnowledgeNode | null>(null);
-  const sequence = useRef(0);
-
-  const reload = useCallback(async () => {
-    const request = ++sequence.current;
-    try {
-      const result = await fetchKnowledgeNodes(tenant.key);
-      if (request !== sequence.current) return;
-      setTree(result);
-      setError('');
-    } catch (reason) {
-      if (request === sequence.current)
-        setError(messageOf(reason, '조직 목록을 불러오지 못했어요.'));
-    }
-  }, [tenant.key]);
-  useEffect(() => {
-    void reload();
-    return () => {
-      ++sequence.current;
-    };
-  }, [reload]);
-
-  const alert = error && (
-    <div role="alert" className="text-sm">
-      {error}{' '}
-      <Button size="sm" onClick={() => void reload()}>
-        다시 조회
-      </Button>
-    </div>
-  );
-  if (tree === null) return alert || <p>조직을 불러오는 중…</p>;
-  // 그사이 비활성이 된 조직이어도 고른 채로 둔다. 치우면 열린 창과 입력, 서버가 거절한 이유까지 함께 사라진다.
-  const node =
-    tree.nodes.find(({ id }) => id === selected?.id) ?? selected ?? undefined;
   return (
-    <>
-      <p className="rounded-lg bg-muted px-4 py-3 text-sm">
-        사내 규정이나 기준처럼 AI가 답변의 근거로 쓸 문서를 조직에 붙입니다.
-        붙인 조직과 그 하위 조직의 협업방에서 쓰입니다.
-      </p>
-      {alert}
-      <div className="grid gap-5 md:grid-cols-[16rem_1fr]">
-        {tree.nodes.length === 0 ? (
-          <p className="text-sm">활성 상태인 조직이 없습니다.</p>
-        ) : (
-          <nav className="max-h-80 self-start overflow-y-auto rounded-lg border p-2 md:max-h-none">
-            <NodeTree
-              label="서류철을 붙인 조직"
-              nodes={tree.nodes}
-              selected={selected?.id ?? null}
-              onSelect={(id) =>
-                setSelected(tree.nodes.find((each) => each.id === id) ?? null)
-              }
-            />
-          </nav>
-        )}
-        {node ? (
-          <NodeDocuments
-            key={node.id}
-            tenant={tenant}
-            tree={tree}
-            node={node}
-            reloadTree={reload}
-          />
-        ) : (
-          tree.nodes.length > 0 && (
-            <p className="text-sm text-muted-foreground">
-              조직을 고르면 거기 붙은 서류철이 보입니다. 숫자는 그 조직에 바로
-              붙은 서류철 수입니다.
-            </p>
-          )
-        )}
-      </div>
-    </>
+    <NodeScreen
+      tenant={tenant}
+      noun="서류철"
+      intro="사내 규정이나 기준처럼 AI가 답변의 근거로 쓸 문서를 조직에 붙입니다. 붙인 조직과 그 하위 조직의 협업방에서 쓰입니다."
+    >
+      {(node, tree, reloadTree) => (
+        <NodeDocuments
+          key={node.id}
+          tenant={tenant}
+          tree={tree}
+          node={node}
+          reloadTree={reloadTree}
+        />
+      )}
+    </NodeScreen>
   );
 }
 
@@ -160,37 +100,31 @@ function NodeDocuments({
   node: KnowledgeNode;
   reloadTree: () => Promise<void>;
 }) {
-  const [documents, setDocuments] = useState<KnowledgeDocument[] | null>(null);
-  const [listError, setListError] = useState('');
   // 처리가 막 끝난 뒤에 화면을 열어도 카테고리를 기다린다.
   const [categoryReads, setCategoryReads] = useState(CATEGORY_READS);
   const [dialog, setDialog] = useState<OpenDialog | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [failure, setFailure] = useState('');
-  const [notice, setNotice] = useState('');
   const send = useResend();
-  const sequence = useRef(0);
-  const reading = useRef(false);
-  const writing = useRef(false);
-  const section = useRef<HTMLElement>(null);
-  /** 창을 연 버튼이 곧 사라지거나(옮기기·삭제) 처리하는 동안 꺼지는가(새 버전). 그 버튼으로 초점을 돌려도 곧 잃는다. */
-  const leaving = useRef(false);
-  const mounted = useRef(false);
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
-
-  const refresh = useCallback(async () => {
-    const request = ++sequence.current;
-    reading.current = true;
-    try {
-      const result = await listKnowledgeDocuments(tenant.key, node.id);
-      if (request !== sequence.current) return;
-      setDocuments(result);
-      setListError('');
+  const {
+    list: documents,
+    listError,
+    busy,
+    failure,
+    notice,
+    idle,
+    refresh,
+    refreshAll,
+    clear,
+    change,
+    section,
+    returnTo,
+  } = useKnowledgeList({
+    read: useCallback(
+      () => listKnowledgeDocuments(tenant.key, node.id),
+      [tenant.key, node.id],
+    ),
+    unread: '서류철 목록을 불러오지 못했어요.',
+    refusal: (reason) => changeFailure(reason, tree.maxFileBytes),
+    onRead: useCallback((result: KnowledgeDocument[]) => {
       setCategoryReads((left) => {
         if (result.some(isProcessing)) return CATEGORY_READS;
         const waiting = result.some(
@@ -198,25 +132,10 @@ function NodeDocuments({
         );
         return waiting ? Math.max(0, left - 1) : 0;
       });
-    } catch (reason) {
-      if (request !== sequence.current) return;
-      // 볼 수 없게 됐다는 답이면 보이던 목록도 치운다. 그 밖의 실패는 일시적이라 마지막 목록을 둔다.
-      if (
-        reason instanceof RbacApiError &&
-        [401, 403, 404].includes(reason.status)
-      )
-        setDocuments(null);
-      setListError(messageOf(reason, '서류철 목록을 불러오지 못했어요.'));
-    } finally {
-      if (request === sequence.current) reading.current = false;
-    }
-  }, [tenant.key, node.id]);
-  useEffect(() => {
-    void refresh();
-    return () => {
-      ++sequence.current;
-    };
-  }, [refresh]);
+    }, []),
+    onChanged: () => setDialog(null),
+    reloadTree,
+  });
 
   const polling =
     documents !== null && (documents.some(isProcessing) || categoryReads > 0);
@@ -224,7 +143,7 @@ function NodeDocuments({
     if (!polling) return;
     const poll = () => {
       if (document.visibilityState === 'hidden') return;
-      if (!writing.current && !reading.current) void refresh();
+      if (idle()) void refresh();
     };
     const timer = setInterval(poll, POLL_MS);
     document.addEventListener('visibilitychange', poll);
@@ -232,45 +151,10 @@ function NodeDocuments({
       clearInterval(timer);
       document.removeEventListener('visibilitychange', poll);
     };
-  }, [polling, refresh]);
-
-  async function change(
-    title: string,
-    action: () => Promise<unknown>,
-    done: string,
-    leaves = false,
-  ) {
-    if (writing.current) return;
-    writing.current = true;
-    // 바꾸기 전에 읽기 시작한 목록이 바꾼 뒤의 목록을 덮지 않게 한다.
-    ++sequence.current;
-    reading.current = false;
-    setBusy(true);
-    setFailure('');
-    setNotice('');
-    try {
-      await action();
-      leaving.current = leaves;
-      setDialog(null);
-      setNotice(done);
-    } catch (reason) {
-      const text = changeFailure(reason, tree.maxFileBytes);
-      setFailure(text);
-      // 답이 오기 전에 다른 조직이나 화면으로 갔으면 여기 적어도 보이지 않는다.
-      if (!mounted.current) toast.error(`"${title}": ${text}`);
-    } finally {
-      writing.current = false;
-      setBusy(false);
-    }
-    // 거절됐거나 답을 못 받았을 때도 지금 상태를 보여, 무엇이 달라졌는지 알 수 있게 한다.
-    if (mounted.current) void refresh();
-    void reloadTree();
-  }
+  }, [polling, idle, refresh]);
 
   function open(next: OpenDialog) {
-    leaving.current = false;
-    setFailure('');
-    setNotice('');
+    clear();
     setDialog(next);
   }
   // 전문가 표시와 조직은 바꿀 때마다 updatedAt이 달라진다. 넣어 두면 보고 고친 상태가 같을 때만 재전송이 된다(use-resend.ts).
@@ -296,33 +180,16 @@ function NodeDocuments({
     failure,
     onClose: () => {
       setDialog(null);
-      setFailure('');
+      clear();
     },
-    returnTo: (opener: HTMLElement | null) =>
-      leaving.current || !opener?.isConnected ? section.current : opener,
+    returnTo,
   };
   return (
-    <section
-      ref={section}
-      tabIndex={-1}
-      aria-label={`${node.name} 서류철`}
-      className="flex min-w-0 flex-col gap-3 focus:outline-none"
-    >
-      <div className="flex flex-wrap items-center gap-2">
-        <h2 className="min-w-0 flex-1 break-words text-base font-semibold">
-          {nodePath(tree.nodes, node.id)}
-        </h2>
-        <Button
-          size="sm"
-          variant="outline"
-          disabled={busy}
-          onClick={() => {
-            void refresh();
-            void reloadTree();
-          }}
-        >
-          새로고침
-        </Button>
+    <NodeSection
+      noun="서류철"
+      node={node}
+      nodes={tree.nodes}
+      action={
         <Button
           size="sm"
           disabled={busy}
@@ -330,30 +197,15 @@ function NodeDocuments({
         >
           서류철 등록
         </Button>
-      </div>
-      {listError && (
-        <p role="alert" className="text-sm text-destructive">
-          {listError}
-        </p>
-      )}
-      {failure && dialog === null && (
-        <p role="alert" className="text-sm text-destructive">
-          {failure}
-        </p>
-      )}
-      {notice && (
-        <p role="status" className="text-sm">
-          {notice}
-        </p>
-      )}
-      {documents === null && !listError && (
-        <p className="text-sm">서류철을 불러오는 중…</p>
-      )}
-      {documents?.length === 0 && (
-        <p className="text-sm text-muted-foreground">
-          이 조직에 붙은 서류철이 없습니다.
-        </p>
-      )}
+      }
+      busy={busy}
+      onRefresh={refreshAll}
+      listError={listError}
+      failure={dialog === null ? failure : ''}
+      notice={notice}
+      size={documents?.length}
+      ref={section}
+    >
       <ul className="flex flex-col gap-3">
         {documents?.map((item) => (
           <DocumentItem
@@ -427,7 +279,7 @@ function NodeDocuments({
       {dialog?.kind === 'agents' && (
         <MarksDialog
           {...common}
-          document={dialog.document}
+          item={{ noun: '서류철', ...dialog.document }}
           onChange={(agents) => changeAgents(dialog.document, agents)}
         />
       )}
@@ -435,7 +287,7 @@ function NodeDocuments({
         <MoveDialog
           {...common}
           nodes={tree.nodes}
-          document={dialog.document}
+          item={{ noun: '서류철', ...dialog.document }}
           onMove={(nodeId) =>
             void change(
               dialog.document.title,
@@ -462,7 +314,7 @@ function NodeDocuments({
         <DeleteDialog
           {...common}
           nodes={tree.nodes}
-          document={dialog.document}
+          item={{ noun: '서류철', ...dialog.document }}
           onDelete={() =>
             void change(
               dialog.document.title,
@@ -480,7 +332,7 @@ function NodeDocuments({
           }
         />
       )}
-    </section>
+    </NodeSection>
   );
 }
 
@@ -618,86 +470,36 @@ function DocumentItem({
           {open ? '버전과 이력 닫기' : '버전과 이력'}
         </Button>
       </div>
-      {open && <Details tenantKey={tenantKey} nodes={nodes} item={item} />}
+      {open && (
+        <KnowledgeHistory
+          load={() =>
+            Promise.all([
+              listKnowledgeVersions(tenantKey, item.id),
+              listKnowledgeHistory(tenantKey, item.id),
+            ])
+          }
+          revision={[
+            item.updatedAt,
+            item.latest.id,
+            item.latest.status,
+            item.current?.status,
+          ].join()}
+          nodes={nodes}
+        >
+          {(versions) =>
+            versions.map((version) => (
+              <li key={version.id} className="break-words">
+                v{version.seq} · {version.fileName} ·{' '}
+                {personOf(version.userName)} · {timeOf(version.createdAt)} ·{' '}
+                {versionStatus(version, version.id === item.current?.id)}
+              </li>
+            ))
+          }
+        </KnowledgeHistory>
+      )}
     </li>
   );
 }
-
-function Details({
-  tenantKey,
-  nodes,
-  item,
-}: {
-  tenantKey: string;
-  nodes: readonly KnowledgeNode[];
-  item: KnowledgeDocument;
-}) {
-  const [details, setDetails] = useState<{
-    versions: KnowledgeVersion[];
-    events: KnowledgeEvent[];
-  } | null>(null);
-  const [error, setError] = useState('');
-  // 몇 초마다 새로 읽은 목록이 같은 내용이면 다시 읽지 않는다.
-  const state = [
-    item.updatedAt,
-    item.latest.id,
-    item.latest.status,
-    item.current?.status,
-  ].join();
-  // biome-ignore lint/correctness/useExhaustiveDependencies: 문서가 바뀌면 다시 읽는다.
-  useEffect(() => {
-    let alive = true;
-    setError('');
-    Promise.all([
-      listKnowledgeVersions(tenantKey, item.id),
-      listKnowledgeHistory(tenantKey, item.id),
-    ])
-      .then(([versions, events]) => {
-        if (alive) setDetails({ versions, events });
-      })
-      .catch((reason) => {
-        if (alive)
-          setError(messageOf(reason, '버전과 이력을 불러오지 못했어요.'));
-      });
-    return () => {
-      alive = false;
-    };
-  }, [tenantKey, item.id, state]);
-
-  if (error)
-    return (
-      <p role="alert" className="text-destructive">
-        {error}
-      </p>
-    );
-  if (details === null) return <p>버전과 이력을 불러오는 중…</p>;
-  return (
-    <div className="flex flex-col gap-3 border-t pt-3">
-      <h3 className="font-medium">버전</h3>
-      <ol aria-label="버전" className="flex flex-col gap-1">
-        {details.versions.map((version) => (
-          <li key={version.id} className="break-words">
-            v{version.seq} · {version.fileName} · {personOf(version.userName)} ·{' '}
-            {timeOf(version.createdAt)} ·{' '}
-            {versionStatus(version, version.id === item.current?.id)}
-          </li>
-        ))}
-      </ol>
-      <h3 className="font-medium">변경 이력</h3>
-      <ol aria-label="변경 이력" className="flex flex-col gap-1">
-        {details.events.map((event) => (
-          <li key={event.seq} className="break-words">
-            {timeOf(event.createdAt)} · {personOf(event.actorName)} ·{' '}
-            {describeEvent(event, nodes)}
-          </li>
-        ))}
-      </ol>
-    </div>
-  );
-}
-
-const timeOf = (value: string) => new Date(value).toLocaleString('ko-KR');
-const personOf = (name: string | null) => name ?? '이름을 알 수 없는 관리자';
 
 function versionStatus(
   { status, error }: KnowledgeVersion,
@@ -707,25 +509,4 @@ function versionStatus(
   if (status === 'FAILED') return `처리 실패: ${failureReason(error)}`;
   if (status === 'CANCELLED') return '취소됨';
   return current ? '사용 중' : '이전 버전';
-}
-
-function describeEvent(
-  { action, before, after }: KnowledgeEvent,
-  nodes: readonly KnowledgeNode[],
-): string {
-  const place = (id?: string) => (id ? nodePath(nodes, id) : '');
-  switch (action) {
-    case 'REGISTERED':
-      return `등록(${place(after?.nodeId)} · ${markLabels(after?.agents ?? [])})`;
-    case 'VERSION_REPLACED':
-      return `새 버전 올림(v${before?.version} → v${after?.version})`;
-    case 'AGENTS_CHANGED':
-      return `전문가 표시 변경(${markLabels(before?.agents ?? [])} → ${markLabels(after?.agents ?? [])})`;
-    case 'NODE_MOVED':
-      return `옮김(${place(before?.nodeId)} → ${place(after?.nodeId)})`;
-    case 'DELETED':
-      return '삭제';
-    default:
-      return action;
-  }
 }

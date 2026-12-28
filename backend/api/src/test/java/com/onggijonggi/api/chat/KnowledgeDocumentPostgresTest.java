@@ -218,10 +218,10 @@ class KnowledgeDocumentPostgresTest {
 		register(sub, FIRST);
 
 		assertThat(service.nodes(tenantKey)).isEqualTo(new KnowledgeNodesView(10 * 1024 * 1024, List.of(
-				new KnowledgeNodesView.Node(common, null, "공통", true, 0),
-				new KnowledgeNodesView.Node(sub, sales, "a-sub", false, 1),
-				new KnowledgeNodesView.Node(dev, null, "dev", false, 0),
-				new KnowledgeNodesView.Node(sales, null, "sales", false, 2))));
+				new KnowledgeNodesView.Node(common, null, "공통", true, 0, 0),
+				new KnowledgeNodesView.Node(sub, sales, "a-sub", false, 1, 0),
+				new KnowledgeNodesView.Node(dev, null, "dev", false, 0, 0),
+				new KnowledgeNodesView.Node(sales, null, "sales", false, 2, 0))));
 		assertThat(service.nodes(otherKey).nodes()).as("다른 회사의 노드는 섞이지 않는다").isEmpty();
 
 		status(HttpStatus.NOT_FOUND, () -> service.nodes("없는-회사"));

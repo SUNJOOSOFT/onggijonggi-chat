@@ -77,6 +77,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.after;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.doAnswer;
@@ -86,6 +87,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -5037,6 +5039,141 @@ class ThreadMessageDispatcherTest {
 				.isInstanceOfSatisfying(ChatAnswerFrame.class, frame -> assertThat(frame.memories()).containsExactly(memory.notCancellable()));
 	}
 
+	/**
+	* 조직 스킬(이슈 #540)은 내장 스킬 뒤에 받은 순서대로 오고 전문가 규칙은 같다. 내장 스킬과 이름이 겹치면 그 내장 스킬이 이 전문가에게 보이지
+	* 않을 때도 빠진다. 도구가 없는 1:1은 읽지도 않는다.
+	*/
+	@Test
+	void organizationSkillsFollowTheBuiltInOnesAndNeverReplaceThem(@TempDir Path folder) throws Exception {
+		OrganizationSkills organization = mock(OrganizationSkills.class);
+		when(organization.usableBlocking(any())).thenReturn(List.of(organizationSkill("room-only", true), organizationSkill("fin-order", false, Agent.FIN),
+				organizationSkill("law-check", true), organizationSkill("meeting-minutes", true), organizationSkill("all-rooms", true)));
+		SkillsRoom skills = new SkillsRoom(testSkills(folder), organization, request -> Flux.just("답"));
+
+		assertThat(skills.ask("@AI 질문").skillTool().getToolDefinition().description())
+				.endsWith(":\n- meeting-minutes: 설명\n- room-only: room-only의 설명\n- all-rooms: all-rooms의 설명");
+		assertThat(skills.ask("@FIN 질문").skillTool().getToolDefinition().description()).endsWith(
+				":\n- fin-check: 설명\n- meeting-minutes: 설명\n- room-only: room-only의 설명\n- fin-order: fin-order의 설명\n- all-rooms: all-rooms의 설명");
+		verify(organization, times(2)).usableBlocking(skills.room.threadId);
+
+		skills.dispatcher.dispatch(command(skills.room, "@FIN @SOL 회의록 만들어줘"));
+		eventually(() -> assertThat(skills.requests).hasSize(4));
+		assertThat(skills.requests.get(3).skillTool().getToolDefinition().description()).as("뒤 전문가")
+				.endsWith(":\n- room-only: room-only의 설명\n- all-rooms: all-rooms의 설명");
+
+		clearInvocations(organization);
+		skills.dispatcher.dispatch(directCommand(skills.room, "질문", UUID.randomUUID(), reservedTurn()));
+		eventually(() -> assertThat(skills.requests).hasSize(5));
+		assertThat(skills.requests.get(4).skillTool()).isNull();
+		verifyNoInteractions(organization);
+	}
+
+	/** 조직 스킬이 없거나 읽지 못하거나 늦으면 도구는 내장 스킬만 있을 때(이슈 #539)와 글자까지 같다. */
+	@Test
+	void withoutOrganizationSkillsTheToolIsTheBuiltInOne(@TempDir Path folder) throws Exception {
+		SkillDefinitions definitions = testSkills(folder);
+		OrganizationSkills none = mock(OrganizationSkills.class);
+		OrganizationSkills broken = mock(OrganizationSkills.class);
+		when(broken.usableBlocking(any())).thenThrow(new IllegalStateException("db down"));
+		String expected = "정해진 업무 절차(스킬)의 안내를 불러온다. 요청이 아래 스킬의 설명과 맞으면 답을 쓰기 전에 먼저 이 도구를 불러 그 절차를 따른다. "
+				+ "맞는 스킬이 없으면 부르지 않는다.\n쓸 수 있는 스킬:\n- meeting-minutes: 설명";
+		for (OrganizationSkills organization : List.of(none, broken)) {
+			assertThat(new SkillsRoom(definitions, organization, request -> Flux.just("답")).ask("@AI 질문").skillTool().getToolDefinition().description())
+					.isEqualTo(expected);
+		}
+
+		CountDownLatch reading = new CountDownLatch(1);
+		CountDownLatch release = new CountDownLatch(1);
+		OrganizationSkills late = mock(OrganizationSkills.class);
+		when(late.usableBlocking(any())).thenAnswer(invocation -> {
+			reading.countDown();
+			release.await(10, TimeUnit.SECONDS);
+			return List.of(organizationSkill("too-late", true));
+		});
+		SkillsRoom room = new SkillsRoom(definitions, late, request -> Flux.just("답"));
+		try {
+			room.dispatcher.dispatch(command(room.room, "@AI 질문"));
+			assertThat(reading.await(5, TimeUnit.SECONDS)).isTrue();
+			eventually(() -> {
+				room.time.advanceTimeBy(Duration.ofSeconds(3));
+				assertThat(room.requests).hasSize(1);
+			});
+		} finally {
+			release.countDown();
+		}
+		assertThat(room.requests.get(0).skillTool().getToolDefinition().description()).isEqualTo(expected);
+	}
+
+	/**
+	* 조직 스킬의 글은 웹 검색어로 나가지 않는다. 목록에 실린 이름과 설명은 처음부터, 본문은 모델이 받는 때부터 막는다. 내장 스킬의 글은 막지
+	* 않는다. 본문은 부를 때만 읽고, 불러온 버전이 추적에 남는다.
+	*/
+	@Test
+	void organizationSkillTextIsNotSentToTheWeb(@TempDir Path folder) throws Exception {
+		AtomicInteger reads = new AtomicInteger();
+		OrganizationSkills organization = mock(OrganizationSkills.class);
+		when(organization.usableBlocking(any())).thenReturn(List.of(new SkillDefinition("purchase", "지출 품의 기준 확인 절차",
+				"품의서를 쓰거나 결재선을 물을 때 따르는 순서", true, Set.of(), () -> {
+					reads.incrementAndGet();
+					return "삼백만 원을 넘으면 본부장 전결로 올린다.\n그 밖은 팀장이 정한다.";
+				}, "id-1:4")));
+		List<String> searched = new CopyOnWriteArrayList<>();
+		SkillsRoom skills = new SkillsRoom(testSkills(folder), organization, request -> {
+			assertThat(reads).as("부르기 전").hasValue(0);
+			searched.add(search(request, "지출 품의 기준 확인 절차 예시"));
+			searched.add(search(request, "품의서를 쓰거나 결재선을 물을 때 따르는 순서"));
+			searched.add(search(request, "삼백만 원을 넘으면 본부장 전결로 올린다"));
+			loadSkill(request, "purchase");
+			searched.add(search(request, "삼백만 원을 넘으면 본부장 전결로 올린다"));
+			loadSkill(request, "meeting-minutes");
+			searched.add(search(request, "meeting-minutes 본문"));
+			return Flux.just("답");
+		});
+
+		skills.ask("@AI 품의 부탁");
+
+		assertThat(searched).extracting(result -> result.contains("웹으로 보내지 않았다")).containsExactly(true, true, false, true, false);
+		assertThat(reads).hasValue(1);
+		verify(skills.persistence, timeout(1000)).completeBlocking(any(), eq("답"), any(), contains("\"skills\":{\"purchase\":\"id-1:4\","), any());
+	}
+
+	/** 본문을 읽는 데 오래 걸려도 중지는 바로 끝나고, 모델이 받지 못한 스킬은 추적에 남지 않는다. */
+	@Test
+	void aSlowSkillBodyDoesNotHoldUpAStop(@TempDir Path folder) throws Exception {
+		CountDownLatch reading = new CountDownLatch(1);
+		CountDownLatch release = new CountDownLatch(1);
+		OrganizationSkills organization = mock(OrganizationSkills.class);
+		when(organization.usableBlocking(any())).thenReturn(List.of(new SkillDefinition("purchase", "품의", "설명", true, Set.of(), () -> {
+			reading.countDown();
+			try {
+				release.await(10, TimeUnit.SECONDS);
+			} catch (InterruptedException interrupted) {
+				// 중지가 이 스레드를 깨운다. 본문을 돌려주면 모델이 받은 것으로 남는다.
+				throw new IllegalStateException(interrupted);
+			}
+			return "본문";
+		}, "id-1:1")));
+		SkillsRoom skills = new SkillsRoom(testSkills(folder), organization,
+				request -> Mono.fromRunnable(() -> loadSkill(request, "purchase")).subscribeOn(Schedulers.boundedElastic()).thenMany(Flux.never()));
+		UUID turnId = UUID.randomUUID();
+		try {
+			skills.dispatcher.dispatch(command(skills.room, "@AI 품의", turnId));
+			assertThat(reading.await(5, TimeUnit.SECONDS)).isTrue();
+			skills.dispatcher.cancel(skills.room.threadId, turnId, skills.room.participant.subject());
+			verify(skills.persistence, timeout(1000)).cancelBlocking(any(), eq(""), eq("{\"model\":\"test-model\",\"instructions\":{}}"), any());
+		} finally {
+			release.countDown();
+		}
+	}
+
+	private static SkillDefinition organizationSkill(String name, boolean common, Agent... experts) {
+		return new SkillDefinition(name, name + "의 이름", name + "의 설명", common, Set.of(experts), name + "의 본문", "id:1");
+	}
+
+	private static String search(ChatStreamRequest request, String query) {
+		return request.toolExecutions().wrap(new ToolCallback[] { fakeTool("webSearch") })[0].call("{\"query\":\"" + query + "\"}");
+	}
+
 	/** 공통 회의록 스킬 하나와 재무·법률 스킬 하나씩. */
 	private static SkillDefinitions testSkills(Path folder) throws IOException {
 		writeSkill(folder, "meeting-minutes", "회의록 작성", "common");
@@ -5059,6 +5196,8 @@ class ThreadMessageDispatcherTest {
 	/** 내장 스킬이 있는 방. 모델은 받은 요청으로 model이 돌려주는 답을 흘린다. */
 	private static final class SkillsRoom {
 
+		private final VirtualTimeScheduler time = VirtualTimeScheduler.create();
+
 		private final TestRoom room = new TestRoom();
 
 		private final MsgPersistenceService persistence = instructedPersistence(room);
@@ -5068,10 +5207,19 @@ class ThreadMessageDispatcherTest {
 		private final ThreadMessageDispatcher dispatcher;
 
 		SkillsRoom(SkillDefinitions skills, java.util.function.Function<ChatStreamRequest, Flux<String>> model) {
-			this(skills, null, model);
+			this(skills, null, null, model);
 		}
 
 		SkillsRoom(SkillDefinitions skills, ThreadMemoryService memories, java.util.function.Function<ChatStreamRequest, Flux<String>> model) {
+			this(skills, null, memories, model);
+		}
+
+		SkillsRoom(SkillDefinitions skills, OrganizationSkills organization, java.util.function.Function<ChatStreamRequest, Flux<String>> model) {
+			this(skills, organization, null, model);
+		}
+
+		private SkillsRoom(SkillDefinitions skills, OrganizationSkills organization, ThreadMemoryService memories,
+				java.util.function.Function<ChatStreamRequest, Flux<String>> model) {
 			LlmChatStreamService llm = mock(LlmChatStreamService.class);
 			when(llm.streamChat(any())).thenAnswer(invocation -> {
 				ChatStreamRequest request = invocation.getArgument(0);
@@ -5079,8 +5227,8 @@ class ThreadMessageDispatcherTest {
 				return model.apply(request);
 			});
 			dispatcher = new ThreadMessageDispatcher(room.registry, llm, persistence, noOpDocumentSearch(), new ObjectMapper(),
-					"test-model", Duration.ofSeconds(120), 20, 20, VirtualTimeScheduler.create(), true, null, null,
-					new AgentDefinitions(), skills, null, new CurrentTimeTool("Asia/Seoul"), ids -> Mono.just(Map.of()), conversation(),
+					"test-model", Duration.ofSeconds(120), 20, 20, time, true, null, null,
+					new AgentDefinitions(), skills, organization, null, new CurrentTimeTool("Asia/Seoul"), ids -> Mono.just(Map.of()), conversation(),
 					null, null, null, memories, 3);
 		}
 
@@ -5198,6 +5346,7 @@ class ThreadMessageDispatcherTest {
 		graded.agents.reply(0, "답");
 
 		assertThat(graded.stored("답")).isEqualTo(graded(normal, Grade.NORMAL, pending, null, secret, Grade.SECRET));
+		eventually(() -> assertThat(graded.agents.ended()).hasSize(1));
 		assertThat(graded.agents.ended().get(0).citations()).extracting(Citation::docId, Citation::grade)
 				.containsExactly(tuple(normal.toString(), "NORMAL"), tuple(pending.toString(), "PENDING"));
 	}
@@ -5229,6 +5378,7 @@ class ThreadMessageDispatcherTest {
 		graded.agents.reply(0, "답");
 
 		assertThat(graded.stored("답")).isEqualTo("{\"grade\":\"SECRET\",\"docs\":{\"" + document + "\":null}}");
+		eventually(() -> assertThat(graded.agents.ended()).hasSize(1));
 		assertThat(graded.agents.ended().get(0)).satisfies(done -> {
 			assertThat(done.status()).isEqualTo(ChatAnswerStatus.DONE);
 			assertThat(done.citations()).extracting(Citation::grade).containsOnlyNulls();

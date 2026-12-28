@@ -13,8 +13,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { SidebarToggle } from '@/components/sidebar-toggle';
 import { Button } from '@/components/ui/button';
 import {
-  type PermissionsOverview,
   PermissionsApiError,
+  type PermissionsOverview,
   fetchPermissionsOverview,
 } from '@/lib/api/permissions';
 

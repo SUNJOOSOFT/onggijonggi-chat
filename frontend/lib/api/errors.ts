@@ -20,9 +20,19 @@ export type BffErrorCode =
   | 'INVITEE_NO_WORKSPACE_ACCESS' // 409 CORE — 초대 대상이 그 방의 워크스페이스를 볼 수 없음
   | 'RBAC_STATE_CONFLICT' // 409 CORE — Workspace·부여 관리가 현재 권한 구성 때문에 거부됨(선언 리소스, 마지막 ADMIN 등)
   | 'WORKSPACE_HAS_KNOWLEDGE' // 409 CORE — 비활성화하려는 노드나 그 하위 노드에 서류철이나 확정된 기억이 붙어 있음(#536, #541)
+  | 'WORKSPACE_HAS_SKILL' // 409 CORE — 비활성화하려는 노드나 그 하위 노드에 사용 중인 스킬이 붙어 있음(#540)
   | 'KNOWLEDGE_DUPLICATE_FILE' // 409 CORE — 그 조직에 내용이 같은 서류철이 이미 있음(#536)
   | 'KNOWLEDGE_PROCESSING' // 409 CORE — 처리 중인 서류철이라 새 버전이나 다시 처리를 받지 않음(#536)
   | 'KNOWLEDGE_NODE_NOT_ATTACHABLE' // 409 CORE — 비활성 조직이라 서류철을 붙일 수 없음(#536)
+  | 'SKILL_VERSION_CONFLICT' // 409 CORE — 보고 고친 스킬 버전 뒤에 다른 관리자의 저장이 있음(#540)
+  | 'SKILL_STATE_CONFLICT' // 409 CORE — 스킬이 이미 그 상태이거나 초안이라 바꿀 수 없음(#540)
+  | 'SKILL_NAME_TAKEN' // 409 CORE — 회사에 이름이 같은 스킬이 있음(#540)
+  | 'SKILL_NAME_RESERVED' // 409 CORE — 제품 기본 스킬의 이름임(#540)
+  | 'SKILL_NODE_NOT_ATTACHABLE' // 409 CORE — 비활성 조직이라 스킬을 붙이거나 켤 수 없음(#540)
+  | 'SKILL_NAME_INVALID' // 400 CORE — 스킬 이름이 규칙에 맞지 않음(#540)
+  | 'SKILL_LABEL_INVALID' // 400 CORE — 스킬의 보이는 이름이 비었거나 길거나 한 줄이 아님(#540)
+  | 'SKILL_DESCRIPTION_INVALID' // 400 CORE — 스킬 설명이 비었거나 길거나 한 줄이 아님(#540)
+  | 'SKILL_BODY_INVALID' // 400 CORE — 스킬 본문이 비었거나 길거나 저장할 수 없는 문자가 있음(#540)
   | 'INSTRUCTION_VERSION_CONFLICT' // 409 CORE — 보고 고친 지침 버전 뒤에 다른 관리자의 저장이 있음(#535)
   | 'INSTRUCTION_TOO_LONG' // 400 CORE — 지침이 글자 수 상한을 넘음(#535)
   | 'INSTRUCTION_INVALID_CHARACTER' // 400 CORE — 지침에 저장할 수 없는 문자(NUL)가 있음(#535)
@@ -85,6 +95,9 @@ const FRIENDLY_BY_CODE: Record<string, string> = {
   // 다시 시도해도 같다 — 서류철과 기억을 치워야 풀린다(#536, #541). 하위 조직에 붙은 것도 막는다.
   WORKSPACE_HAS_KNOWLEDGE:
     '이 조직이나 하위 조직에 서류철이나 확정된 기억이 붙어 있어 비활성화할 수 없어요. 서류철은 옮기거나 삭제해 주세요. 기억은 저장한 방에서만 취소할 수 있으니, 방을 지우기 전에 취소해 주세요.',
+  // 다시 시도해도 같다 — 스킬을 치우거나 꺼야 풀린다(#540).
+  WORKSPACE_HAS_SKILL:
+    '이 조직이나 하위 조직에 사용 중인 스킬이 붙어 있어 비활성화할 수 없어요. 스킬을 사용 안 함으로 바꾸거나 다른 조직으로 옮기거나 삭제한 뒤 다시 시도해 주세요.',
   // 다시 시도해도 같다 — 다른 파일을 올리거나 다른 조직을 골라야 풀린다.
   KNOWLEDGE_DUPLICATE_FILE:
     '이 조직에 내용이 같은 파일이 이미 있어요. 등록된 서류철을 확인해 주세요.',
@@ -92,6 +105,25 @@ const FRIENDLY_BY_CODE: Record<string, string> = {
     '이 문서를 처리하는 중이에요. 처리가 끝난 뒤 다시 시도해 주세요.',
   KNOWLEDGE_NODE_NOT_ATTACHABLE:
     '이 조직에는 서류철을 붙일 수 없어요. 비활성화됐는지 확인하고 다른 조직을 골라 주세요.',
+  SKILL_VERSION_CONFLICT:
+    '다른 관리자가 먼저 저장했어요. 바뀐 글을 확인한 뒤 다시 시도해 주세요.',
+  SKILL_STATE_CONFLICT:
+    '스킬 상태가 방금 바뀌었어요. 목록을 확인한 뒤 다시 시도해 주세요.',
+  // 이름은 회사 전체에서 겹치지 않아야 해, 지금 보는 조직의 목록에는 없을 수 있다.
+  SKILL_NAME_TAKEN:
+    '이름이 같은 스킬이 이미 있어요. 다른 조직에 있거나 사용 안 함인 것도 셉니다. 다른 이름을 적어 주세요.',
+  SKILL_NAME_RESERVED:
+    '제품 기본 스킬이 쓰는 이름이에요. 다른 이름을 적어 주세요.',
+  SKILL_NODE_NOT_ATTACHABLE:
+    '비활성인 조직에서는 스킬을 쓸 수 없어요. 다른 조직을 골라 주세요.',
+  SKILL_NAME_INVALID:
+    '이름은 영문 소문자와 숫자를 붙임표(-) 하나로 이어 적어 주세요.',
+  SKILL_LABEL_INVALID:
+    '보이는 이름은 줄바꿈이나 보이지 않는 문자 없이 한 줄로, 글자 수 상한 안에서 적어 주세요.',
+  SKILL_DESCRIPTION_INVALID:
+    '설명은 줄바꿈이나 보이지 않는 문자 없이 한 줄로, 글자 수 상한 안에서 적어 주세요.',
+  SKILL_BODY_INVALID:
+    '본문이 비었거나 글자 수 상한을 넘었거나 저장할 수 없는 문자가 있어요. 붙여 넣은 글을 확인해 주세요.',
   INSTRUCTION_VERSION_CONFLICT:
     '다른 관리자가 먼저 저장했어요. 새로고침한 뒤 다시 저장해 주세요.',
   INSTRUCTION_TOO_LONG: '지침이 글자 수 상한을 넘어 저장하지 않았어요.',

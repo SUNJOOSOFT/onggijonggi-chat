@@ -42,6 +42,7 @@ DB 테이블·컬럼과 ES 필드 이름은 **snake_case**로 쓰고, `_`로 분
 | `dnd` | `denied` | 거부됨 | 알고리즘 | - |
 | `dept` | `department` | - | 예외 | 관용어 — 알고리즘 결과 `dpr`이 불명확 |
 | `dpl` | `deployment` | 배포 | 알고리즘 | - |
+| `dsc` | `description` | 설명 | 알고리즘 | - |
 | `dim` | `dim` | 차원 | 알고리즘 | - |
 | `drc` | `direct` | 1:1 | 알고리즘 | - |
 | `doc` | `document` | 문서 | 예외 | 관용어 — 알고리즘은 `dcm` |
@@ -74,6 +75,7 @@ DB 테이블·컬럼과 ES 필드 이름은 **snake_case**로 쓰고, `_`로 분
 | `kyw` | `keyword` | 핵심어 | 알고리즘 | - |
 | `kind` | `kind` | 종류 | 알고리즘 | - |
 | `knw` | `knowledge` | 지식 | 알고리즘 | - |
+| `lbl` | `label` | 화면용 이름 | 알고리즘 | - |
 | `last` | `last` | 마지막 | 알고리즘 | - |
 | `loc` | `location` | 위치 | 예외 | 관용어 — 알고리즘은 `lct` |
 | `locked` | `locked` | 잠김 | 예외 | 관용 유지 — `locked_at` 대칭, 기존 `created`/`updated`/`deleted`와 동일 패턴 |
@@ -111,6 +113,7 @@ DB 테이블·컬럼과 ES 필드 이름은 **snake_case**로 쓰고, `_`로 분
 | `seq` | `sequence` | - | 예외 | 관용어 — 알고리즘 결과 `sqn`이 불명확, 업계 통용 축약 |
 | `sess` | `session` | 세션 | 예외 | 알고리즘 결과 `sss`가 불량(동일 문자 반복) |
 | `size` | `size` | 크기 | 알고리즘 | - |
+| `skl` | `skill` | 스킬 | 알고리즘 | - |
 | `src` | `source` | 근거 | 알고리즘 | - |
 | `stg` | `staging` | 사전 적재 | 알고리즘 | - |
 | `status` | `status` | - | 예외 | 관용 유지 — 알고리즘 결과 `stt`가 부자연스러움(`content`·`title`과 같은 패턴) |

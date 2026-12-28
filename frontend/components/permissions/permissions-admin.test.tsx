@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 
+import type { PermissionsOverview } from '@/lib/api/permissions';
 import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { PermissionsOverview } from '@/lib/api/permissions';
 import { PermissionsAdmin } from './permissions-admin';
 
 const mocks = vi.hoisted(() => ({

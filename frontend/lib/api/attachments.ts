@@ -16,9 +16,7 @@ export const ACCEPTED_FILE_TYPES = '.txt,.md,.csv,.pdf,.docx';
 /** 업로드가 거절된 이유. message는 사용자에게 그대로 보여줄 문구다. */
 export class AttachmentUploadError extends Error {}
 
-export async function uploadAttachment(
-  file: File,
-): Promise<MessageAttachment> {
+export async function uploadAttachment(file: File): Promise<MessageAttachment> {
   const body = new FormData();
   body.append('file', file);
   // Content-Type은 비워 둔다 — 브라우저가 multipart 경계(boundary)를 붙여 채운다.

@@ -539,6 +539,10 @@ public class RbacBootstrapService {
 				warnings.add(spec.key() + ": node " + node.key() + "에 서류철이나 확정 기억이 붙어 있어 비활성화하지 않았다");
 				continue;
 			}
+			if (knowledge.skillAttachedTo(actual.getId())) {
+				warnings.add(spec.key() + ": node " + node.key() + "에 사용 중인 스킬이 붙어 있어 비활성화하지 않았다");
+				continue;
+			}
 			if (threadRepository.existsByWorkspaceNodeId(actual.getId())) continue;
 			deactivateNode(run, tenant, actual);
 		}

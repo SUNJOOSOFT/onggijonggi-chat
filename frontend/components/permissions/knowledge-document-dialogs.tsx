@@ -2,8 +2,8 @@
 
 /********************************************************
  파일명 : knowledge-document-dialogs.tsx (components/permissions)
- 설 명 : 서류철을 바꾸는 창(이슈 #538) — 등록, 새 버전, 전문가 표시, 옮기기, 삭제. 실패하면 창과 입력을 그대로 두어 다시 보낼 수 있다.
- 잘못 고른 것을 알아차리게 회사·조직·문서 이름을 늘 보이고, 모든 협업방에서 쓰이는 조직에 두려 하면 한 번 더 묻는다.
+ 설 명 : 서류철을 바꾸는 창(이슈 #538) — 등록, 새 버전, 전문가 표시, 옮기기, 삭제. 뒤의 셋은 스킬(이슈 #540)도 쓴다. 실패하면 창과 입력을 그대로 두어 다시 보낼 수 있다.
+ 잘못 고른 것을 알아차리게 회사·조직과 바꿀 것의 이름을 늘 보이고, 모든 협업방에서 쓰이는 조직에 두려 하면 한 번 더 묻는다.
  *********************************************************/
 
 import { type ReactNode, useId, useState } from 'react';
@@ -33,7 +33,7 @@ import {
   titleProblem,
 } from '@/lib/knowledge/documents';
 import { generateUUID } from '@/lib/utils';
-import { NodeTree, nodePath } from './knowledge-node-tree';
+import { type KnowledgeNoun, NodeTree, nodePath } from './knowledge-node-tree';
 
 /** 고른 파일. id는 파일을 다시 고르면 새로 만들어, 다른 파일이 앞 요청의 재전송으로 나가지 않게 한다. */
 export interface ChosenFile {
@@ -51,7 +51,20 @@ interface DialogProps {
   returnTo?: (opener: HTMLElement | null) => HTMLElement | null;
 }
 
-function ActionDialog({
+/** 표시·조직을 바꾸거나 삭제할 것. */
+export interface AttachedItem {
+  noun: KnowledgeNoun;
+  /** 창에 보일 이름. */
+  title: string;
+  nodeId: string;
+  agents: KnowledgeMark[];
+}
+const titleRow = ({ noun, title }: AttachedItem): [string, string] => [
+  noun === '서류철' ? '문서' : noun,
+  title,
+];
+
+export function ActionDialog({
   title,
   target,
   submitLabel,
@@ -126,14 +139,18 @@ function ActionDialog({
 }
 
 /** 모든 협업방에서 쓰이는 조직이면 보내기 전에 한 번 더 묻는다. 창을 닫으면 아무것도 보내지 않는다. */
-function useCommonCheck(target: [string, string][], submitLabel: string) {
+export function useCommonCheck(
+  noun: KnowledgeNoun,
+  target: [string, string][],
+  submitLabel: string,
+) {
   const [pending, setPending] = useState<(() => void) | null>(null);
   return {
     ask: (common: boolean, send: () => void) =>
       common ? setPending(() => send) : send(),
     dialog: pending && (
       <ActionDialog
-        title="이 문서는 모든 협업방에서 쓰입니다"
+        title={`이 ${noun === '서류철' ? '문서는' : '스킬은'} 모든 협업방에서 쓰입니다`}
         target={target}
         submitLabel={submitLabel}
         busy={false}
@@ -183,7 +200,7 @@ function FileField({
   );
 }
 
-function MarksField({
+export function MarksField({
   marks,
   busy,
   onChange,
@@ -250,7 +267,11 @@ export function RegisterDialog({
     ['회사', dialog.tenantName],
     ['조직', nodePath(nodes, node.id)],
   ];
-  const common = useCommonCheck([...place, ['문서', title.trim()]], '등록');
+  const common = useCommonCheck(
+    '서류철',
+    [...place, ['문서', title.trim()]],
+    '등록',
+  );
   const problem = titleProblem(title);
   const titleId = useId();
 
@@ -346,25 +367,22 @@ export function ReplaceDialog({
 }
 
 export function MarksDialog({
-  document,
+  item,
   onChange,
   ...dialog
 }: DialogProps & {
-  document: KnowledgeDocument;
+  item: AttachedItem;
   onChange: (agents: KnowledgeMark[]) => void;
 }) {
-  const [marks, setMarks] = useState<KnowledgeMark[]>(document.agents);
+  const [marks, setMarks] = useState<KnowledgeMark[]>(item.agents);
   const same =
-    marks.length === document.agents.length &&
-    marks.every((mark) => document.agents.includes(mark));
+    marks.length === item.agents.length &&
+    marks.every((mark) => item.agents.includes(mark));
   return (
     <ActionDialog
       {...dialog}
       title="전문가 표시 바꾸기"
-      target={[
-        ['회사', dialog.tenantName],
-        ['문서', document.title],
-      ]}
+      target={[['회사', dialog.tenantName], titleRow(item)]}
       submitLabel="바꾸기"
       disabled={marks.length === 0 || same}
       onSubmit={() => onChange(marks)}
@@ -376,25 +394,25 @@ export function MarksDialog({
 
 export function MoveDialog({
   nodes,
-  document,
+  item,
   onMove,
   ...dialog
 }: DialogProps & {
   nodes: readonly KnowledgeNode[];
-  document: KnowledgeDocument;
+  item: AttachedItem;
   onMove: (nodeId: string) => void;
 }) {
   const [picked, setPicked] = useState<string | null>(null);
   const node = nodes.find(({ id }) => id === picked);
   const target: [string, string][] = [
     ['회사', dialog.tenantName],
-    ['문서', document.title],
-    ['지금 조직', nodePath(nodes, document.nodeId)],
+    titleRow(item),
+    ['지금 조직', nodePath(nodes, item.nodeId)],
     ...(node
       ? [['옮길 조직', nodePath(nodes, node.id)] as [string, string]]
       : []),
   ];
-  const common = useCommonCheck(target, '옮기기');
+  const common = useCommonCheck(item.noun, target, '옮기기');
   return (
     <ActionDialog
       {...dialog}
@@ -408,10 +426,11 @@ export function MoveDialog({
     >
       <div className="max-h-64 overflow-y-auto rounded-lg border p-2">
         <NodeTree
+          noun={item.noun}
           label="옮길 조직"
           nodes={nodes}
           selected={picked}
-          disabled={document.nodeId}
+          disabled={item.nodeId}
           onSelect={(id) => {
             if (!dialog.busy) setPicked(id);
           }}
@@ -424,29 +443,31 @@ export function MoveDialog({
 
 export function DeleteDialog({
   nodes,
-  document,
+  item,
   onDelete,
   ...dialog
 }: DialogProps & {
   nodes: readonly KnowledgeNode[];
-  document: KnowledgeDocument;
+  item: AttachedItem;
   onDelete: () => void;
 }) {
   return (
     <ActionDialog
       {...dialog}
-      title="서류철을 삭제할까요?"
+      title={`${item.noun}을 삭제할까요?`}
       target={[
         ['회사', dialog.tenantName],
-        ['조직', nodePath(nodes, document.nodeId)],
-        ['문서', document.title],
+        ['조직', nodePath(nodes, item.nodeId)],
+        titleRow(item),
       ]}
       submitLabel="삭제"
       destructive
       onSubmit={onDelete}
     >
       <p className="text-sm">
-        모든 버전의 원본 파일도 지워지며 되돌릴 수 없습니다.
+        {item.noun === '서류철'
+          ? '모든 버전의 원본 파일도 지워지며 되돌릴 수 없습니다.'
+          : '다음 답변부터 쓰이지 않으며 되돌릴 수 없습니다. 잠시 멈추려면 사용 안 함으로 바꾸세요.'}
       </p>
     </ActionDialog>
   );

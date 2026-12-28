@@ -242,6 +242,22 @@ class WorkspaceManagementPostgresTest extends PostgresSpringTestBase {
 	}
 
 	@Test
+	void aSkillInUseBlocksTheWholeSubtreeWithItsOwnCodeUntilItIsTurnedOff() {
+		UUID parent = service.createNode(hrAdmin, hr, WorkspaceNodeKind.WORK, "상위");
+		UUID child = service.createNode(hrAdmin, parent, WorkspaceNodeKind.WORK, "하위");
+		UUID skill = UUID.randomUUID();
+		jdbc.update("insert into knw_skl(id, wrk_node_id, status) values (?, ?, 'ACTIVE')", skill, child);
+
+		assertThatThrownBy(() -> service.deactivateSubtree(hrAdmin, parent)).isInstanceOfSatisfying(RbacStateConflictException.class,
+				error -> assertThat(error.getCode()).isEqualTo("WORKSPACE_HAS_SKILL"));
+		assertThat(List.of(status(parent), status(child))).containsOnly("ACTIVE");
+
+		jdbc.update("update knw_skl set status = 'DISABLED' where id = ?", skill);
+		service.deactivateSubtree(hrAdmin, parent);
+		assertThat(List.of(status(parent), status(child))).containsOnly("INACTIVE");
+	}
+
+	@Test
 	void rootAndCommonAreNotManagedAndRootCannotBeAReparentEnd() {
 		UUID root = nodes.findByTenantIdAndKey(tenantId, "root").orElseThrow().getId();
 		UUID common = nodes.findByTenantIdAndKey(tenantId, "common").orElseThrow().getId();
