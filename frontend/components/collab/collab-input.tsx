@@ -31,12 +31,8 @@ import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { TYPING_RESEND_MS } from '@/lib/chat/typing';
 import { useAttachments } from '@/lib/chat/use-attachments';
-import {
-  type AgentKey,
-  CALLABLE_AGENTS,
-  agentInfo,
-  callableInfo,
-} from '@/lib/collab/agents';
+import { useCallableAgents } from '@/lib/collab/agent-roles';
+import { type AgentKey, agentInfo, callableInfo } from '@/lib/collab/agents';
 import {
   handoffDraft,
   handoffLabel,
@@ -94,6 +90,7 @@ export function CollabInput({
   // 넘겨주기로 마지막에 채운 글. 다른 버튼을 이어 누르면 이것만 바꾼다.
   const filledRef = useRef('');
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const agents = useCallableAgents();
   const attachments = useAttachments();
   const kinds = mentionedKinds(input);
   const callsAi = kinds.length > 0;
@@ -204,7 +201,7 @@ export function CollabInput({
           )}
         </span>
         <div className="flex shrink-0 items-center gap-0.5">
-          {CALLABLE_AGENTS.map((agent) => (
+          {agents.map((agent) => (
             <Button
               key={agent.key}
               type="button"

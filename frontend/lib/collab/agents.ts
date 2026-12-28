@@ -20,7 +20,7 @@ export interface AgentInfo {
   mention: string;
   /** 말풍선·목록에 보이는 이름. */
   label: string;
-  /** 한 줄 역할. */
+  /** 한 줄 역할의 기본값. 화면은 회사가 바꾼 설명을 먼저 보인다(agent-roles.tsx, 이슈 #535). */
   role: string;
   /** 답변 아래 넘겨주기 버튼을 둘 다른 전문가, 보이는 순서대로(이슈 #547). `@AI` 답변은 넘기지 않는다. */
   handoff: readonly AgentKey[];

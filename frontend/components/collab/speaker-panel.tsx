@@ -39,7 +39,8 @@ import {
   SheetTrigger,
 } from '@/components/ui/sheet';
 import type { ThreadParticipant } from '@/lib/api/collab';
-import { CALLABLE_AGENTS, type AgentInfo } from '@/lib/collab/agents';
+import { useCallableAgents } from '@/lib/collab/agent-roles';
+import type { AgentInfo } from '@/lib/collab/agents';
 import type { RosterStatus } from '@/lib/collab/use-thread-approvals';
 import type { PresenceParticipant } from '@/lib/transport/frames';
 import { cn } from '@/lib/utils';
@@ -355,6 +356,7 @@ export function SpeakerList({
   onCall,
   canCall = true,
 }: SpeakerListProps) {
+  const agents = useCallableAgents();
   const people = mergeSpeakers(roster, presence);
   const onlineCount = people.filter((entry) => entry.online).length;
   return (
@@ -364,7 +366,7 @@ export function SpeakerList({
           에이전트
         </h3>
         <ul className="flex flex-col">
-          {CALLABLE_AGENTS.map((agent) => (
+          {agents.map((agent) => (
             <AgentRow
               key={agent.key}
               agent={agent}

@@ -610,7 +610,8 @@ public class ThreadDocumentService {
 		if (content.length == 0) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
 		if (content.length > maxBytes) throw ThreadDocumentException.tooLarge();
 	}
-	private static boolean bidiControl(int c) {
+	/** 글자 방향을 바꾸는 문자. 남에게 보이는 이름이나 설명을 다르게 읽히게 할 수 있다. */
+	static boolean bidiControl(int c) {
 		return c == 0x061C || c == 0x200E || c == 0x200F || (c >= 0x202A && c <= 0x202E) || (c >= 0x2066 && c <= 0x2069);
 	}
 	static String digest(byte[] bytes) {

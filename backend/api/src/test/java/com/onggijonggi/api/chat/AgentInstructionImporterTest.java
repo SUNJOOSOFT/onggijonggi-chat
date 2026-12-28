@@ -113,6 +113,14 @@ class AgentInstructionImporterTest {
 		assertThat(messages(Level.ERROR)).singleElement().asString().contains("3번째 줄");
 	}
 
+	/** 큰따옴표 안의 \0은 YAML 문법에 맞아 해석을 통과한다. 거르지 않으면 DB에 넣다가 실패해 로그로는 까닭을 알 수 없다. */
+	@Test
+	void aNulCharacterRejectsTheWholeFileAndTheLogSaysWhy() throws IOException {
+		start(write("tnn_key: ogjg\ninstructions:\n  common: 공통\n  law: \"" + SECRET + "\\0\"\n"));
+		assertRejectedQuietly();
+		assertThat(messages(Level.ERROR)).singleElement().asString().contains("NUL", "law");
+	}
+
 	@Test
 	void aTextOverTheLimitRejectsTheWholeFile() throws IOException {
 		start(write("tnn_key: ogjg\ninstructions:\n  common: 공통\n  law: " + SECRET + "가".repeat(2000) + "\n"));

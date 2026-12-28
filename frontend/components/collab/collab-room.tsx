@@ -77,6 +77,7 @@ import {
   type OriginApproval,
   latestApprovalByOrigin,
 } from '@/lib/collab/approval-status';
+import { useCallableAgents } from '@/lib/collab/agent-roles';
 import { type AgentKey, agentInfo } from '@/lib/collab/agents';
 import { preparingText, waitingText } from '@/lib/collab/answer-progress';
 import { handoffRefOf } from '@/lib/collab/handoff';
@@ -148,10 +149,11 @@ function MembershipRow({ notice }: { notice: RoomMembershipNotice }) {
 /** 답한 에이전트의 이름 배지. `@AI`면 "AI", `@SOL`·`@FIN`·`@LAW`면 그 이름과 색이다(이슈 #357). */
 function AgentBadge({ agent }: { agent: RoomMessage['agent'] }) {
   const info = agentInfo(agent);
+  const role = useCallableAgents().find(({ key }) => key === info.key)?.role;
   return (
     <span
       className={`inline-flex w-fit items-center rounded px-1.5 py-0.5 text-xs font-semibold ${agentStyle(info.key).badge}`}
-      title={info.role}
+      title={role}
     >
       {info.label}
     </span>

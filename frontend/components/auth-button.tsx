@@ -54,7 +54,8 @@ export async function AuthButton() {
       <span className="text-sm truncate">
         {session.user.name ?? session.user.email}
       </span>
-      <Button type="submit" variant="ghost" size="sm">
+      {/* 저장하지 않은 글이 있는 화면은 세션이 끝나기 전에 묻는다. */}
+      <Button type="submit" variant="ghost" size="sm" data-leaves-page="">
         로그아웃
       </Button>
     </form>
