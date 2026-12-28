@@ -1159,18 +1159,19 @@ class ThreadMessageDispatcherTest {
 		assertThat(request.getValue().messages().get(1).role()).isEqualTo("user");
 	}
 
-	/** 한 메시지에 서로 다른 에이전트를 멘션하면 이번 범위는 거절한다(이슈 #357 "확인이 필요한 것" 1번). */
-	@Test
-	void rejectsMultipleDistinctAgentMentionsWithoutCallingTheLlm() {
-		TestRoom room = new TestRoom();
-		LlmChatStreamService llm = mock(LlmChatStreamService.class);
-		ThreadMessageDispatcher dispatcher = dispatcher(room.registry, llm);
+	/** `@AI`를 전문가와 섞거나 상한보다 많이 부르면 이유를 알리고 거절한다(이슈 #548). 메시지는 방에 보이고 저장된다. */
+	@ParameterizedTest
+	@CsvSource({ "@AI @FIN 검토해줘,AI_MENTION_MIXED", "@FIN @SOL @LAW @AI 검토해줘,AI_MENTION_MIXED",
+			"@SOL @FIN @LAW 검토해줘,TOO_MANY_AGENTS", "@SOL @FIN,MALFORMED_REQUEST" })
+	void rejectsMentionsThatCannotBeAnsweredTogether(String content, String code) {
+		AgentsRoom agents = new AgentsRoom(List.of(), conversation(), 20, 2);
 
-		ErrorFrame error = dispatcher.dispatch(command(room, "@FIN @LAW 같이 검토해줘"))
-				.orElseThrow();
+		assertThat(agents.send(content, UUID.randomUUID())).get().extracting(ErrorFrame::code).isEqualTo(code);
 
-		assertThat(error.code()).isEqualTo("MALFORMED_REQUEST");
-		verify(llm, times(0)).streamChat(any());
+		verify(agents.persistence, timeout(1000)).persistHumanMessageBlocking(any(), anyLong(), any(), any(), eq(content), anyList(),
+				any(), any());
+		assertThat(contents(agents.room)).containsExactly(content);
+		verify(agents.llm, after(100).never()).streamChat(any());
 	}
 
 	/** 답변이 어느 에이전트의 것인지가 스트리밍·완료 프레임과 저장에 함께 실린다(이슈 #357). */
@@ -3875,6 +3876,8 @@ class ThreadMessageDispatcherTest {
 		org.assertj.core.api.Assertions.assertThatIllegalArgumentException()
 				.isThrownBy(() -> new ThreadMessageDispatcher(registry, llm, msgPersistenceService, documents, json,
 						"model", Duration.ofSeconds(1), 0, -1, scheduler));
+		org.assertj.core.api.Assertions.assertThatIllegalArgumentException()
+				.isThrownBy(() -> new AgentsRoom(List.of(), conversation(), 20, 0));
 	}
 
 	/**
@@ -4277,9 +4280,9 @@ class ThreadMessageDispatcherTest {
 				.containsExactly("@FIN 장비 사도 돼?", "재무로는 괜찮습니다", "그 사이 한 말", "@LAW 검토해줘");
 	}
 
-	/** 이어받은 답변은 메시지에 남는다(이슈 #547) — 멘션을 지웠거나 둘 이상 불러 AI가 답하지 않아도 남고, 다시 보낸 화면에 돌려주는 에코에도 있다. */
+	/** 이어받은 답변은 메시지에 남는다(이슈 #547) — 멘션을 지우거나 `@AI`와 섞어 AI가 답하지 않아도 남고, 다시 보낸 화면에 돌려주는 에코에도 있다. */
 	@ParameterizedTest
-	@ValueSource(strings = { "위 FIN 답변 참고하세요", "@LAW @SOL 위 FIN 답변 봐주세요", "@LAW 위 FIN 답변 봐주세요" })
+	@ValueSource(strings = { "위 FIN 답변 참고하세요", "@LAW @AI 위 FIN 답변 봐주세요", "@LAW 위 FIN 답변 봐주세요" })
 	void theReferenceStaysOnTheMessageWhetherOrNotAnAiAnswers(String content) {
 		TestRoom room = new TestRoom();
 		LlmChatStreamService llm = mock(LlmChatStreamService.class);
@@ -4337,6 +4340,378 @@ class ThreadMessageDispatcherTest {
 		verify(blocked, timeout(1000)).markRequestEndedBlocking(any(), any(), eq(MsgStatus.CANCELLED));
 		verify(blocked).persistHumanMessageBlocking(any(), anyLong(), any(), any(), eq("@LAW 검토해줘"), anyList(), any(),
 				eq(pylJson(handoff)));
+	}
+
+	/**
+	 * 전문가를 여럿 부르면 쓴 순서대로 답하고 모두 그 메시지를 가리킨다(이슈 #548). 첫 턴은 화면이 보낸 turnId를, 나머지는 새 turnId를 쓴다 — 같으면
+	 * 첫 답이 시작할 때 화면이 나머지의 대기 표시까지 지운다. 답마다 따로 저장되고, 그 사이 온 다른 사람의 요청은 뒤에 선다.
+	 */
+	@Test
+	void severalAgentsAnswerInTheOrderWritten() {
+		AgentsRoom agents = new AgentsRoom();
+		UUID turnId = UUID.randomUUID();
+		String content = "@SOL @FIN 회의 내용 정리해줘";
+
+		agents.send(content, turnId);
+		agents.awaitTurns(1);
+		agents.dispatcher.dispatch(commandFrom(agents.room, "subject-other", "@AI 다른 부탁", null));
+		eventually(() -> assertThat(agents.queued()).extracting(ChatQueuedFrame::agent).containsExactly(Agent.FIN, null));
+		agents.reply(0, "정리");
+		agents.awaitTurns(2);
+		agents.reply(1, "재무 메모");
+		agents.awaitTurns(3);
+		agents.reply(2, "다른 답");
+
+		eventually(() -> assertThat(agents.ended()).extracting(ChatAnswerFrame::agent, ChatAnswerFrame::content)
+				.containsExactly(tuple(Agent.SOL, "정리"), tuple(Agent.FIN, "재무 메모"), tuple(null, "다른 답")));
+		UUID asked = messageId(agents.room, content);
+		List<ChatAnswerFrame> answers = agents.ended().subList(0, 2);
+		assertThat(answers).extracting(ChatAnswerFrame::askedMsgId).containsOnly(asked);
+		assertThat(answers).extracting(ChatAnswerFrame::turnId)
+				.containsExactly(turnId, agents.queued().get(0).turnId()).doesNotHaveDuplicates();
+		for (ChatAnswerFrame answer : answers) {
+			verify(agents.persistence, timeout(1000)).completeBlocking(eq(answer.msgId()), eq(answer.content()), any(), any());
+			verify(agents.persistence).createPendingAgentMessageBlocking(eq(answer.msgId()), eq(answer.seq()), any(), eq(asked));
+		}
+		verify(agents.persistence, times(1)).persistHumanMessageAndFetchContextBlocking(eq(asked), anyLong(), any(), any(), any(),
+				anyList(), any(), any(), anyInt());
+	}
+
+	/**
+	 * 뒤 전문가는 앞 답이 아직 저장되지 않았어도 그 답과 차례 지시를 받는다(이슈 #548). 같은 분에 SOL이 한 다른 답이 있으면 몇 번째인지 가린다.
+	 * 회의록 지시문은 첫 전문가만 받는다. 첫 전문가는 뒤에 누가 답하는지만 듣는다.
+	 */
+	@Test
+	void aLaterAgentReceivesTheEarlierAnswerEvenBeforeItIsStored() {
+		// 답을 시작하는 분이 넘어가도 같은 분의 답이 하나는 있게 둘을 둔다.
+		Instant now = Instant.now();
+		AgentsRoom agents = new AgentsRoom(List.of(numbered(1, agent(Agent.SOL, now.toString(), "예전 답")),
+				numbered(2, agent(Agent.SOL, now.plusSeconds(60).toString(), "예전 답 둘"))), conversation(), 20, 3);
+		CountDownLatch store = new CountDownLatch(1);
+		doAnswer(invocation -> store.await(5, TimeUnit.SECONDS)).when(agents.persistence)
+				.completeBlocking(any(), any(), any(), any());
+
+		try {
+			agents.send("@SOL @FIN 회의록 만들어줘", UUID.randomUUID());
+			agents.awaitTurns(1);
+			agents.reply(0, "회의록 전체");
+			agents.awaitTurns(2);
+		} finally {
+			store.countDown();
+		}
+
+		assertThat(agents.system(0)).contains(ThreadConversationTool.MINUTES_GUIDE);
+		assertThat(agents.guide(0)).isEqualTo("지금은 @SOL의 차례이고, 이어서 @FIN이 답합니다. 다른 전문가의 몫은 대신 쓰지 마세요.");
+		assertThat(agents.system(1)).doesNotContain(ThreadConversationTool.MINUTES_GUIDE)
+				.isEqualTo(SpeakerLabels.GUIDE + "\n\n" + new AgentDefinitions().get(Agent.FIN).systemPrompt());
+		assertThat(agents.said(1)).containsExactly("예전 답", "예전 답 둘", "회의록 전체", "@SOL @FIN 회의록 만들어줘");
+		assertThat(agents.guide(1)).matches("이번 요청은 여러 전문가가 차례로 답합니다\\. 지금은 @FIN의 차례이고, 앞 차례는 @SOL입니다\\. "
+				+ "\\[[^\\]]+ @SOL의 답변]\\(같은 이름표의 답 2개 가운데 2번째\\)은 같은 요청에 먼저 나온 답입니다\\. "
+				+ "앞 답을 되풀이하지 말고, 자기 분야의 관점에서 덧붙일 점만 말하세요\\. "
+				+ "회의록이나 대화 정리를 부탁받았어도 전체를 쓰지 말고, 자기 분야 메모만 짧게 붙이세요\\. "
+				+ "문서 파일과 개정본은 앞 전문가가 맡았으니 새로 만들지 말고, 고칠 점은 답변에 적으세요\\.");
+	}
+
+	/** 전문가 한 명이나 `@AI`를 부르면 차례 지시 없이 전과 같다(이슈 #548). 같은 전문가를 두 번 써도 한 명이다. */
+	@ParameterizedTest
+	@ValueSource(strings = { "@AI 회의록 만들어줘", "@FIN 회의록 @FIN 만들어줘" })
+	void aSingleMentionGetsNoTurnOrderGuide(String content) {
+		AgentsRoom agents = new AgentsRoom();
+
+		agents.send(content, UUID.randomUUID());
+		agents.awaitTurns(1);
+
+		assertThat(agents.requests.get(0).messages()).hasSize(2);
+		assertThat(agents.system(0)).contains(ThreadConversationTool.MINUTES_GUIDE);
+		assertThat(agents.queued()).isEmpty();
+	}
+
+	/** 빈 방의 첫 메시지로 둘을 부르면, 뒤 전문가에게 앞 답을 읽지 않은 대화로 세지 않는다(이슈 #548). 앞 답이 저장됐든 아직이든 같다. */
+	@Test
+	void theEarlierAnswerIsNotCountedAsUnread() {
+		for (long stored : List.of(0L, 1L)) {
+			ThreadConversationReader reader = conversation();
+			AgentsRoom agents = new AgentsRoom(List.of(), reader, 20, 3);
+			agents.send("@SOL @FIN 안녕", UUID.randomUUID());
+			agents.awaitTurns(1);
+			when(reader.extent(any(), any(), any()))
+					.thenReturn(new ThreadConversationReader.Extent(stored, 101, 101, Instant.now(), Instant.now()));
+			agents.reply(0, "정리");
+			agents.awaitTurns(2);
+
+			assertThat(agents.requests.get(1).messages()).extracting(ChatMessage::content)
+					.noneMatch(content -> content.contains("아직 읽지 않았다"));
+		}
+	}
+
+	/** 앞 답을 이어받아(이슈 #547) 여럿을 부르면 모두 원 질문과 앞 답, 빠진 대화 안내를 받고, 뒤 전문가만 이번 차례의 앞 답을 더 받는다(이슈 #548). */
+	@Test
+	void everyAgentOfAHandoffReceivesTheHandedOverAnswer() {
+		String at = Instant.now().toString();
+		AgentsRoom agents = new AgentsRoom(List.of(numbered(30, human(UUID.randomUUID(), at, "창 안의 말"))), conversation(), 20, 3);
+		Handoff handoff = finHandoff(at);
+
+		agents.dispatcher.dispatch(handoffCommand(agents.room, "@SOL @LAW 검토해줘", null, UUID.randomUUID(), handoff));
+		agents.awaitTurns(1);
+		agents.reply(0, "종합 검토");
+		agents.awaitTurns(2);
+
+		assertThat(agents.said(0)).containsExactly("@FIN 장비 사도 돼?", "재무로는 괜찮습니다", "창 안의 말", "@SOL @LAW 검토해줘");
+		assertThat(agents.said(1)).containsExactly("@FIN 장비 사도 돼?", "재무로는 괜찮습니다", "창 안의 말", "종합 검토", "@SOL @LAW 검토해줘");
+		for (ChatStreamRequest request : agents.requests) {
+			assertThat(request.messages()).filteredOn(message -> message.content().contains("이어받은 것입니다")).singleElement()
+					.satisfies(message -> assertThat(message.content()).contains("사이의 메시지는 보이지 않습니다"));
+		}
+		assertThat(agents.guide(0)).isEqualTo("지금은 @SOL의 차례이고, 이어서 @LAW가 답합니다. 다른 전문가의 몫은 대신 쓰지 마세요.");
+		assertThat(agents.guide(1)).contains("@SOL의 답변]은 같은 요청에 먼저 나온 답입니다.");
+	}
+
+	/**
+	 * 앞 답을 중지해도 뒤 전문가가 답한다(이슈 #548). 중지된 답의 일부는 넘기지 않고 답이 없다고 알리며, 회의록은 이어받지 않는다. 뒤늦게 다시 온
+	 * 앞 답의 중지는 답하고 있는 뒤 전문가를 멈추지 않는다.
+	 */
+	@Test
+	void theNextAgentAnswersAfterTheEarlierOneIsStopped() {
+		AgentsRoom agents = new AgentsRoom();
+		UUID turnId = UUID.randomUUID();
+		agents.send("@SOL @FIN 회의록 만들어줘", turnId);
+		agents.awaitTurns(1);
+		agents.replies.get(0).tryEmitNext("쓰다 만 회의록");
+		eventually(() -> assertThat(agents.room.frames).anyMatch(ChatAnswerFrame.class::isInstance));
+
+		agents.dispatcher.cancel(agents.room.threadId, turnId, agents.room.participant.subject());
+		agents.awaitTurns(2);
+		agents.dispatcher.cancel(agents.room.threadId, turnId, agents.room.participant.subject());
+		agents.reply(1, "재무 메모");
+
+		eventually(() -> assertThat(agents.ended()).extracting(ChatAnswerFrame::agent, ChatAnswerFrame::status)
+				.containsExactly(tuple(Agent.SOL, ChatAnswerStatus.CANCELLED), tuple(Agent.FIN, ChatAnswerStatus.DONE)));
+		assertThat(agents.said(1)).containsExactly("@SOL @FIN 회의록 만들어줘");
+		assertThat(agents.system(1)).doesNotContain(ThreadConversationTool.MINUTES_GUIDE);
+		assertThat(agents.guide(1)).isEqualTo("이번 요청은 여러 전문가가 차례로 답합니다. 지금은 @FIN의 차례이고, 앞 차례는 @SOL입니다. "
+				+ "@SOL의 답은 없습니다. 그 답을 기다리거나 짐작하지 말고 자기 분야만 답하세요. "
+				+ "회의록이나 대화 정리를 부탁받았어도 전체를 쓰지 말고, 자기 분야 메모만 짧게 붙이세요. "
+				+ "문서 파일과 개정본은 앞 전문가가 맡았으니 새로 만들지 말고, 고칠 점은 답변에 적으세요.");
+	}
+
+	/** 셋 가운데 첫 답만 실패하면 셋째는 둘째의 답과 첫째의 답이 없다는 것을 함께 받는다(이슈 #548). */
+	@Test
+	void aFailedAnswerIsReportedMissingWhileTheOthersAreHandedOn() {
+		AgentsRoom agents = new AgentsRoom();
+		agents.send("@SOL @FIN @LAW 검토해줘", UUID.randomUUID());
+		agents.awaitTurns(1);
+		agents.replies.get(0).tryEmitError(new IllegalStateException("모델 오류"));
+		agents.awaitTurns(2);
+		agents.reply(1, "재무 메모");
+		agents.awaitTurns(3);
+
+		assertThat(agents.guide(0)).contains("이어서 @FIN, @LAW가 답합니다.");
+		assertThat(agents.said(2)).containsExactly("재무 메모", "@SOL @FIN @LAW 검토해줘");
+		assertThat(agents.guide(2)).contains("앞 차례는 @SOL, @FIN입니다.", "@FIN의 답변]은 같은 요청에 먼저 나온 답입니다. @SOL의 답은 없습니다. ");
+	}
+
+	/** 기다리는 전문가만 따로 멈출 수 있고, 도중에 들어온 화면도 남은 차례를 각자의 turnId로 받는다(이슈 #548). */
+	@Test
+	void aWaitingAgentCanBeStoppedOnItsOwn() {
+		AgentsRoom agents = new AgentsRoom();
+		agents.send("@SOL @FIN @LAW 검토해줘", UUID.randomUUID());
+		agents.awaitTurns(1);
+		eventually(() -> assertThat(agents.queued()).hasSize(2));
+		List<ChatQueuedFrame> waiting = agents.queued();
+		assertThat(waiting).extracting(ChatQueuedFrame::agent).containsExactly(Agent.FIN, Agent.LAW);
+		assertThat(agents.dispatcher.snapshotFor(agents.room.threadId, "subject-newcomer"))
+				.filteredOn(ChatQueuedFrame.class::isInstance).isEqualTo(waiting);
+
+		agents.dispatcher.cancel(agents.room.threadId, waiting.get(0).turnId(), agents.room.participant.subject());
+		agents.reply(0, "정리");
+		agents.awaitTurns(2);
+		agents.reply(1, "법률 메모");
+
+		eventually(() -> assertThat(agents.ended()).extracting(ChatAnswerFrame::agent).containsExactly(Agent.SOL, Agent.LAW));
+		assertThat(agents.guide(1)).contains("@FIN의 답은 없습니다.");
+		verify(agents.persistence, timeout(1000)).markRequestEndedBlocking(agents.room.threadId, waiting.get(0).askedMsgId(),
+				MsgStatus.CANCELLED);
+	}
+
+	/** 워커가 꺼내기 전에 중지하면 아무도 답하지 않고, 화면이 아는 첫 턴의 취소만 한 번 알린다(이슈 #548). */
+	@Test
+	void stoppingBeforeTheWorkerTakesTheMessageStopsEveryAgent() throws InterruptedException {
+		AgentsRoom agents = new AgentsRoom();
+		CountDownLatch workerBlocked = new CountDownLatch(1);
+		CountDownLatch releaseWorker = new CountDownLatch(1);
+		when(agents.persistence.allocateSeqBlockBlocking(any(), anyInt())).thenAnswer(invocation -> {
+			workerBlocked.countDown();
+			releaseWorker.await(2, TimeUnit.SECONDS);
+			return 100L;
+		});
+		UUID turnId = UUID.randomUUID();
+		try {
+			agents.send("@SOL @FIN 검토해줘", turnId);
+			assertThat(workerBlocked.await(1, TimeUnit.SECONDS)).isTrue();
+			agents.dispatcher.cancel(agents.room.threadId, turnId, agents.room.participant.subject());
+		} finally {
+			releaseWorker.countDown();
+		}
+
+		verify(agents.persistence, timeout(1000)).markRequestEndedBlocking(any(), any(), eq(MsgStatus.CANCELLED));
+		verify(agents.persistence, after(200).times(1)).markRequestEndedBlocking(any(), any(), any());
+		assertThat(agents.queued()).extracting(ChatQueuedFrame::turnId, ChatQueuedFrame::status)
+				.containsExactly(tuple(turnId, ChatQueuedStatus.CANCELLED));
+		assertThat(agents.requests).isEmpty();
+	}
+
+	/** 권한을 거두면 답하던 전문가와 기다리던 전문가가 모두 멈춘다(이슈 #548). */
+	@Test
+	void revocationStopsEveryAgentOfTheMessage() {
+		AgentsRoom agents = new AgentsRoom();
+		agents.send("@SOL @FIN @LAW 검토해줘", UUID.randomUUID());
+		agents.awaitTurns(1);
+		eventually(() -> assertThat(agents.queued()).hasSize(2));
+
+		agents.dispatcher.cancelCollabTurnsFrom(agents.room.participant.subject());
+
+		eventually(() -> assertThat(agents.queued()).extracting(ChatQueuedFrame::agent, ChatQueuedFrame::status)
+				.endsWith(tuple(Agent.FIN, ChatQueuedStatus.CANCELLED), tuple(Agent.LAW, ChatQueuedStatus.CANCELLED)));
+		eventually(() -> assertThat(agents.ended()).extracting(ChatAnswerFrame::status).containsExactly(ChatAnswerStatus.CANCELLED));
+		verify(agents.llm, after(200).times(1)).streamChat(any());
+	}
+
+	/** 다음 전문가의 답변 번호를 받지 못해 방의 AI 작업이 닫히면, 남은 전문가마다 취소를 알리고 실패로 적는다(이슈 #548). */
+	@Test
+	void everyRemainingAgentIsClearedWhenTheNextOneCannotStart() {
+		AgentsRoom agents = new AgentsRoom();
+		agents.send("@SOL @FIN @LAW 검토해줘", UUID.randomUUID());
+		agents.awaitTurns(1);
+		eventually(() -> assertThat(agents.queued()).hasSize(2));
+		when(agents.persistence.allocateSeqBlockBlocking(any(), anyInt())).thenThrow(new IllegalStateException("db down"));
+		// 예약해 둔 번호를 다 쓴다.
+		for (int i = 0; i < 200; i++) {
+			try {
+				agents.dispatcher.allocateSeqBlocking(agents.room.threadId);
+			} catch (IllegalStateException exhausted) {
+				break;
+			}
+		}
+		agents.reply(0, "정리");
+
+		eventually(() -> assertThat(agents.queued()).extracting(ChatQueuedFrame::agent, ChatQueuedFrame::status)
+				.endsWith(tuple(Agent.FIN, ChatQueuedStatus.CANCELLED), tuple(Agent.LAW, ChatQueuedStatus.CANCELLED)));
+		verify(agents.persistence, timeout(1000).times(2)).markRequestEndedBlocking(any(), any(), eq(MsgStatus.FAILED));
+		assertThat(agents.requests).hasSize(1);
+	}
+
+	/** 대기열에 자리가 일부만 남았으면 한 메시지의 전문가를 모두 거절하고 한 번만 알린다(이슈 #548). 남은 자리에는 다음 요청이 든다. */
+	@Test
+	void aMessageWhoseAgentsDoNotAllFitIsRefusedAsAWhole() {
+		AgentsRoom agents = new AgentsRoom(List.of(), conversation(), 2, 3);
+		// 도는 턴은 자리를 차지하지 않는다 — 빈 방에서 셋을 부르면 둘만 기다린다.
+		agents.send("@SOL @FIN @LAW 첫 부탁", UUID.randomUUID());
+		agents.awaitTurns(1);
+		eventually(() -> assertThat(agents.queued()).hasSize(2));
+		agents.dispatcher.cancel(agents.room.threadId, agents.queued().get(0).turnId(), agents.room.participant.subject());
+
+		agents.send("@SOL @FIN 둘째 부탁", UUID.randomUUID());
+		agents.send("@AI 셋째 부탁", UUID.randomUUID());
+
+		eventually(() -> assertThat(agents.queued()).extracting(ChatQueuedFrame::agent, ChatQueuedFrame::status)
+				.containsExactly(tuple(Agent.FIN, ChatQueuedStatus.QUEUED), tuple(Agent.LAW, ChatQueuedStatus.QUEUED),
+						tuple(Agent.FIN, ChatQueuedStatus.CANCELLED), tuple(null, ChatQueuedStatus.QUEUED)));
+		assertThat(agents.room.frames).filteredOn(ErrorFrame.class::isInstance)
+				.extracting(frame -> ((ErrorFrame) frame).code()).containsExactly("RATE_LIMITED");
+		verify(agents.persistence, timeout(1000)).markRequestEndedBlocking(agents.room.threadId,
+				messageId(agents.room, "@SOL @FIN 둘째 부탁"), MsgStatus.DENIED);
+	}
+
+	/** 여럿을 부른 메시지가 다시 와도 전문가마다 한 번만 답한다(이슈 #548). */
+	@Test
+	void severalAgentsAnswerARepeatedMessageOnlyOnce() {
+		AgentsRoom agents = new AgentsRoom();
+		for (int sent = 0; sent < 2; sent++) {
+			agents.dispatcher.dispatch(command(agents.room, "@SOL @FIN 검토해줘", "client-1", UUID.randomUUID(), null));
+		}
+		agents.awaitTurns(1);
+		agents.reply(0, "정리");
+		agents.awaitTurns(2);
+		agents.reply(1, "재무 메모");
+
+		eventually(() -> assertThat(agents.ended()).hasSize(2));
+		verify(agents.llm, after(200).times(2)).streamChat(any());
+	}
+
+	/** 전문가를 여럿 부르는 방(이슈 #548). 모델의 답은 테스트가 턴마다 직접 흘린다. 첫 메시지의 번호는 100이다. */
+	private static final class AgentsRoom {
+
+		private final TestRoom room = new TestRoom();
+
+		private final LlmChatStreamService llm = mock(LlmChatStreamService.class);
+
+		private final MsgPersistenceService persistence = mock(MsgPersistenceService.class);
+
+		private final List<ChatStreamRequest> requests = new CopyOnWriteArrayList<>();
+
+		private final List<Sinks.Many<String>> replies = new CopyOnWriteArrayList<>();
+
+		private final ThreadMessageDispatcher dispatcher;
+
+		AgentsRoom() {
+			this(List.of(), conversation(), 20, 3);
+		}
+
+		AgentsRoom(List<Msg> window, ThreadConversationReader reader, int maxPending, int maxAgents) {
+			when(llm.streamChat(any())).thenAnswer(invocation -> {
+				Sinks.Many<String> reply = Sinks.many().unicast().onBackpressureBuffer();
+				replies.add(reply);
+				requests.add(invocation.getArgument(0));
+				return reply.asFlux();
+			});
+			when(persistence.allocateSeqBlockBlocking(any(), anyInt())).thenReturn(100L);
+			when(persistence.persistHumanMessageAndFetchContextBlocking(any(), anyLong(), any(), any(), any(), anyList(), any(),
+					any(), anyInt())).thenReturn(window);
+			when(persistence.createPendingAgentMessageBlocking(any(), anyLong(), any(), any())).thenAnswer(invocation -> Msg
+					.pendingAgent(invocation.getArgument(0), room.threadId, invocation.getArgument(1)));
+			dispatcher = new ThreadMessageDispatcher(room.registry, llm, persistence, noOpDocumentSearch(), new ObjectMapper(),
+					"test-model", Duration.ofSeconds(120), maxPending, 20, VirtualTimeScheduler.create(), true, null, null,
+					new AgentDefinitions(), new CurrentTimeTool("Asia/Seoul"), ids -> Mono.just(Map.of()), reader, maxAgents);
+		}
+
+		Optional<ErrorFrame> send(String content, UUID turnId) {
+			return dispatcher.dispatch(command(room, content, turnId));
+		}
+
+		void awaitTurns(int count) {
+			eventually(() -> assertThat(requests).hasSize(count));
+		}
+
+		void reply(int turn, String text) {
+			replies.get(turn).tryEmitNext(text);
+			replies.get(turn).tryEmitComplete();
+		}
+
+		List<ChatQueuedFrame> queued() {
+			return room.frames.stream().filter(ChatQueuedFrame.class::isInstance).map(ChatQueuedFrame.class::cast).toList();
+		}
+
+		/** 끝 프레임들, 끝난 순서대로. */
+		List<ChatAnswerFrame> ended() {
+			return room.frames.stream().filter(ChatAnswerFrame.class::isInstance).map(ChatAnswerFrame.class::cast)
+					.filter(answer -> answer.status() != ChatAnswerStatus.STREAMING).toList();
+		}
+
+		String system(int turn) {
+			return requests.get(turn).messages().get(0).content();
+		}
+
+		/** 이번 요청 바로 앞의 지시. */
+		String guide(int turn) {
+			List<ChatMessage> messages = requests.get(turn).messages();
+			return messages.get(messages.size() - 2).content();
+		}
+
+		/** 모델이 받은 대화 — 지시와 이름표를 뺀다. */
+		List<String> said(int turn) {
+			return withoutLabels(requests.get(turn)).stream().filter(message -> !message.role().equals("system"))
+					.map(ChatMessage::content).toList();
+		}
 	}
 
 	/** `@FIN`에게 물어 받은 끝난 답변(4번)과 그 원 질문(3번). */

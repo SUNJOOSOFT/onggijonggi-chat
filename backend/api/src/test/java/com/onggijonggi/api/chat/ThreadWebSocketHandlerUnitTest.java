@@ -1308,6 +1308,22 @@ class ThreadWebSocketHandlerUnitTest {
 				.contains("\"code\":\"MALFORMED_REQUEST\"", "\"clientMsgId\":null");
 	}
 
+	/** `@AI`와 전문가를 섞은 메시지도 방에 보이고, 이유를 가르는 code로 알린다(이슈 #548). */
+	@Test
+	void namesWhyAMixedMentionWasRefusedAndStillShowsTheMessage() {
+		UUID threadId = UUID.randomUUID();
+		UUID clientMsgId = UUID.randomUUID();
+
+		List<String> sent = runFramesUntil(admittingMembership(), mock(MsgFileService.class),
+				seen("\"type\":\"chat.message\"").and(seen("\"type\":\"error\"")), WsTestExchange.subscribeFrame(threadId),
+				WsTestExchange.chatMessageFrame(threadId, "@AI @FIN 봐줘", clientMsgId, UUID.randomUUID()));
+
+		assertThat(sent).anyMatch(frame -> frame.contains("\"type\":\"chat.message\"")
+				&& frame.contains("\"clientMsgId\":\"" + clientMsgId + "\""));
+		assertThat(errors(sent)).singleElement().asString()
+				.contains("\"code\":\"AI_MENTION_MIXED\"", "\"clientMsgId\":null");
+	}
+
 	/** 형식이 틀린 발화는 그대로 다시 보내도 받을 수 없어, 되돌려 주라고 하지 않는다(이슈 #561). */
 	@Test
 	void doesNotNameAMalformedMessage() {
@@ -1564,6 +1580,30 @@ class ThreadWebSocketHandlerUnitTest {
 		verify(llm).streamChat(request.capture());
 		assertThat(request.getValue().messages()).extracting(ChatMessage::content)
 				.anyMatch(content -> content.endsWith("재무로는 괜찮습니다"));
+	}
+
+	/** 앞 답을 이어받은 메시지로 전문가를 여럿 부르면(이슈 #548) 첫 전문가부터 모두 그 답을 받는다. */
+	@Test
+	void aHandoffToSeveralAgentsReachesEachOfThem() {
+		UUID threadId = UUID.randomUUID();
+		Msg answer = Msg.pendingAgent(UUID.randomUUID(), threadId, 1);
+		answer.complete("재무로는 괜찮습니다", null, "{\"agent\":\"fin\"}");
+		MsgHandoffService handoffs = mock(MsgHandoffService.class);
+		when(handoffs.resolveBlocking(threadId, answer.getId()))
+				.thenReturn(new Handoff(new HandoffRef(answer.getId(), Agent.FIN), answer, null));
+		LlmChatStreamService llm = mock(LlmChatStreamService.class);
+		when(llm.streamChat(any())).thenReturn(Flux.just("종합 검토"), Flux.never());
+
+		runFrames(admittingMembership(), ignored -> {}, mock(MsgFileService.class), mock(MsgAskService.class), handoffs,
+				mock(DirectChatTurnService.class), llm, ignored -> {},
+				Flux.concat(Flux.just(WsTestExchange.subscribeFrame(threadId),
+						handoffFrame(threadId, "@SOL @LAW 검토해줘", "client-1", answer.getId())), Flux.never()),
+				sent -> org.mockito.Mockito.mockingDetails(llm).getInvocations().size() == 2);
+
+		ArgumentCaptor<ChatStreamRequest> requests = ArgumentCaptor.forClass(ChatStreamRequest.class);
+		verify(llm, times(2)).streamChat(requests.capture());
+		assertThat(requests.getAllValues()).allSatisfy(request -> assertThat(request.messages())
+				.extracting(ChatMessage::content).anyMatch(content -> content.endsWith("재무로는 괜찮습니다")));
 	}
 
 	private static void assertAskRefused(String code, ThreadMembershipService membership, MsgAskService asks,

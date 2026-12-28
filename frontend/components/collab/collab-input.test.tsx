@@ -112,7 +112,7 @@ describe('CollabInput — 에이전트 멘션(#357)', () => {
     ).toBeTruthy();
   });
 
-  it('다른 에이전트를 고르면 멘션을 쌓지 않고 바꾼다', () => {
+  it('@AI가 있을 때 전문가를 고르면 그 전문가로 바꾼다', () => {
     renderInput();
     const textarea = screen.getByLabelText(
       '협업방 메시지 입력',
@@ -123,8 +123,31 @@ describe('CollabInput — 에이전트 멘션(#357)', () => {
 
     expect(textarea.value).toBe('@LAW 이 조항은?');
     expect(
-      screen.queryByText('한 메시지에는 에이전트를 하나만 멘션해 주세요.'),
-    ).toBeNull();
+      screen.getByText('LAW 에이전트가 이 메시지에 답합니다.'),
+    ).toBeTruthy();
+  });
+
+  it('전문가 버튼을 이어 누르면 멘션이 쌓이고 답하는 차례를 알린다(이슈 #548)', () => {
+    renderInput();
+    const textarea = screen.getByLabelText(
+      '협업방 메시지 입력',
+    ) as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: '비용 검토' } });
+
+    fireEvent.click(screen.getByLabelText('SOL 부르기 — 종합·일반 업무'));
+    fireEvent.click(screen.getByLabelText('FIN 부르기 — 재무 분석'));
+
+    expect(textarea.value).toBe('@SOL @FIN 비용 검토');
+    expect(screen.getByText('SOL → FIN 차례로 답합니다.')).toBeTruthy();
+
+    fireEvent.click(screen.getByLabelText('FIN 부르기 — 재무 분석'));
+    expect(textarea.value).toBe('@SOL @FIN 비용 검토');
+
+    fireEvent.click(
+      screen.getByLabelText('AI 부르기 — 기본 AI (역할 구분 없음)'),
+    );
+    expect(textarea.value).toBe('@AI 비용 검토');
+    expect(screen.getByText('AI가 이 메시지에 답합니다.')).toBeTruthy();
   });
 
   it('손으로 쓴 @FIN도 AI를 부르는 것으로 안내한다', () => {
@@ -140,16 +163,17 @@ describe('CollabInput — 에이전트 멘션(#357)', () => {
     expect(screen.queryByText(HINT, { exact: false })).toBeNull();
   });
 
-  it('서로 다른 에이전트를 섞어 쓰면 서버가 거절한다고 미리 알린다', () => {
+  it('@AI를 전문가와 섞어 쓰면 서버가 거절한다고 미리 알린다(이슈 #548)', () => {
     renderInput();
 
     fireEvent.change(screen.getByLabelText('협업방 메시지 입력'), {
-      target: { value: '@FIN @LAW 같이 봐줘' },
+      target: { value: '@FIN @AI 같이 봐줘' },
     });
 
-    expect(
-      screen.getByText('한 메시지에는 에이전트를 하나만 멘션해 주세요.'),
-    ).toBeTruthy();
+    const warning = screen.getByText(
+      '@AI는 다른 전문가와 함께 부를 수 없어요.',
+    );
+    expect(warning.className).toContain('text-destructive');
   });
 
   it('바깥에서 ref로 멘션을 넣을 수 있다', () => {
@@ -255,10 +279,13 @@ describe('CollabInput — 다른 전문가에게 넘겨주기(이슈 #547)', () 
     );
   });
 
-  it('멘션을 다른 전문가로 바꾸거나 지워도 연결은 남는다', () => {
+  it('다른 전문가를 더하거나 멘션을 지워도 연결은 남는다', () => {
     const { onSend, textarea, start, send } = renderHandoff();
     start('a1', 'law');
     fireEvent.click(screen.getByLabelText('SOL 부르기 — 종합·일반 업무'));
+    expect(textarea.value).toBe(
+      '@LAW @SOL 위 FIN 답변을 법률 관점에서 검토해 주세요',
+    );
     expect(screen.getByText(CHIP)).toBeTruthy();
 
     fireEvent.change(textarea, { target: { value: '참고만 하세요' } });

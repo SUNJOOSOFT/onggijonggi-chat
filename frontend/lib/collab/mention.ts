@@ -5,8 +5,8 @@
 
  **판정의 주인은 서버다.** 확정 규칙은 백엔드 AiMentionParser이고, 화면은 그 전에 사용자를 돕기 위한 안내만 한다
  — 여기서 참이라고 답이 보장되는 게 아니라, 여기서 거짓이면 부르지 않을 것이라는 쪽이 사용자에게 중요한 정보다.
- 그래서 관대하게(대소문자 무시) 잡는다. 서버는 서로 다른 종류의 멘션이 섞이면 거절하므로(ambiguous) 여기서도
- 종류를 모아 알려 준다.
+ 그래서 관대하게(대소문자 무시) 잡는다. 전문가는 한 메시지에 여럿 부를 수 있고 쓴 순서가 답하는
+ 차례다(이슈 #548). `@AI`를 전문가와 섞으면 서버가 거절한다. 여기서도 종류를 순서대로 모아 알려 준다.
  *********************************************************/
 
 import type { CallableKey } from './agents';
@@ -35,12 +35,29 @@ export function mentionsAi(content: string): boolean {
 }
 
 /**
- * 입력 앞머리에 멘션을 넣는다. 이미 멘션이 있으면 지우고 새것 하나만 남긴다 — 서버는 서로 다른 종류가 섞이면
- * MALFORMED_REQUEST로 거절하므로 겹쳐 쌓으면 안 된다. 뒤 공백은 곧바로 이어 칠 때 `@AI본문`으로 붙지 않게 남긴다.
+ * 입력 앞머리에 멘션을 넣는다. 이미 멘션이 있으면 지우고 새것 하나만 남긴다 — `@AI`를 고르거나 답변을 넘겨줄 때처럼 부르는
+ * 쪽을 새로 정하는 경우다. 뒤 공백은 곧바로 이어 칠 때 `@AI본문`으로 붙지 않게 남긴다.
  */
 export function withMention(content: string, mention: string): string {
   const stripped = content
     .replace(new RegExp(MENTION_SOURCE, 'giu'), '')
     .replace(/^[ \t]+/, '');
   return `${mention} ${stripped}`;
+}
+
+/**
+ * 전문가 멘션을 마지막 차례로 더한다(이슈 #548). 쓴 순서가 답하는 차례이므로 마지막 멘션 바로 뒤(붙은 조사는 지나서)에 넣고, 멘션이
+ * 없으면 맨 앞에 넣는다. 이미 부른 전문가면 그대로 둔다. `@AI`는 전문가와 함께 부를 수 없어 이 전문가로 바꾼다.
+ */
+export function addMention(content: string, mention: string): string {
+  const kinds = mentionedKinds(content);
+  if (kinds.length === 0 || kinds.includes('ai')) {
+    return withMention(content, mention);
+  }
+  if (kinds.includes(mentionedKinds(mention)[0])) return content;
+  const last = [
+    ...content.matchAll(new RegExp(`${MENTION_SOURCE}\\S*`, 'giu')),
+  ].at(-1);
+  const end = (last?.index ?? 0) + (last?.[0].length ?? 0);
+  return `${content.slice(0, end)} ${mention}${content.slice(end) || ' '}`;
 }

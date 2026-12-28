@@ -35,9 +35,9 @@ class AiMentionParserTest {
 
 	@Test
 	void recognizesRoleAgentMentionsAndResolvesThePersona() {
-		assertThat(AiMentionParser.parse("@FIN 비용 관점에서 검토해줘").agent()).isEqualTo(Agent.FIN);
-		assertThat(AiMentionParser.parse("@law 유의할 점은?").agent()).isEqualTo(Agent.LAW);
-		assertThat(AiMentionParser.parse("@SOL 요약해줘").agent()).isEqualTo(Agent.SOL);
+		assertThat(AiMentionParser.parse("@FIN 비용 관점에서 검토해줘").agents()).containsExactly(Agent.FIN);
+		assertThat(AiMentionParser.parse("@law 유의할 점은?").agents()).containsExactly(Agent.LAW);
+		assertThat(AiMentionParser.parse("@SOL 요약해줘").agents()).containsExactly(Agent.SOL);
 	}
 
 	@Test
@@ -45,23 +45,31 @@ class AiMentionParserTest {
 		AiMentionParser.MentionResult result = AiMentionParser.parse("@AI 알려줘");
 
 		assertThat(result.mentioned()).isTrue();
-		assertThat(result.agent()).isNull();
-		assertThat(result.ambiguous()).isFalse();
+		assertThat(result.agents()).isEmpty();
+		assertThat(result.mixedWithAi()).isFalse();
 	}
 
 	@Test
-	void flagsMultipleDistinctMentionsAsAmbiguous() {
-		AiMentionParser.MentionResult result = AiMentionParser.parse("@FIN @LAW 같이 검토해줘");
+	void severalAgentsKeepTheOrderTheyWereFirstWrittenInAndLeaveNoMentionInThePrompt() {
+		AiMentionParser.MentionResult result = AiMentionParser.parse("@law @SOL 회의 내용 @LAW 정리해줘");
 
-		assertThat(result.ambiguous()).isTrue();
+		assertThat(result.agents()).containsExactly(Agent.LAW, Agent.SOL);
+		assertThat(result.mixedWithAi()).isFalse();
+		assertThat(result.prompt()).isEqualTo("회의 내용  정리해줘");
+		assertThat(AiMentionParser.parse("@SOL @FIN @LAW ").prompt()).isEmpty();
 	}
 
 	@Test
-	void repeatingTheSameMentionIsNotAmbiguous() {
+	void flagsAiMixedWithAnAgentInEitherOrder() {
+		assertThat(AiMentionParser.parse("@AI @FIN 봐줘").mixedWithAi()).isTrue();
+		assertThat(AiMentionParser.parse("@FIN 봐줘 @ai").mixedWithAi()).isTrue();
+	}
+
+	@Test
+	void repeatingTheSameMentionCallsTheAgentOnce() {
 		AiMentionParser.MentionResult result = AiMentionParser.parse("@FIN 먼저 보고, @FIN 다시 정리해줘");
 
-		assertThat(result.ambiguous()).isFalse();
-		assertThat(result.agent()).isEqualTo(Agent.FIN);
+		assertThat(result.agents()).containsExactly(Agent.FIN);
 	}
 
 }
