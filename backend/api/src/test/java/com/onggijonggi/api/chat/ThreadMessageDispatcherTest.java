@@ -5591,6 +5591,8 @@ class ThreadMessageDispatcherTest {
 
 		private final TestRoom room = new TestRoom();
 
+		private final VirtualTimeScheduler clock = VirtualTimeScheduler.create();
+
 		private final LlmChatStreamService llm = mock(LlmChatStreamService.class);
 
 		private final MsgPersistenceService persistence = mock(MsgPersistenceService.class);
@@ -5641,7 +5643,7 @@ class ThreadMessageDispatcherTest {
 			when(persistence.createPendingAgentMessageBlocking(any(), anyLong(), any(), any())).thenAnswer(invocation -> Msg
 					.pendingAgent(invocation.getArgument(0), room.threadId, invocation.getArgument(1)));
 			dispatcher = new ThreadMessageDispatcher(room.registry, llm, persistence, documents, new ObjectMapper(),
-					"test-model", Duration.ofSeconds(120), maxPending, 20, VirtualTimeScheduler.create(), true, null, creation,
+					"test-model", Duration.ofSeconds(120), maxPending, 20, clock, true, null, creation,
 					new AgentDefinitions(), null, null, knowledge, new CurrentTimeTool("Asia/Seoul"), ids -> Mono.just(Map.of()), reader,
 					instructions, summary, grades, memories, drafts, maxAgents);
 		}
@@ -6302,8 +6304,8 @@ class ThreadMessageDispatcherTest {
 				assertThat(after.search(0, found(budget, "a"))).isEqualTo(before.search(0, found(budget, "a")));
 				// 두 방이 같은 코드를 지나므로, 함께 바뀌어도 알아채게 기억 문구가 없는지도 본다.
 				assertThat(after.agents.requests.get(0).messages()).extracting(ChatMessage::content).noneMatch(content -> content.contains("참고 사실"));
-				assertThat(after.search(0, found(budget, "a"))).doesNotContain("참고 사실");
-				if (!files.isEmpty()) assertThat(after.searchRoom(0, roomFound())).doesNotContain("참고 사실");
+				assertThat(after.search(0, found(budget, "a"))).doesNotContain("기억");
+				if (!files.isEmpty()) assertThat(after.searchRoom(0, roomFound())).doesNotContain("기억");
 			}
 		}
 		assertThat(new KnowledgeRoom(null, memories(MemoryRecall.NONE), List.of()).ask("@SOL 예산 알려줘").messages())
@@ -6343,22 +6345,33 @@ class ThreadMessageDispatcherTest {
 				.doesNotContain("우선합니다").containsSubsequence("찾은 근거입니다", "\n- [", "저장된 기억:\n" + fact, "반드시 둘 다 적으세요"));
 	}
 
-	/** 기억이 붙는 턴에는 모델이 부르지 않아도 방 문서와 서류철을 찾아, 근거를 기억 뒤에 싣고 답변에 남긴다. */
+	/**
+	* 기억이 붙는 턴에는 모델이 부르지 않아도 방 문서와 서류철을 찾아, 근거를 기억 뒤에 싣고 답변에 남긴다. 문서 원문은 서버의 지시(system)에
+	* 섞지 않는다. 앞에서 대체할지 물은 방이어도 저장 부탁이 아니면 찾는다.
+	*/
 	@Test
 	void documentsAreSearchedBeforehandWhenMemoriesAreUsed() {
 		KnowledgeScope.Target budget = knowledge("예산 편성 규정", null);
 		MemoryRecall.Memory limit = memory("품의 기준은 500만 원이다", null);
-		KnowledgeRoom room = new KnowledgeRoom(null, memories(recalled(limit)), List.of("규정.pdf"), budget);
+		ThreadMemoryService memories = savingMemories();
+		when(memories.recall(any(), any(), any(), any())).thenReturn(Mono.just(recalled(limit)));
+		when(memories.asked(any())).thenReturn(true);
+		KnowledgeRoom room = new KnowledgeRoom(null, memories, List.of("규정.pdf"), budget);
 		when(room.knowledge.search(any(), any(), any(), any()))
 				.thenReturn(Mono.just(new KnowledgeSearch.Result(SearchResult.Status.FOUND, null, List.of(found(budget, "k")))));
 		when(room.documents.search(any(), any(), any(), any(), any())).thenReturn(Mono.just(roomFound()));
 
-		String system = systemBeforeLastUser(room.ask("@FIN 품의 기준 알려줘").messages());
+		List<ChatMessage> messages = room.ask("@FIN 거래처를 바꾸면 품의 기준이 얼마야?").messages();
 
-		assertThat(system).containsSubsequence("- \"품의 기준은 500만 원이다\"", "이 방에 고정된 문서에서 찾은 근거입니다", "회사 서류철에서 찾은 근거입니다",
-				"조각 k", MemoryRecall.DIFFERENCE_RULE).endsWith(MemoryRecall.DIFFERENCE_RULE).doesNotContain("우선합니다");
-		verify(room.knowledge).search(any(), any(), eq(Agent.FIN), eq("품의 기준 알려줘"));
-		verify(room.documents).search(any(), any(), eq("품의 기준 알려줘"), eq(List.of()), any());
+		int found = indexOf(messages, "찾은 근거입니다");
+		assertThat(messages.get(found)).extracting(ChatMessage::role, ChatMessage::byOtherAgent).containsExactly("user", true);
+		assertThat(messages.get(found).content()).startsWith("서버가 이번 질문으로 문서에서 찾은 내용입니다.")
+				.containsSubsequence("이 방에 고정된 문서에서 찾은 근거입니다", "회사 서류철에서 찾은 근거입니다", "조각 k").doesNotContain("우선합니다", "webSearch");
+		assertThat(messages.get(found - 1).content()).contains("- \"품의 기준은 500만 원이다\"");
+		assertThat(messages.get(found + 1)).isEqualTo(new ChatMessage("system", MemoryRecall.DIFFERENCE_RULE + "\n" + ThreadMessageDispatcher.FOUND_WEB_RULE));
+		assertThat(messages).filteredOn(message -> message.role().equals("system")).extracting(ChatMessage::content).noneMatch(content -> content.contains("조각"));
+		verify(room.knowledge).search(any(), any(), eq(Agent.FIN), eq("거래처를 바꾸면 품의 기준이 얼마야?"));
+		verify(room.documents).search(any(), any(), eq("거래처를 바꾸면 품의 기준이 얼마야?"), eq(List.of()), any());
 		room.agents.reply(0, "답");
 		ChatAnswerFrame ended = room.ended(1);
 		assertThat(ended.citations()).hasSize(3).contains(Citation.memory(limit)).extracting(Citation::chunkId).contains("k");
@@ -6366,6 +6379,22 @@ class ThreadMessageDispatcherTest {
 		ArgumentCaptor<String> grade = ArgumentCaptor.forClass(String.class);
 		verify(room.agents.persistence, timeout(2000)).completeBlocking(any(), eq("답"), any(), any(), grade.capture(), eq(List.of(limit.id())));
 		assertThat(SeenGrade.fromJson(new ObjectMapper(), grade.getValue()).knowledge()).containsOnlyKeys(budget.document());
+	}
+
+	private static int indexOf(List<ChatMessage> messages, String part) {
+		return messages.indexOf(messages.stream().filter(message -> message.content().contains(part)).findFirst().orElseThrow());
+	}
+
+	/** 긴 글은 기억을 찾을 때처럼 앞부분만으로 찾는다. */
+	@Test
+	void aLongQuestionIsCutBeforeSearchingBeforehand() {
+		KnowledgeRoom room = new KnowledgeRoom(null, memories(recalled(memory("품의 기준은 500만 원이다", null))), List.of("규정.pdf"), knowledge("예산 편성 규정", null));
+
+		room.ask("@FIN 이 계약서 봐줘 " + "가".repeat(5000));
+
+		String cut = "이 계약서 봐줘 " + "가".repeat(991);
+		verify(room.knowledge).search(any(), any(), any(), eq(cut));
+		verify(room.documents).search(any(), any(), eq(cut), any(), any());
 	}
 
 	/** 기억이 없는 턴은 미리 찾지 않는다. 미리 찾아 나온 것이 없으면 안내도 없고, 찾지 못한 까닭이 장애일 때만 알린다. 어느 쪽이든 답은 나간다. */
@@ -6377,38 +6406,75 @@ class ThreadMessageDispatcherTest {
 		verify(none.knowledge, never()).search(any(), any(), any(), any());
 		verify(none.documents, never()).search(any(), any(), any(), any(), any());
 
-		var results = new LinkedHashMap<Mono<KnowledgeSearch.Result>, GroundingNotice>();
-		results.put(Mono.just(new KnowledgeSearch.Result(SearchResult.Status.NO_EVIDENCE, SearchResult.Reason.NO_MATCH, List.of())), null);
-		results.put(Mono.just(new KnowledgeSearch.Result(SearchResult.Status.UNAVAILABLE, SearchResult.Reason.OVERLOADED, List.of())), GroundingNotice.UNAVAILABLE);
-		results.put(Mono.error(new IllegalStateException("search down")), GroundingNotice.UNAVAILABLE);
-		results.forEach((result, notice) -> {
-			KnowledgeRoom room = new KnowledgeRoom(null, memories(recalled(memory("품의 기준은 500만 원이다", null))), List.of(), budget);
-			when(room.knowledge.search(any(), any(), any(), any())).thenReturn(result);
-			assertThat(systemBeforeLastUser(room.ask("@FIN 품의 기준 알려줘").messages())).contains("- \"품의 기준은 500만 원이다\"").doesNotContain("찾은 근거입니다");
-			room.agents.reply(0, "답");
-			assertThat(room.ended(1).groundingNotice()).isEqualTo(notice);
+		var results = new LinkedHashMap<SearchResult.Status, GroundingNotice>();
+		results.put(SearchResult.Status.NO_EVIDENCE, null);
+		results.put(SearchResult.Status.UNAVAILABLE, GroundingNotice.UNAVAILABLE);
+		results.put(null, GroundingNotice.UNAVAILABLE);
+		results.forEach((status, notice) -> {
+			for (boolean folders : List.of(true, false)) {
+				KnowledgeRoom room = new KnowledgeRoom(null, memories(recalled(memory("품의 기준은 500만 원이다", null))),
+						folders ? List.of() : List.of("규정.pdf"), folders ? new KnowledgeScope.Target[] { budget } : new KnowledgeScope.Target[0]);
+				room.beforehand(status);
+				assertThat(systemBeforeLastUser(room.ask("@FIN 품의 기준 알려줘").messages())).contains("- \"품의 기준은 500만 원이다\"").doesNotContain("찾은 근거입니다");
+				room.agents.reply(0, "답");
+				assertThat(room.ended(1).groundingNotice()).as("%s 서류철 %s", status, folders).isEqualTo(notice);
+			}
 		});
 	}
 
-	/** 저장을 부탁받은 턴은 미리 찾지 않아, 불러 준 문장이 묻지 않은 문서의 등급을 물려받지 않는다(이슈 #545). 대체할지 물은 뒤의 답도 같다. */
+	/** 한쪽에서 찾으면 화면 안내가 나오지 않으므로, 확인하지 못한 다른 쪽은 모델이 알리게 한다. */
+	@Test
+	void theModelTellsWhichSideCouldNotBeChecked() {
+		KnowledgeScope.Target budget = knowledge("예산 편성 규정", null);
+		for (boolean folders : List.of(true, false)) {
+			KnowledgeRoom room = new KnowledgeRoom(null, memories(recalled(memory("품의 기준은 500만 원이다", null))), List.of("규정.pdf"), budget);
+			room.beforehand(SearchResult.Status.UNAVAILABLE);
+			if (folders) when(room.documents.search(any(), any(), any(), any(), any())).thenReturn(Mono.just(roomFound()));
+			else when(room.knowledge.search(any(), any(), any(), any()))
+					.thenReturn(Mono.just(new KnowledgeSearch.Result(SearchResult.Status.FOUND, null, List.of(found(budget, "k")))));
+
+			assertThat(systemBeforeLastUser(room.ask("@FIN 품의 기준 알려줘").messages())).startsWith(MemoryRecall.DIFFERENCE_RULE)
+					.contains(ThreadMessageDispatcher.BESIDE_UNCHECKED.formatted(folders ? "회사 서류철은" : "이 방에 고정된 문서는"));
+		}
+	}
+
+	/** 미리 찾기가 멈추면 시간 상한에서 그만 기다리고 기억으로 답한다. 검색은 끊지 않는다. */
+	@Test
+	void aHangingSearchBeforehandDoesNotHoldTheAnswer() {
+		KnowledgeRoom room = new KnowledgeRoom(null, memories(recalled(memory("품의 기준은 500만 원이다", null))), List.of("규정.pdf"), knowledge("예산 편성 규정", null));
+		AtomicInteger cancelled = new AtomicInteger();
+		// 찾기 시작하면 가상 시계를 상한만큼씩 돌린다. 상한이 걸리는 순간과 겹쳐도 다음 번에 넘긴다.
+		Disposable.Swap ticking = Disposables.swap();
+		when(room.knowledge.search(any(), any(), any(), any())).thenReturn(Mono.<KnowledgeSearch.Result>never().doOnCancel(cancelled::incrementAndGet));
+		when(room.documents.search(any(), any(), any(), any(), any())).thenReturn(Mono.<SearchResult>never().doOnCancel(cancelled::incrementAndGet)
+				.doOnSubscribe(subscription -> ticking.update(Schedulers.single().schedulePeriodically(
+						() -> room.agents.clock.advanceTimeBy(ThreadMessageDispatcher.BESIDE_TIMEOUT), 50, 50, TimeUnit.MILLISECONDS))));
+		try {
+			assertThat(systemBeforeLastUser(room.ask("@FIN 품의 기준 알려줘").messages())).contains("- \"품의 기준은 500만 원이다\"");
+		} finally {
+			ticking.dispose();
+		}
+		room.agents.reply(0, "답");
+		assertThat(room.ended(1).groundingNotice()).isEqualTo(GroundingNotice.UNAVAILABLE);
+		assertThat(cancelled).hasValue(0);
+	}
+
+	/** 저장을 부탁받은 턴은 미리 찾지 않아, 불러 준 문장이 묻지 않은 문서의 등급을 물려받지 않는다(이슈 #545). */
 	@Test
 	void aSaveRequestIsNotSearchedBeforehand() {
 		KnowledgeScope.Target secret = graded(knowledge("예산 편성 규정", null), Grade.SECRET);
-		for (String asked : List.of("@FIN 품의 기준은 700만 원이야. 기억해줘", "@FIN 대체해줘")) {
-			ThreadMemoryService memories = savingMemories();
-			when(memories.recall(any(), any(), any(), any())).thenReturn(Mono.just(recalled(memory("품의 기준은 500만 원이다", null))));
-			when(memories.asked(any())).thenReturn(true);
-			KnowledgeRoom room = new KnowledgeRoom(null, memories, List.of("규정.pdf"), secret);
-			when(room.knowledge.search(any(), any(), any(), any()))
-					.thenReturn(Mono.just(new KnowledgeSearch.Result(SearchResult.Status.FOUND, null, List.of(found(secret, "k")))));
-			when(room.documents.search(any(), any(), any(), any(), any())).thenReturn(Mono.just(roomFound()));
+		ThreadMemoryService memories = savingMemories();
+		when(memories.recall(any(), any(), any(), any())).thenReturn(Mono.just(recalled(memory("품의 기준은 500만 원이다", null))));
+		KnowledgeRoom room = new KnowledgeRoom(null, memories, List.of("규정.pdf"), secret);
+		when(room.knowledge.search(any(), any(), any(), any()))
+				.thenReturn(Mono.just(new KnowledgeSearch.Result(SearchResult.Status.FOUND, null, List.of(found(secret, "k")))));
+		when(room.documents.search(any(), any(), any(), any(), any())).thenReturn(Mono.just(roomFound()));
 
-			room.ask(asked).memoryTool().saveMemory("하나", null, null, null, null, null);
+		room.ask("@FIN 품의 기준은 700만 원이야. 기억해줘").memoryTool().saveMemory("하나", null, null, null, null, null);
 
-			assertThat(savedGrades(memories)).as(asked).containsExactly(Grade.NORMAL);
-			verify(room.knowledge, never()).search(any(), any(), any(), any());
-			verify(room.documents, never()).search(any(), any(), any(), any(), any());
-		}
+		assertThat(savedGrades(memories)).containsExactly(Grade.NORMAL);
+		verify(room.knowledge, never()).search(any(), any(), any(), any());
+		verify(room.documents, never()).search(any(), any(), any(), any(), any());
 	}
 
 	/** 모델이 도구로 다시 찾아도 문서에 없으면, 기억으로 답하게 한다. */
@@ -6648,6 +6714,14 @@ class ThreadMessageDispatcherTest {
 			agents.send(content, UUID.randomUUID());
 			agents.awaitTurns(1);
 			return agents.requests.get(0);
+		}
+
+		/** 두 검색이 모두 이 결과를 낸다. null이면 오류로 끝난다. */
+		void beforehand(SearchResult.Status status) {
+			when(documents.search(any(), any(), any(), any(), any())).thenReturn(status == null ? Mono.error(new IllegalStateException("search down"))
+					: Mono.just(new SearchResult(status, SearchResult.Reason.NO_MATCH, "q", false, List.of())));
+			when(knowledge.search(any(), any(), any(), any())).thenReturn(status == null ? Mono.error(new IllegalStateException("search down"))
+					: Mono.just(new KnowledgeSearch.Result(status, SearchResult.Reason.NO_MATCH, List.of())));
 		}
 
 		/** 모델이 서류철 도구를 불러 이 조각들을 받는다. */

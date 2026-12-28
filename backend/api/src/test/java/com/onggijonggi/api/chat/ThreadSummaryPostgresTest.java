@@ -403,18 +403,25 @@ class ThreadSummaryPostgresTest {
 		assertThat(cursor(room)).isEqualTo(30);
 	}
 
-	/** 저장된 기억(이슈 #541)은 이미 남긴 사실이라, 그것만 인용한 답은 근거가 아니다. 다른 출처도 있으면 근거다. */
+	/**
+	 * 저장된 기억(이슈 #541)은 이미 남긴 사실이라, 그것만 인용한 답은 근거가 아니다. 문서를 함께 인용해도 마찬가지다 — 기억이 있으면 서버가 문서를 먼저
+	 * 찾아 붙인다. 웹 출처가 있으면 근거다.
+	 */
 	@Test void answersThatOnlyCiteMemoriesAreNotEvidence() {
 		String memory = "{\"kind\":\"MEMORY\",\"title\":\"기억\",\"snippet\":\"\",\"score\":0}";
 		human(room, 0, "성수로 정합시다");
 		answered(1, "@FIN 품의 기준이 뭐지?", "기억으로 쓴 답", "[" + memory + "]");
 		answered(3, "@FIN 시세 찾아줘", "기억과 웹으로 쓴 답", "[{\"kind\":\"WEB\",\"title\":\"기사\",\"url\":\"https://example.com\",\"score\":0}," + memory + "]");
-		say(room, 5, 30);
+		answered(5, "@FIN 품의 기준이 얼마지?", "기억과 서류철로 쓴 답", "[{\"kind\":\"KNOWLEDGE\",\"title\":\"예산 편성 기준\",\"score\":0}," + memory + "]");
+		answered(7, "@FIN 서류철 봐줘", "서류철로 쓴 답", "[{\"kind\":\"KNOWLEDGE\",\"title\":\"예산 편성 기준\",\"score\":0}]");
+		say(room, 9, 30);
 		ahead = Duration.ofMinutes(2);
 
 		batch.run();
 
 		assertThat(prompts.get(0)).containsPattern("(?m)^\\(참고\\) \\[.* @FIN의 답변] 기억으로 쓴 답$")
+				.containsPattern("(?m)^\\(참고\\) \\[.* @FIN의 답변] 기억과 서류철로 쓴 답$")
+				.containsPattern("(?m)^#8 \\[.* @FIN의 답변] 서류철로 쓴 답$")
 				.containsPattern("(?m)^#4 \\[.* @FIN의 답변] 기억과 웹으로 쓴 답$");
 	}
 

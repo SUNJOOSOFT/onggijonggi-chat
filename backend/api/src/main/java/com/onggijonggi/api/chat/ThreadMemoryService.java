@@ -955,8 +955,8 @@ public class ThreadMemoryService implements KnowledgeReverter {
 				});
 	}
 
-	/** 멘션은 모든 기억에 똑같이 붙는 말이라 뺀다. */
-	private static String question(String prompt) {
+	/** 기억을 찾을 때 쓰는 질문. 함께 보일 문서도 이것으로 찾는다. 멘션은 모든 기억에 똑같이 붙는 말이라 뺀다. */
+	static String question(String prompt) {
 		String text = Normalizer.normalize(collapse(AiMentionParser.parse(prompt).prompt()), Normalizer.Form.NFC);
 		return text.codePointCount(0, text.length()) <= MAX_QUESTION_CHARS ? text : text.substring(0, text.offsetByCodePoints(0, MAX_QUESTION_CHARS));
 	}

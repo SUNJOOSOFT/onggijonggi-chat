@@ -6,7 +6,7 @@ import java.util.regex.Pattern;
 /**
  * Class Name : MemoryRequest.java
  * Description : 메시지가 기억 저장을 부탁하는지 글로 가린다(#541). 모델이 도구를 부르지 않고 저장했다고 말하는 일을 막는 안내와, 저장한 것이
- *               없다는 화면 문구가 이 규칙을 함께 쓴다. 저장할지는 여기서 정하지 않는다 — 도구를 부르는 것은 모델이다.
+ *               없다는 화면 문구가 이 규칙을 함께 쓴다. 저장 부탁이면 기억과 견줄 문서를 미리 찾지 않는다(ThreadMessageDispatcher). 저장할지는 여기서 정하지 않는다 — 도구를 부르는 것은 모델이다.
  */
 final class MemoryRequest {
 
