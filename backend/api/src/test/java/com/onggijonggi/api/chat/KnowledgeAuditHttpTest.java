@@ -2,6 +2,7 @@ package com.onggijonggi.api.chat;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
@@ -80,8 +81,8 @@ class KnowledgeAuditHttpTest {
 		when(audits.content(any(), any(), anyLong())).thenReturn(Mono.just(new KnowledgeAuditView.Content(true, List.of())));
 		when(audits.original(any(), any(), anyLong(), any())).thenReturn(
 				Mono.just(new ThreadDocumentService.Original("예산 규정.txt", "본문".getBytes(StandardCharsets.UTF_8))));
-		when(audits.review(any(), any(), anyLong())).thenReturn(Mono.empty());
-		when(audits.recheck(any(), any())).thenReturn(Mono.just(new KnowledgeAuditView.Recheck(0, List.of())));
+		when(audits.review(any(), any(), anyBoolean(), anyLong())).thenReturn(Mono.empty());
+		when(audits.recheck(any(), any(), anyBoolean())).thenReturn(Mono.just(new KnowledgeAuditView.Recheck(0, List.of())));
 		KnowledgeAuditView.Verification state = new KnowledgeAuditView.Verification(true, null, 0, 0, List.of());
 		when(audits.verification(any())).thenReturn(Mono.just(state));
 		when(audits.verify(any())).thenReturn(Mono.just(state));
@@ -139,6 +140,17 @@ class KnowledgeAuditHttpTest {
 	void onlyAnAdministratorIsToldTheyCanManage() {
 		get("", ADMIN).expectBody().jsonPath("$.manages").isEqualTo(true);
 		get("", AUDITOR).expectBody().jsonPath("$.manages").isEqualTo(false);
+	}
+
+	/** 기억의 재확인은 글을 볼 수 있는 관리자의 것만 센다. 누가 관리자인지는 토큰에서만 알 수 있다. */
+	@Test
+	void theServiceIsToldWhetherAnAdministratorIsChecking() {
+		for (String role : List.of(ADMIN, AUDITOR)) {
+			status(new Route(HttpMethod.POST, "/acme/changes/3/review"), role);
+			get("/acme/recheck", role).expectStatus().isOk();
+			verify(audits).review(eq("acme"), any(), eq(role.equals(ADMIN)), eq(3L));
+			verify(audits).recheck(eq("acme"), any(), eq(role.equals(ADMIN)));
+		}
 	}
 
 	@Test

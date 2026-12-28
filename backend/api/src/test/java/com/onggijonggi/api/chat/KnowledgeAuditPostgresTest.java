@@ -213,7 +213,7 @@ class KnowledgeAuditPostgresTest {
 		assertThat(changes(filter()).items()).extracting(Change::reason, Change::reasonHidden).containsExactly(tuple(null, false),
 				tuple(null, true), tuple(null, true), tuple(null, true), tuple(null, true), tuple(null, true), tuple("공개된 자료", false));
 		List<Object> answers = new ArrayList<>(List.of(changes(filter()), attention()));
-		for (long seq : List.of(lowered, raised, unknown, bare, memory)) answers.add(service.review(tenant, auditor, seq).block());
+		for (long seq : List.of(lowered, raised, unknown, bare, memory)) answers.add(service.review(tenant, auditor, false, seq).block());
 		assertThat(new JsonMapper().writeValueAsString(answers)).contains("공개된 자료").doesNotContain("방 안의 글");
 	}
 
@@ -262,14 +262,14 @@ class KnowledgeAuditPostgresTest {
 		assertThat(service.content(tenant, auditor, lowered).block().versions()).singleElement()
 				.satisfies(shown -> assertThat(shown.current() && shown.file().id().equals(version)).isTrue());
 
-		service.review(tenant, auditor, lowered).block();
+		service.review(tenant, auditor, false, lowered).block();
 		assertThat(changes(new KnowledgeAuditService.Filter(false, KnowledgeTargetKind.FOLDER, null, null, null, null, false, null)).items())
 				.extracting(Change::action, Change::title).containsExactly(tuple("REVIEWED", "급여 기준"), tuple("LOWERED", "급여 기준"));
 	}
 
-	/** 스킬은 회사의 것이라 이름을 보인다. 기억은 방 참여자의 글이라 목록에도 내용에도 나오지 않는다. */
+	/** 스킬은 회사의 것이라 이름과 글을 보인다. 기억은 방 참여자의 글이라 목록에도 내용에도 나오지 않는다. */
 	@Test
-	void aSkillShowsItsNameButAMemoryNeverShowsItsText() {
+	void aSkillShowsItsTextButAMemoryNeverDoes() {
 		UUID skill = skill("주간 보고");
 		UUID memory = UUID.randomUUID();
 		jdbc.update("insert into knw_mem(id, tnn_id, wrk_node_id, agn, fact, salt, status, thr_id, msg_id, ans_msg_id, user_id, exp_at)"
@@ -279,10 +279,11 @@ class KnowledgeAuditPostgresTest {
 		long remembered = record(admin, KnowledgeTargetKind.MEMORY, memory, deep, "CREATED", null, Map.of("status", "CANDIDATE"));
 
 		KnowledgeAuditView.Changes all = changes(filter());
-		assertThat(all.items()).extracting(Change::title, Change::openable).containsExactly(tuple(null, false), tuple("주간 보고", false));
+		assertThat(all.items()).extracting(Change::title, Change::openable).containsExactly(tuple(null, false), tuple("주간 보고", true));
 		assertThat(new JsonMapper().writeValueAsString(all)).doesNotContain("품의", "오백만");
-		for (long seq : List.of(made, remembered))
-			assertStatus(HttpStatus.NOT_FOUND, () -> service.content(tenant, auditor, seq).block());
+		assertThat(service.content(tenant, auditor, made).block().versions()).extracting(KnowledgeAuditView.Version::text)
+				.containsExactly("주간 보고\n설명\n\n본문");
+		assertStatus(HttpStatus.NOT_FOUND, () -> service.content(tenant, auditor, remembered).block());
 	}
 
 	/** 스킬의 등급(#540)도 서류철의 등급처럼 이름과 이유를 보이고, 낮췄으면 먼저 볼 것에 든다. 스킬로 걸러도 나오고, 확인한 기록도 함께 나온다. */
@@ -299,19 +300,20 @@ class KnowledgeAuditPostgresTest {
 
 		assertThat(changes(filter()).items()).extracting(Change::title, Change::gradeOf, Change::reason, Change::reasonHidden, Change::openable)
 				.containsExactly(tuple(null, null, null, true, false), tuple("급여 기준", KnowledgeTargetKind.FOLDER, null, false, true),
-						tuple("주간 보고", KnowledgeTargetKind.SKILL, "공개된 양식", false, false));
+						tuple("주간 보고", KnowledgeTargetKind.SKILL, "공개된 양식", false, true));
 		assertThat(attention().items()).extracting(Change::seq, Change::signals)
 				.containsExactly(tuple(lowered, List.of(Signal.GRADE_LOWERED)));
-		assertStatus(HttpStatus.NOT_FOUND, () -> service.content(tenant, auditor, lowered).block());
+		assertThat(service.content(tenant, auditor, lowered).block().versions()).extracting(KnowledgeAuditView.Version::version,
+				KnowledgeAuditView.Version::graded, KnowledgeAuditView.Version::current).containsExactly(tuple(1, true, true));
 
-		service.review(tenant, auditor, lowered).block();
+		service.review(tenant, auditor, false, lowered).block();
 		assertThat(attention().items()).isEmpty();
 		assertThat(changes(new KnowledgeAuditService.Filter(false, KnowledgeTargetKind.SKILL, null, null, null, null, false, null)).items())
 				.extracting(Change::action, Change::title, Change::gradeOf).containsExactly(
 						tuple("REVIEWED", "주간 보고", KnowledgeTargetKind.SKILL), tuple("LOWERED", "주간 보고", KnowledgeTargetKind.SKILL));
 	}
 
-	/** 초안을 반려한 이유는 관리자가 쓴 것이라 보인다. 초안의 이름과 앞뒤 값은 다른 스킬처럼 보이고 본문은 열리지 않는다. */
+	/** 초안을 반려한 이유는 관리자가 쓴 것이라 보인다. 초안의 이름과 앞뒤 값은 다른 스킬처럼 보인다. */
 	@Test
 	void aSkillDraftIsShownLikeASkillWithTheReasonItWasRejected() {
 		UUID skill = skill("품의 확인");
@@ -343,14 +345,14 @@ class KnowledgeAuditPostgresTest {
 	void manyChangesByOnePersonInAShortTimeAreFlaggedTogether() {
 		for (int index = 0; index < 9; index++) record(admin, deep, "NODE_MOVED");
 		long others = record(newUser(), deep, "NODE_MOVED");
-		service.review(tenant, admin, others).block();
+		service.review(tenant, admin, false, others).block();
 		assertThat(seqs(attention())).isEmpty();
 
 		record(admin, deep, "NODE_MOVED");
 		assertThat(seqs(attention())).containsExactly(12L, 9L, 8L, 7L, 6L, 5L, 4L, 3L, 2L, 1L);
 	}
 
-	/** 기억 하나를 고치면 옛 기억과 이의 요청의 기록도 함께 남는다. 사람이 바꾼 것은 하나다. 지침을 되돌린 것은 이름이 같아도 센다. */
+	/** 기억 하나를 고치면 옛 기억과 이의 요청의 기록도 함께 남는다. 사람이 바꾼 것은 하나다. 지침이나 기억을 되돌린 것은 이름이 같아도 센다. */
 	@Test
 	void recordsLeftAlongWithAMemoryChangeAreNotCounted() {
 		for (int index = 0; index < 3; index++) {
@@ -358,11 +360,31 @@ class KnowledgeAuditPostgresTest {
 			for (String along : List.of("OBJECTION_ACCEPTED", "REPLACED", "RESTORED"))
 				record(admin, KnowledgeTargetKind.MEMORY, UUID.randomUUID(), deep, along, null, null);
 		}
-		for (int index = 0; index < 6; index++) record(admin, KnowledgeTargetKind.INSTRUCTION, UUID.randomUUID(), null, "RESTORED", null, null);
+		for (int index = 0; index < 5; index++) record(admin, KnowledgeTargetKind.INSTRUCTION, UUID.randomUUID(), null, "RESTORED", null, null);
+		record(admin, KnowledgeTargetKind.MEMORY, UUID.randomUUID(), deep, "RESTORED", null, Map.of("status", "CONFIRMED", "revertedSeq", 1));
 		assertThat(seqs(attention())).isEmpty();
 
 		record(admin, deep, "NODE_MOVED");
 		assertThat(seqs(attention())).containsExactly(19L, 18L, 17L, 16L, 15L, 14L, 13L, 9L, 5L, 1L);
+	}
+
+	/** 기준은 세 번이다. 이의 요청은 처리하면 신호가 사라진다. */
+	@Test
+	void widelyUsedMemoriesAndOpenObjectionsAreFlagged() {
+		UUID memory = memory(deep);
+		long saved = record(admin, KnowledgeTargetKind.MEMORY, memory, deep, "CREATED", null, null);
+		UUID objection = UUID.randomUUID();
+		jdbc.update("insert into knw_mem_obj(id, tnn_id, mem_id, user_id, thr_id, rsn, salt) values (?, ?, ?, ?, ?, '틀림', 'salt')", objection, tenantId,
+				memory, admin.userId(), UUID.randomUUID());
+		long objected = record(admin, KnowledgeTargetKind.MEMORY, memory, deep, "OBJECTED", null, Map.of("objectionId", objection.toString()));
+		used(memory, 2);
+		assertThat(changes(filter()).items()).extracting(Change::signals).containsExactly(List.of(Signal.OBJECTION_OPEN), List.of());
+		assertThat(seqs(attention())).containsExactly(objected);
+
+		used(memory, 1);
+		jdbc.update("update knw_mem_obj set status = 'REJECTED', prc_user_id = ?, prc_at = now() where id = ?", admin.userId(), objection);
+		assertThat(changes(filter()).items()).extracting(Change::signals).containsExactly(List.of(Signal.WIDELY_USED), List.of(Signal.WIDELY_USED));
+		assertThat(seqs(attention())).containsExactly(objected, saved);
 	}
 
 	@Test
@@ -413,7 +435,7 @@ class KnowledgeAuditPostgresTest {
 		UUID target = UUID.randomUUID();
 		long seq = record(admin, KnowledgeTargetKind.FOLDER, target, common, "NODE_MOVED", null, null);
 
-		Change reviewed = service.review(tenant, auditor, seq).block();
+		Change reviewed = service.review(tenant, auditor, false, seq).block();
 
 		assertThat(reviewed.review()).isEqualTo(ReviewState.REVIEWED);
 		assertThat(reviewed.reviews()).extracting(KnowledgeAuditView.Review::name).containsExactly("감사자");
@@ -427,13 +449,13 @@ class KnowledgeAuditPostgresTest {
 
 	@Test
 	void aReviewItselfHasNoSignalAndCannotBeReviewed() {
-		service.review(tenant, auditor, record(admin, common, "NODE_MOVED")).block();
+		service.review(tenant, auditor, false, record(admin, common, "NODE_MOVED")).block();
 
 		Change review = changes(filter()).items().get(0);
 		assertThat(review.action()).isEqualTo("REVIEWED");
 		assertThat(review.signals()).isEmpty();
 		assertThat(review.review()).isEqualTo(ReviewState.NONE);
-		assertStatus(HttpStatus.BAD_REQUEST, () -> service.review(tenant, admin, review.seq()).block());
+		assertStatus(HttpStatus.BAD_REQUEST, () -> service.review(tenant, admin, false, review.seq()).block());
 	}
 
 	@Test
@@ -442,12 +464,12 @@ class KnowledgeAuditPostgresTest {
 		long system = record(null, common, "RAISED");
 
 		assertThat(changes(filter()).items()).extracting(Change::review).containsExactly(ReviewState.OWN);
-		for (CompletableFuture<Throwable> refused : together(4, () -> service.review(tenant, admin, own).block()))
+		for (CompletableFuture<Throwable> refused : together(4, () -> service.review(tenant, admin, false, own).block()))
 			assertThat(refused.get(20, TimeUnit.SECONDS)).isInstanceOfSatisfying(ResponseStatusException.class,
 					failure -> assertThat(failure.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN));
 		assertThat(reviewCount()).isZero();
 
-		assertThat(service.review(tenant, admin, system).block().review()).isEqualTo(ReviewState.REVIEWED);
+		assertThat(service.review(tenant, admin, false, system).block().review()).isEqualTo(ReviewState.REVIEWED);
 	}
 
 	@Test
@@ -455,12 +477,12 @@ class KnowledgeAuditPostgresTest {
 		long seq = record(admin, common, "NODE_MOVED");
 		CurrentActor other = newUser();
 
-		for (CompletableFuture<Throwable> pressed : together(4, () -> service.review(tenant, auditor, seq).block()))
+		for (CompletableFuture<Throwable> pressed : together(4, () -> service.review(tenant, auditor, false, seq).block()))
 			assertThat(pressed.get(20, TimeUnit.SECONDS)).isNull();
-		service.review(tenant, auditor, seq).block();
+		service.review(tenant, auditor, false, seq).block();
 		assertThat(reviewCount()).isEqualTo(1);
 
-		assertThat(service.review(tenant, other, seq).block().reviews()).hasSize(2);
+		assertThat(service.review(tenant, other, false, seq).block().reviews()).hasSize(2);
 	}
 
 	/** 요청 키를 남이 미리 알 수 있으면, 그 키로 다른 변경을 먼저 남겨 이 사람의 확인을 영영 막을 수 있다. */
@@ -468,12 +490,12 @@ class KnowledgeAuditPostgresTest {
 	void theKeyOfAReviewCannotBeForeseen() {
 		CurrentActor other = newUser();
 		long first = record(admin, common, "NODE_MOVED");
-		service.review(tenant, auditor, first).block();
+		service.review(tenant, auditor, false, first).block();
 		String known = "review:" + tenantId + ":" + first + ":" + auditor.userId() + ":0";
 
 		assertThat(jdbc.queryForObject("select req_key from knw_adt where tnn_id = ? and seq = 2", UUID.class, tenantId))
 				.isNotEqualTo(UUID.nameUUIDFromBytes(known.getBytes(StandardCharsets.UTF_8)));
-		assertThat(service.review(tenant, other, first).block().reviews()).hasSize(2);
+		assertThat(service.review(tenant, other, false, first).block().reviews()).hasSize(2);
 	}
 
 	/** 순번은 회사마다 1부터라 같은 번호가 다른 회사에도 있다. 이 회사에 없는 번호는 404다. */
@@ -492,7 +514,7 @@ class KnowledgeAuditPostgresTest {
 		long foreign = record(admin, KnowledgeTargetKind.FOLDER, document, null, "REGISTERED", null, Map.of("version", 1));
 
 		assertThat(foreign).isEqualTo(2);
-		assertStatus(HttpStatus.NOT_FOUND, () -> service.review(myKey, auditor, foreign).block());
+		assertStatus(HttpStatus.NOT_FOUND, () -> service.review(myKey, auditor, false, foreign).block());
 		assertStatus(HttpStatus.NOT_FOUND, () -> service.content(myKey, auditor, foreign).block());
 		assertStatus(HttpStatus.NOT_FOUND, () -> service.original(myKey, auditor, foreign, version).block());
 		// 우리 회사 기록에 남의 버전 id를 붙여도 열리지 않는다.
@@ -510,7 +532,7 @@ class KnowledgeAuditPostgresTest {
 
 		assertThat(service.tenants(true).block().tenants()).extracting(KnowledgeAuditView.Tenant::key).doesNotContain(tenant);
 		assertStatus(HttpStatus.NOT_FOUND, () -> changes(filter()));
-		assertStatus(HttpStatus.NOT_FOUND, () -> service.review(tenant, auditor, 1).block());
+		assertStatus(HttpStatus.NOT_FOUND, () -> service.review(tenant, auditor, false, 1).block());
 		assertStatus(HttpStatus.NOT_FOUND, () -> service.verify(tenant).block());
 	}
 
@@ -521,18 +543,18 @@ class KnowledgeAuditPostgresTest {
 		UUID document = document(deep, "예산 규정");
 		version(document, 1, true);
 		long seq = record(admin, KnowledgeTargetKind.FOLDER, document, deep, "REGISTERED", null, Map.of("version", 1));
-		assertThat(service.recheck(tenant, auditor).block().items()).as("막 바꾼 것").isEmpty();
+		assertThat(service.recheck(tenant, auditor, false).block().items()).as("막 바꾼 것").isEmpty();
 		age(seq, Duration.ofDays(366));
 
-		assertThat(service.recheck(tenant, admin).block().items()).extracting(KnowledgeAuditView.RecheckItem::review)
+		assertThat(service.recheck(tenant, admin, false).block().items()).extracting(KnowledgeAuditView.RecheckItem::review)
 				.containsExactly(ReviewState.OWN);
-		KnowledgeAuditView.Recheck due = service.recheck(tenant, auditor).block();
+		KnowledgeAuditView.Recheck due = service.recheck(tenant, auditor, false).block();
 		assertThat(due.total()).isEqualTo(1);
 		assertThat(due.items()).extracting(KnowledgeAuditView.RecheckItem::seq, KnowledgeAuditView.RecheckItem::title,
 				KnowledgeAuditView.RecheckItem::review).containsExactly(tuple(seq, "예산 규정", ReviewState.REVIEWABLE));
 
-		service.review(tenant, auditor, seq).block();
-		assertThat(service.recheck(tenant, auditor).block().items()).isEmpty();
+		service.review(tenant, auditor, false, seq).block();
+		assertThat(service.recheck(tenant, auditor, false).block().items()).isEmpty();
 	}
 
 	/** 1년 전에 확인한 사람도 다시 확인할 수 있어야 목록에서 빠진다. */
@@ -541,16 +563,16 @@ class KnowledgeAuditPostgresTest {
 		UUID document = document(deep, "예산 규정");
 		version(document, 1, true);
 		long seq = record(admin, KnowledgeTargetKind.FOLDER, document, deep, "REGISTERED", null, Map.of("version", 1));
-		service.review(tenant, auditor, seq).block();
+		service.review(tenant, auditor, false, seq).block();
 		age(seq, Duration.ofDays(800));
 		age(seq + 1, Duration.ofDays(400));
-		assertThat(service.recheck(tenant, auditor).block().items()).hasSize(1);
+		assertThat(service.recheck(tenant, auditor, false).block().items()).hasSize(1);
 
-		service.review(tenant, auditor, seq).block();
-		service.review(tenant, auditor, seq).block();
+		service.review(tenant, auditor, false, seq).block();
+		service.review(tenant, auditor, false, seq).block();
 
 		assertThat(reviewCount()).isEqualTo(2);
-		assertThat(service.recheck(tenant, auditor).block().items()).isEmpty();
+		assertThat(service.recheck(tenant, auditor, false).block().items()).isEmpty();
 	}
 
 	/** 자기가 마지막으로 바꾼 것은 남의 옛 기록이나 그 뒤의 시스템 기록을 확인해도 넘어가지 않는다. */
@@ -564,13 +586,29 @@ class KnowledgeAuditPostgresTest {
 		long system = record(null, KnowledgeTargetKind.FOLDER, document, deep, "RAISED", null, null);
 		for (long seq : List.of(first, mine, system)) age(seq, Duration.ofDays(400));
 
-		service.review(tenant, admin, first).block();
-		service.review(tenant, admin, system).block();
-		service.review(tenant, auditor, first).block();
+		service.review(tenant, admin, false, first).block();
+		service.review(tenant, admin, false, system).block();
+		service.review(tenant, auditor, false, first).block();
 
-		assertThat(service.recheck(tenant, auditor).block().items()).extracting(KnowledgeAuditView.RecheckItem::seq).containsExactly(mine);
-		service.review(tenant, auditor, mine).block();
-		assertThat(service.recheck(tenant, auditor).block().items()).isEmpty();
+		assertThat(service.recheck(tenant, auditor, false).block().items()).extracting(KnowledgeAuditView.RecheckItem::seq).containsExactly(mine);
+		service.review(tenant, auditor, false, mine).block();
+		assertThat(service.recheck(tenant, auditor, false).block().items()).isEmpty();
+	}
+
+	/** 스킬도 서류철처럼 다시 본다. 쓰지 않는 스킬과 초안은 답변에 들어가지 않아 부르지 않는다. */
+	@Test
+	void onlySkillsInUseNeedRecheck() {
+		for (String status : List.of("ACTIVE", "DISABLED", "DRAFT")) {
+			UUID skill = skill(status);
+			jdbc.update("update knw_skl set name = ?, status = ? where id = ?", status.toLowerCase(Locale.ROOT), status, skill);
+			age(record(admin, KnowledgeTargetKind.SKILL, skill, deep, "CREATED", null, Map.of("version", 1)), Duration.ofDays(400));
+		}
+
+		assertThat(service.recheck(tenant, auditor, false).block().items()).extracting(KnowledgeAuditView.RecheckItem::kind,
+				KnowledgeAuditView.RecheckItem::title, KnowledgeAuditView.RecheckItem::nodeId, KnowledgeAuditView.RecheckItem::review)
+				.containsExactly(tuple("SKILL", "ACTIVE", deep, ReviewState.REVIEWABLE));
+		service.review(tenant, auditor, false, 1).block();
+		assertThat(service.recheck(tenant, auditor, false).block().items()).isEmpty();
 	}
 
 	/** 역할 설명이나 등급의 변경을 확인한 것은 글을 다시 읽은 것이 아니다. */
@@ -584,14 +622,86 @@ class KnowledgeAuditPostgresTest {
 		record(admin, KnowledgeTargetKind.GRADE, document, deep, "RAISED", null, KnowledgeGrade.recorded(KnowledgeGrade.DOCUMENT, Grade.SECRET, Grade.SECRET, 1));
 		for (long seq = 1; seq <= 4; seq++) age(seq, Duration.ofDays(400));
 
-		service.review(tenant, auditor, 2).block();
-		service.review(tenant, auditor, 4).block();
-		assertThat(service.recheck(tenant, auditor).block().items()).extracting(KnowledgeAuditView.RecheckItem::seq)
+		service.review(tenant, auditor, false, 2).block();
+		service.review(tenant, auditor, false, 4).block();
+		assertThat(service.recheck(tenant, auditor, false).block().items()).extracting(KnowledgeAuditView.RecheckItem::seq)
 				.containsExactlyInAnyOrder(1L, 3L);
 
-		service.review(tenant, auditor, 1).block();
-		service.review(tenant, auditor, 3).block();
-		assertThat(service.recheck(tenant, auditor).block().items()).isEmpty();
+		service.review(tenant, auditor, false, 1).block();
+		service.review(tenant, auditor, false, 3).block();
+		assertThat(service.recheck(tenant, auditor, false).block().items()).isEmpty();
+	}
+
+	/** 감사자는 기억의 글을 볼 수 없다. 변경은 확인할 수 있지만 내용을 다시 본 것으로 치지 않는다. 이의 요청이 들어온 것도 다시 본 것이 아니다. */
+	@Test
+	void aMemoryIsRecheckedOnlyBySomeoneWhoCanReadIt() {
+		UUID memory = memory(deep);
+		used(memory, 2);
+		long saved = record(admin, KnowledgeTargetKind.MEMORY, memory, deep, "CREATED", null, null);
+		age(saved, Duration.ofDays(400));
+		long objected = record(newUser(), KnowledgeTargetKind.MEMORY, memory, deep, "OBJECTED", null, null);
+		CurrentActor other = newUser();
+
+		KnowledgeAuditView.Recheck due = service.recheck(tenant, auditor, false).block();
+		assertThat(due.items()).singleElement().satisfies(item -> {
+			assertThat(item).extracting(KnowledgeAuditView.RecheckItem::seq, KnowledgeAuditView.RecheckItem::kind, KnowledgeAuditView.RecheckItem::title,
+					KnowledgeAuditView.RecheckItem::nodeId, KnowledgeAuditView.RecheckItem::review)
+					.containsExactly(saved, "MEMORY", null, deep, ReviewState.MANAGER);
+			assertThat(item.memory()).extracting(KnowledgeAuditView.Memory::agent, KnowledgeAuditView.Memory::uses).containsExactly("common", 2);
+		});
+		assertThat(new JsonMapper().writeValueAsString(due)).doesNotContain("품의");
+		assertThat(service.recheck(tenant, admin, true).block().items()).extracting(KnowledgeAuditView.RecheckItem::review).containsExactly(ReviewState.OWN);
+
+		for (long seq : List.of(saved, objected)) assertThat(service.review(tenant, auditor, false, seq).block().review()).isEqualTo(ReviewState.REVIEWED);
+		service.review(tenant, other, true, objected).block();
+		assertThat(service.recheck(tenant, other, true).block().items()).extracting(KnowledgeAuditView.RecheckItem::review)
+				.containsExactly(ReviewState.REVIEWABLE);
+		service.review(tenant, other, true, saved).block();
+		assertThat(service.recheck(tenant, other, true).block().items()).isEmpty();
+
+		jdbc.update("update knw_mem set status = 'CANCELLED' where id = ?", memory);
+		for (long seq = 1; seq <= 6; seq++) age(seq, Duration.ofDays(400));
+		assertThat(service.recheck(tenant, other, true).block().items()).as("쓰지 않는 기억").isEmpty();
+	}
+
+	/** 확인할 수 없는 줄은 줄지 않는다. 그것이 100자리를 다 채우면 확인할 수 있는 것이 끝내 나오지 않는다. */
+	@Test
+	void whatTheViewerCannotReviewDoesNotFillTheRecheckList() {
+		for (int index = 0; index < 101; index++)
+			record(admin, KnowledgeTargetKind.MEMORY, memory(deep), deep, "CREATED", null, null);
+		tamper("update knw_adt set created_at = created_at - interval '500 days' where tnn_id = ?", tenantId);
+		UUID document = document(deep, "예산 규정");
+		version(document, 1, true);
+		long folder = record(admin, KnowledgeTargetKind.FOLDER, document, deep, "REGISTERED", null, Map.of("version", 1));
+		age(folder, Duration.ofDays(400));
+		CurrentActor other = newUser();
+		UUID theirs = document(deep, "출장 규정");
+		version(theirs, 1, true);
+		long later = record(other, KnowledgeTargetKind.FOLDER, theirs, deep, "REGISTERED", null, Map.of("version", 1));
+		age(later, Duration.ofDays(390));
+
+		KnowledgeAuditView.Recheck mine = service.recheck(tenant, auditor, false).block();
+		assertThat(mine.total()).isEqualTo(103);
+		assertThat(mine.items()).hasSize(100).extracting(KnowledgeAuditView.RecheckItem::review).startsWith(ReviewState.REVIEWABLE, ReviewState.REVIEWABLE,
+				ReviewState.MANAGER);
+		assertThat(mine.items()).extracting(KnowledgeAuditView.RecheckItem::seq).startsWith(folder, later);
+		assertThat(service.recheck(tenant, admin, true).block().items()).as("자기가 바꾼 것도 뒤로").extracting(KnowledgeAuditView.RecheckItem::seq)
+				.startsWith(later, 1L);
+	}
+
+	/** 감사자일 때 확인한 사람이 관리자가 되면 글을 보고 다시 확인할 수 있어야 한다. */
+	@Test
+	void anAuditorWhoBecomesAManagerCanStillRecheckAMemory() {
+		UUID memory = memory(deep);
+		long saved = record(admin, KnowledgeTargetKind.MEMORY, memory, deep, "CREATED", null, null);
+		age(saved, Duration.ofDays(400));
+		service.review(tenant, auditor, false, saved).block();
+
+		service.review(tenant, auditor, true, saved).block();
+		service.review(tenant, auditor, true, saved).block();
+
+		assertThat(service.recheck(tenant, auditor, true).block().items()).isEmpty();
+		assertThat(reviewCount()).isEqualTo(2);
 	}
 
 	@Test
@@ -609,7 +719,7 @@ class KnowledgeAuditPostgresTest {
 		instructions.saveBlocking(tenantId, Agent.FIN, "재무", KnowledgeActor.user(admin.userId()), UUID.randomUUID(), 0);
 		for (long seq = 1; seq <= 5; seq++) age(seq, Duration.ofDays(400));
 
-		assertThat(service.recheck(tenant, auditor).block().items()).extracting(KnowledgeAuditView.RecheckItem::kind,
+		assertThat(service.recheck(tenant, auditor, false).block().items()).extracting(KnowledgeAuditView.RecheckItem::kind,
 				KnowledgeAuditView.RecheckItem::title).containsExactly(tuple("INSTRUCTION", "fin"));
 	}
 
@@ -617,10 +727,10 @@ class KnowledgeAuditPostgresTest {
 	@Test
 	void anImportedInstructionIsCountedFromTheImport() {
 		instructions.importBlocking(tenantId, Map.of("fin", "파일의 재무"));
-		assertThat(service.recheck(tenant, admin).block().items()).isEmpty();
+		assertThat(service.recheck(tenant, admin, false).block().items()).isEmpty();
 		age(1, Duration.ofDays(400));
 
-		assertThat(service.recheck(tenant, admin).block().items()).extracting(KnowledgeAuditView.RecheckItem::seq,
+		assertThat(service.recheck(tenant, admin, false).block().items()).extracting(KnowledgeAuditView.RecheckItem::seq,
 				KnowledgeAuditView.RecheckItem::changedBy, KnowledgeAuditView.RecheckItem::source, KnowledgeAuditView.RecheckItem::review)
 				.containsExactly(tuple(1L, null, "IMPORT", ReviewState.REVIEWABLE));
 	}
@@ -631,11 +741,11 @@ class KnowledgeAuditPostgresTest {
 		instructions.changeRoleBlocking(tenantId, Agent.FIN, "자금 검토", KnowledgeActor.user(admin.userId()), UUID.randomUUID());
 		age(1, Duration.ofDays(800));
 		instructions.importBlocking(tenantId, Map.of("fin", "파일의 재무"));
-		assertThat(service.recheck(tenant, admin).block().items()).as("막 들여온 것").isEmpty();
+		assertThat(service.recheck(tenant, admin, false).block().items()).as("막 들여온 것").isEmpty();
 		age(2, Duration.ofDays(400));
 		instructions.changeRoleBlocking(tenantId, Agent.FIN, "자금과 회계", KnowledgeActor.user(admin.userId()), UUID.randomUUID());
 
-		assertThat(service.recheck(tenant, admin).block().items()).extracting(KnowledgeAuditView.RecheckItem::seq,
+		assertThat(service.recheck(tenant, admin, false).block().items()).extracting(KnowledgeAuditView.RecheckItem::seq,
 				KnowledgeAuditView.RecheckItem::source, KnowledgeAuditView.RecheckItem::review)
 				.containsExactly(tuple(2L, "IMPORT", ReviewState.REVIEWABLE));
 	}
@@ -654,6 +764,26 @@ class KnowledgeAuditPostgresTest {
 				KnowledgeAuditView.Version::before, KnowledgeAuditView.Version::after, KnowledgeAuditView.Version::current)
 				.containsExactly(tuple("처음", true, false, false), tuple("둘째", false, true, false), tuple("셋째", false, false, true));
 		assertThat(service.content(tenant, auditor, 4).block().versions()).extracting(KnowledgeAuditView.Version::text).containsExactly("셋째");
+	}
+
+	/** 방의 초안은 방의 대화에서 나온 글이라, 관리자가 승인한 글부터 보인다. 승인한 뒤에도 고치기 전의 초안은 보이지 않는다. */
+	@Test
+	void aSkillFromARoomShowsOnlyWhatWasApproved() {
+		UUID skill = skill("품의 확인");
+		new TransactionTemplate(manager).executeWithoutResult(tx -> {
+			jdbc.update("update knw_skl set status = 'DRAFT', src_thr_id = ? where id = ?", UUID.randomUUID(), skill);
+			jdbc.update("update knw_skl_ver set content = '방에서 나온 글' where skl_id = ?", skill);
+		});
+		long moved = record(admin, KnowledgeTargetKind.SKILL, skill, deep, "NODE_MOVED", null, null);
+		assertThat(service.content(tenant, auditor, moved).block().versions()).isEmpty();
+
+		jdbc.update("insert into knw_skl_ver(skl_id, ver, lbl, dsc, content, user_id) values (?, 2, '품의 확인', '설명', '승인한 글', ?)", skill,
+				admin.userId());
+		jdbc.update("update knw_skl set status = 'ACTIVE', cur_ver = 2 where id = ?", skill);
+		long approved = record(admin, KnowledgeTargetKind.SKILL, skill, deep, "APPROVED", Map.of("version", 1), Map.of("version", 2));
+		for (long seq : List.of(moved, approved))
+			assertThat(service.content(tenant, auditor, seq).block().versions()).extracting(KnowledgeAuditView.Version::text)
+					.containsExactly("품의 확인\n설명\n\n승인한 글");
 	}
 
 	/** 등급을 바꾼 뒤 새 버전이 올라와도, 감사자가 확인할 것은 그때의 파일이다. */
@@ -687,7 +817,7 @@ class KnowledgeAuditPostgresTest {
 		jdbc.update("update knw_doc_ver set content_hash = ? where id = ?", ThreadDocumentService.digest(bytes), version);
 
 		changes(filter());
-		service.recheck(tenant, auditor).block();
+		service.recheck(tenant, auditor, false).block();
 		assertThat(logs.list).isEmpty();
 
 		assertThat(service.content(tenant, auditor, seq).block().versions()).singleElement().satisfies(shown -> {
@@ -798,8 +928,26 @@ class KnowledgeAuditPostgresTest {
 	// ------------------------------------------------------------------ 도우미
 
 	private KnowledgeAuditService service(KnowledgeAuditWriter writer, KnowledgeAuditVerifier verifier) {
-		return new KnowledgeAuditService(jdbc, manager, writer, verifier, new KnowledgeSources(jdbc, storage, DataSize.ofMegabytes(20)),
-				new AdminNames(displayNames, users), new GradeProperties("", "", null, null), new JsonMapper(), 10, Duration.ofMinutes(10), Duration.ofDays(365));
+		KnowledgeSources sources = new KnowledgeSources(jdbc, storage, DataSize.ofMegabytes(20));
+		GradeProperties grades = new GradeProperties("", "", null, null);
+		JsonMapper json = new JsonMapper();
+		KnowledgeRevertService reverts = new KnowledgeRevertService(jdbc, json, instructions,
+				new KnowledgeDocumentService(jdbc, manager, writer, sources, json, grades, DataSize.ofMegabytes(10)),
+				new KnowledgeSkillService(jdbc, manager, writer, new SkillDefinitions(6000), json, grades, mock(ThreadOutputService.class), 6000), mock(ThreadMemoryService.class));
+		return new KnowledgeAuditService(jdbc, manager, writer, verifier, sources, reverts, new AdminNames(displayNames, users), grades, json, 10, Duration.ofMinutes(10), 3, Duration.ofDays(365));
+	}
+
+	/** 확정 기억. */
+	private UUID memory(UUID node) {
+		UUID id = UUID.randomUUID();
+		jdbc.update("insert into knw_mem(id, tnn_id, wrk_node_id, agn, fact, salt, status, thr_id, msg_id, ans_msg_id, user_id, apv_user_id, apv_at)"
+				+ " values (?, ?, ?, '{common}', '품의 기준은 오백만 원', 'salt', 'CONFIRMED', ?, ?, ?, ?, ?, now())", id, tenantId, node,
+				UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), admin.userId(), admin.userId());
+		return id;
+	}
+
+	private void used(UUID memory, int answers) {
+		for (int index = 0; index < answers; index++) jdbc.update("insert into knw_mem_use(mem_id, msg_id) values (?, ?)", memory, UUID.randomUUID());
 	}
 
 	private static KnowledgeAuditService.Filter filter() {

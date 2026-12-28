@@ -5,6 +5,7 @@ import com.onggijonggi.api.authz.RbacStateConflictException;
 import com.onggijonggi.api.chat.AgentInstructionException;
 import com.onggijonggi.api.chat.IdempotencyKeyConflictException;
 import com.onggijonggi.api.chat.InviteeOutsideWorkspaceException;
+import com.onggijonggi.api.chat.KnowledgeRevertException;
 import com.onggijonggi.api.chat.KnowledgeSkillException;
 import com.onggijonggi.api.chat.MsgFileRejectedException;
 import com.onggijonggi.api.chat.ThreadApprovalException;
@@ -131,6 +132,13 @@ public class GlobalExceptionHandler {
 	/** 조직 스킬(#540)을 바꿀 수 없는 이유. */
 	@ExceptionHandler(KnowledgeSkillException.class)
 	public ResponseEntity<ErrorResponse> handleKnowledgeSkill(KnowledgeSkillException ex, ServerWebExchange exchange) {
+		return ResponseEntity.status(ex.getStatusCode())
+				.body(ErrorResponse.of(ex.getCode(), ex.getReason(), traceId(exchange)));
+	}
+
+	/** 지식 변경(#546)을 되돌릴 수 없는 이유. */
+	@ExceptionHandler(KnowledgeRevertException.class)
+	public ResponseEntity<ErrorResponse> handleKnowledgeRevert(KnowledgeRevertException ex, ServerWebExchange exchange) {
 		return ResponseEntity.status(ex.getStatusCode())
 				.body(ErrorResponse.of(ex.getCode(), ex.getReason(), traceId(exchange)));
 	}

@@ -424,9 +424,11 @@ docker compose up -d --force-recreate bff
 
 **지식 감사**: 사이드바의 "지식 감사"(`/admin/knowledge-audit`)에서 지침 · 서류철 · 스킬 · 기억 · 등급이 언제 누구에 의해 어떻게 바뀌었는지 보고, 위험 신호가 있는 변경부터 확인했다고 남긴다. `PLATFORM_ADMIN`과 `KNOWLEDGE_AUDITOR`(지식 감사자) 역할에게만 보인다. 자기가 한 변경은 자기가 확인할 수 없으므로 관리자와 다른 사람에게 감사자 역할을 준다.
 
-- 지식 감사자는 이 화면만 쓴다. 지침이나 서류철을 고치거나 다른 관리 화면을 열 수 없다. 다만 모든 회사의 지침과 서류철 원본을 **기밀까지 읽을 수 있다.** 방 문서의 이름과 내용, 등급을 바꾼 이유, 기억의 글은 보이지 않는다. 내용이나 원본을 연 것은 BFF 로그에 `지식 감사 열람` · `지식 감사 원본 열람`으로 남는다.
+- 지식 감사자는 이 화면만 쓴다. 지침이나 서류철을 고치거나 다른 관리 화면을 열 수 없다. 다만 모든 회사의 지침과 스킬, 서류철 원본을 **기밀까지 읽을 수 있다.** 승인하지 않은 스킬 초안의 글, 방 문서의 이름과 내용, 등급을 바꾼 이유, 기억의 글은 보이지 않는다. 내용이나 원본을 연 것은 BFF 로그에 `지식 감사 열람` · `지식 감사 원본 열람`으로 남는다.
+- 잘못 바꾼 지침 · 서류철 · 스킬 · 등급 · 기억은 기록에서 **[이 변경 되돌리기]**로 앞의 값으로 돌린다. `PLATFORM_ADMIN`에게만 보이고 이유를 적어야 한다(기억은 이유를 받지 않는다). 그 뒤에 다시 바뀌었거나 삭제된 것은 되돌릴 수 없다. 이유는 지울 수 없는 변경 기록에 남으므로 개인정보를 적지 않는다.
+- [재확인 필요]의 기억은 `PLATFORM_ADMIN`만 확인할 수 있다. 자기가 마지막으로 바꾼 기억은 다른 `PLATFORM_ADMIN`이 확인해야 한다.
 - **이미 띄운 환경은 역할을 손으로 만든다.** Keycloak realm은 처음 만들 때만 설정 파일을 읽는다. Keycloak 관리 콘솔 → `app-realm` → **Realm roles → Create role**에서 `KNOWLEDGE_AUDITOR`를 만들고, **Users → 그 사람 → Role mapping → Assign role**에서 붙인다. 채팅도 쓰려면 `USER` 역할이 함께 있어야 한다. 다시 로그인하면 메뉴가 보인다.
-- 기준은 BFF 환경 변수로 바꾼다: `APP_KNOWLEDGE_AUDIT_BURST_COUNT`(기본 10)건을 `APP_KNOWLEDGE_AUDIT_BURST_WINDOW`(기본 `10m`) 안에 바꾸면 "짧은 시간에 많이 바꿈"으로 표시하고, `APP_KNOWLEDGE_AUDIT_RECHECK_AFTER`(기본 `365d`) 동안 아무도 바꾸거나 확인하지 않은 것은 [재확인 필요]에 보인다. 바꾸려면 `docker-compose.override.yml`의 `bff`에 적는다.
+- 기준은 BFF 환경 변수로 바꾼다: `APP_KNOWLEDGE_AUDIT_BURST_COUNT`(기본 10)건을 `APP_KNOWLEDGE_AUDIT_BURST_WINDOW`(기본 `10m`) 안에 바꾸면 "짧은 시간에 많이 바꿈"으로, 답변 `APP_KNOWLEDGE_AUDIT_MEMORY_USE_COUNT`(기본 20)개 이상에 쓰인 기억의 변경은 "기억이 많이 쓰임"으로 표시하고, `APP_KNOWLEDGE_AUDIT_RECHECK_AFTER`(기본 `365d`) 동안 아무도 바꾸거나 확인하지 않은 것은 [재확인 필요]에 보인다. 바꾸려면 `docker-compose.override.yml`의 `bff`에 적는다.
 - **"지식 변경 기록이 어긋났습니다"** 경고는 누가 DB에서 기록을 직접 고치거나 지웠을 수 있다는 뜻이다. 자동으로 고치지 않는다. BFF 로그의 `지식 변경 기록이 어긋났다`에서 순번을 보고 DB 접근 기록과 견준다.
 
 ---

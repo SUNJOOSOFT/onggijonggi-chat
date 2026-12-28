@@ -100,6 +100,21 @@ describe('describeStatus', () => {
       false,
       ['이전 버전(v2)을 계속 씁니다.'],
     ],
+    // 버전 교체를 되돌리는 동안과, 그 처리가 실패한 뒤.
+    [
+      ready,
+      version(1, 'PROCESSING'),
+      '사용 중(v2) · 이전 버전 처리 중(v1)',
+      true,
+      [],
+    ],
+    [
+      ready,
+      version(1, 'FAILED', 'SOURCE_MISSING'),
+      '사용 중(v2) · 이전 버전 처리 실패(v1)',
+      false,
+      ['지금 버전(v2)을 계속 씁니다.'],
+    ],
     // 쓰고 있는 버전을 다시 처리하는 동안과, 그 처리가 실패한 뒤에도 그 버전은 계속 쓰인다.
     [reprocessing, reprocessing, '사용 중(v2) · 다시 처리 중', true, []],
     [

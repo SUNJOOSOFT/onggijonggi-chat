@@ -19,6 +19,7 @@ import { Button } from '@/components/ui/button';
 import {
   type AuditChange,
   type AuditContent,
+  type AuditMemoryPlace,
   type AuditOptions,
   type AuditReviewState,
   downloadAuditOriginal,
@@ -26,6 +27,17 @@ import {
   reviewAuditChange,
 } from '@/lib/api/knowledge-audit';
 import { messageOf } from './management-controls';
+
+/** 종류마다 관리 화면의 탭. */
+const TABS: Readonly<Record<string, string>> = {
+  INSTRUCTION: 'instructions',
+  SKILL: 'skills',
+  MEMORY: 'memories',
+};
+const NOTHING: Readonly<Record<string, string>> = {
+  INSTRUCTION: '저장한 지침이 없습니다.',
+  SKILL: '승인하지 않은 초안이라 글을 보이지 않습니다.',
+};
 
 /** 두 탭이 받는 것. */
 export interface AuditScope {
@@ -37,13 +49,13 @@ export interface AuditScope {
 export const timeOf = (value: string) =>
   new Date(value).toLocaleString('ko-KR');
 
-/** 방금 남긴 확인. 같은 것을 또 남겨도 다시 알리도록 객체로 둔다. */
+/** 방금 남긴 확인이나 되돌리기. 같은 것을 또 남겨도 다시 알리도록 객체로 둔다. */
 export interface AuditNotice {
   text: string;
 }
 
 /**
- * 기록 목록 한 구역. [확인함]을 누르면 그 단추나 줄이 사라지므로, 초점을 잃었으면 구역으로 옮기고 남겼다고 알린다. 그사이 다른 곳으로
+ * 기록 목록 한 구역. [확인함]을 누르거나 되돌리면 그 단추나 줄이 사라지므로, 초점을 잃었으면 구역으로 옮기고 남겼다고 알린다. 그사이 다른 곳으로
  * 옮겨 간 초점은 뺏지 않는다.
  */
 export function AuditSection({
@@ -79,24 +91,34 @@ export function AuditRecord({
   record,
   label,
   onReviewed,
+  actions,
   children,
 }: {
   scope: AuditScope;
   record: {
     seq: number;
     kind: string;
+    /** 등급의 기록이면 무엇의 등급인지. */
+    gradeOf?: string | null;
     review: AuditReviewState;
     openable: boolean;
+    memoryPlace?: AuditMemoryPlace | null;
   };
   /** 단추가 무엇에 대한 것인지. 같은 이름의 단추를 화면 낭독기가 가린다. */
   label: string;
   onReviewed: (change: AuditChange) => void;
+  /** 단추 줄에 더할 것. */
+  actions?: ReactNode;
   children: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const { seq, kind, review } = record;
+  const { seq, review } = record;
+  const kind =
+    record.kind === 'GRADE' ? (record.gradeOf ?? 'FOLDER') : record.kind;
+  // 기억의 글은 감사 화면에 없다. 관리자는 [기억] 탭에서 본다.
+  const linked = record.openable || record.kind === 'MEMORY';
 
   async function confirm() {
     setBusy(true);
@@ -148,10 +170,16 @@ export function AuditRecord({
             내가 바꾼 것이라 다른 사람이 확인해야 합니다.
           </span>
         )}
-        {manages && record.openable && (
+        {review === 'MANAGER' && (
+          <span className="text-xs text-muted-foreground">
+            내용은 회사 관리자가 [기억] 탭에서 확인합니다.
+          </span>
+        )}
+        {actions}
+        {manages && linked && (
           <Link
             className="text-xs underline underline-offset-2"
-            href={`/admin/knowledge?tab=${kind === 'INSTRUCTION' ? 'instructions' : 'documents'}&tenant=${encodeURIComponent(tenantKey)}`}
+            href={`/admin/knowledge?tab=${TABS[kind] ?? 'documents'}&tenant=${encodeURIComponent(tenantKey)}${record.memoryPlace ? `&view=${record.memoryPlace.toLowerCase()}` : ''}`}
           >
             관리 화면에서 열기
           </Link>
@@ -219,11 +247,7 @@ function Content({
       {!error && content === null && <p>내용을 불러오는 중…</p>}
       {content?.deleted && <p>내용이 삭제됨</p>}
       {content && !content.deleted && content.versions.length === 0 && (
-        <p>
-          {kind === 'INSTRUCTION'
-            ? '저장한 지침이 없습니다.'
-            : '처리가 끝난 버전이 아직 없습니다.'}
-        </p>
+        <p>{NOTHING[kind] ?? '처리가 끝난 버전이 아직 없습니다.'}</p>
       )}
       {content?.versions.map(
         ({ version, before, after, graded, current, text, file }) => (

@@ -74,8 +74,10 @@ export function describeStatus(document: KnowledgeDocument): {
 } {
   const { current, latest, grading } = document;
   const used = grading.blocked === null;
-  const newer = current !== null && current.id !== latest.id;
-  const failures = (newer ? [latest, current] : [latest])
+  const other = current !== null && current.id !== latest.id;
+  // 버전 교체를 되돌리면 앞 버전을 처리한다.
+  const reverting = other && latest.seq < current.seq;
+  const failures = (other ? [latest, current] : [latest])
     .filter(
       ({ status, error }) =>
         status === 'FAILED' || (status === 'READY' && error !== null),
@@ -88,7 +90,7 @@ export function describeStatus(document: KnowledgeDocument): {
           ? null
           : version.id === current.id
             ? `다시 처리하지 못했지만 이 버전(v${current.seq})을 계속 씁니다.`
-            : `이전 버전(v${current.seq})을 계속 씁니다.`,
+            : `${reverting ? '지금' : '이전'} 버전(v${current.seq})을 계속 씁니다.`,
     }));
   if (current === null)
     return latest.status === 'FAILED'
@@ -97,8 +99,8 @@ export function describeStatus(document: KnowledgeDocument): {
   const label = [
     `${used ? '사용 중' : '검색 안 됨'}(v${current.seq})`,
     current.status === 'PROCESSING' && '다시 처리 중',
-    newer &&
-      `새 버전 ${latest.status === 'PROCESSING' ? '처리 중' : '처리 실패'}(v${latest.seq})`,
+    other &&
+      `${reverting ? '이전' : '새'} 버전 ${latest.status === 'PROCESSING' ? '처리 중' : '처리 실패'}(v${latest.seq})`,
   ].filter(Boolean);
   return {
     label: label.join(' · '),

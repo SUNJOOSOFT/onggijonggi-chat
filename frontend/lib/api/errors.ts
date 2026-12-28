@@ -37,6 +37,8 @@ export type BffErrorCode =
   | 'SKILL_BODY_INVALID' // 400 CORE — 스킬 본문이 비었거나 길거나 저장할 수 없는 문자가 있음(#540)
   | 'SKILL_SECRET_IN_COMMON' // 409 CORE — 모든 협업방에서 쓰이는 조직에 기밀 스킬을 두려 함(#540)
   | 'KNOWLEDGE_SECRET_IN_COMMON' // 409 CORE — 모든 협업방에서 쓰이는 조직에 기밀 서류철을 두려 함(#545)
+  | 'KNOWLEDGE_REVERT_CHANGED' // 409 CORE — 되돌리려는 지식 변경 뒤에 다시 바뀜(#546)
+  | 'KNOWLEDGE_REVERT_UNAVAILABLE' // 409 CORE — 등록이나 삭제처럼 되돌리는 길이 없는 지식 변경(#546)
   | 'INSTRUCTION_VERSION_CONFLICT' // 409 CORE — 보고 고친 지침 버전 뒤에 다른 관리자의 저장이 있음(#535)
   | 'INSTRUCTION_TOO_LONG' // 400 CORE — 지침이 글자 수 상한을 넘음(#535)
   | 'INSTRUCTION_INVALID_CHARACTER' // 400 CORE — 지침에 저장할 수 없는 문자(NUL)가 있음(#535)
@@ -140,6 +142,10 @@ const FRIENDLY_BY_CODE: Record<string, string> = {
     '모든 협업방에서 쓰이는 조직에는 기밀 스킬을 둘 수 없어요. 다른 조직이나 등급을 골라 주세요.',
   KNOWLEDGE_SECRET_IN_COMMON:
     '모든 협업방에서 쓰이는 조직에는 기밀 서류철을 둘 수 없어요. 다른 조직을 골라 주세요.',
+  KNOWLEDGE_REVERT_CHANGED:
+    '그 뒤에 다시 바뀌었습니다. 관리 화면에서 확인해 주세요.',
+  KNOWLEDGE_REVERT_UNAVAILABLE:
+    '되돌릴 수 없는 변경이에요. 새로고침해 지금 상태를 확인해 주세요.',
   INSTRUCTION_VERSION_CONFLICT:
     '다른 관리자가 먼저 저장했어요. 새로고침한 뒤 다시 저장해 주세요.',
   INSTRUCTION_TOO_LONG: '지침이 글자 수 상한을 넘어 저장하지 않았어요.',

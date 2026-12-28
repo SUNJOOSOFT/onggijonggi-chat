@@ -11,6 +11,8 @@ import {
   actorLabel,
   changedFields,
   nodeLabel,
+  revertRefusal,
+  revertedFields,
   targetLabel,
 } from './audit';
 
@@ -51,6 +53,33 @@ describe('바뀐 칸', () => {
       { field: '등급', label: '판정 전 → 비밀' },
       { field: '버전', label: 'v1 → v2' },
     ]);
+  });
+
+  it('되돌린 기록은 번호로 보이고, 되돌리면 바뀔 것은 거꾸로 보인다', () => {
+    const change = {
+      before: { version: 2, label: '이름' },
+      after: { version: 3, label: '새 이름', restoredFrom: 1, revertedSeq: 7 },
+    };
+    expect(changedFields(change, options)).toContainEqual({
+      field: '되돌린 기록',
+      label: '7번',
+    });
+    expect(revertedFields(change, options)).toEqual([
+      { field: '버전', label: 'v3 → v2' },
+      { field: '보이는 이름', label: '새 이름 → 이름' },
+    ]);
+  });
+
+  it('지침의 제품 기본판은 되돌아가지 않으므로 되돌릴 것에 넣지 않는다', () => {
+    expect(
+      revertedFields(
+        {
+          before: { version: 1, baseVersion: 'aaaaaaaaaa' },
+          after: { version: 2, baseVersion: 'bbbbbbbbbb' },
+        },
+        options,
+      ),
+    ).toEqual([{ field: '버전', label: 'v2 → v1' }]);
   });
 
   it('모르는 칸과 값은 이름과 값을 그대로 보인다', () => {
@@ -200,6 +229,8 @@ it('무엇을 누가 어떻게 바꿨는지 보인다', () => {
   expect(label('MEMORY', 'OBJECTION_REJECTED')).toBe(
     '이의 요청을 받아들이지 않음',
   );
+  expect(revertRefusal('SUCCEEDED')).toContain('다른 기억이 쓰이고 있어');
+  expect(revertRefusal('NODE_CLOSED')).toContain('비활성');
   expect(label('MEMORY', 'NEW_ACTION')).toBe('NEW_ACTION');
 
   expect(actorLabel({ actorName: null, source: 'ETL' })).toBe(

@@ -81,7 +81,7 @@ export interface KnowledgeDocument {
   grading: KnowledgeGrading;
   /** 지금 쓰는 버전. 첫 처리가 끝나기 전에는 null이다. */
   current: KnowledgeVersion | null;
-  /** 가장 최근에 올린 버전. */
+  /** 마지막으로 처리한 버전. 보통 가장 최근에 올린 것이고, 교체를 되돌리면 앞 버전이다. */
   latest: KnowledgeVersion;
   createdAt: string;
   updatedAt: string;
@@ -108,6 +108,8 @@ export interface KnowledgeEventValues {
   grade?: DocumentGrade;
   /** 등급을 바꾼 기록에서 관리자가 고른 등급. */
   picked?: Grade;
+  /** 지식 감사 화면에서 되돌린 기록의 순번(이슈 #546). */
+  revertedSeq?: number;
 }
 
 /** 등급 변경. expected로 시작하는 값과 versionId는 관리자가 보고 있던 것이라, 그사이 달라졌으면 서버가 거절한다. */

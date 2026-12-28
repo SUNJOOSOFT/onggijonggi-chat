@@ -46,6 +46,8 @@ export function KnowledgeAdmin() {
   const requested = address.get('tab');
   /** 다른 화면의 링크가 고른 회사(이슈 #540, #546). 처음 열 때만 쓴다. */
   const from = useRef(address.get('tenant'));
+  /** 그 링크가 고른 [기억] 탭의 보기. 회사나 탭을 바꾸면 버린다. */
+  const view = useRef(address.get('view'));
   const tab: Tab =
     TABS.find(({ key }) => key === requested)?.key ?? TABS[0].key;
   const tenant = tenants?.find(({ key }) => key === tenantKey);
@@ -76,6 +78,7 @@ export function KnowledgeAdmin() {
   /** 주소를 쌓지 않고 바꾼다. 쌓으면 뒤로 가기가 묻지 않고 탭을 바꿔 쓰던 글이 사라진다. */
   function open(next: Tab) {
     if (next === tab || !mayLeave()) return false;
+    view.current = null;
     router.replace(`${pathname}?tab=${next}`, { scroll: false });
     return true;
   }
@@ -103,7 +106,9 @@ export function KnowledgeAdmin() {
               tenants={tenants}
               value={tenantKey}
               onChange={(key) => {
-                if (mayLeave()) setTenantKey(key);
+                if (!mayLeave()) return;
+                view.current = null;
+                setTenantKey(key);
               }}
             />
             <TabList
@@ -146,6 +151,7 @@ export function KnowledgeAdmin() {
                   key={tenantKey}
                   tenant={tenant}
                   counts={memoryCounts}
+                  initialView={view.current}
                   reloadCounts={reloadMemoryCounts}
                 />
               )}

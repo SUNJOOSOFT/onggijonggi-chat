@@ -164,6 +164,8 @@ export function MemoryDetails({
                   · {describeEvent(event, nodes)}
                   {event.after?.grade &&
                     ` · 등급 ${gradeName(event.after.grade, gradeNames)}`}
+                  {event.after?.revertedSeq !== undefined &&
+                    ` · 감사 기록 ${event.after.revertedSeq}번을 되돌림`}
                 </li>
               ))}
             </ol>
@@ -404,7 +406,7 @@ function Uses({ uses: { total, answers } }: { uses: MemoryUses }) {
 export const STATUS_LABEL: Record<MemoryStatus, string> = {
   CANDIDATE: '승인 대기',
   CONFIRMED: '확정',
-  REPLACED: '새 기억으로 대체됨',
+  REPLACED: '다른 기억으로 대체됨',
   REJECTED: '반려됨',
   CANCELLED: '취소됨',
   EXPIRED: '승인 기간이 지남',
@@ -448,9 +450,11 @@ function describeEvent(
     case 'EXPIRED':
       return '승인 기간이 지나 만료됨';
     case 'REPLACED':
-      return '새 기억으로 대체됨';
+      return '다른 기억으로 대체됨';
     case 'RESTORED':
-      return '대체한 기억이 끝나 다시 쓰임';
+      return after?.revertedSeq === undefined
+        ? '대체한 기억이 끝나 다시 쓰임'
+        : '다시 확정함';
     case 'NODE_MOVED':
       return moved ? `옮김(${moved})` : '옮김';
     case 'DELETED':

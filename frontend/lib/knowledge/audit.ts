@@ -7,6 +7,7 @@
 import type {
   AuditChange,
   AuditOptions,
+  AuditRevertState,
   AuditSignal,
 } from '@/lib/api/knowledge-audit';
 import { MARKS, markLabel } from './documents';
@@ -40,7 +41,7 @@ const ACTIONS: Readonly<Record<string, string>> = {
   ENABLED: '다시 사용',
   DISABLED: '사용 안 함으로 바꿈',
   CONFIRMED: '확정',
-  REPLACED: '새 기억으로 대체',
+  REPLACED: '다른 기억으로 대체',
   CANCELLED: '취소',
   EXPIRED: '기한이 지나 만료',
   OBJECTED: '이의 요청이 들어옴',
@@ -72,6 +73,8 @@ export const SIGNALS: Readonly<Record<AuditSignal, string>> = {
   WIDE_SCOPE: '범위가 넓음',
   BURST: '짧은 시간에 많이 바꿈',
   GRADE_LOWERED: '등급을 낮춤',
+  WIDELY_USED: '기억이 많이 쓰임',
+  OBJECTION_OPEN: '이의 요청이 열려 있음',
 };
 
 const BREAKS: Readonly<Record<string, string>> = {
@@ -81,11 +84,49 @@ const BREAKS: Readonly<Record<string, string>> = {
   TAIL_MISMATCH: '마지막 기록이 저장된 값과 다름',
 };
 
+const REFUSALS: Readonly<
+  Record<Exclude<AuditRevertState, 'AVAILABLE' | 'NONE'>, string>
+> = {
+  CHANGED: '그 뒤에 다시 바뀌어 되돌릴 수 없습니다.',
+  PROCESSING: '문서를 처리하는 중이라 지금은 되돌릴 수 없습니다.',
+  UNUSED: '처리에 실패해 쓰이지 않은 변경이라 되돌릴 것이 없습니다.',
+  PREVIOUS_FAILED:
+    '앞 버전을 처리하지 못했습니다. 관리 화면에서 다시 처리해 주세요.',
+  PREVIOUS_UNUSED: '앞 버전이 쓰인 적이 없어 되돌릴 수 없습니다.',
+  VERSION_UNKNOWN:
+    '어느 버전의 등급인지 기록에 없어 되돌릴 수 없습니다. 관리 화면에서 바꿔 주세요.',
+  FIRST: '처음 정한 것이라 되돌릴 앞 값이 없습니다.',
+  CREATED: '처음 만든 기록은 되돌릴 수 없습니다. 관리 화면에서 삭제해 주세요.',
+  DELETED: '삭제되어 되돌릴 수 없습니다.',
+  DRAFT: '스킬 초안의 기록은 되돌릴 수 없습니다.',
+  ROOM: '방 문서의 등급은 그 방에서 바꿉니다.',
+  TOGETHER:
+    '다른 기억과 함께 바뀐 기록입니다. 대체를 되돌리려면 대체된 기억의 “다른 기억으로 대체” 기록에서 되돌려 주세요.',
+  OBJECTION_CLOSED:
+    '기억을 취소하거나 대체하면서 닫힌 이의 요청입니다. 같은 기억의 “취소” 또는 “다른 기억으로 대체” 기록에서 되돌려 주세요.',
+  REVIVED:
+    '이 기억을 대체했던 기억이 취소되거나 삭제되어 다시 쓰인 기록입니다. 이 기억이 틀렸으면 [기억] 탭에서 고치거나 취소해 주세요.',
+  REQUEST:
+    '승인되지 않고 끝난 요청이라 되돌릴 수 없습니다. 필요하면 방에서 다시 저장을 요청해 주세요.',
+  MEMORY:
+    '저장, 승인, 이의 요청의 기록은 되돌릴 수 없습니다. 틀린 기억은 [기억] 탭에서 고치거나 취소해 주세요.',
+  SUCCEEDED:
+    '이 기억과 이어진 다른 기억이 쓰이고 있어 되돌릴 수 없습니다. 이 기억이 맞으면 [기억] 탭에서 그 기억을 고치거나 먼저 취소해 주세요.',
+  NODE_CLOSED: '되돌릴 조직이 비활성이라 기억을 둘 수 없습니다.',
+  UNSUPPORTED: '여기서 되돌릴 수 없는 변경입니다.',
+};
+
 const known = (names: Readonly<Record<string, string>>, value: string) =>
   Object.hasOwn(names, value) ? names[value] : value;
 
 export const kindLabel = (kind: string) => known(KINDS, kind);
 export const breakLabel = (kind: string) => known(BREAKS, kind);
+
+/** 되돌리는 단추 대신 보일 이유. 보일 것이 없으면 null이다. */
+export const revertRefusal = (state: AuditRevertState): string | null =>
+  state === 'AVAILABLE' || state === 'NONE'
+    ? null
+    : (REFUSALS[state] ?? REFUSALS.UNSUPPORTED);
 
 export const personName = (name: string | null) =>
   name ?? '이름을 알 수 없는 사람';
@@ -95,7 +136,7 @@ export const actorLabel = ({
 }: Pick<AuditChange, 'actorName' | 'source'>) =>
   source === null ? personName(actorName) : `시스템(${known(SOURCES, source)})`;
 
-const markName = (value: string) =>
+export const markName = (value: string) =>
   MARKS.find((mark) => mark === value)
     ? markLabel(value as (typeof MARKS)[number])
     : value;
@@ -163,9 +204,16 @@ const FIELDS: Readonly<Record<string, string>> = {
   withoutReplacing: '이전 기억',
   purged: '기억의 글',
   proposed: '제안한 문장',
+  revertedSeq: '되돌린 기록',
 };
 /** 다른 말로 이미 보이거나 사람이 읽을 수 없는 칸. */
-const HIDDEN = ['reviewedSeq', 'objection', 'objectionId', 'reasonHash'];
+const HIDDEN = [
+  'reviewedSeq',
+  'textVisible',
+  'objection',
+  'objectionId',
+  'reasonHash',
+];
 /** 참과 거짓으로 남는 칸의 말. */
 const FLAGS: Readonly<Record<string, readonly [yes: string, no: string]>> = {
   withoutReplacing: ['대체하지 않음', '대체함'],
@@ -215,6 +263,7 @@ function valueLabel(
     }
   if (typeof value === 'number' && ['version', 'restoredFrom'].includes(field))
     return `v${value}`;
+  if (field === 'revertedSeq') return `${value}번`;
   if (
     field === 'agents' &&
     Array.isArray(value) &&
@@ -245,4 +294,21 @@ export function changedFields(
       const change = [old, now].filter((value) => value !== undefined);
       return [{ field: known(FIELDS, field), label: change.join(' → ') }];
     });
+}
+
+/**
+ * 되돌리면 바뀔 칸들. 바꾼 뒤에만 있는 칸은 돌아갈 값이 없어 뺀다. 지침의 기본판도 뺀다 — 되돌린 글에는 지금 제품의 것이 적힌다.
+ */
+export function revertedFields(
+  { before, after }: Pick<AuditChange, 'before' | 'after'>,
+  options: AuditOptions,
+) {
+  const { baseVersion: _, ...previous } = before ?? {};
+  const now = Object.entries(after ?? {}).filter(([field]) =>
+    Object.hasOwn(previous, field),
+  );
+  return changedFields(
+    { before: Object.fromEntries(now), after: previous },
+    options,
+  );
 }

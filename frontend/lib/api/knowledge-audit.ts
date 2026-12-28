@@ -4,6 +4,7 @@
  [확인함]은 서버가 재전송을 가리므로 다시 보내도 하나만 남는다.
  *********************************************************/
 
+import { knowledgePath } from './knowledge';
 import { rbacDownload, rbacRequest } from './rbac-management';
 import type { Grade } from './thread-documents';
 
@@ -28,9 +29,49 @@ export interface AuditOptions {
   gradeNames: Record<Grade, string>;
 }
 
-export type AuditSignal = 'WIDE_SCOPE' | 'BURST' | 'GRADE_LOWERED';
-/** 내가 [확인함]을 누를 수 있는가. OWN은 내가 한 변경, NONE은 확인 기록이다. */
-export type AuditReviewState = 'REVIEWABLE' | 'OWN' | 'REVIEWED' | 'NONE';
+export type AuditSignal =
+  | 'WIDE_SCOPE'
+  | 'BURST'
+  | 'GRADE_LOWERED'
+  | 'WIDELY_USED'
+  | 'OBJECTION_OPEN';
+/**
+ * 내가 [확인함]을 누를 수 있는가. OWN은 내가 한 변경, MANAGER는 글을 볼 수 있는 플랫폼 관리자만 확인하는 것(재확인할 기억), NONE은 확인
+ * 기록이다.
+ */
+export type AuditReviewState =
+  | 'REVIEWABLE'
+  | 'OWN'
+  | 'REVIEWED'
+  | 'MANAGER'
+  | 'NONE';
+
+/** 되돌릴 수 있는가, 없으면 그 이유. NONE은 확인 기록이다. */
+export type AuditRevertState =
+  | 'AVAILABLE'
+  | 'CHANGED'
+  | 'PROCESSING'
+  | 'UNUSED'
+  | 'PREVIOUS_FAILED'
+  | 'PREVIOUS_UNUSED'
+  | 'VERSION_UNKNOWN'
+  | 'FIRST'
+  | 'CREATED'
+  | 'DELETED'
+  | 'DRAFT'
+  | 'ROOM'
+  | 'TOGETHER'
+  | 'OBJECTION_CLOSED'
+  | 'REVIVED'
+  | 'REQUEST'
+  | 'MEMORY'
+  | 'SUCCEEDED'
+  | 'NODE_CLOSED'
+  | 'UNSUPPORTED'
+  | 'NONE';
+
+/** 관리 화면의 [기억] 탭에서 그 기억이 있는 보기. */
+export type AuditMemoryPlace = 'WAITING' | 'CONFIRMED' | 'ENDED';
 
 /** 기록 한 줄. 종류와 동작은 뒤 기능이 늘리므로 모르는 값이 올 수 있다. */
 export interface AuditChange {
@@ -45,7 +86,7 @@ export interface AuditChange {
   actorName: string | null;
   /** 시스템 변경의 출처. 사람이 바꿨으면 null이다. */
   source: string | null;
-  /** 관리자가 서류철이나 스킬의 등급을 바꾸거나 스킬 초안을 반려하며 쓴 이유. */
+  /** 관리자가 서류철이나 스킬의 등급을 바꾸거나, 스킬 초안을 반려하거나, 다른 변경을 되돌리며 쓴 이유. */
   reason: string | null;
   /** 이유가 있지만 방 안의 글일 수 있어 오지 않았는가. */
   reasonHidden: boolean;
@@ -56,6 +97,9 @@ export interface AuditChange {
   reviews: { name: string | null; at: string }[];
   review: AuditReviewState;
   openable: boolean;
+  revert: AuditRevertState;
+  /** 기억이 아니거나 완전 삭제했으면 null이다. */
+  memoryPlace: AuditMemoryPlace | null;
 }
 
 export interface AuditChanges {
@@ -82,7 +126,7 @@ export interface AuditVersion {
   /** 등급을 바꿀 때 쓰던 버전. */
   graded: boolean;
   current: boolean;
-  /** 지침이면 글, 서류철이면 null이다. */
+  /** 지침과 스킬의 글. 서류철이면 null이다. */
   text: string | null;
   file: { id: string; name: string; size: number } | null;
 }
@@ -94,13 +138,16 @@ export interface AuditContent {
 export interface AuditRecheckItem {
   seq: number;
   kind: string;
-  title: string;
+  /** 기억이면 null이고 대신 memory가 있다. */
+  title: string | null;
   nodeId: string | null;
   checkedAt: string;
   changedBy: string | null;
   /** 사람이 바꾼 적이 없으면 처음 들어온 출처다. */
   source: string | null;
   review: AuditReviewState;
+  /** 기억의 글 대신 보일 것. uses는 쓰인 답변의 수다. */
+  memory: { agent: string; savedAt: string; uses: number } | null;
 }
 
 export interface AuditVerification {
@@ -163,6 +210,19 @@ export const downloadAuditOriginal = (
 
 export const reviewAuditChange = (tenantKey: string, seq: number) =>
   rbacRequest<AuditChange>(`${changePath(tenantKey, seq)}/review`, 'POST');
+
+/** 플랫폼 관리자만 할 수 있어 감사 경로 밖에 있다. 답을 못 받아 다시 보낼 때는 같은 requestId를 쓴다. 기억은 이유를 보내지 않는다. */
+export const revertAuditChange = (
+  tenantKey: string,
+  seq: number,
+  requestId: string,
+  reason?: string,
+) =>
+  rbacRequest<void>(
+    `${knowledgePath(tenantKey)}/changes/${seq}/revert`,
+    'POST',
+    { requestId, reason },
+  );
 
 export const fetchAuditRecheck = (tenantKey: string) =>
   rbacRequest<{ total: number; items: AuditRecheckItem[] }>(
