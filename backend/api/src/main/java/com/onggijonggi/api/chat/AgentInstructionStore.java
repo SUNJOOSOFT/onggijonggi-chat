@@ -61,11 +61,27 @@ class AgentInstructionStore {
 
 	/** 저장할 모양으로 다듬는다. 상한을 넘으면 IllegalArgumentException이고, 문구에 본문을 싣지 않는다. */
 	static String normalize(String key, String content) {
-		String text = content.replace("\r\n", "\n").strip();
+		String text = trim(content.replace("\r\n", "\n"));
 		int length = text.codePointCount(0, text.length());
 		if (length > MAX_LENGTH)
 			throw new IllegalArgumentException("지침은 칸마다 " + MAX_LENGTH + "자까지다: " + key + " " + length + "자");
 		return text;
+	}
+
+	/**
+	 * 앞뒤의 공백을 뗀다. 관리 화면(JS의 trim)과 같은 문자를 떼야 화면이 센 글자 수와 어긋나지 않는다 — String.strip()은 복사한 글에
+	 * 붙어 오는 줄바꿈 없는 공백(U+00A0)과 BOM(U+FEFF)을 남긴다.
+	 */
+	static String trim(String text) {
+		int start = 0;
+		int end = text.length();
+		while (start < end && blank(text.charAt(start))) start++;
+		while (start < end && blank(text.charAt(end - 1))) end--;
+		return text.substring(start, end);
+	}
+
+	private static boolean blank(char c) {
+		return (c >= '\t' && c <= '\r') || Character.isSpaceChar(c) || c == 0xFEFF;
 	}
 
 	/**

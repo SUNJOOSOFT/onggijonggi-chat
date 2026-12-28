@@ -231,15 +231,15 @@ function InstructionEditor({
   const dirty = draft !== base.content;
   const behind = slot.version > base.version;
   const length = countOf(draft);
+  // 저장한 뒤 다시 읽기에 실패하면 slot이 더 낡았다.
+  const latest = behind ? slot : base;
 
-  // 다시 읽은 값은 쓰던 글이 없을 때만 받는다. effect로 미루면 그 직전에 친 글을 덮을 수 있어 렌더 중에 비교한다.
-  const [seen, setSeen] = useState(slot);
-  if (seen !== slot) {
-    setSeen(slot);
-    if (!dirty) {
-      setBase({ version: slot.version, content: slot.content });
-      setDraft(slot.content);
-    }
+  // 새 버전은 잃을 글이 없을 때만 받는다. 쓰던 글을 손으로 지워 되돌렸거나, 응답을 잃은 내 저장이 이미 들어가 있는 때도 여기다.
+  // effect로 미루면 그 직전에 친 글을 덮을 수 있어 렌더 중에 비교한다.
+  if (behind && (!dirty || tidy(draft) === slot.content)) {
+    setBase({ version: slot.version, content: slot.content });
+    setDraft(slot.content);
+    if (dirty) setMessage(`지금 저장된 글과 같아요(버전 ${slot.version}).`);
   }
   useReportDirty(onDirty, `${slot.key}/instruction`, dirty);
 
@@ -248,6 +248,7 @@ function InstructionEditor({
     content: string,
     expectedVersion: number,
     request: (values: InstructionRequest) => Promise<{ version: number }>,
+    unanswered: string,
   ) {
     setBusy(true);
     setMessage('');
@@ -258,12 +259,7 @@ function InstructionEditor({
       setMessage(`저장했어요(버전 ${version}).`);
       await reload().catch(() => setMessage(RELOAD_FAILED));
     } catch (reason) {
-      setMessage(
-        messageOf(
-          reason,
-          '저장됐는지 확인하지 못했어요. 쓰던 글은 그대로 두었으니 다시 저장해 주세요.',
-        ),
-      );
+      setMessage(messageOf(reason, unanswered));
       // 다른 관리자의 저장을 읽어 온다. 쓰던 글이 있으면 아래 안내(behind)가 나온다.
       if (reason instanceof RbacApiError && reason.status === 409)
         await reload().catch(() => undefined);
@@ -290,9 +286,9 @@ function InstructionEditor({
       <div className="flex flex-wrap items-center gap-2 text-sm">
         <Count length={length} limit={limit} />
         <span className="text-muted-foreground">
-          {slot.version === 0
+          {latest.version === 0
             ? '저장한 적이 없습니다.'
-            : `버전 ${slot.version} · ${savedLine(slot)}`}
+            : `버전 ${latest.version}${slot.version === latest.version ? ` · ${savedLine(slot)}` : ''}`}
         </span>
         <span className="flex-1" />
         {dirty && (
@@ -301,8 +297,8 @@ function InstructionEditor({
             variant="ghost"
             disabled={busy}
             onClick={() => {
-              setBase({ version: slot.version, content: slot.content });
-              setDraft(slot.content);
+              setBase({ version: latest.version, content: latest.content });
+              setDraft(latest.content);
               setMessage('');
             }}
           >
@@ -324,8 +320,12 @@ function InstructionEditor({
             busy || behind || length > limit || !(dirty || slot.baseChanged)
           }
           onClick={() =>
-            void change(`save:${draft}`, tidy(draft), base.version, (values) =>
-              saveInstruction(tenantKey, slot.key, values, draft),
+            void change(
+              `save:${draft}`,
+              tidy(draft),
+              base.version,
+              (values) => saveInstruction(tenantKey, slot.key, values, draft),
+              '저장됐는지 확인하지 못했어요. 쓰던 글은 그대로 두었으니 다시 저장해 주세요.',
             )
           }
         >
@@ -367,16 +367,19 @@ function InstructionEditor({
       {historyOpen && (
         <History
           tenantKey={tenantKey}
-          slot={slot}
+          slotKey={slot.key}
+          version={latest.version}
           busy={busy}
           losesDraft={dirty}
-          onRestore={(target) =>
+          onNewer={reload}
+          onRestore={(target, current) =>
             void change(
               `restore:${target.version}`,
               target.content,
-              slot.version,
+              current,
               (values) =>
                 restoreInstruction(tenantKey, slot.key, values, target.version),
+              '되돌렸는지 확인하지 못했어요. 이력에서 같은 버전을 다시 되돌려 주세요.',
             )
           }
         />
@@ -387,27 +390,35 @@ function InstructionEditor({
 
 function History({
   tenantKey,
-  slot,
+  slotKey,
+  version: known,
   busy,
   losesDraft,
+  onNewer,
   onRestore,
 }: {
   tenantKey: string;
-  slot: InstructionSlot;
+  slotKey: InstructionSlot['key'];
+  /** 화면이 아는 지금 버전. 이보다 새 버전이 이력에 있으면 onNewer로 칸을 다시 읽는다. */
+  version: number;
   busy: boolean;
   losesDraft: boolean;
-  onRestore: (version: InstructionVersion) => void;
+  onNewer: () => Promise<void>;
+  /** current는 이 이력에서 본 지금 버전이다. */
+  onRestore: (target: InstructionVersion, current: number) => void;
 }) {
   const [versions, setVersions] = useState<InstructionVersion[] | null>(null);
   const [error, setError] = useState('');
   const [target, setTarget] = useState<InstructionVersion | null>(null);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: 새 버전이 생기면 다시 읽는다.
   useEffect(() => {
     let alive = true;
     setError('');
-    fetchInstructionVersions(tenantKey, slot.key)
+    fetchInstructionVersions(tenantKey, slotKey)
       .then((values) => {
-        if (alive) setVersions(values);
+        if (!alive) return;
+        setVersions(values);
+        if (values.length > 0 && values[0].version > known)
+          onNewer().catch(() => undefined);
       })
       .catch((reason) => {
         if (alive) setError(messageOf(reason, '이력을 불러오지 못했어요.'));
@@ -415,12 +426,14 @@ function History({
     return () => {
       alive = false;
     };
-  }, [tenantKey, slot.key, slot.version]);
+  }, [tenantKey, slotKey, known, onNewer]);
 
   if (error) return <p role="alert">{error}</p>;
   if (versions === null) return <p className="text-sm">이력을 불러오는 중…</p>;
   if (versions.length === 0)
     return <p className="text-sm">저장한 이력이 없습니다.</p>;
+  // 서버는 새 버전부터 준다.
+  const current = versions[0].version;
   return (
     <>
       <ol className="flex flex-col gap-3 rounded-lg border p-3 text-sm">
@@ -433,7 +446,7 @@ function History({
                 {version.restoredFrom !== null &&
                   ` · 버전 ${version.restoredFrom}에서 되돌림`}
               </span>
-              {version.version === slot.version ? (
+              {version.version === current ? (
                 <span className="text-muted-foreground">지금 쓰는 글</span>
               ) : (
                 <Button
@@ -473,7 +486,7 @@ function History({
             <AlertDialogCancel>취소</AlertDialogCancel>
             <AlertDialogAction
               onClick={() => {
-                if (target) onRestore(target);
+                if (target) onRestore(target, current);
               }}
             >
               되돌리기
@@ -501,10 +514,13 @@ function RoleEditor({
   const send = useResend();
   const dirty = draft !== base;
   const length = countOf(draft);
+  // 서버의 값이 몇 번째로 바뀐 것인지. 값만 보면, 바뀌었다가 원래대로 돌아온 것을 모르고 옛 요청을 다시 쓴다.
+  const [revision, setRevision] = useState(0);
   // InstructionEditor와 같은 까닭으로 렌더 중에 비교한다.
   const [seen, setSeen] = useState(slot);
   if (seen !== slot) {
     setSeen(slot);
+    if (seen.role !== slot.role) setRevision(revision + 1);
     setBase(saved);
     if (!dirty) setDraft(saved);
   }
@@ -515,7 +531,7 @@ function RoleEditor({
     setMessage('');
     try {
       // 역할 설명에는 버전이 없어, 무엇을 보고 고쳤는지까지 같을 때만 재전송으로 본다.
-      await send(JSON.stringify([base, draft]), 0, ({ requestId }) =>
+      await send(draft, revision, ({ requestId }) =>
         saveAgentRole(tenantKey, slot.key, requestId, draft),
       );
       setBase(tidy(draft));
@@ -573,7 +589,7 @@ function Count({ length, limit }: { length: number; limit: number }) {
   );
 }
 
-/** 서버가 저장하기 전에 다듬는 모양. */
+/** 서버가 저장하기 전에 다듬는 모양(AgentInstructionStore.normalize). 떼는 공백까지 같아야 글자 수가 맞는다. */
 const tidy = (text: string) => text.replaceAll('\r\n', '\n').trim();
 
 /** 서버와 같이 다듬은 뒤 센다. 이모지도 한 글자다(코드 포인트). */
@@ -597,7 +613,8 @@ const messageOf = (reason: unknown, fallback: string) =>
 /**
  * 응답을 못 받은 저장(통신 실패·5xx)을 같은 내용으로 다시 누르면 requestId와 버전까지 그대로 다시 보낸다 — 서버에는 이미
  * 저장됐을 수 있다. 내용이나 보고 고친 버전이 바뀌었거나 서버가 거절했으면(4xx) 새 요청이다. 그때도 옛 요청을 쓰면 서버는 앞
- * 결과로 답하고, 그사이 다른 관리자가 바꾼 값은 그대로인데 저장했다고 보인다.
+ * 결과로 답하고, 그사이 다른 관리자가 바꾼 값은 그대로인데 저장했다고 보인다. 로그인이나 요청 한도에 막힌 것은 저장을 시도하기
+ * 전이라 앞 요청이 어떻게 됐는지 여전히 모른다. 그대로 다시 보낸다.
  */
 function useResend() {
   const last = useRef<(InstructionRequest & { what: string }) | null>(null);
@@ -617,7 +634,11 @@ function useResend() {
       last.current = null;
       return result;
     } catch (reason) {
-      if (reason instanceof RbacApiError && reason.status < 500)
+      if (
+        reason instanceof RbacApiError &&
+        reason.status < 500 &&
+        ![401, 429].includes(reason.status)
+      )
         last.current = null;
       throw reason;
     }
@@ -648,7 +669,7 @@ function useReportDirty(onDirty: MarkDirty, key: string, dirty: boolean) {
 }
 
 /**
- * 저장하지 않은 글이 있으면 떠나기 전에 묻는다. 탭 닫기·새로고침은 beforeunload가, 앱 안의 링크와 "새 대화" 버튼
+ * 저장하지 않은 글이 있으면 떠나기 전에 묻는다. 탭 닫기·새로고침은 beforeunload가, 앱 안의 링크와 "새 대화"·로그아웃 버튼
  * (data-leaves-page)은 누르는 순간이 맡는다. 앱 안의 뒤로 가기는 막지 못한다 — Next가 이동을 멈출 길을 주지 않는다.
  */
 function useLeaveGuard(active: boolean) {
@@ -656,16 +677,13 @@ function useLeaveGuard(active: boolean) {
     if (!active) return;
     const onUnload = (event: BeforeUnloadEvent) => event.preventDefault();
     const onClick = (event: MouseEvent) => {
-      // 새 탭으로 여는 누르기는 이 화면을 떠나지 않는다.
-      if (
-        event.button !== 0 ||
-        event.ctrlKey ||
-        event.metaKey ||
-        event.shiftKey
-      )
-        return;
+      if (event.button !== 0) return;
+      // 링크는 새 탭으로 열면 이 화면을 떠나지 않는다. 버튼은 보조 키와 상관없이 떠난다.
+      const newTab = event.ctrlKey || event.metaKey || event.shiftKey;
       const leaving = (event.target as Element | null)?.closest(
-        'a[href]:not([target="_blank"]), [data-leaves-page]',
+        newTab
+          ? '[data-leaves-page]'
+          : 'a[href]:not([target="_blank"]), [data-leaves-page]',
       );
       if (!leaving || window.confirm(LEAVE_QUESTION)) return;
       event.preventDefault();

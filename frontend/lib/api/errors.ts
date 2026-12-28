@@ -23,7 +23,7 @@ export type BffErrorCode =
   | 'INSTRUCTION_VERSION_CONFLICT' // 409 CORE — 보고 고친 지침 버전 뒤에 다른 관리자의 저장이 있음(#535)
   | 'INSTRUCTION_TOO_LONG' // 400 CORE — 지침이 글자 수 상한을 넘음(#535)
   | 'INSTRUCTION_INVALID_CHARACTER' // 400 CORE — 지침에 저장할 수 없는 문자(NUL)가 있음(#535)
-  | 'AGENT_ROLE_INVALID' // 400 CORE — 전문가 역할 설명이 한 줄이 아니거나 글자 수 상한을 넘음(#535)
+  | 'AGENT_ROLE_INVALID' // 400 CORE — 전문가 역할 설명이 한 줄이 아니거나, 글자 수 상한을 넘거나, 제어 문자가 있음(#535)
   | 'MODEL_UNAVAILABLE' // 502 CORE — 게이트웨이가 모델 호출을 거절
   | 'AI_TURN_TIMEOUT' // WS CORE — AI 턴이 시간 제한(turn-timeout)을 넘겨 중단됨(이슈 #389)
   | 'AI_TOOL_CALL_NOT_EXECUTED' // WS CORE — 모델이 도구를 부르지 않고 호출문을 본문 글자로만 씀(이슈 #441)
@@ -87,7 +87,7 @@ const FRIENDLY_BY_CODE: Record<string, string> = {
   INSTRUCTION_INVALID_CHARACTER:
     '지침에 저장할 수 없는 문자가 있어요. 붙여 넣은 글을 확인해 주세요.',
   AGENT_ROLE_INVALID:
-    '역할 설명은 줄바꿈 없이 한 줄로, 글자 수 상한 안에서 적어 주세요.',
+    '역할 설명은 줄바꿈이나 보이지 않는 문자 없이 한 줄로, 글자 수 상한 안에서 적어 주세요.',
   // 남이 먼저 바꿨거나 방이 잠겼다 — 다시 불러오면 지금 할 수 있는 작업이 보인다.
   DOCUMENT_STATE_CONFLICT:
     '방이나 문서 상태가 방금 바뀌었어요. 목록을 새로고침한 뒤 다시 시도해 주세요.',

@@ -144,12 +144,14 @@ public class AgentAdminService {
 				.collectMap(Map.Entry::getKey, Map.Entry::getValue);
 	}
 
-	/** 다듬은 역할 설명. 비었으면 null(기본 설명)이다. */
+	/** 다듬은 역할 설명. 보이는 글자가 없으면 null(기본 설명)이다. */
 	private static String role(String role) {
-		String text = role.strip();
-		if (text.codePoints().allMatch(c -> Character.isWhitespace(c) || Character.isSpaceChar(c))) return null;
-		// 줄·문단 구분 문자(U+2028·2029)는 제어 문자가 아니지만 화면에서 줄이 바뀐다.
-		boolean oneLine = text.codePoints().noneMatch(c -> Character.isISOControl(c) || c == 0x2028 || c == 0x2029);
+		String text = AgentInstructionStore.trim(role);
+		// 폭 없는 공백(U+200B) 같은 서식 문자만 있어도 화면에는 빈 설명으로 보인다.
+		if (text.codePoints().allMatch(c -> Character.isSpaceChar(c) || Character.getType(c) == Character.FORMAT)) return null;
+		// 줄·문단 구분 문자(U+2028·2029)는 제어 문자가 아니지만 화면에서 줄이 바뀌고, 방향 문자는 모두에게 보이는 글을 뒤집는다.
+		boolean oneLine = text.codePoints().noneMatch(c -> Character.isISOControl(c) || c == 0x2028 || c == 0x2029
+				|| ThreadDocumentService.bidiControl(c));
 		if (!oneLine || text.codePointCount(0, text.length()) > ROLE_MAX_LENGTH) throw AgentInstructionException.invalidRole();
 		return text;
 	}

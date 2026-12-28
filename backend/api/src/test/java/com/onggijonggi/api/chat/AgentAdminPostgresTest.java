@@ -215,6 +215,26 @@ class AgentAdminPostgresTest {
 						tuple("ROLE_CHANGED", "{\"agent\":\"fin\",\"role\":\"세무 상담\"}", "{\"agent\":\"fin\",\"role\":null}"));
 	}
 
+	/** 폭 없는 공백만 있으면 화면에는 빈 설명으로 보이므로 비운 것이다. */
+	@ParameterizedTest
+	@ValueSource(strings = {"", "\u200B", "\u00A0\u202E \uFEFF"})
+	void aRoleWithNothingToSeeIsTheDefaultOne(String role) {
+		role("fin", "자금 검토");
+		role("fin", role);
+		assertThat(slot("fin").role()).isNull();
+	}
+
+	/** 화면은 앞뒤 공백을 떼고 센다(JS trim). 복사한 글에 붙어 오는 줄바꿈 없는 공백과 BOM 때문에 상한에 걸리면 안 된다. */
+	@Test
+	void invisibleSpacesAroundTheTextDoNotCountTowardsTheLimit() {
+		String around = "\u00A0\uFEFF\u3000 \n%s\t\u202F\u00A0";
+		save("fin", admin, 0, around.formatted("가".repeat(AgentInstructionStore.MAX_LENGTH)));
+		role("fin", around.formatted("나".repeat(40)));
+
+		assertThat(slot("fin")).extracting(AgentAdminView.Slot::content, AgentAdminView.Slot::role)
+				.containsExactly("가".repeat(AgentInstructionStore.MAX_LENGTH), "나".repeat(40));
+	}
+
 	@Test
 	void aResentRoleDoesNotUndoALaterOne() {
 		UUID request = UUID.randomUUID();
@@ -227,7 +247,8 @@ class AgentAdminPostgresTest {
 	}
 
 	@ParameterizedTest
-	@ValueSource(strings = {"두\n줄", "탭\t문자", "널\0문자", "줄\u2028구분", "01234567890123456789012345678901234567890"})
+	@ValueSource(strings = {"두\n줄", "탭\t문자", "널\0문자", "줄\u2028구분", "\u202E재무 분석", "자금\u2066 검토",
+			"01234567890123456789012345678901234567890"})
 	void aRoleThatIsNotOneShortLineIsRefused(String role) {
 		assertCode("AGENT_ROLE_INVALID", () -> role("fin", role));
 		assertThat(audits()).isEmpty();

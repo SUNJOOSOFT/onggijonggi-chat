@@ -32,7 +32,7 @@ public class AgentInstructionException extends ResponseStatusException {
 	}
 
 	static AgentInstructionException invalidRole() {
-		return new AgentInstructionException(HttpStatus.BAD_REQUEST, "AGENT_ROLE_INVALID", "역할 설명은 한 줄이고 글자 수 상한이 있습니다.");
+		return new AgentInstructionException(HttpStatus.BAD_REQUEST, "AGENT_ROLE_INVALID", "역할 설명은 한 줄이고 글자 수 상한이 있으며 보이지 않는 제어 문자를 쓸 수 없습니다.");
 	}
 
 	public String getCode() {
