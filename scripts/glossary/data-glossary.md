@@ -118,5 +118,6 @@ DB 테이블·컬럼과 ES 필드 이름은 **snake_case**로 쓰고, `_`로 분
 | `updated` | `updated` | 수정됨 | 예외 | 관용 — `updated_at`은 범용 관례라 원형 유지 |
 | `uploaded` | `uploaded` | 업로드됨 | 예외 | 관용 — `uploaded_by` 대칭 |
 | `user` | `user` | 사용자 | 알고리즘 | - |
+| `vrf` | `verification` | 검사 | 알고리즘 | - |
 | `ver` | `version` | 버전 | 예외 | 관용어 — 알고리즘은 `vrs` |
 | `wrk` | `workspace` | 워크스페이스 | 알고리즘 | - |

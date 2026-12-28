@@ -50,8 +50,8 @@ public class KnowledgeAuditWriter {
 
 	/** 이미 끝난 요청이면 그 기록을 돌려준다. 같은 키에 내용이 다르면 KnowledgeRequestConflictException. */
 	public Optional<KnowledgeAuditEntry> replayed(KnowledgeRequest request) {
-		List<KnowledgeAuditEntry> done = jdbc.query("select * from knw_adt where tnn_id = ? and req_key = ?", KnowledgeAuditEntry.MAPPER,
-				request.tenantId(), request.key());
+		List<KnowledgeAuditEntry> done = jdbc.query("select " + KnowledgeAuditEntry.COLUMNS + " from knw_adt where tnn_id = ? and req_key = ?",
+				KnowledgeAuditEntry.MAPPER, request.tenantId(), request.key());
 		if (done.isEmpty()) return Optional.empty();
 		if (!done.get(0).requestFingerprint().equals(request.fingerprint())) throw new KnowledgeRequestConflictException();
 		return Optional.of(done.get(0));
@@ -87,11 +87,10 @@ public class KnowledgeAuditWriter {
 				KnowledgeHash.json(change.after()), change.beforeContentHash(), change.afterContentHash(), request.key(),
 				request.fingerprint(), Instant.now().truncatedTo(ChronoUnit.MICROS), tail.hash(), null);
 		KnowledgeAuditEntry saved = jdbc.queryForObject("""
-				insert into knw_adt(tnn_id, seq, trg_kind, trg_id, wrk_node_id, evt_kind, act_kind, act_user_id, src_kind, rsn, bfr_json,
-				    aft_json, bfr_content_hash, aft_content_hash, req_key, req_fgpt, created_at, prv_hash, hash)
+				insert into knw_adt(%1$s)
 				values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::json, ?::json, ?, ?, ?, ?, ?, ?, ?)
-				returning *
-				""", KnowledgeAuditEntry.MAPPER, entry.tenantId(), entry.seq(), entry.targetKind(), entry.targetId(),
+				returning %1$s
+				""".formatted(KnowledgeAuditEntry.COLUMNS), KnowledgeAuditEntry.MAPPER, entry.tenantId(), entry.seq(), entry.targetKind(), entry.targetId(),
 				entry.workspaceNodeId(), entry.action(), entry.actorKind(), entry.actorUserId(), entry.source(), entry.reason(),
 				entry.beforeJson(), entry.afterJson(), entry.beforeContentHash(), entry.afterContentHash(), entry.requestKey(),
 				entry.requestFingerprint(), Timestamp.from(entry.createdAt()), entry.previousHash(), entry.expectedHash());
