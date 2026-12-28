@@ -97,13 +97,15 @@ public class SaveMemoryTool {
 			@ToolParam(required = false, description = "사용자가 언제부터라고 시점을 말했을 때만 그 날짜(YYYY-MM-DD). 말하지 않았으면 비운다.") String validFrom,
 			@ToolParam(required = false, description = "사용자가 있던 기억을 대체하라고 답했을 때만, 앞 답변에 적힌 그 기억의 문장을 그대로 넣는다. id를 알면 id를 넣어도 된다.") String replaces,
 			@ToolParam(required = false, description = "비슷한 기억이 있어도 따로 남기라고 사용자가 답했을 때만 true.") Boolean keepBoth,
-			@ToolParam(description = "내용의 종류. FACT(업무 사실·기준·결정), STYLE(AI의 답변 방식·말투·형식에 대한 요청), PERSONAL(특정한 사람의 연락처·건강·평가 같은 개인정보) 중 하나.") String kind) {
+			@ToolParam(description = "내용의 종류. FACT(업무 사실·기준·결정. 휴가·급여·복지처럼 여러 사람에게 적용되는 규칙도 FACT), STYLE(AI의 답변 방식·말투·형식에 대한 요청), PERSONAL(특정한 한 사람의 연락처·건강·평가 같은 개인정보. 누구의 것인지 말하지 않았으면 PERSONAL이 아니다) 중 하나.") String kind) {
 		// 이 뒤에 다른 도구가 읽은 것은 이 문장에 들어갈 수 없으므로 부른 순간의 등급을 쓴다. 다른 저장을 기다리기 전에 읽는다.
 		SeenGrade inherited = seen.get();
 		if (kind != null && kind.strip().equalsIgnoreCase(STYLE))
 			return NOT_SAVED + "답변에는 다음 문장만 적습니다: 답변 방식에 대한 요청은 기억으로 남기지 않아요. 바꾸려면 회사 관리자에게 전문가 지침 변경을 요청해 주세요.";
 		if (kind != null && kind.strip().equalsIgnoreCase(PERSONAL))
-			return NOT_SAVED + "특정한 사람의 개인정보는 기억으로 남기지 않는다고 알립니다.";
+			// 건강검진 같은 규정도 모델이 개인정보로 잘못 고를 때가 있어, 사용자가 다시 부탁할 길을 알린다.
+			return NOT_SAVED + "답변에는 다음 문장만 적습니다: 특정한 사람의 개인정보는 기억으로 남기지 않아요. "
+					+ "여러 사람에게 적용되는 규칙이면 '업무 규칙'이라고 적어 다시 부탁해 주세요.";
 		try {
 			return save(withoutMarks.apply(fact), Boolean.TRUE.equals(common), date(validFrom),
 					replaces == null || replaces.isBlank() ? null : withoutMarks.apply(replaces), Boolean.TRUE.equals(keepBoth), inherited);

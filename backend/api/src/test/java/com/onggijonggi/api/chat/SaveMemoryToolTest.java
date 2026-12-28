@@ -218,6 +218,18 @@ class SaveMemoryToolTest {
 		assertThat(tool.saveMemory("택시비는 밤 10시 뒤에만 낸다", null, null, null, null, "FACT")).startsWith("저장했습니다");
 	}
 
+	/** 규정을 개인정보로 잘못 골랐을 때 사용자가 다시 부탁할 길을 알린다. 같은 문장이라도 다음 부름에서는 저장된다. */
+	@Test
+	void aRuleMistakenForPersonalDetailsCanBeAskedForAgain() {
+		doAnswer(call -> saved(call.getArgument(0), "CONFIRMED", true)).when(memories).save(any());
+
+		assertThat(tool.saveMemory("휴가 신청은 사흘 전까지 한다", null, null, null, null, "PERSONAL")).startsWith("저장하지 못했습니다")
+				.contains("'업무 규칙'이라고 적어 다시 부탁해 주세요");
+		assertThat(tool.saved()).isEmpty();
+		assertThat(tool.saveMemory("휴가 신청은 사흘 전까지 한다", null, null, null, null, "FACT")).startsWith("저장했습니다");
+		assertThat(tool.saved()).hasSize(1);
+	}
+
 	private String save(String fact) {
 		return tool.saveMemory(fact, null, null, null, null, null);
 	}
