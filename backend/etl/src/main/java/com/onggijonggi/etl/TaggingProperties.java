@@ -8,7 +8,7 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
 
 /**
  * Class Name : TaggingProperties.java
- * Description : 방 문서 태깅 설정(app.etl.tagging.*, #362). url·model이 비면 태깅 작업이 돌지 않는다. 태깅은 문서 본문 전체를 LLM에
+ * Description : 문서 태깅 설정(app.etl.tagging.*, #362). 방 문서와 서류철(#536)이 함께 쓴다. url·model이 비면 태깅 작업이 돌지 않는다. 태깅은 문서 본문 전체를 LLM에
  *               보내므로 url에는 사내 모델 서버만 둔다(게이트웨이·외부 공급자를 거치지 않는다).
  *               카테고리 목록·키워드 수·요약 길이·모델이 바뀌면 설정 지문이 바뀌어 태그만 다시 뽑힌다(조각·임베딩은 그대로).
  */

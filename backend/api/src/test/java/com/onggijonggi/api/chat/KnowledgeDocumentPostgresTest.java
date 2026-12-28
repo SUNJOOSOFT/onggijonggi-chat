@@ -395,6 +395,22 @@ class KnowledgeDocumentPostgresTest {
 		assertThat(audits(document.id())).hasSize(2);
 	}
 
+	/** 카테고리는 현재 버전의 것만 보인다. 새 버전으로 바뀌면 다시 붙을 때까지 비어 있다. */
+	@Test void theCategoryShownIsTheOneOfTheCurrentVersion() {
+		var document = register(sales, FIRST);
+		finish(document.id());
+		assertThat(service.list(tenantKey, sales).get(0).category()).as("태깅 전").isNull();
+		tag(document.latest().id(), "재무·회계");
+		assertThat(service.list(tenantKey, sales).get(0).category()).isEqualTo("재무·회계");
+
+		UUID second = replace(document.id(), SECOND).latest().id();
+		assertThat(service.list(tenantKey, sales).get(0).category()).as("새 버전을 처리하는 동안").isEqualTo("재무·회계");
+		finish(document.id());
+		assertThat(service.list(tenantKey, sales).get(0).category()).as("새 버전은 아직 태깅 전").isNull();
+		tag(second, "법무·규정");
+		assertThat(service.list(tenantKey, sales).get(0).category()).isEqualTo("법무·규정");
+	}
+
 	// ------------------------------------------------------------------ 다시 처리
 
 	@Test void aFailedVersionIsProcessedAgainWithoutARecord() {
@@ -679,6 +695,10 @@ class KnowledgeDocumentPostgresTest {
 		jdbc.update("update knw_doc_ver set status = 'READY' where id = ?", version);
 		jdbc.update("update knw_doc set cur_ver_id = ? where id = ?", version, document);
 		jdbc.update("update knw_doc_run set status = 'DONE', err = null where doc_id = ? and status = 'PENDING'", document);
+	}
+
+	private void tag(UUID version, String category) {
+		jdbc.update("insert into knw_doc_tag(ver_id, ctg, tag_cnf) values (?, ?, 'tag-v1:m')", version, category);
 	}
 
 	/** ETL의 처리 실패를 흉내 낸다: 현재 버전이면 READY로 되돌리고 아니면 FAILED로 둔다. */

@@ -13,17 +13,19 @@ import org.springframework.stereotype.Component;
 
 /**
  * Class Name : TaggingWorker.java
- * Description : 방 문서 태깅 작업(#362). 문서 처리(IngestionWorkers)와 따로 도는 스레드 하나가, 검색 준비가 끝난 문서의 현재 회차 중
+ * Description : 문서 태깅 작업(#362). 문서 처리(IngestionWorkers)와 따로 도는 스레드 하나가, 검색 준비가 끝난 문서의 현재 회차 중
  *               태그가 없거나·태깅 설정이 바뀌었거나·실패해 다시 할 때가 된 것을 골라 태그만 붙인다(조각·임베딩은 다시 하지 않는다).
  *               새 문서, 다시 만들기(#348)로 새로 생긴 회차, 첫 배포의 기존 문서, 설정 변경이 모두 이 한 경로로 처리된다.
  *               태깅이 늦거나 실패해도 문서 상태에는 영향이 없다 — 문서는 이미 "검색 준비 완료"이고, 태그가 없는 동안 검색의 태그 채널에만
  *               걸리지 않는다. 태깅 서버 설정이 비면 돌지 않는다(본문을 다른 곳으로 대신 보내지 않는다).
+ *               방 문서 대상이 없을 때 서류철(#536)의 카테고리를 같은 스레드에서 붙인다 — 태깅 서버에 동시에 가는 요청은 하나다.
  *               로그에는 문서·회차 ID와 건수·시간, 실패 사유 코드·HTTP 상태만 남긴다(본문·태그 원문·예외 메시지는 남기지 않는다).
  *               한 주기의 흐름(loop → cycle):
  *                 1. 기동 뒤 한 번 지난 실패를 풀어 바로 다시 대상이 되게 한다(설정·주소를 고쳐 재기동한 경우).
  *                 2. 문서 처리가 꺼져 있거나 검색 인덱스 준비·이전 중이면 기다린다(waitingReason — 5분마다 알린다).
  *                 3. 태그 색인 별칭을 확인하고, 기동 뒤 처음이거나 새로 만들었으면 DB(정본)의 태그로 다시 채운다(restorePending).
  *                 4. 대상 한 묶음을 차례로 태깅한다. 일시 장애면 묶음을 멈추고 쉬며, 잇따를수록 오래 쉰다(stalls).
+ *                 5. 방 문서 대상이 없으면 서류철 한 건을 태깅한다. 한 건마다 4부터 다시 봐서 방 문서를 기다리게 하지 않는다.
  *               restorePending·stalls는 이 스레드만 읽고 쓴다(volatile이 아니다).
  */
 @Component
@@ -36,6 +38,7 @@ public class TaggingWorker implements SmartLifecycle {
 	private static final int RESTORE_PAGE = 500;
 
 	private final TagStore store;
+	private final KnowledgeTagStore knowledge;
 	private final Tagger tagger;
 	private final TagIndex index;
 	private final ChunkIndex chunks;
@@ -52,8 +55,10 @@ public class TaggingWorker implements SmartLifecycle {
 	/** 일시 장애로 묶음을 잇따라 멈춘 횟수. 대상이 없거나 한 건이라도 태깅하면 0으로 돌아간다. */
 	private int stalls;
 
-	public TaggingWorker(TagStore store, Tagger tagger, TagIndex index, ChunkIndex chunks, IngestionWorkers workers, TaggingProperties settings) {
+	public TaggingWorker(TagStore store, KnowledgeTagStore knowledge, Tagger tagger, TagIndex index, ChunkIndex chunks, IngestionWorkers workers,
+			TaggingProperties settings) {
 		this.store = store;
+		this.knowledge = knowledge;
 		this.tagger = tagger;
 		this.index = index;
 		this.chunks = chunks;
@@ -102,11 +107,11 @@ public class TaggingWorker implements SmartLifecycle {
 
 	/** 기동 뒤 한 번, 지난 실패를 바로 다시 시도하게 푼다(설정·주소를 고쳐 재기동한 경우). */
 	void releaseFailures() {
-		int released = store.releaseFailures();
+		int released = store.releaseFailures() + knowledge.releaseFailures();
 		if (released > 0) log.info("지난 태깅 실패 {}건을 바로 다시 시도한다(기동 — 태깅 설정·서버 주소가 바뀌었을 수 있다)", released);
 	}
 
-	/** 대상 한 묶음을 태깅한다. 처리한 수를 돌려준다. */
+	/** 방 문서 한 묶음을, 대상이 없으면 서류철 한 건을 태깅한다. 처리한 수를 돌려준다. */
 	int cycle() {
 		// 기동 뒤 처음, 또는 태그 색인만 사라졌으면(색인 삭제·스냅샷 복원) DB가 정본이므로 DB 태그로 다시 채운다 — LLM은 다시 부르지 않는다.
 		if (index.ensure()) restorePending = true;
@@ -122,8 +127,7 @@ public class TaggingWorker implements SmartLifecycle {
 		}
 		String fingerprint = settings.fingerprint();
 		List<TagStore.Target> targets = store.targets(fingerprint, settings.batch());
-		// 할 일이 없으면 쉬는 간격을 처음으로 되돌린다 — 장애 뒤 늘어난 간격 때문에 새 문서를 오래 기다리지 않게.
-		if (targets.isEmpty()) stalls = 0;
+		if (targets.isEmpty()) return cycleKnowledge(fingerprint);
 		for (TagStore.Target target : targets) {
 			if (!running.get()) break;
 			// 일시 장애면 묶음의 나머지를 지금 시도하지 않고 쉰다 — 태깅 서버가 잠깐 끊긴 사이 대기 문서가 한꺼번에 실패로 밀리지 않게.
@@ -134,6 +138,18 @@ public class TaggingWorker implements SmartLifecycle {
 			stalls = 0;
 		}
 		return targets.size();
+	}
+
+	/** 서류철 한 건을 태깅한다. 처리한 수를 돌려준다. */
+	private int cycleKnowledge(String fingerprint) {
+		RunStore.Job target = knowledge.next(fingerprint).orElse(null);
+		if (target != null && !tagKnowledge(target, fingerprint)) {
+			stalls++;
+			return 0;
+		}
+		// 할 일이 없으면 쉬는 간격을 처음으로 되돌린다 — 장애 뒤 늘어난 간격 때문에 새 문서를 오래 기다리지 않게.
+		stalls = 0;
+		return target == null ? 0 : 1;
 	}
 
 	/** DB의 태그를 태그 색인에 다시 쓴다. */
@@ -148,9 +164,11 @@ public class TaggingWorker implements SmartLifecycle {
 		if (restored > 0) log.info("태그 검색 인덱스를 DB의 태그 {}건으로 맞췄다", restored);
 	}
 
-	/** 한 회차를 태깅한다. 일시 장애로 실패하면 false다. */
+	/** 방 문서 한 회차를 태깅한다. 일시 장애로 실패하면 false다. */
 	boolean tag(TagStore.Target target, String fingerprint) {
 		long started = System.nanoTime();
+		String subject = "doc=" + target.document() + " run=" + target.runSeq();
+		FailureRecord record = (code, first, max) -> store.saveFailed(target, code, fingerprint, first, max);
 		try {
 			TagPrompt.Tags tags = tagger.tag(target.job());
 			index.write(target, tags, fingerprint);
@@ -166,37 +184,61 @@ public class TaggingWorker implements SmartLifecycle {
 			return true;
 		} catch (EtlFailure failure) {
 			// 영구 실패는 기록했으면 다음 문서로 간다. 기록하지 못했으면 같은 문서가 곧바로 다시 잡히므로 쉰다.
-			return failed(target, failure.code(), failure.permanent(), fingerprint, failure) && failure.permanent();
+			return failed(subject, failure, record) && failure.permanent();
 		} catch (RuntimeException unexpected) {
-			failed(target, "UNEXPECTED", false, fingerprint, unexpected);
+			failed(subject, unexpected, record);
 			return false;
 		}
 	}
 
-	/** 실패를 남긴다. 남겼으면 true. */
-	private boolean failed(TagStore.Target target, String code, boolean permanent, String fingerprint, RuntimeException cause) {
-		if (!running.get()) {
-			// 종료 중 끊긴 요청이다. 실패로 남기면 다음 기동 뒤에도 간격만큼 밀린다 — 남기지 않고 다음 기동 때 바로 다시 한다.
-			log.info("종료 중이라 태깅을 멈춘다 — 다음 기동 때 다시 한다: doc={} run={}", target.document(), target.runSeq());
+	/** 서류철 한 버전의 카테고리를 뽑는다. 태그 색인에는 넣지 않는다. 일시 장애로 실패하면 false다. */
+	private boolean tagKnowledge(RunStore.Job target, String fingerprint) {
+		long started = System.nanoTime();
+		// 서류철 처리 로그와 같이 doc에는 버전 id를 적는다.
+		String subject = "doc=" + target.document() + " kind=" + target.kind();
+		FailureRecord record = (code, first, max) -> knowledge.saveFailed(target.document(), code, fingerprint, first, max);
+		try {
+			TagPrompt.Tags tags = tagger.tag(target);
+			knowledge.saveDone(target.document(), tags.category(), fingerprint);
+			log.info("문서 태깅 완료: {} 분류={} ({}ms)", subject, tags.classified() ? "됨" : "미분류", (System.nanoTime() - started) / 1_000_000);
+			return true;
+		} catch (EtlFailure failure) {
+			return failed(subject, failure, record) && failure.permanent();
+		} catch (RuntimeException unexpected) {
+			failed(subject, unexpected, record);
 			return false;
 		}
+	}
+
+	/** 실패를 저장하는 곳. 방 문서와 서류철이 다르다. */
+	private interface FailureRecord {
+		void save(String code, Duration first, Duration max);
+	}
+
+	/** 실패를 남긴다. 남겼으면 true. */
+	private boolean failed(String subject, RuntimeException cause, FailureRecord record) {
+		if (!running.get()) {
+			// 종료 중 끊긴 요청이다. 실패로 남기면 다음 기동 뒤에도 간격만큼 밀린다 — 남기지 않고 다음 기동 때 바로 다시 한다.
+			log.info("종료 중이라 태깅을 멈춘다 — 다음 기동 때 다시 한다: {}", subject);
+			return false;
+		}
+		EtlFailure known = cause instanceof EtlFailure failure ? failure : null;
+		String code = known == null ? "UNEXPECTED" : known.code();
+		boolean permanent = known != null && known.permanent();
 		String stored = code.length() > 64 ? code.substring(0, 64) : code;
 		// 영구 실패(입력 거절·원본 없음 등)는 다시 해도 같으니 긴 간격을 둔다. 설정·주소를 고쳐 재기동하면 바로 다시 대상이 된다(releaseFailures).
 		Duration first = permanent ? settings.permanentRetryDelay() : settings.retryFirstDelay();
 		Duration max = permanent ? settings.permanentRetryDelay() : settings.retryDelay();
 		try {
-			store.saveFailed(target, stored, fingerprint, first, max);
+			record.save(stored, first, max);
 		} catch (RuntimeException error) {
-			log.warn("태깅 실패를 기록하지 못했다 — 잠시 뒤 다시 대상이 된다: doc={} run={}", target.document(), target.runSeq(), error);
+			log.warn("태깅 실패를 기록하지 못했다 — 잠시 뒤 다시 대상이 된다: {}", subject, error);
 			return false;
 		}
 		// 예기치 못한 오류(코드 결함)만 스택을 남긴다. 태깅 서버 장애는 문서마다 반복되므로 한 줄로 남긴다.
 		String retry = permanent ? "영구 실패 — " + readable(max) + " 뒤 또는 ETL 재기동 때 다시 시도" : "일시 장애 — 간격을 늘려 가며 다시 시도";
-		if ("UNEXPECTED".equals(code))
-			log.warn("문서 태깅 실패({}, {}): doc={} run={}", code, retry, target.document(), target.runSeq(), cause);
-		else
-			log.warn("문서 태깅 실패({}, {}): doc={} run={}", reason(code, cause instanceof EtlFailure failure ? failure : null), retry,
-					target.document(), target.runSeq());
+		if (known == null) log.warn("문서 태깅 실패({}, {}): {}", code, retry, subject, cause);
+		else log.warn("문서 태깅 실패({}, {}): {}", reason(code, known), retry, subject);
 		return true;
 	}
 

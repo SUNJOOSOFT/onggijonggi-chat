@@ -6,6 +6,8 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import com.onggijonggi.common.user.AppUser;
+import com.onggijonggi.common.user.AppUserRepository;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.LinkedHashMap;
@@ -15,6 +17,7 @@ import java.util.Set;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Import;
@@ -45,6 +48,8 @@ class KnowledgeDocumentHttpTest {
 	private int port;
 	@MockitoBean
 	private KnowledgeDocumentService documents;
+	@Autowired
+	private AppUserRepository users;
 
 	private RestTestClient client;
 	private final UUID document = UUID.randomUUID();
@@ -77,6 +82,22 @@ class KnowledgeDocumentHttpTest {
 		verifyNoInteractions(documents);
 	}
 
+	/** 토큰은 만료될 때까지 관리자 역할을 들고 있다. 계정이 비활성이 되면 읽기도 다시 처리하기도 바로 막혀야 한다. */
+	@Test
+	void aDeactivatedAdministratorCanNeitherReadNorReprocess() {
+		AppUser retired = new AppUser("knowledge-retired");
+		retired.deactivate();
+		users.save(retired);
+		String token = "Bearer " + TestJwtSupport.signedJwt("knowledge-retired", List.of("PLATFORM_ADMIN"));
+
+		for (String path : List.of("?nodeId=" + node, "/" + document + "/versions", "/" + document + "/history")) {
+			client.get().uri(BASE + path).header(HttpHeaders.AUTHORIZATION, token).exchange().expectStatus().isEqualTo(HttpStatus.FORBIDDEN);
+		}
+		client.post().uri(BASE + "/" + document + "/versions/" + version + "/reprocess").header(HttpHeaders.AUTHORIZATION, token)
+				.exchange().expectStatus().isEqualTo(HttpStatus.FORBIDDEN);
+		verifyNoInteractions(documents);
+	}
+
 	@Test
 	void uploadsReadTheJsonPartNextToTheFile() {
 		byte[] content = "본문".getBytes(StandardCharsets.UTF_8);
@@ -105,7 +126,8 @@ class KnowledgeDocumentHttpTest {
 		when(documents.history("acme", document)).thenReturn(List.of(new KnowledgeDocumentView.Event(17, "NODE_MOVED", UUID.randomUUID(),
 				json.readTree("{\"nodeId\":\"옛 노드\"}"), null, Instant.now())));
 
-		get("?nodeId=" + node).expectStatus().isOk().expectBody().jsonPath("$[0].id").isEqualTo(document.toString());
+		get("?nodeId=" + node).expectStatus().isOk().expectBody().jsonPath("$[0].id").isEqualTo(document.toString())
+				.jsonPath("$[0].category").isEqualTo("재무·회계");
 		get("/" + document + "/versions").expectStatus().isOk().expectBody().jsonPath("$[0].seq").isEqualTo(1);
 		get("/" + document + "/history").expectStatus().isOk().expectBody()
 				.jsonPath("$[0].before.nodeId").isEqualTo("옛 노드").jsonPath("$[0].after").isEmpty();
@@ -161,7 +183,7 @@ class KnowledgeDocumentHttpTest {
 	}
 
 	private KnowledgeDocumentView view() {
-		return new KnowledgeDocumentView(document, node, "예산 규정", List.of("common", "fin"), null,
+		return new KnowledgeDocumentView(document, node, "예산 규정", List.of("common", "fin"), "재무·회계", null,
 				new KnowledgeDocumentView.Version(version, 1, "규정.txt", 6, "PROCESSING", null, UUID.randomUUID(), Instant.now()),
 				UUID.randomUUID(), Instant.now(), Instant.now());
 	}
