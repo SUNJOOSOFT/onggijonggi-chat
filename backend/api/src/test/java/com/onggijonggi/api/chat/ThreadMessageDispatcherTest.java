@@ -694,6 +694,8 @@ class ThreadMessageDispatcherTest {
 		registry.failBroadcasts = true;
 		dispatcher.dispatch(command(room, "한 말", "client-1", UUID.randomUUID(), null));
 		eventually(() -> assertThat(unsent(room.frames)).hasSize(1));
+		// 알림이 먼저 가고 방이 닫힌다. 닫히는 중에 보내면 그 메시지도 보내지 못했다는 알림을 받는다.
+		eventually(() -> assertThat(((Map<?, ?>) ReflectionTestUtils.getField(dispatcher, "states")).containsKey(room.threadId)).isFalse());
 
 		registry.failBroadcasts = false;
 		dispatcher.dispatch(command(room, "한 말", "client-1", UUID.randomUUID(), null));
@@ -3884,11 +3886,17 @@ class ThreadMessageDispatcherTest {
 			verify(llm, timeout(1000)).streamChat(any());
 			dispatcher.dispatch(command(second, "@AI 둘"));
 
-			eventually(() -> assertThat(appender.list).extracting(ch.qos.logback.classic.spi.ILoggingEvent::getFormattedMessage)
-					.anyMatch(message -> message.startsWith("사람당 동시 AI 턴 threadId=" + second.threadId)
-							&& message.endsWith("others=1")));
+			eventually(() -> assertThat(logged(appender)).anyMatch(message -> message.startsWith("사람당 동시 AI 턴 threadId=" + second.threadId)
+					&& message.endsWith("others=1")));
 		} finally {
 			logger.detachAppender(appender);
+		}
+	}
+
+	/** 지금까지 남은 로그. 다른 스레드가 적는 중에도 읽을 수 있게, appender가 적을 때 쓰는 잠금을 잡고 복사한다. */
+	private static List<String> logged(ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent> appender) {
+		synchronized (appender) {
+			return appender.list.stream().map(ch.qos.logback.classic.spi.ILoggingEvent::getFormattedMessage).toList();
 		}
 	}
 
