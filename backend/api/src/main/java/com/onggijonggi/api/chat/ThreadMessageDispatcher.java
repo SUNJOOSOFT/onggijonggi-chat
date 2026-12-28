@@ -1584,10 +1584,11 @@ public class ThreadMessageDispatcher {
 	/**
 	* 저장된 기억이 붙는 턴에는 같은 질문으로 문서도 먼저 찾아, 찾은 근거를 기억 뒤에 함께 싣는다(이슈 #541). 기억에 답이 있으면 모델은 도구를
 	* 부르라고 해도 부르지 않아, 문서가 다르게 정한 것을 알리지 못했다(로컬 측정). 기억이 없는 턴은 미리 찾지 않는다.
+	* 저장을 부탁받은 턴도 미리 찾지 않는다 — 사용자가 불러 준 문장이 묻지 않은 문서의 등급을 물려받아(이슈 #545) 승인을 기다리게 된다.
 	* 찾은 것이 없으면 아무것도 남기지 않는다 — 문서가 필요한 질문이었는지 모른다. 찾지 못한 까닭이 장애면 화면 안내만 남긴다.
 	*/
 	private Mono<List<String>> besideMemories(ActiveTurn activeTurn, boolean room, boolean folders) {
-		if (!activeTurn.hasMemories()) return Mono.just(List.of());
+		if (!activeTurn.hasMemories() || activeTurn.askedToSave()) return Mono.just(List.of());
 		PendingTurn turn = activeTurn.turn;
 		String question = AiMentionParser.parse(turn.prompt()).prompt();
 		Mono<Optional<String>> inRoom = !room ? Mono.just(Optional.empty())
@@ -3065,10 +3066,14 @@ public class ThreadMessageDispatcher {
 			this.answer = Msg.pendingAgent(this.msgId, turn.threadId(), this.seq, turn.humanMsgId());
 		}
 
-		/** 저장을 부탁받았거나 앞에서 물은 대체 여부의 답을 받았는데 저장한 것이 없는가. 모델의 말이 아니라 도구가 한 일로 정한다. */
+		/** 저장을 부탁받았거나 앞에서 물은 대체 여부의 답을 받았는가. 저장 도구가 붙은 턴만 본다. */
+		private boolean askedToSave() {
+			return memory != null && (MemoryRequest.asks(turn.prompt()) || (memoryAsked && MemoryRequest.decides(turn.prompt())));
+		}
+
+		/** 저장을 부탁받았는데 저장한 것이 없는가. 모델의 말이 아니라 도구가 한 일로 정한다. */
 		private boolean nothingSaved() {
-			return memory != null && memory.saved().isEmpty()
-					&& (MemoryRequest.asks(turn.prompt()) || (memoryAsked && MemoryRequest.decides(turn.prompt())));
+			return askedToSave() && memory.saved().isEmpty();
 		}
 
 		/** 이 턴에서 만든 스킬 초안. 없으면 null이다. */

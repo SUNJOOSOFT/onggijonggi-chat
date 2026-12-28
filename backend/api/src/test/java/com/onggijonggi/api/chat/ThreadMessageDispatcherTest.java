@@ -6382,6 +6382,27 @@ class ThreadMessageDispatcherTest {
 		});
 	}
 
+	/** 저장을 부탁받은 턴은 미리 찾지 않아, 불러 준 문장이 묻지 않은 문서의 등급을 물려받지 않는다(이슈 #545). 대체할지 물은 뒤의 답도 같다. */
+	@Test
+	void aSaveRequestIsNotSearchedBeforehand() {
+		KnowledgeScope.Target secret = graded(knowledge("예산 편성 규정", null), Grade.SECRET);
+		for (String asked : List.of("@FIN 품의 기준은 700만 원이야. 기억해줘", "@FIN 대체해줘")) {
+			ThreadMemoryService memories = savingMemories();
+			when(memories.recall(any(), any(), any(), any())).thenReturn(Mono.just(recalled(memory("품의 기준은 500만 원이다", null))));
+			when(memories.asked(any())).thenReturn(true);
+			KnowledgeRoom room = new KnowledgeRoom(null, memories, List.of("규정.pdf"), secret);
+			when(room.knowledge.search(any(), any(), any(), any()))
+					.thenReturn(Mono.just(new KnowledgeSearch.Result(SearchResult.Status.FOUND, null, List.of(found(secret, "k")))));
+			when(room.documents.search(any(), any(), any(), any(), any())).thenReturn(Mono.just(roomFound()));
+
+			room.ask(asked).memoryTool().saveMemory("하나", null, null, null, null, null);
+
+			assertThat(savedGrades(memories)).as(asked).containsExactly(Grade.NORMAL);
+			verify(room.knowledge, never()).search(any(), any(), any(), any());
+			verify(room.documents, never()).search(any(), any(), any(), any(), any());
+		}
+	}
+
 	/** 모델이 도구로 다시 찾아도 문서에 없으면, 기억으로 답하게 한다. */
 	@Test
 	void aFruitlessSearchStillLeavesTheMemories() {
