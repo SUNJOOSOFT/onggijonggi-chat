@@ -1,18 +1,20 @@
 // @vitest-environment jsdom
 /********************************************************
  파일명 : app-sidebar.test.tsx (components)
- 설 명 : 사이드바의 관리 메뉴가 권한에 맞게 보이는지 본다(이슈 #535). 전문가 지침은 플랫폼 관리자만 쓰므로, 워크스페이스 관리
- 권한만 있는 사람에게는 권한 관리만 보인다.
+ 설 명 : 사이드바의 관리 메뉴가 권한에 맞게 보이는지 본다(이슈 #535·#538). 전문가 지식 관리는 플랫폼 관리자만 쓰고, 권한 기능이 꺼진
+ 배포에서도 보여야 해 권한 관리와 따로 판정한다.
  *********************************************************/
 
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeAll, expect, it, vi } from 'vitest';
 
+import { listAgentTenants } from '@/lib/api/agents';
 import { managementAccess } from '@/lib/api/rbac-management';
 import { AppSidebar } from './app-sidebar';
 import { SidebarProvider } from './ui/sidebar';
 
 vi.mock('@/lib/api/rbac-management', () => ({ managementAccess: vi.fn() }));
+vi.mock('@/lib/api/agents', () => ({ listAgentTenants: vi.fn() }));
 vi.mock('@/lib/api/chat', () => ({
   fetchChatSessions: vi.fn().mockResolvedValue([]),
 }));
@@ -34,24 +36,45 @@ beforeAll(() => {
 });
 afterEach(cleanup);
 
-it.each([
-  { platform: true, link: 1 },
-  { platform: false, link: 0 },
-])(
-  '플랫폼 관리자($platform)에게만 전문가 지침 메뉴를 보인다',
-  async ({ platform, link }) => {
-    vi.mocked(managementAccess).mockResolvedValue({
-      workspace: true,
-      platform,
-    });
-    render(
-      <SidebarProvider>
-        <AppSidebar />
-      </SidebarProvider>,
-    );
-    await screen.findByRole('link', { name: '권한 관리' });
-    expect(screen.queryAllByRole('link', { name: '전문가 지침' })).toHaveLength(
-      link,
-    );
-  },
-);
+const off = { workspace: false, platform: false };
+const open = () =>
+  render(
+    <SidebarProvider>
+      <AppSidebar />
+    </SidebarProvider>,
+  );
+const knowledge = () =>
+  screen.queryByRole<HTMLAnchorElement>('link', { name: '전문가 지식 관리' });
+
+it('권한 기능이 꺼진 배포에서도 플랫폼 관리자에게는 전문가 지식 관리를 보인다', async () => {
+  vi.mocked(managementAccess).mockResolvedValue(off);
+  vi.mocked(listAgentTenants).mockResolvedValue([]);
+  open();
+  await waitFor(() =>
+    expect(knowledge()?.getAttribute('href')).toBe('/admin/knowledge'),
+  );
+  expect(screen.queryByRole('link', { name: '권한 관리' })).toBeNull();
+});
+
+it('권한 관리 판정이 실패해도 전문가 지식 관리는 보인다', async () => {
+  vi.mocked(managementAccess).mockRejectedValue(new Error('장애'));
+  vi.mocked(listAgentTenants).mockResolvedValue([]);
+  open();
+  await waitFor(() => expect(knowledge()).not.toBeNull());
+});
+
+it('워크스페이스 관리 권한만 있으면 권한 관리만 보인다', async () => {
+  vi.mocked(managementAccess).mockResolvedValue({ ...off, workspace: true });
+  vi.mocked(listAgentTenants).mockRejectedValue(new Error('403'));
+  open();
+  await screen.findByRole('link', { name: '권한 관리' });
+  expect(knowledge()).toBeNull();
+});
+
+it('판정을 받기 전에는 보이지 않는다', async () => {
+  vi.mocked(managementAccess).mockResolvedValue({ ...off, platform: true });
+  vi.mocked(listAgentTenants).mockReturnValue(new Promise(() => {}));
+  open();
+  await screen.findByRole('link', { name: '권한 관리' });
+  expect(knowledge()).toBeNull();
+});

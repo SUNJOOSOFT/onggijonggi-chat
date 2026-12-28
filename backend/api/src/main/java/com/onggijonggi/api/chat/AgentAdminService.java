@@ -2,7 +2,6 @@ package com.onggijonggi.api.chat;
 
 import com.onggijonggi.api.auth.CurrentActor;
 import com.onggijonggi.common.knowledge.KnowledgeActor;
-import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -14,7 +13,6 @@ import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
-import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
 
@@ -29,18 +27,13 @@ public class AgentAdminService {
 	/** 역할 설명의 글자 수 상한(agn_ins.role과 같다). */
 	static final int ROLE_MAX_LENGTH = 40;
 
-	private static final int NAME_LOOKUP_CONCURRENCY = 8;
-
-	/** 이름을 모으는 상한. 그때까지 찾은 이름만 보인다 — Keycloak이 느려도 지침은 고칠 수 있어야 한다. */
-	private static final Duration NAME_LOOKUP_LIMIT = Duration.ofSeconds(2);
-
 	private final JdbcTemplate jdbc;
 	private final AgentInstructionStore store;
 	private final AgentDefinitions definitions;
-	private final RankedDisplayNames names;
+	private final AdminNames names;
 	private final ThreadWorkspaceService workspaces;
 
-	AgentAdminService(JdbcTemplate jdbc, AgentInstructionStore store, AgentDefinitions definitions, RankedDisplayNames names,
+	AgentAdminService(JdbcTemplate jdbc, AgentInstructionStore store, AgentDefinitions definitions, AdminNames names,
 			ThreadWorkspaceService workspaces) {
 		this.jdbc = jdbc;
 		this.store = store;
@@ -132,16 +125,9 @@ public class AgentAdminService {
 		return saved.subject() == null ? null : found.get(saved.subject());
 	}
 
-	/** 저장한 사람의 이름(subject → 이름). 못 찾거나 늦는 사람은 뺀다. cache()를 두는 이유는 ThreadMessageQueryService.namesOf와 같다. */
+	/** 저장한 사람의 이름(subject → 이름). 들여온 글에는 사람이 없다. */
 	private Mono<Map<String, String>> namesOf(Stream<AgentInstructionStore.Saved> saved) {
-		return Flux.fromStream(saved.map(AgentInstructionStore.Saved::subject).filter(Objects::nonNull).distinct())
-				.flatMap(subject -> names.displayName(subject)
-						.flatMap(Mono::justOrEmpty)
-						.map(name -> Map.entry(subject, name))
-						.onErrorComplete()
-						.cache(), NAME_LOOKUP_CONCURRENCY)
-				.take(NAME_LOOKUP_LIMIT)
-				.collectMap(Map.Entry::getKey, Map.Entry::getValue);
+		return names.ofSubjects(saved.map(AgentInstructionStore.Saved::subject).filter(Objects::nonNull).toList());
 	}
 
 	/** 다듬은 역할 설명. 보이는 글자가 없으면 null(기본 설명)이다. */

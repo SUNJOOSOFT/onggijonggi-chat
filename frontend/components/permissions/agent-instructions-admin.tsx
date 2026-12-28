@@ -2,7 +2,7 @@
 
 /********************************************************
  파일명 : agent-instructions-admin.tsx (components/permissions)
- 설 명 : 전문가 지침 관리 화면(/admin/agents, 이슈 #535). 회사를 고르고 칸 넷(공통·SOL·FIN·LAW)의 지침을 고치고, 이력을 보고,
+ 설 명 : 전문가 지식 관리 화면의 [지침] 탭(이슈 #535). 고른 회사의 칸 넷(공통·SOL·FIN·LAW)의 지침을 고치고, 이력을 보고,
  이전 버전으로 되돌린다. 전문가 칸은 화면에 보이는 역할 설명도 바꾼다.
 
  저장은 "보고 고친 버전"을 함께 보내, 그사이 다른 관리자가 저장했으면 서버가 거절한다(409). 칸마다 그 버전을 따로 들고 있어서,
@@ -12,7 +12,6 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-import { SidebarToggle } from '@/components/sidebar-toggle';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -28,110 +27,25 @@ import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import {
   type AgentInstructionsOverview,
-  type AgentTenant,
   type InstructionRequest,
   type InstructionSlot,
   type InstructionVersion,
   fetchAgentInstructions,
   fetchInstructionVersions,
-  listAgentTenants,
   restoreInstruction,
   saveAgentRole,
   saveInstruction,
 } from '@/lib/api/agents';
 import { RbacApiError } from '@/lib/api/rbac-management';
 import { agentInfo } from '@/lib/collab/agents';
-import { cn, generateUUID } from '@/lib/utils';
-import { Section, fieldClass } from './management-controls';
+import { cn } from '@/lib/utils';
+import { Section, messageOf } from './management-controls';
+import { useResend } from './use-resend';
 
-const LEAVE_QUESTION =
-  '저장하지 않은 글이 있어요. 저장하지 않고 이동할까요? 쓰던 글은 사라집니다.';
 const RELOAD_FAILED =
   '저장했어요. 다만 최신 정보를 불러오지 못했어요. 새로고침해 주세요.';
 
-export function AgentInstructionsAdmin() {
-  const [tenants, setTenants] = useState<AgentTenant[] | null>(null);
-  const [tenantKey, setTenantKey] = useState('');
-  const [error, setError] = useState('');
-  const [retry, setRetry] = useState(0);
-  const [dirty, markDirty] = useDirtySlots();
-  useLeaveGuard(dirty);
-
-  // biome-ignore lint/correctness/useExhaustiveDependencies: 재시도 버튼이 회사 목록을 다시 읽는다.
-  useEffect(() => {
-    let alive = true;
-    setError('');
-    listAgentTenants()
-      .then((values) => {
-        if (!alive) return;
-        setTenants(values);
-        setTenantKey(values[0]?.key ?? '');
-      })
-      .catch((reason) => {
-        if (alive)
-          setError(messageOf(reason, '회사 목록을 불러오지 못했어요.'));
-      });
-    return () => {
-      alive = false;
-    };
-  }, [retry]);
-
-  return (
-    <div className="flex h-dvh flex-col">
-      <header className="flex items-center gap-2 border-b px-3 py-2">
-        <SidebarToggle />
-        <h1 className="text-sm font-semibold">전문가 지침</h1>
-      </header>
-      <div className="mx-auto flex w-full max-w-4xl flex-1 flex-col gap-5 overflow-y-auto p-4 md:p-6">
-        <div className="flex flex-col gap-1 rounded-lg bg-muted px-4 py-3 text-sm">
-          <p>
-            회사 정보, 사내 용어, 보고 형식을 AI에 알려 주는 글입니다. 저장하면
-            다음 답변부터 쓰입니다.
-          </p>
-          <p>근거 · 출처 · 웹 · 보안 규칙은 바꿀 수 없습니다.</p>
-        </div>
-        {error && (
-          <div role="alert">
-            {error}{' '}
-            <Button onClick={() => setRetry((value) => value + 1)}>
-              다시 조회
-            </Button>
-          </div>
-        )}
-        {!error && tenants === null && <p>불러오는 중…</p>}
-        {tenants?.length === 0 && <p>활성 상태인 회사가 없습니다.</p>}
-        {tenants !== null && tenants.length > 0 && (
-          <label className="text-sm">
-            회사{' '}
-            <select
-              className={fieldClass}
-              value={tenantKey}
-              onChange={(event) => {
-                if (!dirty || window.confirm(LEAVE_QUESTION))
-                  setTenantKey(event.target.value);
-              }}
-            >
-              {tenants.map((tenant) => (
-                <option key={tenant.key} value={tenant.key}>
-                  {tenant.name} ({tenant.key})
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
-        {tenantKey && (
-          <TenantInstructions
-            key={tenantKey}
-            tenantKey={tenantKey}
-            onDirty={markDirty}
-          />
-        )}
-      </div>
-    </div>
-  );
-}
-
-function TenantInstructions({
+export function AgentInstructions({
   tenantKey,
   onDirty,
 }: { tenantKey: string; onDirty: MarkDirty }) {
@@ -166,38 +80,49 @@ function TenantInstructions({
     ) : (
       <p>지침을 불러오는 중…</p>
     );
-  return overview.slots.map((slot) => {
-    const expert = slot.key === 'common' ? null : agentInfo(slot.key);
-    return (
-      <Section
-        key={slot.key}
-        title={
-          expert
-            ? `${expert.label} — 협업방에서 ${expert.mention} 전문가를 부를 때만`
-            : '공통 — 1:1을 포함한 모든 채팅 답변'
-        }
-      >
-        {expert && (
-          <RoleEditor
-            tenantKey={tenantKey}
-            slot={slot}
-            label={expert.label}
-            limit={overview.roleMaxLength}
-            onDirty={onDirty}
-            reload={reload}
-          />
-        )}
-        <InstructionEditor
-          tenantKey={tenantKey}
-          slot={slot}
-          label={expert?.label ?? '공통'}
-          limit={overview.maxLength}
-          onDirty={onDirty}
-          reload={reload}
-        />
-      </Section>
-    );
-  });
+  return (
+    <>
+      <div className="flex flex-col gap-1 rounded-lg bg-muted px-4 py-3 text-sm">
+        <p>
+          회사 정보, 사내 용어, 보고 형식을 AI에 알려 주는 글입니다. 저장하면
+          다음 답변부터 쓰입니다.
+        </p>
+        <p>근거 · 출처 · 웹 · 보안 규칙은 바꿀 수 없습니다.</p>
+      </div>
+      {overview.slots.map((slot) => {
+        const expert = slot.key === 'common' ? null : agentInfo(slot.key);
+        return (
+          <Section
+            key={slot.key}
+            title={
+              expert
+                ? `${expert.label} — 협업방에서 ${expert.mention} 전문가를 부를 때만`
+                : '공통 — 1:1을 포함한 모든 채팅 답변'
+            }
+          >
+            {expert && (
+              <RoleEditor
+                tenantKey={tenantKey}
+                slot={slot}
+                label={expert.label}
+                limit={overview.roleMaxLength}
+                onDirty={onDirty}
+                reload={reload}
+              />
+            )}
+            <InstructionEditor
+              tenantKey={tenantKey}
+              slot={slot}
+              label={expert?.label ?? '공통'}
+              limit={overview.maxLength}
+              onDirty={onDirty}
+              reload={reload}
+            />
+          </Section>
+        );
+      })}
+    </>
+  );
 }
 
 interface EditorProps {
@@ -253,7 +178,10 @@ function InstructionEditor({
     setBusy(true);
     setMessage('');
     try {
-      const { version } = await send(what, expectedVersion, request);
+      const { version } = await send(
+        `${expectedVersion}:${what}`,
+        (requestId) => request({ requestId, expectedVersion }),
+      );
       setBase({ version, content });
       setDraft(content);
       setMessage(`저장했어요(버전 ${version}).`);
@@ -531,7 +459,7 @@ function RoleEditor({
     setMessage('');
     try {
       // 역할 설명에는 버전이 없어, 무엇을 보고 고쳤는지까지 같을 때만 재전송으로 본다.
-      await send(draft, revision, ({ requestId }) =>
+      await send(`${revision}:${draft}`, (requestId) =>
         saveAgentRole(tenantKey, slot.key, requestId, draft),
       );
       setBase(tidy(draft));
@@ -606,94 +534,12 @@ function savedLine({
     : who;
 }
 
-/** 서버가 답한 이유가 있으면 그것을, 답을 못 받았으면 fallback을 보인다. */
-const messageOf = (reason: unknown, fallback: string) =>
-  reason instanceof RbacApiError ? reason.message : fallback;
-
-/**
- * 응답을 못 받은 저장(통신 실패·5xx)을 같은 내용으로 다시 누르면 requestId와 버전까지 그대로 다시 보낸다 — 서버에는 이미
- * 저장됐을 수 있다. 내용이나 보고 고친 버전이 바뀌었거나 서버가 거절했으면(4xx) 새 요청이다. 그때도 옛 요청을 쓰면 서버는 앞
- * 결과로 답하고, 그사이 다른 관리자가 바꾼 값은 그대로인데 저장했다고 보인다. 로그인이나 요청 한도에 막힌 것은 저장을 시도하기
- * 전이라 앞 요청이 어떻게 됐는지 여전히 모른다. 그대로 다시 보낸다.
- */
-function useResend() {
-  const last = useRef<(InstructionRequest & { what: string }) | null>(null);
-  return async <T,>(
-    what: string,
-    expectedVersion: number,
-    request: (values: InstructionRequest) => Promise<T>,
-  ): Promise<T> => {
-    if (
-      last.current?.what !== what ||
-      last.current.expectedVersion !== expectedVersion
-    )
-      last.current = { what, requestId: generateUUID(), expectedVersion };
-    const { requestId } = last.current;
-    try {
-      const result = await request({ requestId, expectedVersion });
-      last.current = null;
-      return result;
-    } catch (reason) {
-      if (
-        reason instanceof RbacApiError &&
-        reason.status < 500 &&
-        ![401, 429].includes(reason.status)
-      )
-        last.current = null;
-      throw reason;
-    }
-  };
-}
-
-type MarkDirty = (key: string, dirty: boolean) => void;
-
-/** 저장하지 않은 글이 있는 칸을 모은다. */
-function useDirtySlots(): [boolean, MarkDirty] {
-  const [keys, setKeys] = useState<readonly string[]>([]);
-  const mark = useCallback<MarkDirty>((key, dirty) => {
-    setKeys((current) => {
-      if (current.includes(key) === dirty) return current;
-      return dirty
-        ? [...current, key]
-        : current.filter((value) => value !== key);
-    });
-  }, []);
-  return [keys.length > 0, mark];
-}
+/** 저장하지 않은 글이 있는 칸을 화면 틀에 알린다. */
+export type MarkDirty = (key: string, dirty: boolean) => void;
 
 function useReportDirty(onDirty: MarkDirty, key: string, dirty: boolean) {
   useEffect(() => {
     onDirty(key, dirty);
     return () => onDirty(key, false);
   }, [onDirty, key, dirty]);
-}
-
-/**
- * 저장하지 않은 글이 있으면 떠나기 전에 묻는다. 탭 닫기·새로고침은 beforeunload가, 앱 안의 링크와 "새 대화"·로그아웃 버튼
- * (data-leaves-page)은 누르는 순간이 맡는다. 앱 안의 뒤로 가기는 막지 못한다 — Next가 이동을 멈출 길을 주지 않는다.
- */
-function useLeaveGuard(active: boolean) {
-  useEffect(() => {
-    if (!active) return;
-    const onUnload = (event: BeforeUnloadEvent) => event.preventDefault();
-    const onClick = (event: MouseEvent) => {
-      if (event.button !== 0) return;
-      // 링크는 새 탭으로 열면 이 화면을 떠나지 않는다. 버튼은 보조 키와 상관없이 떠난다.
-      const newTab = event.ctrlKey || event.metaKey || event.shiftKey;
-      const leaving = (event.target as Element | null)?.closest(
-        newTab
-          ? '[data-leaves-page]'
-          : 'a[href]:not([target="_blank"]), [data-leaves-page]',
-      );
-      if (!leaving || window.confirm(LEAVE_QUESTION)) return;
-      event.preventDefault();
-      event.stopPropagation();
-    };
-    window.addEventListener('beforeunload', onUnload);
-    window.addEventListener('click', onClick, true);
-    return () => {
-      window.removeEventListener('beforeunload', onUnload);
-      window.removeEventListener('click', onClick, true);
-    };
-  }, [active]);
 }

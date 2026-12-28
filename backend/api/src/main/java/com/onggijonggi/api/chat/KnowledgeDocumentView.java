@@ -14,9 +14,23 @@ import tools.jackson.databind.JsonNode;
 public record KnowledgeDocumentView(UUID id, UUID nodeId, String title, List<String> agents, String category, Version current, Version latest,
 		UUID userId, Instant createdAt, Instant updatedAt) {
 
-	/** error는 마지막 처리가 실패한 이유다. 현재 버전은 다시 처리하다 실패해도 READY로 남으므로 status만으로는 알 수 없다. */
-	public record Version(UUID id, int seq, String fileName, long fileSize, String status, String error, UUID userId, Instant createdAt) { }
+	/**
+	 * error는 마지막 처리가 실패한 이유다. 현재 버전은 다시 처리하다 실패해도 READY로 남으므로 status만으로는 알 수 없다.
+	 * userName은 버전 목록에만 채운다. 문서 목록은 화면이 몇 초마다 다시 읽어 이름을 찾지 않는다. 이름을 못 찾으면 null이다.
+	 */
+	public record Version(UUID id, int seq, String fileName, long fileSize, String status, String error, UUID userId, String userName,
+			Instant createdAt) {
 
-	/** 공통 지식 변경 기록 한 줄. before·after에는 바뀐 속성만 있고 파일 내용은 없다. */
-	public record Event(long seq, String action, UUID actorUserId, JsonNode before, JsonNode after, Instant createdAt) { }
+		Version withUserName(String name) {
+			return new Version(id, seq, fileName, fileSize, status, error, userId, name, createdAt);
+		}
+	}
+
+	/** 공통 지식 변경 기록 한 줄. before·after에는 바뀐 속성만 있고 파일 내용은 없다. 이름을 못 찾으면 actorName이 null이다. */
+	public record Event(long seq, String action, UUID actorUserId, String actorName, JsonNode before, JsonNode after, Instant createdAt) {
+
+		Event withActorName(String name) {
+			return new Event(seq, action, actorUserId, name, before, after, createdAt);
+		}
+	}
 }

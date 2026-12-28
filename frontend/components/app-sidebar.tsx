@@ -42,6 +42,7 @@ import {
   useSidebar,
 } from '@/components/ui/sidebar';
 import { fetchChatSessions } from '@/lib/api/chat';
+import { listAgentTenants } from '@/lib/api/agents';
 import { managementAccess } from '@/lib/api/rbac-management';
 import { useRateLimit, useRateLimitRecovery } from '@/lib/api/rate-limit';
 import {
@@ -107,20 +108,31 @@ export function AppSidebar({
 
   // 권한 관리 메뉴는 bff의 casbin 프로필이 켜져 있을 때만 보인다(꺼져 있으면 API가 404).
   const [permissionsEnabled, setPermissionsEnabled] = useState(false);
-  const [platformAdmin, setPlatformAdmin] = useState(false);
   useEffect(() => {
     let alive = true;
     managementAccess()
       .then((access) => {
         if (!alive) return;
         setPermissionsEnabled(access.workspace || access.platform);
-        setPlatformAdmin(access.platform);
       })
       .catch(() => {
-        if (!alive) return;
-        setPermissionsEnabled(false);
-        setPlatformAdmin(false);
+        if (alive) setPermissionsEnabled(false);
       });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  // 전문가 지식 관리는 권한 기능이 꺼진 배포에서도 쓴다(이슈 #538). 그래서 위의 판정과 따로, 플랫폼 관리자만 읽을 수 있고 늘 있는 API로 묻는다.
+  const [platformAdmin, setPlatformAdmin] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    listAgentTenants().then(
+      () => {
+        if (alive) setPlatformAdmin(true);
+      },
+      () => undefined,
+    );
     return () => {
       alive = false;
     };
@@ -268,12 +280,12 @@ export function AppSidebar({
                 <SidebarMenuItem>
                   <SidebarMenuButton asChild>
                     <Link
-                      href="/admin/agents"
+                      href="/admin/knowledge"
                       onClick={() => {
                         setOpenMobile(false);
                       }}
                     >
-                      전문가 지침
+                      전문가 지식 관리
                     </Link>
                   </SidebarMenuButton>
                 </SidebarMenuItem>

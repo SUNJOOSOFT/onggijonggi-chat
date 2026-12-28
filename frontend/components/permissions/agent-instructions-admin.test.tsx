@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /********************************************************
  파일명 : agent-instructions-admin.test.tsx (components/permissions)
- 설 명 : 전문가 지침 관리 화면(이슈 #535) — 저장·이력·되돌리기, 다른 관리자의 저장과 겹칠 때, 응답을 못 받은 저장의 재전송,
+ 설 명 : 전문가 지식 관리 화면의 [지침] 탭(이슈 #535) — 저장·이력·되돌리기, 다른 관리자의 저장과 겹칠 때, 응답을 못 받은 저장의 재전송,
  저장하지 않은 글이 있을 때의 이동을 본다.
  *********************************************************/
 
@@ -17,7 +17,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { InstructionSlot } from '@/lib/api/agents';
 import { RbacApiError } from '@/lib/api/rbac-management';
-import { AgentInstructionsAdmin } from './agent-instructions-admin';
+import { KnowledgeAdmin } from './knowledge-admin';
 
 const api = vi.hoisted(() => ({
   listAgentTenants: vi.fn(),
@@ -29,6 +29,11 @@ const api = vi.hoisted(() => ({
 }));
 vi.mock('@/lib/api/agents', () => api);
 vi.mock('@/components/sidebar-toggle', () => ({ SidebarToggle: () => null }));
+vi.mock('next/navigation', () => ({
+  usePathname: () => '/admin/knowledge',
+  useRouter: () => ({ replace: vi.fn() }),
+  useSearchParams: () => new URLSearchParams(),
+}));
 
 const slot = (
   key: InstructionSlot['key'],
@@ -69,7 +74,7 @@ const write = (text: string) =>
   fireEvent.change(box(), { target: { value: text } });
 
 async function open() {
-  render(<AgentInstructionsAdmin />);
+  render(<KnowledgeAdmin />);
   await screen.findByLabelText('FIN 지침');
 }
 
@@ -87,7 +92,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe('AgentInstructionsAdmin', () => {
+describe('AgentInstructions', () => {
   it('칸 넷과 바꿀 수 없는 규칙의 안내를 보인다', async () => {
     await open();
     for (const label of ['공통', 'SOL', 'FIN', 'LAW'])
@@ -101,7 +106,7 @@ describe('AgentInstructionsAdmin', () => {
 
   it('권한이 없으면 이유만 보이고 칸은 나오지 않는다', async () => {
     api.listAgentTenants.mockRejectedValue(new RbacApiError(403, '권한 없음'));
-    render(<AgentInstructionsAdmin />);
+    render(<KnowledgeAdmin />);
     expect((await screen.findByRole('alert')).textContent).toContain(
       '권한 없음',
     );

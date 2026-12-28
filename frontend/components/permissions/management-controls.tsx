@@ -11,11 +11,16 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
+import { RbacApiError } from '@/lib/api/rbac-management';
 import { type ReactNode, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
 export const fieldClass =
   'h-9 rounded-md border border-input bg-background px-2 text-sm disabled:opacity-50';
+
+/** 서버가 답한 이유가 있으면 그것을, 답을 못 받았으면 fallback을 보인다. */
+export const messageOf = (reason: unknown, fallback: string) =>
+  reason instanceof RbacApiError ? reason.message : fallback;
 
 /** 저장과 재조회를 분리하고 커밋된 변경을 다시 보내지 않는다. */
 export function ChangeButton({

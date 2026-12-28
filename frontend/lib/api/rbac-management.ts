@@ -78,11 +78,14 @@ export class RbacApiError extends Error {
   constructor(
     public status: number,
     message: string,
+    /** 서버가 붙인 오류 코드. 같은 상태 코드의 이유를 가려야 하는 화면만 본다. */
+    public code?: string,
   ) {
     super(message);
   }
 }
 
+/** body가 FormData면 파일 전송이라 그대로 보낸다. 형식(boundary)은 브라우저가 붙인다. */
 export async function rbacRequest<T>(
   path: string,
   method = 'GET',
@@ -92,16 +95,19 @@ export async function rbacRequest<T>(
     method,
     ...(body === undefined
       ? {}
-      : {
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(body),
-        }),
+      : body instanceof FormData
+        ? { body }
+        : {
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body),
+          }),
   });
   if (!response.ok) {
     const error = parseErrorEnvelope(await response.text());
     throw new RbacApiError(
       response.status,
       `${friendlyMessageForCode(error?.code)}${error?.traceId ? ` (추적 ID: ${error.traceId})` : ''}`,
+      error?.code,
     );
   }
   return response.status === 204
