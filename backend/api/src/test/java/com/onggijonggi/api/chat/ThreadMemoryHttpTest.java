@@ -9,6 +9,7 @@ import static org.mockito.Mockito.when;
 
 import com.onggijonggi.common.user.AppUser;
 import com.onggijonggi.common.user.AppUserRepository;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -29,7 +30,7 @@ import reactor.core.publisher.Mono;
 
 /**
  * Class Name : ThreadMemoryHttpTest.java
- * Description : 기억 취소·출처 API(#541)의 주소·본문·인증과 거절 코드를 확인한다.
+ * Description : 기억 취소·출처 API(#541)와 방 기억 목록·틀렸다고 알리기(#542)의 주소·본문·인증과 거절 코드를 확인한다.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @ActiveProfiles("test")
@@ -48,6 +49,7 @@ class ThreadMemoryHttpTest {
 	private RestTestClient client;
 	private final UUID thread = UUID.randomUUID();
 	private final UUID memory = UUID.randomUUID();
+	private final UUID node = UUID.randomUUID();
 	private final UUID request = UUID.randomUUID();
 
 	@BeforeEach
@@ -57,18 +59,41 @@ class ThreadMemoryHttpTest {
 
 	@Test
 	void cancellingReachesTheServiceAsTheCaller() {
-		cancel("{\"requestId\":\"" + request + "\"}").expectStatus().isNoContent();
-		verify(memories).cancel(eq(thread), eq(memory), eq(request), any());
+		cancel("{\"requestId\":\"" + request + "\",\"expectedStatus\":\"CANDIDATE\"}").expectStatus().isNoContent();
+		verify(memories).cancel(eq(thread), eq(memory), eq(request), any(), eq("CANDIDATE"));
+	}
+
+	@Test
+	void theRoomListAndCorrectionsReachTheServiceAsTheCaller() {
+		when(memories.inRoom(eq(thread), any())).thenReturn(new RoomMemoriesView(true, List.of(new RoomMemoriesView.Usable(memory, node, "fin", "재무팀", "품의 기준",
+				LocalDate.of(2026, 12, 28), null, null, "CONFIRMED", RoomMemoriesView.Action.OBJECT, null, true)), List.of(), List.of()));
+		get("memory-owner", "").expectStatus().isOk().expectBody().json("""
+				{"savable":true,"memories":[{"id":"%s","nodeId":"%s","agent":"fin","nodeName":"재무팀","fact":"품의 기준","savedOn":"2026-12-28","startsOn":null,"endsOn":null,
+				"status":"CONFIRMED","action":"OBJECT","revives":null,"objected":true}],"requests":[],"objections":[]}""".formatted(memory, node), JsonCompareMode.STRICT);
+
+		String id = "\"requestId\":\"" + request + "\"";
+		post("correct", "{" + id + ",\"expectedStatus\":\"CONFIRMED\",\"expectedNodeId\":\"" + node + "\",\"fact\":\"새 기준\"}").expectStatus().isNoContent();
+		post("correct", "{" + id + ",\"expectedStatus\":\"CONFIRMED\"}").expectStatus().isBadRequest();
+		post("objections", "{" + id + ",\"reason\":\"틀림\"}").expectStatus().isNoContent();
+		post("objections", "{" + id + "}").expectStatus().isBadRequest();
+		verify(memories).correct(eq(thread), eq(memory), eq(request), any(), eq("CONFIRMED"), eq(node), eq("새 기준"));
+		verify(memories).object(eq(thread), eq(memory), eq(request), any(), eq("틀림"), eq(null));
+
+		doThrow(ThreadDocumentException.memoryObjectionOpen()).when(memories).object(any(), any(), any(), any(), any(), any());
+		post("objections", "{" + id + ",\"reason\":\"틀림\"}").expectStatus().isEqualTo(HttpStatus.CONFLICT)
+				.expectBody().jsonPath("$.error.code").isEqualTo("MEMORY_OBJECTION_OPEN");
 	}
 
 	@Test
 	void refusalsKeepTheirCodeAndIncompleteOrAnonymousRequestsStopHere() {
 		cancel("{}").expectStatus().isBadRequest();
+		// 무엇을 보고 눌렀는지 모르는 요청은 받지 않는다.
+		for (String action : List.of("cancel", "correct")) post(action, "{\"requestId\":\"" + request + "\"}").expectStatus().isBadRequest();
 		client.post().uri("/api/threads/" + thread + "/memories/" + memory + "/cancel").exchange().expectStatus().isUnauthorized();
 		verifyNoInteractions(memories);
 
-		doThrow(ThreadDocumentException.memoryConflict()).when(memories).cancel(any(), any(), any(), any());
-		cancel("{\"requestId\":\"" + request + "\"}").expectStatus().isEqualTo(HttpStatus.CONFLICT)
+		doThrow(ThreadDocumentException.memoryConflict()).when(memories).cancel(any(), any(), any(), any(), any());
+		cancel("{\"requestId\":\"" + request + "\",\"expectedStatus\":\"CONFIRMED\"}").expectStatus().isEqualTo(HttpStatus.CONFLICT)
 				.expectBody().jsonPath("$.error.code").isEqualTo("MEMORY_STATE_CONFLICT");
 	}
 
@@ -89,22 +114,32 @@ class ThreadMemoryHttpTest {
 
 	/** 토큰은 만료될 때까지 살아 있다. 비활성이 된 계정은 읽기도 바로 막혀야 한다. */
 	@Test
-	void aDeactivatedAccountCannotReadTheSource() {
+	void aDeactivatedAccountCannotRead() {
 		AppUser retired = new AppUser("memory-retired");
 		retired.deactivate();
 		users.save(retired);
 
 		source("memory-retired").expectStatus().isEqualTo(HttpStatus.FORBIDDEN);
+		get("memory-retired", "").expectStatus().isEqualTo(HttpStatus.FORBIDDEN);
 		verifyNoInteractions(memories);
 	}
 
 	private RestTestClient.ResponseSpec source(String subject) {
-		return client.get().uri("/api/threads/" + thread + "/memories/" + memory + "/source")
+		return get(subject, "/" + memory + "/source");
+	}
+
+	private RestTestClient.ResponseSpec get(String subject, String path) {
+		return client.get().uri("/api/threads/" + thread + "/memories" + path)
 				.header(HttpHeaders.AUTHORIZATION, "Bearer " + TestJwtSupport.signedJwt(subject, List.of("USER"))).exchange();
 	}
 
 	private RestTestClient.ResponseSpec cancel(String body) {
-		return client.post().uri("/api/threads/" + thread + "/memories/" + memory + "/cancel").header(HttpHeaders.AUTHORIZATION, "Bearer " + TestJwtSupport.signedJwt("memory-owner", List.of("USER")))
+		return post("cancel", body);
+	}
+
+	private RestTestClient.ResponseSpec post(String action, String body) {
+		return client.post().uri("/api/threads/" + thread + "/memories/" + memory + "/" + action)
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + TestJwtSupport.signedJwt("memory-owner", List.of("USER")))
 				.contentType(MediaType.APPLICATION_JSON).body(body).exchange();
 	}
 }

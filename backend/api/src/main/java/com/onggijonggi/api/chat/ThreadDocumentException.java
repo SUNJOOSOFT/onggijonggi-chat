@@ -57,6 +57,26 @@ public class ThreadDocumentException extends ResponseStatusException {
 		return new ThreadDocumentException(HttpStatus.CONFLICT, "MEMORY_STATE_CONFLICT", "기억의 상태가 바뀌어 요청을 처리할 수 없습니다.", null);
 	}
 
+	/** 비활성이거나 ROOT · COMMON이라 확정 기억을 둘 수 없는 노드다(#542). 다른 노드로 옮겨 승인하면 풀린다. */
+	static ThreadDocumentException memoryNodeNotAttachable() {
+		return new ThreadDocumentException(HttpStatus.CONFLICT, "MEMORY_NODE_NOT_ATTACHABLE", "기억을 둘 수 없는 워크스페이스입니다.", null);
+	}
+
+	/** 승인하려는 기억이 대체하려던 기억이 이미 끝났거나 다른 노드에 있다(#542). 대체하지 않고 확정할지 관리자가 고른다. */
+	static ThreadDocumentException memoryReplacementGone() {
+		return new ThreadDocumentException(HttpStatus.CONFLICT, "MEMORY_REPLACEMENT_GONE", "대체하려던 기억이 이미 끝났습니다.", null);
+	}
+
+	/** 같은 사람이 같은 기억에 남긴 이의 요청이 아직 처리되지 않았다(#542). */
+	static ThreadDocumentException memoryObjectionOpen() {
+		return new ThreadDocumentException(HttpStatus.CONFLICT, "MEMORY_OBJECTION_OPEN", "이미 남긴 이의 요청이 있습니다.", null);
+	}
+
+	/** 기억의 문장이나 이유가 비었거나 너무 길거나 쓸 수 없는 문자가 있다(#542). */
+	static ThreadDocumentException memoryTextInvalid() {
+		return new ThreadDocumentException(HttpStatus.BAD_REQUEST, "MEMORY_TEXT_INVALID", "문장이나 이유를 확인해 주세요.", null);
+	}
+
 	/** 기밀 서류철은 모든 협업방에서 쓰이는 COMMON에 둘 수 없다. 등록과 이동이 함께 쓴다. */
 	static ThreadDocumentException secretInCommon() {
 		return new ThreadDocumentException(HttpStatus.CONFLICT, "KNOWLEDGE_SECRET_IN_COMMON", "기밀 문서는 모든 협업방에서 쓰이는 워크스페이스에 둘 수 없습니다.", null);

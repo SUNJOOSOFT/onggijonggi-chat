@@ -35,7 +35,9 @@
 | `deployment` | 배포 |
 | `grant` | 권한 부여 |
 | `node` | 노드 |
+| `objection` | 이의 요청 |
 | `parent` | 부모 |
+| `process` | 처리 |
 | `staging` | 사전 적재 |
 | `target` | 대상 |
 | `tenant` | 테넌트 |
@@ -68,6 +70,7 @@
 | `description` | 설명 |
 | `document` | 문서 |
 | `draft` | 초안 |
+| `edited` | 고침 |
 | `embedding` | 임베딩 |
 | `end` | 종료 |
 | `ended` | 종료됨 |

@@ -14,7 +14,7 @@ import {
 } from '@/lib/api/thread-memories';
 import { withoutDisguising } from '@/lib/chat/visible-text';
 
-function ownerOf(agent: string | null | undefined): string {
+export function ownerOf(agent: string | null | undefined): string {
   return !agent || agent === 'common' ? '공통' : agent.toUpperCase();
 }
 
@@ -79,7 +79,7 @@ function MemoryItem({
 }
 
 /** 펼칠 때마다 새로 묻는다 — 그사이 방이 지워지거나 볼 수 없게 됐을 수 있다. */
-function Source({
+export function Source({
   threadId,
   memoryId,
 }: {

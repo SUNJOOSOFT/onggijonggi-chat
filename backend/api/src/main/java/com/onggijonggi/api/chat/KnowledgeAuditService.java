@@ -65,6 +65,7 @@ public class KnowledgeAuditService {
 	/**
 	 * 최근 기록마다의 위험 신호. 거르기 전의 모든 기록으로 세야 하므로 거르는 조건은 바깥에만 붙인다. 짧은 시간의 많은 변경은 이어진
 	 * :burst건이 :window 안에 들면 그 안의 모두에 붙인다 — 뒤늦게 기준을 넘어도 앞의 것까지 표시된다.
+	 * 기억을 고치거나 취소할 때 함께 남는 기록(#542)은 사람이 따로 바꾼 것이 아니라 세지 않는다.
 	 * 두 시각을 빼지 않고 비교한다. 누가 한 기록의 시각을 infinity로 고쳤으면 빼기가 실패해 목록 전체가 열리지 않는다.
 	 * 지침에는 노드가 없지만 공통 지침은 모든 전문가의 답변에 들어가므로 넓은 변경이다. 옮긴 것은 떠난 노드도 본다 — 그 아래의 방에서
 	 * 한꺼번에 사라진다. 떠난 노드도 글자로 견준다. 고친 기록의 잘못된 id를 uuid로 바꾸다 실패하면 목록 전체가 열리지 않는다.
@@ -75,16 +76,17 @@ public class KnowledgeAuditService {
 			  select n.id::text as id from wrk_node n left join wrk_node p on p.id = n.prn_id
 			  where n.tnn_id = :tenant and (n.kind = 'COMMON' or p.kind = 'ROOT')
 			), recent as (
-			  select seq, trg_kind, trg_id, evt_kind, wrk_node_id, act_user_id, created_at,
+			  select seq, trg_kind, trg_id, evt_kind, wrk_node_id, created_at,
 			         case when evt_kind = 'NODE_MOVED' then bfr_json ->> 'nodeId' end as left_node,
-			         created_at <= lag(created_at, :burst - 1) over (partition by act_user_id order by created_at, seq)
+			         counted_user, created_at <= lag(created_at, :burst - 1) over (partition by counted_user order by created_at, seq)
 			             + :window * interval '1 second' as closes
-			  from knw_adt where tnn_id = :tenant and created_at >= :since and evt_kind <> 'REVIEWED'
+			  from knw_adt cross join lateral (select case when trg_kind = 'MEMORY' and evt_kind in ('OBJECTION_ACCEPTED', 'REPLACED', 'RESTORED')
+			      then null else act_user_id end as counted_user) counted where tnn_id = :tenant and created_at >= :since and evt_kind <> 'REVIEWED'
 			), signals as (
 			  select seq,
 			         coalesce(wrk_node_id::text in (select id from wide_node) or left_node in (select id from wide_node), false)
 			             or trg_kind = 'INSTRUCTION' and exists (select 1 from agn_ins i where i.id = recent.trg_id and i.agn_key = 'common') as wide,
-			         act_user_id is not null and coalesce(bool_or(closes) over (partition by act_user_id order by created_at, seq
+			         counted_user is not null and coalesce(bool_or(closes) over (partition by counted_user order by created_at, seq
 			             rows between current row and (:burst - 1) following), false) as burst,
 			         trg_kind = 'GRADE' and evt_kind = 'LOWERED' as lowered
 			  from recent

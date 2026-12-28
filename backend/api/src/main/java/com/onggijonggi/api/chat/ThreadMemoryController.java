@@ -16,7 +16,8 @@ import reactor.core.scheduler.Schedulers;
 
 /**
  * Class Name : ThreadMemoryController.java
- * Description : 방에서 남긴 기억의 API(#541). 저장은 AI 도구(SaveMemoryTool)로만 하고, 여기서는 취소와, 답변에 쓰인 기억의 출처 조회를 받는다.
+ * Description : 방에서 남긴 기억의 API(#541). 저장은 AI 도구(SaveMemoryTool)로만 하고, 여기서는 취소와 출처 조회, 방 기억 목록과
+ *               틀렸다고 알리기(#542)를 받는다. 관리 화면의 API는 KnowledgeMemoryController다.
  */
 @RestController
 public class ThreadMemoryController {
@@ -31,18 +32,49 @@ public class ThreadMemoryController {
 		this.names = names;
 	}
 
-	/** requestId는 재전송 식별자다. */
-	public record CancelRequest(@NotNull UUID requestId) {
+	/** requestId는 재전송 식별자다. expectedStatus는 화면이 보고 있던 상태다. 그사이 달라졌으면 409다. */
+	public record CancelRequest(@NotNull UUID requestId, @NotNull String expectedStatus) {
+	}
+
+	/** fact가 없으면 취소하고, 있으면 그 문장으로 대체한다. expectedStatus는 취소와 같고, expectedNodeId도 보고 있던 노드다. */
+	public record CorrectRequest(@NotNull UUID requestId, @NotNull String expectedStatus, @NotNull UUID expectedNodeId, String fact) {
+	}
+
+	/** fact는 고칠 문장이다. 적지 않아도 된다. */
+	public record ObjectRequest(@NotNull UUID requestId, @NotNull String reason, String fact) {
 	}
 
 	@PostMapping("/api/threads/{threadId}/memories/{memoryId}/cancel")
 	@ResponseStatus(HttpStatus.NO_CONTENT)
 	public Mono<Void> cancel(@PathVariable UUID threadId, @PathVariable UUID memoryId, @Valid @RequestBody CancelRequest request) {
-		return actors.currentActor().flatMap(actor -> Mono.fromRunnable(() -> memories.cancel(threadId, memoryId, request.requestId(), actor))
+		return actors.currentActor().flatMap(actor -> Mono.fromRunnable(() -> memories.cancel(threadId, memoryId, request.requestId(), actor,
+				request.expectedStatus()))
 				.subscribeOn(Schedulers.boundedElastic())).then();
 	}
 
-	/** 지금 보는 방의 답변에 쓰인 기억을 누가 어느 방에서 남겼는지. */
+	/** 이 방에서 쓰이는 기억과 내가 남긴 요청(#542). */
+	@GetMapping("/api/threads/{threadId}/memories")
+	public Mono<RoomMemoriesView> list(@PathVariable UUID threadId) {
+		return actors.currentActor().flatMap(actor -> Mono.fromCallable(() -> memories.inRoom(threadId, actor)).subscribeOn(Schedulers.boundedElastic()));
+	}
+
+	/** 노드의 관리자가 틀린 기억을 바로 거두거나 고친다(#542). */
+	@PostMapping("/api/threads/{threadId}/memories/{memoryId}/correct")
+	@ResponseStatus(HttpStatus.NO_CONTENT)
+	public Mono<Void> correct(@PathVariable UUID threadId, @PathVariable UUID memoryId, @Valid @RequestBody CorrectRequest request) {
+		return actors.currentActor().flatMap(actor -> Mono.<Void>fromRunnable(() -> memories.correct(threadId, memoryId, request.requestId(), actor,
+				request.expectedStatus(), request.expectedNodeId(), request.fact())).subscribeOn(Schedulers.boundedElastic()));
+	}
+
+	/** 참여자가 틀렸다고 알린다(#542). 회사 관리자가 처리할 때까지 기억은 그대로 쓰인다. */
+	@PostMapping("/api/threads/{threadId}/memories/{memoryId}/objections")
+	@ResponseStatus(HttpStatus.NO_CONTENT)
+	public Mono<Void> object(@PathVariable UUID threadId, @PathVariable UUID memoryId, @Valid @RequestBody ObjectRequest request) {
+		return actors.currentActor().flatMap(actor -> Mono.<Void>fromRunnable(() -> memories.object(threadId, memoryId, request.requestId(), actor,
+				request.reason(), request.fact())).subscribeOn(Schedulers.boundedElastic()));
+	}
+
+	/** 지금 보는 방에서 쓰이는 기억을 누가 어느 방에서 남겼는지. */
 	@GetMapping("/api/threads/{threadId}/memories/{memoryId}/source")
 	public Mono<MemorySource> source(@PathVariable UUID threadId, @PathVariable UUID memoryId) {
 		return actors.currentActor().flatMap(actor -> Mono.fromCallable(() -> memories.origin(threadId, memoryId, actor))
