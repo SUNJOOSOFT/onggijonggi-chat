@@ -24,7 +24,7 @@ class CitationTest {
 
 		List<Citation> citations = Citation.fromSrcJson(objectMapper, legacyJson);
 
-		assertThat(citations).containsExactly(new Citation("doc-001", "규정.pdf", "발췌", 0.9, null, null));
+		assertThat(citations).containsExactly(new Citation("doc-001", "규정.pdf", "발췌", 0.9, null, null, null));
 	}
 
 	@Test
@@ -34,7 +34,7 @@ class CitationTest {
 
 		List<Citation> citations = Citation.fromSrcJson(objectMapper, json);
 
-		assertThat(citations).containsExactly(new Citation("doc-001", "규정.pdf", "발췌", 0.9, "doc-001:1:0", "page=3"));
+		assertThat(citations).containsExactly(new Citation("doc-001", "규정.pdf", "발췌", 0.9, "doc-001:1:0", "page=3", null));
 	}
 
 	/** kind가 없던 과거 메시지는 방 문서 근거로 읽는다(이슈 #401). */

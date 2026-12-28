@@ -6,6 +6,7 @@
  채팅의 병렬 조회 loading과 협업방 `chat.answer`의 즉시 success 상태를 함께 표현한다.
  restrictedResultsOmitted는 건수·제목 없이 제네릭 문구만 덧붙인다(판정은 서버 몫).
  score는 숫자 그대로 보여주고 색으로 등급화하지 않는다 — 등급 판정은 CLIENT 몫이 아니다.
+ 방 문서 근거에는 문서의 보안 등급(이슈 #544)이 대외비 이상이거나 판정 전일 때만 칩을 붙인다.
  loc은 "N쪽"·"N번째 문단"으로 바꿔 보여주고, 과거 메시지처럼 없거나 모양이 다르면 생략한다(이슈 #352).
  같은 문서에서 청크 여러 개가 근거로 쓰이면 docId가 같아지므로, 목록 key는 chunkId를 우선
  쓰고 없으면(과거 메시지) 배열 index로 보강한다.
@@ -34,6 +35,7 @@ import {
 } from '@/lib/chat/citations';
 import { readableUrl, withoutDisguising } from '@/lib/chat/visible-text';
 import type { ChatAnswerFrame } from '@/lib/transport/frames';
+import { CitationGrade } from './grade-chip';
 import {
   ChevronDownIcon,
   EyeIcon,
@@ -218,7 +220,10 @@ export function CitationsPanel({
                       <div className="font-medium text-foreground">
                         {citation.title}
                       </div>
-                      <div className="text-[11px]">{meta}</div>
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px]">
+                        {meta}
+                        <CitationGrade citation={citation} />
+                      </div>
                       <Snippet text={plainSnippet(citation.snippet)} />
                     </li>
                   );

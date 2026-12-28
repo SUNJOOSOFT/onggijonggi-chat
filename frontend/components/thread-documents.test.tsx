@@ -884,6 +884,7 @@ describe('출력(AI가 만든 문서)', () => {
     fileSize: 2048,
     authorSubject: 'sub-kim',
     createdAt: '2026-10-19T01:00:00Z',
+    grade: null,
   };
   function roomWithNames() {
     return (
@@ -920,6 +921,24 @@ describe('출력(AI가 만든 문서)', () => {
       expect(api.downloadThreadOutput).toHaveBeenCalledWith('room', 'out1'),
     );
     expect(api.downloadThreadDocument).not.toHaveBeenCalled();
+  });
+
+  it('출력에는 물려받은 등급을 배포가 정한 이름으로 보이고, 등급을 모르는 옛 출력에는 붙이지 않는다', async () => {
+    vi.mocked(api.listThreadDocuments).mockResolvedValue({
+      ...listing,
+      gradeNames: { ...listing.gradeNames, SECRET: '극비' },
+    });
+    vi.mocked(api.listThreadOutputs).mockResolvedValue([
+      { ...output, id: 'secret', fileName: '기밀 보고.docx', grade: 'SECRET' },
+      { ...output, id: 'old', fileName: '옛 보고.docx' },
+    ]);
+    render(roomWithNames());
+    open();
+    await showTab(/^출력/);
+    const card = async (name: string) =>
+      (await screen.findByText(name)).closest('li')?.textContent;
+    expect(await card('기밀 보고.docx')).toContain('극비DOCX');
+    expect(await card('옛 보고.docx')).toContain('옛 보고.docxDOCX');
   });
 
   it('출력 조회가 실패해도 방 문서 목록은 그대로 보이고 오류를 알린다', async () => {
@@ -1085,6 +1104,7 @@ describe('방 문서·출력·채팅 첨부 탭', () => {
     fileSize: 2048,
     authorSubject: 'sub-kim',
     createdAt: '2026-10-19T01:00:00Z',
+    grade: null,
   };
   const many: api.ThreadDocument[] = Array.from({ length: 12 }, (_, index) => ({
     ...doc,

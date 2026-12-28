@@ -85,8 +85,8 @@ class ThreadOutputPostgresTest {
 	}
 
 	@Test void registeredOutputsAreListedNewestFirstWithoutTheStorageKey() {
-		var first = service.register(room, UUID.randomUUID(), owner.userId(), "회의록.docx", "DOCX", 1200, "documents/t/2026/10/19/A/회의록.docx");
-		var second = service.register(room, UUID.randomUUID(), member.userId(), "요약.md", "MD", 300, "documents/t/2026/10/19/B/요약.md");
+		var first = service.register(room, UUID.randomUUID(), owner.userId(), "회의록.docx", "DOCX", 1200, "documents/t/2026/10/19/A/회의록.docx", SeenGrade.NONE);
+		var second = service.register(room, UUID.randomUUID(), member.userId(), "요약.md", "MD", 300, "documents/t/2026/10/19/B/요약.md", SeenGrade.NONE);
 		var listed = service.list(room, member);
 		assertThat(listed).extracting(ThreadOutputView::id).containsExactly(second.id(), first.id());
 		assertThat(listed.get(0)).satisfies(view -> {
@@ -103,36 +103,36 @@ class ThreadOutputPostgresTest {
 
 	@Test void resendingTheSameRequestKeyKeepsOneOutputAndADifferentFileConflicts() {
 		UUID key = UUID.randomUUID();
-		var first = service.register(room, key, owner.userId(), "보고서.docx", "DOCX", 10, "documents/t/2026/10/19/A/보고서.docx");
-		assertThat(service.register(room, key, owner.userId(), "보고서.docx", "DOCX", 10, "documents/t/2026/10/19/A/보고서.docx")).isEqualTo(first);
+		var first = service.register(room, key, owner.userId(), "보고서.docx", "DOCX", 10, "documents/t/2026/10/19/A/보고서.docx", SeenGrade.NONE);
+		assertThat(service.register(room, key, owner.userId(), "보고서.docx", "DOCX", 10, "documents/t/2026/10/19/A/보고서.docx", SeenGrade.NONE)).isEqualTo(first);
 		assertThat(jdbc.queryForObject("select count(*) from thr_out", Integer.class)).isEqualTo(1);
-		assertThatThrownBy(() -> service.register(room, key, owner.userId(), "다른.docx", "DOCX", 10, "documents/t/2026/10/19/Z/다른.docx"))
+		assertThatThrownBy(() -> service.register(room, key, owner.userId(), "다른.docx", "DOCX", 10, "documents/t/2026/10/19/Z/다른.docx", SeenGrade.NONE))
 				.isInstanceOf(IllegalStateException.class);
 		assertThat(jdbc.queryForObject("select count(*) from thr_out", Integer.class)).isEqualTo(1);
 	}
 
 	@Test void invalidRegistrationValuesAreRefused() {
 		UUID key = UUID.randomUUID();
-		assertThatThrownBy(() -> service.register(room, key, owner.userId(), "", "DOCX", 10, "k")).isInstanceOf(IllegalArgumentException.class);
-		assertThatThrownBy(() -> service.register(room, key, owner.userId(), "a.xlsx", "XLSX", 10, "k")).isInstanceOf(IllegalArgumentException.class);
-		assertThatThrownBy(() -> service.register(room, key, owner.userId(), "a.docx", "DOCX", 0, "k")).isInstanceOf(IllegalArgumentException.class);
-		assertThatThrownBy(() -> service.register(room, key, owner.userId(), "a.docx", "DOCX", 10, " ")).isInstanceOf(IllegalArgumentException.class);
+		assertThatThrownBy(() -> service.register(room, key, owner.userId(), "", "DOCX", 10, "k", SeenGrade.NONE)).isInstanceOf(IllegalArgumentException.class);
+		assertThatThrownBy(() -> service.register(room, key, owner.userId(), "a.xlsx", "XLSX", 10, "k", SeenGrade.NONE)).isInstanceOf(IllegalArgumentException.class);
+		assertThatThrownBy(() -> service.register(room, key, owner.userId(), "a.docx", "DOCX", 0, "k", SeenGrade.NONE)).isInstanceOf(IllegalArgumentException.class);
+		assertThatThrownBy(() -> service.register(room, key, owner.userId(), "a.docx", "DOCX", 10, " ", SeenGrade.NONE)).isInstanceOf(IllegalArgumentException.class);
 		assertThat(jdbc.queryForObject("select count(*) from thr_out", Integer.class)).isZero();
 	}
 
 	@Test void aRoomThatDoesNotExistIsNotFound() {
-		status(() -> service.register(UUID.randomUUID(), UUID.randomUUID(), owner.userId(), "a.md", "MD", 1, "k"), HttpStatus.NOT_FOUND);
+		status(() -> service.register(UUID.randomUUID(), UUID.randomUUID(), owner.userId(), "a.md", "MD", 1, "k", SeenGrade.NONE), HttpStatus.NOT_FOUND);
 	}
 
 	@Test void outputsOfOneRoomAreNotListedInAnother() {
-		service.register(room, UUID.randomUUID(), owner.userId(), "한 방.md", "MD", 5, "documents/t/2026/10/19/A/한 방.md");
-		service.register(otherRoom, UUID.randomUUID(), owner.userId(), "다른 방.md", "MD", 5, "documents/t/2026/10/19/B/다른 방.md");
+		service.register(room, UUID.randomUUID(), owner.userId(), "한 방.md", "MD", 5, "documents/t/2026/10/19/A/한 방.md", SeenGrade.NONE);
+		service.register(otherRoom, UUID.randomUUID(), owner.userId(), "다른 방.md", "MD", 5, "documents/t/2026/10/19/B/다른 방.md", SeenGrade.NONE);
 		assertThat(service.list(room, owner)).extracting(ThreadOutputView::fileName).containsExactly("한 방.md");
 		assertThat(service.list(otherRoom, owner)).extracting(ThreadOutputView::fileName).containsExactly("다른 방.md");
 	}
 
 	@Test void anOutputIsHiddenFromPeopleWhoCannotEnterTheRoom() {
-		service.register(room, UUID.randomUUID(), owner.userId(), "비공개.md", "MD", 5, "documents/t/2026/10/19/A/비공개.md");
+		service.register(room, UUID.randomUUID(), owner.userId(), "비공개.md", "MD", 5, "documents/t/2026/10/19/A/비공개.md", SeenGrade.NONE);
 		// 방 참여자가 아니다.
 		status(() -> service.list(room, stranger), HttpStatus.NOT_FOUND);
 		// 참여자지만 방의 워크스페이스를 볼 권한이 없다.
@@ -141,8 +141,8 @@ class ThreadOutputPostgresTest {
 	}
 
 	@Test void deletingTheRoomRemovesItsOutputs() {
-		service.register(room, UUID.randomUUID(), owner.userId(), "지워질.md", "MD", 5, "documents/t/2026/10/19/A/지워질.md");
-		service.register(otherRoom, UUID.randomUUID(), owner.userId(), "남을.md", "MD", 5, "documents/t/2026/10/19/B/남을.md");
+		service.register(room, UUID.randomUUID(), owner.userId(), "지워질.md", "MD", 5, "documents/t/2026/10/19/A/지워질.md", SeenGrade.NONE);
+		service.register(otherRoom, UUID.randomUUID(), owner.userId(), "남을.md", "MD", 5, "documents/t/2026/10/19/B/남을.md", SeenGrade.NONE);
 		jdbc.update("delete from thr where id=?", room);
 		assertThat(jdbc.queryForObject("select count(*) from thr_out where thr_id=?", Integer.class, room)).isZero();
 		assertThat(jdbc.queryForObject("select count(*) from thr_out where thr_id=?", Integer.class, otherRoom)).isEqualTo(1);
@@ -150,7 +150,7 @@ class ThreadOutputPostgresTest {
 
 	@Test void downloadReadsTheFileThroughTheWorkerForAMemberOfTheRoom() {
 		byte[] content = {1, 2, 3};
-		var out = service.register(room, UUID.randomUUID(), owner.userId(), "회의록.docx", "DOCX", 3, "documents/t/2026/10/19/A/회의록.docx");
+		var out = service.register(room, UUID.randomUUID(), owner.userId(), "회의록.docx", "DOCX", 3, "documents/t/2026/10/19/A/회의록.docx", SeenGrade.NONE);
 		when(outputStorage.read(tenant, "documents/t/2026/10/19/A/회의록.docx")).thenReturn(content);
 		var file = service.download(room, out.id(), member);
 		assertThat(file.fileName()).isEqualTo("회의록.docx");
@@ -158,8 +158,8 @@ class ThreadOutputPostgresTest {
 	}
 
 	@Test void downloadIsNotFoundForOutsidersAndForAnotherRoomsOutput() {
-		var out = service.register(room, UUID.randomUUID(), owner.userId(), "비공개.md", "MD", 5, "documents/t/2026/10/19/A/비공개.md");
-		var other = service.register(otherRoom, UUID.randomUUID(), owner.userId(), "다른.md", "MD", 5, "documents/t/2026/10/19/B/다른.md");
+		var out = service.register(room, UUID.randomUUID(), owner.userId(), "비공개.md", "MD", 5, "documents/t/2026/10/19/A/비공개.md", SeenGrade.NONE);
+		var other = service.register(otherRoom, UUID.randomUUID(), owner.userId(), "다른.md", "MD", 5, "documents/t/2026/10/19/B/다른.md", SeenGrade.NONE);
 		status(() -> service.download(room, out.id(), stranger), HttpStatus.NOT_FOUND);
 		// 방 주소와 출력 id의 방이 어긋나면 방 참여자(owner)여도 찾을 수 없다.
 		status(() -> service.download(otherRoom, out.id(), owner), HttpStatus.NOT_FOUND);
@@ -171,7 +171,7 @@ class ThreadOutputPostgresTest {
 	}
 
 	@Test void aFileMissingInTheWorkerIsNotFound() {
-		var out = service.register(room, UUID.randomUUID(), owner.userId(), "유실.md", "MD", 5, "documents/t/2026/10/19/A/유실.md");
+		var out = service.register(room, UUID.randomUUID(), owner.userId(), "유실.md", "MD", 5, "documents/t/2026/10/19/A/유실.md", SeenGrade.NONE);
 		when(outputStorage.read(tenant, "documents/t/2026/10/19/A/유실.md")).thenThrow(new ResponseStatusException(HttpStatus.NOT_FOUND));
 		status(() -> service.download(room, out.id(), owner), HttpStatus.NOT_FOUND);
 	}
@@ -192,7 +192,7 @@ class ThreadOutputPostgresTest {
 
 	@Test void anOutputIsFoundByItsRequestKeyOnlyInItsRoom() {
 		UUID key = UUID.randomUUID();
-		var out = service.register(room, key, owner.userId(), "찾을.md", "MD", 5, "documents/t/2026/10/19/A/찾을.md");
+		var out = service.register(room, key, owner.userId(), "찾을.md", "MD", 5, "documents/t/2026/10/19/A/찾을.md", SeenGrade.NONE);
 		assertThat(service.findByRequestKey(room, key)).hasValueSatisfying(found -> assertThat(found.id()).isEqualTo(out.id()));
 		assertThat(service.findByRequestKey(otherRoom, key)).isEmpty();
 		assertThat(service.findByRequestKey(room, UUID.randomUUID())).isEmpty();

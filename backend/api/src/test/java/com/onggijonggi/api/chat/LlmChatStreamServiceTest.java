@@ -163,7 +163,7 @@ class LlmChatStreamServiceTest {
 		when(reader.maxCalls()).thenReturn(5);
 		when(reader.mayRead(any(), any())).thenReturn(true);
 		when(reader.read(any(), any(), any(), anyBoolean(), any())).thenReturn(new ThreadConversationReader.Slice(
-				List.of(new ThreadConversationReader.Entry(12, UUID.randomUUID(), Instant.EPOCH, "12/24 09:00 황정민", "안녕", false)), 12, 12, null));
+				List.of(new ThreadConversationReader.Entry(12, UUID.randomUUID(), Instant.EPOCH, "12/24 09:00 황정민", "안녕", false, SeenGrade.NONE)), 12, 12, null));
 		LlmChatStreamService service = new LlmChatStreamService(ChatClient.builder(model), new CurrentTimeTool("Asia/Seoul"),
 				mock(WebTools.class));
 		List<ChatMessage> messages = List.of(new ChatMessage("user", "회의록 만들어줘"));

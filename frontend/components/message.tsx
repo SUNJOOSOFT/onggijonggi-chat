@@ -17,6 +17,7 @@ import { MessageAttachments } from './attachments';
 import { CitationsPanel, type CitationsState } from './citations-panel';
 import { MessageTime } from './collab/message-time';
 import { CollapsibleAnswer } from './collapsible-answer';
+import { AnswerGradeNote } from './grade-chip';
 import { LoaderIcon, PencilEditIcon } from './icons';
 import { Markdown } from './markdown';
 import { MessageActions } from './message-actions';
@@ -44,6 +45,7 @@ const PurePreviewMessage = ({
   message: RenderedMessage;
   isLoading: boolean;
   isLastMessage: boolean;
+  /** 근거 패널은 내 발화 아래에 붙고, AI 답변에는 같은 근거의 보안 등급(이슈 #544)만 붙는다. */
   citations?: CitationsState;
   /** 평범하게 끝나지 않은 사유(이슈 #162, §3.2·#413). 본문이 있으면 그 아래 덧붙고, 없으면(빈 채 중단·거부·실패) 빈
    * 말풍선 대신 이 안내가 유일한 표시가 된다. */
@@ -136,6 +138,10 @@ const PurePreviewMessage = ({
               {/* 중단 — 본문이 있으면 그 아래에 덧붙고, 본문이 없으면 이 안내가 영역의 유일한 내용이 된다(이슈 #162, §3.2).
                * 거부·실패는 본문 없이 끝나 항상 이 안내로만 보인다(실패는 이슈 #413 결정 8). */}
               {!isUser && <TerminalStatusNote status={terminalStatus} />}
+
+              {!isUser && (
+                <AnswerGradeNote citations={citations?.citations ?? []} />
+              )}
             </div>
           )}
 

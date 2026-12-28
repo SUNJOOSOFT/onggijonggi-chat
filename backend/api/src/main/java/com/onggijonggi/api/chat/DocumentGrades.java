@@ -7,7 +7,10 @@ import java.sql.SQLException;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -27,6 +30,8 @@ class DocumentGrades {
 	 * @param previous setBy가 올리기 전에 다른 사람이 정해 둔 등급. 없으면 null이다.
 	 */
 	record Row(DocumentGrade grade, String reason, UUID setBy, Grade previous) { }
+
+	private static final Logger log = LoggerFactory.getLogger(DocumentGrades.class);
 
 	private final JdbcTemplate jdbc;
 	private final GradeProperties settings;
@@ -63,6 +68,18 @@ class DocumentGrades {
 		if (judged == null && !settings.taggingEnabled()) judged = settings.fallback();
 		return new Row(new DocumentGrade(judged, grade(rs.getString("hmn_grd")), rs.getString("chc_grd")), rs.getString("grd_rsn"),
 				rs.getObject("hmn_grd_user_id", UUID.class), grade(rs.getString("prv_grd")));
+	}
+
+	/** 아직 모르는 문서의 등급을 지금 값으로 푼다. 조회가 실패하면 판정 전으로 둔 채 돌려준다 — 답변·출력을 남기는 일은 막지 않는다. */
+	SeenGrade resolve(SeenGrade seen) {
+		Set<UUID> unjudged = seen.unjudged();
+		if (unjudged.isEmpty()) return seen;
+		try {
+			return seen.resolved(find(unjudged));
+		} catch (RuntimeException error) {
+			log.error("문서 등급 조회 실패 — 판정 전으로 적는다 count={}", unjudged.size(), error);
+			return seen;
+		}
 	}
 
 	/** 화면에 보이는 등급 이름(배포 설정). */

@@ -4,19 +4,27 @@
  파일명 : grade-chip.tsx
  설 명 : 방 문서의 보안 등급 칩(이슈 #544). 최종 등급을 배포가 정한 이름으로 보이고, 마우스를 올리거나 초점을 두면
  AI 판정과 이유를 보인다. 최종 등급은 사람이 정했을 수 있어 이유가 어느 판정을 설명하는지 함께 적는다.
+ 근거·출력처럼 이유가 없는 곳의 칩(GradeTag)과 답변 아래 표시(AnswerGradeNote)도 여기 둔다. 이름과 문서 등급은 방 문서
+ 목록(ThreadDocumentsProvider)이 GradesContext로 내려 준다. 목록이 없거나 아직 못 읽었으면 기본 이름을 쓴다.
  *********************************************************/
 
+import { createContext, useContext } from 'react';
+
+import { LockIcon } from '@/components/icons';
 import {
   Tooltip,
   TooltipContent,
   TooltipProvider,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
+import type { Citation } from '@/lib/api/chat';
 import type {
   DocumentGrade,
   Grade,
   ThreadDocument,
+  ThreadDocumentsListing,
 } from '@/lib/api/thread-documents';
+import { citationGrade, topGrade } from '@/lib/chat/citations';
 import { cn } from '@/lib/utils';
 
 const tones: Record<DocumentGrade, string> = {
@@ -26,6 +34,17 @@ const tones: Record<DocumentGrade, string> = {
   SECRET: 'bg-destructive/10 text-destructive',
   PENDING: 'border border-dashed text-muted-foreground',
 };
+
+const chip = 'rounded-full px-2 py-0.5 font-medium';
+
+type Grades = Pick<ThreadDocumentsListing, 'documents' | 'gradeNames'>;
+
+export const NO_GRADES: Grades = {
+  documents: [],
+  gradeNames: { NORMAL: '일반', INTERNAL: '대외비', SECRET: '기밀' },
+};
+
+export const GradesContext = createContext(NO_GRADES);
 
 export function gradeName(
   grade: DocumentGrade,
@@ -61,7 +80,8 @@ export function GradeChip({
           <button
             type="button"
             className={cn(
-              'cursor-default rounded-full px-2 py-0.5 font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+              chip,
+              'cursor-default focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
               tones[doc.grade],
             )}
           >
@@ -73,5 +93,44 @@ export function GradeChip({
         </TooltipContent>
       </Tooltip>
     </TooltipProvider>
+  );
+}
+
+export function GradeTag({ grade }: { grade: DocumentGrade }) {
+  const { gradeNames } = useContext(GradesContext);
+  return (
+    <span className={cn(chip, 'whitespace-nowrap', tones[grade])}>
+      {gradeName(grade, gradeNames)}
+    </span>
+  );
+}
+
+/** 방 문서 근거의 등급. 일반이거나 모르면 아무것도 붙이지 않는다. */
+export function CitationGrade({ citation }: { citation: Citation }) {
+  const { documents } = useContext(GradesContext);
+  const grade = citationGrade(citation, documents);
+  return grade === null || grade === 'NORMAL' ? null : (
+    <GradeTag grade={grade} />
+  );
+}
+
+/** 대외비 이상인 방 문서를 인용한 답변 아래의 표시. 근거 목록을 펼치지 않아도 보인다. */
+export function AnswerGradeNote({ citations }: { citations: Citation[] }) {
+  const { documents, gradeNames } = useContext(GradesContext);
+  const grade = topGrade(citations, documents);
+  if (grade === null) return null;
+  return (
+    <p
+      className={cn(
+        chip,
+        'flex w-fit items-center gap-1 text-xs',
+        tones[grade],
+      )}
+    >
+      <span aria-hidden="true" className="flex">
+        <LockIcon size={12} />
+      </span>
+      {gradeNames[grade]} 근거 포함
+    </p>
   );
 }

@@ -44,6 +44,7 @@ import { toast } from 'sonner';
 
 import { MessageAttachments } from '@/components/attachments';
 import { CitationsPanel } from '@/components/citations-panel';
+import { AnswerGradeNote } from '@/components/grade-chip';
 import { CollapsibleAnswer } from '@/components/collapsible-answer';
 import { Markdown } from '@/components/markdown';
 import { ActivityLine } from '@/components/message';
@@ -292,6 +293,7 @@ function MessageRow({
                 <Markdown>{message.content}</Markdown>
               </CollapsibleAnswer>
             )}
+            <AnswerGradeNote citations={message.citations} />
             {(message.citations.length > 0 ||
               message.restrictedResultsOmitted ||
               message.groundingNotice !== null) && (

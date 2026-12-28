@@ -1,0 +1,80 @@
+package com.onggijonggi.api.chat;
+
+import static com.onggijonggi.common.document.Grade.INTERNAL;
+import static com.onggijonggi.common.document.Grade.NORMAL;
+import static com.onggijonggi.common.document.Grade.SECRET;
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.onggijonggi.common.document.DocumentGrade;
+import com.onggijonggi.common.document.Grade;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+
+/**
+ * Class Name : SeenGradeTest.java
+ * Description : 답변이 물려받는 등급(#544)의 저장 모양과 합치기·풀기 규칙.
+ */
+class SeenGradeTest {
+
+	private static final UUID A = UUID.fromString("00000000-0000-4000-8000-00000000000a");
+	private static final UUID B = UUID.fromString("00000000-0000-4000-8000-00000000000b");
+
+	private final ObjectMapper json = new ObjectMapper();
+
+	@Test
+	void theStoredShapeKeepsEveryDocumentAndIsSecretWhileOneIsUnjudged() {
+		assertThat(SeenGrade.NONE.toJson(json)).isEqualTo("{\"grade\":\"NORMAL\",\"docs\":{}}");
+		assertThat(seen(NORMAL, A, NORMAL, B, INTERNAL).toJson(json))
+				.isEqualTo("{\"grade\":\"INTERNAL\",\"docs\":{\"" + A + "\":\"NORMAL\",\"" + B + "\":\"INTERNAL\"}}");
+		SeenGrade unjudged = seen(NORMAL, A, NORMAL, B, null);
+		assertThat(unjudged.toJson(json)).isEqualTo("{\"grade\":\"SECRET\",\"docs\":{\"" + A + "\":\"NORMAL\",\"" + B + "\":null}}");
+		assertThat(SeenGrade.fromJson(json, unjudged.toJson(json))).isEqualTo(unjudged);
+	}
+
+	/** 판정 전이라 기밀로 적혔던 답변은 판정이 끝나면 그 등급이 된다. */
+	@Test
+	void anUnjudgedDocumentIsResolvedLaterButARecordedGradeStays() {
+		SeenGrade saved = SeenGrade.fromJson(json, seen(NORMAL, A, INTERNAL, B, null).toJson(json));
+
+		SeenGrade resolved = saved.resolved(Map.of(A, row(NORMAL), B, row(NORMAL)));
+
+		assertThat(resolved).isEqualTo(seen(NORMAL, A, INTERNAL, B, NORMAL));
+		assertThat(resolved.effective()).isEqualTo(INTERNAL);
+		assertThat(saved.resolved(Map.of(B, row(null))).effective()).as("아직 판정 전").isEqualTo(SECRET);
+		assertThat(saved.resolved(Map.of()).docs()).as("방 문서가 아닌 id").containsOnlyKeys(A);
+	}
+
+	@Test
+	void combiningNeverLowersWhatWasKnown() {
+		assertThat(seen(NORMAL, A, NORMAL).plus(seen(NORMAL, A, INTERNAL, B, NORMAL))).isEqualTo(seen(NORMAL, A, INTERNAL, B, NORMAL));
+		for (SeenGrade both : List.of(seen(NORMAL, A, INTERNAL).plus(SeenGrade.unjudged(List.of(A))),
+				SeenGrade.unjudged(List.of(A)).plus(seen(NORMAL, A, INTERNAL)))) {
+			assertThat(both.effective()).isEqualTo(SECRET);
+			assertThat(both.resolved(Map.of(A, row(NORMAL))).effective()).isEqualTo(INTERNAL);
+		}
+		assertThat(seen(NORMAL, A, SECRET).plus(SeenGrade.unjudged(List.of(A)))).as("더 높아질 수 없다").isEqualTo(seen(SECRET, A, SECRET));
+	}
+
+	@Test
+	void aBrokenValueIsSecretAndStaysSecretWhenInherited() {
+		for (String broken : List.of("{}", "[]", "{\"grade\":\"TOP\",\"docs\":{}}", "{\"grade\":\"NORMAL\",\"docs\":{\"x\":null}}")) {
+			SeenGrade read = SeenGrade.fromJson(json, broken);
+			assertThat(read.effective()).as(broken).isEqualTo(SECRET);
+			assertThat(SeenGrade.fromJson(json, read.toJson(json)).effective()).isEqualTo(SECRET);
+		}
+	}
+
+	private static SeenGrade seen(Grade floor, Object... documentsAndGrades) {
+		Map<UUID, Grade> docs = new HashMap<>();
+		for (int i = 0; i < documentsAndGrades.length; i += 2) docs.put((UUID) documentsAndGrades[i], (Grade) documentsAndGrades[i + 1]);
+		return new SeenGrade(floor, docs);
+	}
+
+	private static DocumentGrades.Row row(Grade grade) {
+		return new DocumentGrades.Row(new DocumentGrade(grade, null, null), null, null, null);
+	}
+}

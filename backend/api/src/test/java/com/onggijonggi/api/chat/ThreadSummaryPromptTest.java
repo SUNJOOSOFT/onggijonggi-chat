@@ -136,6 +136,6 @@ class ThreadSummaryPromptTest {
 	}
 
 	private static Entry entry(long seq, String body) {
-		return new Entry(seq, UUID.randomUUID(), Instant.EPOCH, "12/24 14:03 황정민 대리", body, false);
+		return new Entry(seq, UUID.randomUUID(), Instant.EPOCH, "12/24 14:03 황정민 대리", body, false, SeenGrade.NONE);
 	}
 }

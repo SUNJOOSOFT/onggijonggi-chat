@@ -87,13 +87,13 @@ class UnansweredRequestContextPostgresTest {
 		Msg failed = human("어제 파일 확인해줘");
 		ended(failed, MsgStatus.FAILED);
 		Msg cancelled = human("중단한 요청");
-		service.cancelBlocking(agent(cancelled), "중단 전까지의 답", null);
+		service.cancelBlocking(agent(cancelled), "중단 전까지의 답", null, null);
 		// 전문가 여럿을 부른 요청(이슈 #548)은 하나라도 답했으면 답을 받은 것이다.
 		Msg partlyAnswered = human("@SOL @FIN 한쪽만 답한 요청");
 		ended(partlyAnswered, MsgStatus.FAILED);
-		service.completeBlocking(agent(partlyAnswered), "답", null, null);
+		service.completeBlocking(agent(partlyAnswered), "답", null, null, null);
 		Msg answered = human("답을 받은 요청");
-		service.completeBlocking(agent(answered), "답", null, null);
+		service.completeBlocking(agent(answered), "답", null, null, null);
 		Msg chat = human("AI에게 묻지 않은 대화");
 		Msg current = human("테스트 메시지");
 		agent(current);
@@ -135,7 +135,7 @@ class UnansweredRequestContextPostgresTest {
 		assertThat(messages.findAnsweredMsgIds(humans)).isEmpty();
 
 		// 다시 물어 답을 받으면 문맥에 다시 들어간다. 다시 물은 것이 또 시작 전에 끝나면 마지막 결과로 바뀐다.
-		service.completeBlocking(agent(denied), "답", null, null);
+		service.completeBlocking(agent(denied), "답", null, null, null);
 		service.markRequestEndedBlocking(room, cancelled.getId(), MsgStatus.DENIED);
 		assertThat(service.unansweredRequestIdsBlocking(room, humans)).containsExactlyInAnyOrder(cancelled.getId(), stored);
 		assertThat(jdbc.queryForObject("select status from msg_ans_end where msg_id = ?", String.class,

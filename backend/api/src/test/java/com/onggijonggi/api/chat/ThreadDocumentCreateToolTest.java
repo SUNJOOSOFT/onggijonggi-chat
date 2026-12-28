@@ -29,7 +29,7 @@ class ThreadDocumentCreateToolTest {
 	private final CurrentActor actor = new CurrentActor(UUID.randomUUID(), "s", "s");
 
 	private ToolCallback callback() {
-		ToolCallback[] callbacks = ToolCallbacks.from(new ThreadDocumentCreateTool(creation, room, actor, "turn-1", UnaryOperator.identity()));
+		ToolCallback[] callbacks = ToolCallbacks.from(new ThreadDocumentCreateTool(creation, room, actor, "turn-1", UnaryOperator.identity(), () -> SeenGrade.NONE));
 		assertThat(callbacks).hasSize(1);
 		return callbacks[0];
 	}
@@ -45,7 +45,7 @@ class ThreadDocumentCreateToolTest {
 
 	@Test
 	void theJsonArgumentsBecomeAPlanForTheTurnsRoomAndRequester() {
-		when(creation.create(eq(room), eq(actor), eq("turn-1"), any(), any()))
+		when(creation.create(eq(room), eq(actor), eq("turn-1"), any(), any(), any()))
 				.thenReturn(new ThreadDocumentCreation.Result(true, "등록했습니다"));
 
 		String result = callback().call("""
@@ -58,7 +58,7 @@ class ThreadDocumentCreateToolTest {
 
 		assertThat(result).contains("등록했습니다");
 		ArgumentCaptor<ThreadDocumentPlan> plan = ArgumentCaptor.forClass(ThreadDocumentPlan.class);
-		verify(creation).create(eq(room), eq(actor), eq("turn-1"), plan.capture(), any());
+		verify(creation).create(eq(room), eq(actor), eq("turn-1"), plan.capture(), any(), any());
 		assertThat(plan.getValue()).isEqualTo(new ThreadDocumentPlan("주간 보고", "MD", List.of(
 				new Block("heading", 1, "개요", null, null, null),
 				new Block("paragraph", null, "본문", null, null, null),
@@ -71,9 +71,9 @@ class ThreadDocumentCreateToolTest {
 	/** 문서에 쓰일 글은 모두 다듬어 넘긴다 — 대화 근거 번호 표시(이슈 #531)가 파일에 남지 않게 한다. 비어 있는 값은 그대로다. */
 	@Test
 	void everyTextOfThePlanIsCleaned() {
-		when(creation.create(any(), any(), any(), any(), any())).thenReturn(new ThreadDocumentCreation.Result(true, "등록했습니다"));
+		when(creation.create(any(), any(), any(), any(), any(), any())).thenReturn(new ThreadDocumentCreation.Result(true, "등록했습니다"));
 		ThreadDocumentCreateTool tool = new ThreadDocumentCreateTool(creation, room, actor, "turn-1",
-				text -> text == null ? null : text.replace("!", ""));
+				text -> text == null ? null : text.replace("!", ""), () -> SeenGrade.NONE);
 
 		tool.createThreadDocument("제목!", "MD", List.of(new Block("heading", 1, "개요!", null, null, null),
 				new Block("bullet_list", null, null, List.of("가!", "나"), null, null),
@@ -81,7 +81,7 @@ class ThreadDocumentCreateToolTest {
 		tool.createThreadDocument(null, "MD", null);
 
 		ArgumentCaptor<ThreadDocumentPlan> plan = ArgumentCaptor.forClass(ThreadDocumentPlan.class);
-		verify(creation, org.mockito.Mockito.times(2)).create(any(), any(), any(), plan.capture(), any());
+		verify(creation, org.mockito.Mockito.times(2)).create(any(), any(), any(), plan.capture(), any(), any());
 		assertThat(plan.getAllValues()).containsExactly(new ThreadDocumentPlan("제목", "MD", List.of(
 				new Block("heading", 1, "개요", null, null, null), new Block("bullet_list", null, null, List.of("가", "나"), null, null),
 				new Block("table", null, null, null, List.of("항목"), List.of(List.of("칸"))))), new ThreadDocumentPlan(null, "MD", null));
@@ -100,15 +100,15 @@ class ThreadDocumentCreateToolTest {
 
 	@Test
 	void callsOfOneTurnShareTheSameMemoryOfWhatWasMade() {
-		ThreadDocumentCreateTool tool = new ThreadDocumentCreateTool(creation, room, actor, "turn-1", UnaryOperator.identity());
-		when(creation.create(any(), any(), any(), any(), any())).thenReturn(new ThreadDocumentCreation.Result(false, "x"));
+		ThreadDocumentCreateTool tool = new ThreadDocumentCreateTool(creation, room, actor, "turn-1", UnaryOperator.identity(), () -> SeenGrade.NONE);
+		when(creation.create(any(), any(), any(), any(), any(), any())).thenReturn(new ThreadDocumentCreation.Result(false, "x"));
 		List<Block> blocks = List.of(new Block("paragraph", null, "a", null, null, null));
 
 		tool.createThreadDocument("가", "DOCX", blocks);
 		tool.createThreadDocument("나", "DOCX", blocks);
 
 		var sets = ArgumentCaptor.forClass(java.util.Set.class);
-		verify(creation, org.mockito.Mockito.times(2)).create(any(), any(), any(), any(), sets.capture());
+		verify(creation, org.mockito.Mockito.times(2)).create(any(), any(), any(), any(), sets.capture(), any());
 		assertThat(sets.getAllValues().get(0)).isSameAs(sets.getAllValues().get(1));
 	}
 }

@@ -1565,7 +1565,7 @@ class ThreadWebSocketHandlerUnitTest {
 	void anAskCarriesTheAnswerTheMessageTookOver() {
 		UUID threadId = UUID.randomUUID();
 		Msg answer = Msg.pendingAgent(UUID.randomUUID(), threadId, 1);
-		answer.complete("재무로는 괜찮습니다", null, "{\"agent\":\"fin\"}");
+		answer.complete("재무로는 괜찮습니다", null, "{\"agent\":\"fin\"}", null);
 		Handoff handoff = new Handoff(new HandoffRef(answer.getId(), Agent.FIN), answer, null);
 		LlmChatStreamService llm = mock(LlmChatStreamService.class);
 		when(llm.streamChat(any())).thenReturn(Flux.never());
@@ -1587,7 +1587,7 @@ class ThreadWebSocketHandlerUnitTest {
 	void aHandoffToSeveralAgentsReachesEachOfThem() {
 		UUID threadId = UUID.randomUUID();
 		Msg answer = Msg.pendingAgent(UUID.randomUUID(), threadId, 1);
-		answer.complete("재무로는 괜찮습니다", null, "{\"agent\":\"fin\"}");
+		answer.complete("재무로는 괜찮습니다", null, "{\"agent\":\"fin\"}", null);
 		MsgHandoffService handoffs = mock(MsgHandoffService.class);
 		when(handoffs.resolveBlocking(threadId, answer.getId()))
 				.thenReturn(new Handoff(new HandoffRef(answer.getId(), Agent.FIN), answer, null));

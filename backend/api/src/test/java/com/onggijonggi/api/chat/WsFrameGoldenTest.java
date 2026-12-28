@@ -66,7 +66,7 @@ class WsFrameGoldenTest {
 		PresenceParticipant participant = new PresenceParticipant("kc-1", "주성민");
 		Map<String, WsFrame> samples = new LinkedHashMap<>();
 		samples.put("chat.answer", new ChatAnswerFrame(THREAD_ID, MSG_ID, TURN_ID, "gemini-3.6-flash", 7L, "안녕",
-				List.of(new Citation("doc-001", "제목", "발췌", 0.91, "chunk-001", "page=1"),
+				List.of(new Citation("doc-001", "제목", "발췌", 0.91, "chunk-001", "page=1", "SECRET"),
 						Citation.web("https://example.com/a", "웹 제목", "웹 요약", "검색어", true),
 						Citation.conversation("10/16 14:03 황정민 대리", "대화 발췌", ORIGIN_MSG_ID)), false,
 				// offset·mine은 이슈 #413 — 이 조각이 답변의 12번째 글자부터이고, 받는 사람이 요청자다. content(전체 내용)는

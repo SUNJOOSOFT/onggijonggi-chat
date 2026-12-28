@@ -195,11 +195,12 @@ public class MsgPersistenceService {
 
 	/** msgId 행이 이미 없거나(DB 문제로 저장이 안 됐던 경우) 다른 이유로 못 찾으면 조용히 넘어간다.
 	 * citationsJson은 방 문서 검색(#344)으로 찾은 근거를 직렬화한 것이다(이슈 #347) — 없으면 null.
-	 * agentJson은 답변이 무엇으로 만들어졌는지를 직렬화한 것이다(AnswerTrace, 이슈 #357·#534). */
+	 * agentJson은 답변이 무엇으로 만들어졌는지를 직렬화한 것이다(AnswerTrace, 이슈 #357·#534).
+	 * gradeJson은 답할 때 본 방 문서들의 등급이다(SeenGrade, 이슈 #544). */
 	@Transactional
-	public void completeBlocking(UUID msgId, String content, String citationsJson, String agentJson) {
+	public void completeBlocking(UUID msgId, String content, String citationsJson, String agentJson, String gradeJson) {
 		msgRepository.findById(msgId).ifPresent(msg -> {
-			msg.complete(content, citationsJson, agentJson);
+			msg.complete(content, citationsJson, agentJson, gradeJson);
 			msgRepository.save(msg);
 		});
 	}
@@ -212,11 +213,11 @@ public class MsgPersistenceService {
 		});
 	}
 
-	/** 중단된 답변을 그때까지의 내용과 함께 CANCELLED로 닫는다(이슈 #160). 못 찾으면 조용히 넘어간다. */
+	/** 중단된 답변을 그때까지의 내용과 함께 CANCELLED로 닫는다(이슈 #160). 못 찾으면 조용히 넘어간다. 시작하기 전에 중단된 답변은 gradeJson이 null이다. */
 	@Transactional
-	public void cancelBlocking(UUID msgId, String partialContent, String agentJson) {
+	public void cancelBlocking(UUID msgId, String partialContent, String agentJson, String gradeJson) {
 		msgRepository.findById(msgId).ifPresent(msg -> {
-			msg.cancel(partialContent, agentJson);
+			msg.cancel(partialContent, agentJson, gradeJson);
 			msgRepository.save(msg);
 		});
 	}

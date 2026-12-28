@@ -6,11 +6,13 @@
 import type { Citation } from '@/lib/api/chat';
 import { describe, expect, it } from 'vitest';
 import {
+  citationGrade,
   citationKey,
   citationKind,
   hostOf,
   plainSnippet,
   safeWebUrl,
+  topGrade,
 } from './citations';
 
 const base: Citation = { title: '제목', snippet: '발췌', score: 0.5 };
@@ -84,5 +86,49 @@ describe('plainSnippet', () => {
 
   it('이어진 빈 줄은 한 줄로 줄이고 앞뒤 공백을 뗀다', () => {
     expect(plainSnippet('\n\n앞\n\n\n\n뒤\n\n')).toBe('앞\n\n뒤');
+  });
+});
+
+describe('방 문서 근거의 등급(이슈 #544)', () => {
+  const doc = (docId: string, grade?: string | null): Citation => ({
+    docId,
+    title: '규정',
+    snippet: '',
+    score: 1,
+    grade,
+  });
+  const documents = [
+    { id: 'judged', grade: 'SECRET' as const },
+    { id: 'waiting', grade: 'PENDING' as const },
+  ];
+
+  it('답할 때의 등급이 있으면 그 뒤에 바뀐 등급을 따르지 않는다', () => {
+    expect(citationGrade(doc('judged', 'NORMAL'), documents)).toBe('NORMAL');
+  });
+
+  it('판정 전이었거나 등급이 없으면 문서 목록에서 지금 등급을 찾는다', () => {
+    expect(citationGrade(doc('judged', 'PENDING'), documents)).toBe('SECRET');
+    expect(citationGrade(doc('judged'), documents)).toBe('SECRET');
+    expect(citationGrade(doc('waiting', 'PENDING'), documents)).toBe('PENDING');
+    expect(citationGrade(doc('deleted', 'PENDING'), documents)).toBe('PENDING');
+    expect(citationGrade(doc('deleted', null), documents)).toBeNull();
+  });
+
+  it('웹·방 대화 근거에는 등급이 없다', () => {
+    expect(
+      citationGrade({ ...doc('judged', 'SECRET'), kind: 'WEB' }, documents),
+    ).toBeNull();
+  });
+
+  it('대외비 이상만 답변의 등급이 되고 가장 높은 것을 고른다', () => {
+    const top = (...grades: string[]) =>
+      topGrade(
+        grades.map((grade) => doc('x', grade)),
+        [],
+      );
+    expect(top('INTERNAL', 'SECRET', 'NORMAL')).toBe('SECRET');
+    expect(top('NORMAL', 'INTERNAL')).toBe('INTERNAL');
+    expect(top('NORMAL', 'PENDING')).toBeNull();
+    expect(top()).toBeNull();
   });
 });

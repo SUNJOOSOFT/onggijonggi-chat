@@ -23,6 +23,7 @@ import com.onggijonggi.common.chat.persistence.MsgFileRepository;
 import com.onggijonggi.common.chat.persistence.MsgRepository;
 import com.onggijonggi.common.chat.persistence.ThrMbrRepository;
 import com.onggijonggi.common.chat.persistence.ThrRepository;
+import com.onggijonggi.common.document.Grade;
 import com.onggijonggi.common.document.TagPrompt;
 import com.openai.core.http.Headers;
 import com.openai.errors.BadRequestException;
@@ -265,7 +266,7 @@ class ThreadSummaryPostgresTest {
 		batch.run();
 		assertThat(prompts).as("답이 끝날 때까지 기다린다").hasSize(1);
 
-		service.completeBlocking(writing.getId(), "3억입니다", "[{\"kind\":\"DOCUMENT\",\"title\":\"예산안\",\"score\":1}]", null);
+		service.completeBlocking(writing.getId(), "3억입니다", "[{\"kind\":\"DOCUMENT\",\"title\":\"예산안\",\"score\":1}]", null, null);
 		ahead = Duration.ofMinutes(2);
 		batch.run();
 		assertThat(shown(1)).isEqualTo(seqs(22, 45));
@@ -660,6 +661,39 @@ class ThreadSummaryPostgresTest {
 		assertThat(background.lagGuide()).isNull();
 	}
 
+	/**
+	 * 요약을 실으면 그 항목들이 나온 구간의 AI 답변에서 등급을 물려받는다(이슈 #544). 등급을 남기기 전의 답변은 근거로 센다. 구간 밖의 답변, 끝까지
+	 * 쓰지 못한 답변, 번호만 적히는 구간(업무 외·요약하지 못함)의 답변은 세지 않는다.
+	 */
+	@Test void theSummaryInheritsTheGradesOfTheAnswersItCameFrom() {
+		UUID graded = UUID.randomUUID();
+		UUID cited = UUID.randomUUID();
+		UUID elsewhere = UUID.randomUUID();
+		say(room, 0, 1);
+		gradedAnswer(2, graded, MsgStatus.COMPLETE);
+		answer(3, null, "옛 답", "[{\"kind\":\"DOCUMENT\",\"docId\":\"" + cited + "\",\"title\":\"예산안\",\"score\":1}]", MsgStatus.COMPLETE);
+		gradedAnswer(4, elsewhere, MsgStatus.CANCELLED);
+		gradedAnswer(6, elsewhere, MsgStatus.COMPLETE);
+		gradedAnswer(8, elsewhere, MsgStatus.COMPLETE);
+		gradedAnswer(12, elsewhere, MsgStatus.COMPLETE);
+		say(room, 40, 45);
+		store.append(room, -1, 39, List.of(decision("예산", 0, 2), decision("장비", 1, 4), Item.skipped("요약하지 못함", 6, 6),
+				new Item(Kind.OFF_WORK, "점심", null, "점심", 8, 8, null)));
+
+		var background = context(ON).load(room, messages.findByThrIdAndSeqGreaterThanOrderBySeqAsc(room, 39), 46, UUID.randomUUID(), null,
+				labels());
+
+		assertThat(background.summary()).contains("예산", "장비", "요약되지 않은 구간");
+		assertThat(background.seen().docs()).containsOnlyKeys(graded, cited).containsEntry(graded, Grade.SECRET).containsEntry(cited, null);
+	}
+
+	private void gradedAnswer(long seq, UUID document, MsgStatus status) {
+		UUID id = messages.saveAndFlush(at(Msg.pendingAgent(UUID.randomUUID(), room, seq), (int) seq)).getId();
+		String grade = new SeenGrade(Grade.NORMAL, Map.of(document, Grade.SECRET)).toJson(new ObjectMapper());
+		if (status == MsgStatus.COMPLETE) service.completeBlocking(id, "답", null, null, grade);
+		else service.cancelBlocking(id, "부분", null, grade);
+	}
+
 	/** 실패만 적힌 방은 요약이 없는 것이다. */
 	@Test void aRoomThatOnlyFailedHasNoSummary() {
 		say(room, 0, 60);
@@ -673,6 +707,7 @@ class ThreadSummaryPostgresTest {
 	/** 디스패처에는 요약을 받지 않는 테스트용 생성자가 있어, 운영에서 빠져도 컴파일과 기동은 된다. */
 	@Test void theRunningAppHandsTheSummaryToItsTurnsAndIsOffByDefault() {
 		assertThat(ReflectionTestUtils.getField(dispatcher, "summaryContext")).isSameAs(appContext);
+		assertThat(ReflectionTestUtils.getField(dispatcher, "documentGrades")).as("등급(이슈 #544)도 같다").isNotNull();
 		assertThat(appContext.enabled()).isFalse();
 		assertThat(appProperties.categories()).isEqualTo(TagPrompt.DEFAULT_CATEGORIES);
 	}
@@ -775,7 +810,7 @@ class ThreadSummaryPostgresTest {
 	private void answer(long seq, UUID requestId, String content, String sources, MsgStatus status) {
 		UUID id = messages.saveAndFlush(at(Msg.pendingAgent(UUID.randomUUID(), room, seq, requestId), (int) seq)).getId();
 		String fin = new AnswerTrace(Agent.FIN, null, null, null).toPylJson(new ObjectMapper());
-		if (status == MsgStatus.COMPLETE) service.completeBlocking(id, content, sources, fin);
+		if (status == MsgStatus.COMPLETE) service.completeBlocking(id, content, sources, fin, null);
 		else service.failBlocking(id, status, fin);
 	}
 

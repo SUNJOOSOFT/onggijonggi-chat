@@ -13,6 +13,7 @@ import java.util.UUID;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * Class Name : ThreadSummaryStore.java
@@ -23,9 +24,11 @@ import org.springframework.transaction.annotation.Transactional;
 class ThreadSummaryStore {
 
 	private final JdbcTemplate jdbc;
+	private final ObjectMapper json;
 
-	ThreadSummaryStore(JdbcTemplate jdbc) {
+	ThreadSummaryStore(JdbcTemplate jdbc, ObjectMapper json) {
 		this.jdbc = jdbc;
+		this.json = json;
 	}
 
 	/**
@@ -131,6 +134,25 @@ class ThreadSummaryStore {
 					return rs.getLong("cursor_seq");
 				}, threadId);
 		return cursor.isEmpty() || cursor.get(0) < 0 ? Optional.empty() : Optional.of(new ThreadSummary(cursor.get(0), List.copyOf(items)));
+	}
+
+	/** 원문 구간에 있는 AI 답변들이 물려주는 등급(이슈 #544). 끝난 메시지는 바뀌지 않으므로 요약할 때가 아니라 실을 때 읽어도 같다. */
+	SeenGrade seenWithin(UUID threadId, SeqSpans spans) {
+		if (spans.spans().isEmpty()) return SeenGrade.NONE;
+		return jdbc.query("""
+				select m.grd_json, case when m.grd_json is null then m.src_json end as old_src
+				from unnest(?::bigint[], ?::bigint[]) as span(frs, last)
+				join msg m on m.thr_id = ? and m.seq between span.frs and span.last
+				where m.ath_kind = 'AGENT' and m.status = 'COMPLETE'""",
+				statement -> {
+					statement.setArray(1, statement.getConnection().createArrayOf("bigint",
+							spans.spans().stream().map(SeqSpans.Span::from).toArray()));
+					statement.setArray(2, statement.getConnection().createArrayOf("bigint",
+							spans.spans().stream().map(SeqSpans.Span::to).toArray()));
+					statement.setObject(3, threadId);
+				},
+				(rs, row) -> SeenGrade.of(json, rs.getString("grd_json"), rs.getString("old_src")))
+				.stream().reduce(SeenGrade.NONE, SeenGrade::plus);
 	}
 
 	private static OffsetDateTime utc(Instant at) {
