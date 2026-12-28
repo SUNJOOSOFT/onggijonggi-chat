@@ -59,8 +59,12 @@ class AgentInstructionStore {
 		return SLOTS.stream().map(AgentInstructionStore::keyOf).toList();
 	}
 
-	/** 저장할 모양으로 다듬는다. 상한을 넘으면 IllegalArgumentException이고, 문구에 본문을 싣지 않는다. */
+	/**
+	 * 저장할 모양으로 다듬는다. DB가 받지 못하는 NUL이 있거나 상한을 넘으면 IllegalArgumentException이고, 문구에 본문을 싣지 않는다. YAML은
+	 * 큰따옴표 안의 \0을 NUL로 읽으므로 파일에서도 들어올 수 있다.
+	 */
 	static String normalize(String key, String content) {
+		if (content.indexOf('\0') >= 0) throw new IllegalArgumentException("지침에 저장할 수 없는 문자(NUL)가 있다: " + key);
 		String text = trim(content.replace("\r\n", "\n"));
 		int length = text.codePointCount(0, text.length());
 		if (length > MAX_LENGTH)

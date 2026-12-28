@@ -108,8 +108,8 @@ class AgentInstructionImporter {
 			String normalized;
 			try {
 				normalized = AgentInstructionStore.normalize(key, text);
-			} catch (IllegalArgumentException tooLong) {
-				throw new InvalidFileException(tooLong.getMessage());
+			} catch (IllegalArgumentException invalid) {
+				throw new InvalidFileException(invalid.getMessage());
 			}
 			if (!normalized.isEmpty()) contents.put(key, normalized);
 		}

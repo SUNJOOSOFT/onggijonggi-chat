@@ -122,6 +122,13 @@ class AgentInstructionPostgresTest {
 				"{\"agent\":\"fin\",\"baseVersion\":\"" + base + "\",\"version\":2}");
 	}
 
+	/** 어느 길로 오든 DB에 닿기 전에 거절한다. */
+	@Test
+	void aNulCharacterIsRefusedBeforeReachingTheDatabase() {
+		assertThatThrownBy(() -> save(Agent.FIN, "재무\0지침")).isInstanceOf(IllegalArgumentException.class).hasMessageContaining("NUL");
+		assertThat(jdbc.queryForObject("select count(*) from agn_ins i join agn_ins_ver v on v.agn_ins_id = i.id where i.tnn_id = ?", Integer.class, tenant)).isZero();
+	}
+
 	@Test
 	void theLimitCountsCodePointsAfterTidying() {
 		save(null, "  🙂" + "가".repeat(1998) + "\r\n  \n");
