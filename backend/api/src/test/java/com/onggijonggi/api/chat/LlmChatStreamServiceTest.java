@@ -35,6 +35,7 @@ import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.model.tool.ToolCallingChatOptions;
 import org.springframework.ai.tool.ToolCallback;
 import reactor.core.publisher.Flux;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * Class Name : LlmChatStreamServiceTest.java
@@ -185,6 +186,33 @@ class LlmChatStreamServiceTest {
 		service.streamChat(new ChatStreamRequest(UUID.randomUUID(), "test-model", messages, null)).blockLast();
 		assertThat(((ToolCallingChatOptions) received.get().getOptions()).getToolCallbacks())
 				.extracting(candidate -> candidate.getToolDefinition().name()).doesNotContain(ThreadConversationTool.NAME);
+	}
+
+	/** 스킬 불러오기 도구(이슈 #539)는 설명을 턴마다 새로 만든 그대로 실리고, 다른 도구처럼 턴의 공통 지점을 지난다. */
+	@Test
+	void attachesTheSkillToolOnlyWhenTheTurnHasOne() {
+		LoadSkillTool skills = new LoadSkillTool(List.of(LoadSkillToolTest.skill("meeting-minutes", "회의록 작성")), new ObjectMapper());
+		TurnToolExecutions toolExecutions = new TurnToolExecutions(UUID.randomUUID(), "trace", List.of());
+		List<Prompt> prompts = new CopyOnWriteArrayList<>();
+		LlmChatStreamService service = new LlmChatStreamService(
+				ChatClient.builder(toolCallingModel(LoadSkillTool.NAME, "{\"name\":\"meeting-minutes\"}", prompts)),
+				new CurrentTimeTool("Asia/Seoul"), mock(WebTools.class));
+		List<ChatMessage> messages = List.of(new ChatMessage("user", "회의록 써줘"));
+
+		service.streamChat(new ChatStreamRequest(UUID.randomUUID(), "test-model", messages, null, null, toolExecutions, null, null,
+				null, skills)).blockLast();
+
+		ToolCallingChatOptions options = (ToolCallingChatOptions) prompts.get(0).getOptions();
+		assertThat(options.getToolCallbacks()).extracting(ToolCallback::getToolDefinition).contains(skills.getToolDefinition());
+		assertThat(options.getToolContext()).extractingByKey(UnknownToolResolver.AVAILABLE_TOOLS)
+				.asInstanceOf(org.assertj.core.api.InstanceOfAssertFactories.LIST).contains(LoadSkillTool.NAME);
+		assertThat(toolResponse(prompts.get(1))).isEqualTo(LoadSkillTool.PRODUCT_RULES_FIRST + "\n\nmeeting-minutes의 본문");
+		assertThat(toolExecutions.executions()).extracting(ToolExecution::toolName).containsExactly(LoadSkillTool.NAME);
+
+		prompts.clear();
+		service.streamChat(new ChatStreamRequest(UUID.randomUUID(), "test-model", messages, null)).blockLast();
+		assertThat(((ToolCallingChatOptions) prompts.get(0).getOptions()).getToolCallbacks())
+				.extracting(candidate -> candidate.getToolDefinition().name()).doesNotContain(LoadSkillTool.NAME);
 	}
 
 	/**

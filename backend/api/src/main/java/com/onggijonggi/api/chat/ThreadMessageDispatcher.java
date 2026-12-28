@@ -77,6 +77,9 @@ public class ThreadMessageDispatcher {
 
 	private final AgentDefinitions agentDefinitions;
 
+	/** 내장 스킬(이슈 #539). 없으면(테스트용 생성자) 스킬 도구를 붙이지 않는다. */
+	private final SkillDefinitions skillDefinitions;
+
 	private final CurrentTimeTool currentTimeTool;
 
 	private final SpeakerNames speakerNames;
@@ -178,6 +181,7 @@ public class ThreadMessageDispatcher {
 			ThreadDocumentCreation documentCreation,
 			WebTools webTools,
 			AgentDefinitions agentDefinitions,
+			SkillDefinitions skillDefinitions,
 			CurrentTimeTool currentTimeTool,
 			SpeakerNames speakerNames,
 			ThreadConversationReader conversationReader,
@@ -192,7 +196,7 @@ public class ThreadMessageDispatcher {
 			@Value("${app.thread.ai.max-agents-per-message:3}") int maxAgentsPerMessage) {
 		this(roomSessionRegistry, llmChatStreamService, msgPersistenceService, threadDocumentSearch, json, modelId,
 				turnTimeout, maxPendingPerRoom, maxContextMessages, Schedulers.parallel(), webTools.enabled(), documentRevision,
-				documentCreation, agentDefinitions, currentTimeTool, speakerNames, conversationReader, agentInstructions,
+				documentCreation, agentDefinitions, skillDefinitions, currentTimeTool, speakerNames, conversationReader, agentInstructions,
 				summaryContext, documentGrades, maxAgentsPerMessage);
 	}
 
@@ -252,6 +256,19 @@ public class ThreadMessageDispatcher {
 			ThreadDocumentCreation documentCreation, AgentDefinitions agentDefinitions, CurrentTimeTool currentTimeTool,
 			SpeakerNames speakerNames, ThreadConversationReader conversationReader, AgentInstructionStore agentInstructions,
 			ThreadSummaryContext summaryContext, DocumentGrades documentGrades, int maxAgentsPerMessage) {
+		this(roomSessionRegistry, llmChatStreamService, msgPersistenceService, threadDocumentSearch, json, modelId,
+				turnTimeout, maxPendingPerRoom, maxContextMessages, deadlineScheduler, webEnabled, documentRevision,
+				documentCreation, agentDefinitions, null, currentTimeTool, speakerNames, conversationReader, agentInstructions,
+				summaryContext, documentGrades, maxAgentsPerMessage);
+	}
+
+	ThreadMessageDispatcher(RoomSessionRegistry roomSessionRegistry, LlmChatStreamService llmChatStreamService,
+			MsgPersistenceService msgPersistenceService, ThreadDocumentSearch threadDocumentSearch, ObjectMapper json,
+			String modelId, Duration turnTimeout, int maxPendingPerRoom, int maxContextMessages,
+			Scheduler deadlineScheduler, boolean webEnabled, ThreadDocumentRevision documentRevision,
+			ThreadDocumentCreation documentCreation, AgentDefinitions agentDefinitions, SkillDefinitions skillDefinitions,
+			CurrentTimeTool currentTimeTool, SpeakerNames speakerNames, ThreadConversationReader conversationReader, AgentInstructionStore agentInstructions,
+			ThreadSummaryContext summaryContext, DocumentGrades documentGrades, int maxAgentsPerMessage) {
 		if (modelId == null || modelId.isBlank()) {
 			throw new IllegalArgumentException("app.thread.ai.model must not be blank");
 		}
@@ -283,6 +300,7 @@ public class ThreadMessageDispatcher {
 		this.documentRevision = documentRevision;
 		this.documentCreation = documentCreation;
 		this.agentDefinitions = agentDefinitions;
+		this.skillDefinitions = skillDefinitions;
 		this.currentTimeTool = currentTimeTool;
 		this.speakerNames = speakerNames;
 		this.conversationReader = conversationReader;
@@ -1060,7 +1078,7 @@ public class ThreadMessageDispatcher {
 					return Flux.defer(() -> llmChatStreamService.streamChat(
 							new ChatStreamRequest(activeTurn.turn.threadId(), modelIdFor(activeTurn.turn),
 									prompt.messages(), activeTurn.turn.timeZone(), prompt.documentTool(),
-									activeTurn.toolExecutions, activeTurn.webSources, createTool(activeTurn), activeTurn.conversation)));
+									activeTurn.toolExecutions, activeTurn.webSources, createTool(activeTurn), activeTurn.conversation, activeTurn.skills)));
 				}))
 				.filter(delta -> !delta.isEmpty())
 				.doOnNext(delta -> {
@@ -1550,6 +1568,17 @@ public class ThreadMessageDispatcher {
 		Object key = turn.turnId() != null ? turn.turnId() : turn.traceId() != null ? turn.traceId() : turn.humanMsgId();
 		return new ThreadDocumentCreateTool(documentCreation, turn.threadId(), actorOf(turn), String.valueOf(key),
 				activeTurn::withoutMarks, activeTurn::seen);
+	}
+
+	/**
+	* 이 턴의 스킬 불러오기 도구(이슈 #539). 협업방에만 붙고, 쓸 수 있는 스킬이 없으면 만들지 않는다. 회의록은 첫 전문가만 쓰므로(이슈 #548)
+	* 뒤 전문가에게는 회의록 스킬을 보이지 않는다.
+	*/
+	private LoadSkillTool skillTool(PendingTurn turn) {
+		if (skillDefinitions == null || turn.labels() == null) return null;
+		List<SkillDefinition> usable = skillDefinitions.usableBy(turn.agent()).stream()
+				.filter(skill -> turn.earlierAgents().isEmpty() || !skill.name().equals(SkillDefinitions.MEETING_MINUTES)).toList();
+		return usable.isEmpty() ? null : new LoadSkillTool(usable, json);
 	}
 
 	private static CurrentActor actorOf(PendingTurn turn) {
@@ -2135,7 +2164,8 @@ public class ThreadMessageDispatcher {
 		Agent agent = activeTurn.turn.agent();
 		AgentInstructions instructions = activeTurn.instructions;
 		return new AnswerTrace(agent, modelIdFor(activeTurn.turn), agent == null ? null : agentDefinitions.get(agent).version(),
-				instructions == null ? null : instructions.versions(agent)).toPylJson(json);
+				instructions == null ? null : instructions.versions(agent),
+				activeTurn.skills == null ? Map.of() : activeTurn.skills.loaded()).toPylJson(json);
 	}
 
 	/** 이 답변에 남길 등급(이슈 #544). 답하는 사이 판정이 끝난 문서를 저장 직전에 한 번 더 푼다. DB를 읽는다. */
@@ -2330,6 +2360,9 @@ public class ThreadMessageDispatcher {
 		/** 이 턴의 대화 구간 읽기 도구(이슈 #531). 모델을 부르기 전에 정하고, 읽은 기록은 답변이 끝날 때 출처가 된다. 1:1이면 null이다. */
 		private volatile ThreadConversationTool conversation;
 
+		/** 이 턴의 스킬 불러오기 도구(이슈 #539). 진행 표시와 답변 추적도 여기서 읽는다. 1:1이거나 쓸 수 있는 스킬이 없으면 null이다. */
+		private final LoadSkillTool skills;
+
 		/** 이 턴에 들어간 회사 지침(이슈 #534). 읽지 못했거나 읽기 전에 끝났으면 null이다. 중지·실패를 저장하는 스레드도 읽는다. */
 		private volatile AgentInstructions instructions;
 
@@ -2466,13 +2499,17 @@ public class ThreadMessageDispatcher {
 
 			@Override
 			public void started(String toolName, String input) {
-				ToolActivity.of(toolName, input, json).ifPresent(activity -> broadcast(activity, true));
+				activityOf(toolName, input).ifPresent(activity -> broadcast(activity, true));
 			}
 
 			@Override
 			public void finished(ToolExecution execution) {
-				ToolActivity.of(execution.toolName(), execution.input(), json)
-						.ifPresent(activity -> broadcast(activity, false));
+				activityOf(execution.toolName(), execution.input()).ifPresent(activity -> broadcast(activity, false));
+			}
+
+			private Optional<ToolActivity> activityOf(String toolName, String input) {
+				if (skills != null && LoadSkillTool.NAME.equals(toolName)) return Optional.of(ToolActivity.skillLoad(skills.labelOf(input)));
+				return ToolActivity.of(toolName, input, json);
 			}
 
 			/** 도구가 겹쳐 돌면 여러 스레드가 부른다 — 기억한 도구와 내보낸 순서가 어긋나지 않게 한 번에 하나씩 한다. */
@@ -2514,6 +2551,7 @@ public class ThreadMessageDispatcher {
 
 		ActiveTurn(PendingTurn turn, SeqBlock seqBlock) {
 			this.turn = turn;
+			this.skills = skillTool(turn);
 			this.terminalPersisted = turn.terminalPersisted();
 			this.startedAt = turn.reservedTurn() != null ? turn.reservedTurn().agentCreatedAt() : Instant.now();
 			this.toolExecutions = new TurnToolExecutions(turn.threadId(), turn.traceId(),

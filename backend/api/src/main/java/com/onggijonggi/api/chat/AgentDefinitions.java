@@ -11,11 +11,6 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.TreeSet;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
-import org.springframework.beans.factory.config.YamlMapFactoryBean;
-import org.springframework.core.io.ByteArrayResource;
 import org.springframework.core.io.Resource;
 import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
 import org.springframework.stereotype.Component;
@@ -35,8 +30,6 @@ class AgentDefinitions {
 	private static final String README = "README.md";
 
 	private static final Set<String> FIELDS = Set.of("key", "label", "color", "description", "handoff", "categories");
-
-	private static final Pattern DOCUMENT = Pattern.compile("\\A---\n(.*?)\n---\n(.*)\\z", Pattern.DOTALL);
 
 	private final Map<Agent, AgentDefinition> definitions;
 
@@ -74,53 +67,17 @@ class AgentDefinitions {
 	}
 
 	private static AgentDefinition read(Resource resource) {
-		String name = "agents/" + resource.getFilename();
-		String text;
-		try {
-			// 줄바꿈이 CRLF로 체크아웃된 곳에서 빌드해도 본문과 버전이 같아야 한다.
-			text = resource.getContentAsString(StandardCharsets.UTF_8).replace("\r\n", "\n");
-		} catch (IOException exception) {
-			throw new IllegalStateException("전문가 문서를 읽을 수 없다: " + name, exception);
-		}
-		Matcher document = DOCUMENT.matcher(text);
-		if (!document.matches()) {
-			throw new IllegalStateException("전문가 문서는 '---'로 감싼 머리말로 시작해야 한다: " + name);
-		}
-		Map<String, Object> header = parseHeader(name, document.group(1));
-		Set<String> unknown = new TreeSet<>(header.keySet());
-		unknown.removeAll(FIELDS);
-		if (!unknown.isEmpty()) {
-			throw new IllegalStateException("전문가 문서 머리말에 모르는 이름이 있다: " + name + " " + unknown);
-		}
-		Agent agent = agent(name, field(name, header, "key"));
+		FrontMatterDocument document = FrontMatterDocument.read("전문가 문서", "agents/" + resource.getFilename(), resource);
+		document.rejectFieldsOtherThan(FIELDS);
+		String name = document.name();
+		Map<String, Object> header = document.header();
+		Agent agent = agent(name, document.field("key"));
 		// 파일 이름과 key를 묶어 두면 두 문서가 같은 전문가를 가리킬 수 없다.
 		if (!(agent.key() + ".md").equals(resource.getFilename())) {
 			throw new IllegalStateException("전문가 문서의 파일 이름이 key와 다르다: " + name + " key=" + agent.key());
 		}
-		String body = document.group(2).strip();
-		if (body.isEmpty()) {
-			throw new IllegalStateException("전문가 문서의 본문이 비어 있다: " + name);
-		}
-		return new AgentDefinition(agent, field(name, header, "label"), field(name, header, "color"),
-				field(name, header, "description"), handoff(name, header, agent), categories(name, header), body, sha256(body));
-	}
-
-	private static Map<String, Object> parseHeader(String name, String header) {
-		try {
-			YamlMapFactoryBean factory = new YamlMapFactoryBean();
-			factory.setResources(new ByteArrayResource(header.getBytes(StandardCharsets.UTF_8)));
-			Map<String, Object> parsed = factory.getObject();
-			return parsed == null ? Map.of() : parsed;
-		} catch (RuntimeException exception) {
-			throw new IllegalStateException("전문가 문서 머리말을 해석할 수 없다: " + name, exception);
-		}
-	}
-
-	private static String field(String name, Map<String, Object> header, String field) {
-		if (header.get(field) instanceof String value && !value.isBlank()) {
-			return value;
-		}
-		throw new IllegalStateException("전문가 문서 머리말에 " + field + "가 없거나 글자가 아니다: " + name);
+		return new AgentDefinition(agent, document.field("label"), document.field("color"), document.field("description"),
+				handoff(name, header, agent), categories(name, header), document.body(), sha256(document.body()));
 	}
 
 	/** 답변을 넘겨줄 전문가 목록(이슈 #547). 적지 않으면 빈 목록이다. */

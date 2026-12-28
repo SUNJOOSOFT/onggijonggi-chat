@@ -32,6 +32,9 @@ class ToolActivityTest {
 		// 기간·번호는 방에 알리지 않는다 — 사람에게는 "지난 대화 읽는 중"이면 충분하다(이슈 #531).
 		assertThat(ToolActivity.of(ThreadConversationTool.NAME, "{\"from\":\"2026-12-24\"}", json))
 				.contains(new ToolActivity("CONVERSATION_READ", null));
+		// 인자의 이름은 모델이 쓴 글이라 싣지 않는다. 화면용 이름은 턴의 스킬 목록을 아는 ThreadMessageDispatcher가 넣는다(이슈 #539).
+		assertThat(ToolActivity.of(LoadSkillTool.NAME, "{\"name\":\"모델이 쓴 글\"}", json)).contains(new ToolActivity("SKILL_LOAD", null));
+		assertThat(ToolActivity.skillLoad("회의록 작성")).isEqualTo(new ToolActivity("SKILL_LOAD", "회의록 작성"));
 		assertThat(ToolActivity.of("unknownTool", "{\"x\":1}", json)).contains(new ToolActivity("TOOL", null));
 	}
 
@@ -41,6 +44,9 @@ class ToolActivityTest {
 	*/
 	@Test
 	void everyToolGivenToTheModelHasAnActivityKind() {
+		// @Tool이 없어 아래에서 훑지 못한다.
+		assertThat(ToolActivity.of(LoadSkillTool.NAME, "{}", json))
+				.hasValueSatisfying(value -> assertThat(value.kind()).isNotEqualTo("TOOL"));
 		for (Class<?> toolClass : List.of(CurrentTimeTool.class, WebTools.class, ThreadDocumentTool.class, ThreadDocumentCreateTool.class,
 				ThreadConversationTool.class)) {
 			for (Method method : toolClass.getDeclaredMethods()) {

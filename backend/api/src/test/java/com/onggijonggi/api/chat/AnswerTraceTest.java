@@ -2,8 +2,11 @@ package com.onggijonggi.api.chat;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.onggijonggi.common.chat.domain.Msg;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
 
@@ -27,6 +30,23 @@ class AnswerTraceTest {
 				.isEqualTo("{\"model\":\"m-1\",\"instructions\":{}}");
 		assertThat(new AnswerTrace(null, "m-1", null, null).toPylJson(json)).as("지침을 읽지 못한 답변")
 				.isEqualTo("{\"model\":\"m-1\"}");
+	}
+
+	/** 불러온 스킬은 부른 순서대로 남고, 화면에는 나가지 않는다(이슈 #539). */
+	@Test
+	void loadedSkillsAreKeptInOrderAndNotShown() {
+		Map<String, String> skills = new LinkedHashMap<>();
+		skills.put("meeting-minutes", "abc");
+		skills.put("budget-check", "def");
+		String trace = new AnswerTrace(Agent.FIN, "m-1", null, null, skills).toPylJson(json);
+
+		assertThat(trace).isEqualTo("{\"agent\":\"fin\",\"model\":\"m-1\",\"skills\":{\"meeting-minutes\":\"abc\",\"budget-check\":\"def\"}}");
+		assertThat(new AnswerTrace(null, "m-1", null, null, Map.of()).toPylJson(json)).isEqualTo("{\"model\":\"m-1\"}");
+
+		Msg answer = Msg.pendingAgent(UUID.randomUUID(), UUID.randomUUID(), 1);
+		answer.complete("답", null, trace, null);
+		assertThat(json.writeValueAsString(MsgItem.from(answer, null, null, List.of(), null, null, false, null, json)))
+				.contains("\"agent\":\"fin\"").doesNotContain("meeting-minutes").doesNotContain("skills");
 	}
 
 	@Test

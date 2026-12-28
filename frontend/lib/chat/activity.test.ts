@@ -65,6 +65,13 @@ describe('activityLabel', () => {
     ).toBe('개정본 만드는 중… 규정xcod.exe');
   });
 
+  it('불러오는 스킬의 이름을 보인다(이슈 #539)', () => {
+    expect(activityLabel('SKILL_LOAD', '회의록 작성')).toBe(
+      '업무 절차 불러오는 중… 회의록 작성',
+    );
+    expect(activityLabel('SKILL_LOAD', null)).toBe('업무 절차 불러오는 중…');
+  });
+
   it('대상이 없으면 문구만, 모르는 코드면 일반 문구', () => {
     expect(activityLabel('WEB_SEARCH', null)).toBe('웹 검색 중…');
     expect(activityLabel('DOCUMENT_CREATE', null)).toBe('문서 만드는 중…');
