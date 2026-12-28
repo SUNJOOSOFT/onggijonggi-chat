@@ -80,6 +80,7 @@
 | `indexing` | 색인 실행 |
 | `instruction` | 지침 |
 | `invitation` | 초대 |
+| `item` | 항목 |
 | `json` | JSON |
 | `key` | 키 |
 | `keyword` | 핵심어 |
@@ -123,6 +124,7 @@
 | `text` | 텍스트 |
 | `thread` | 대화 스레드 |
 | `title` | 제목 |
+| `topic` | 안건 |
 | `trace` | 추적 |
 | `updated` | 수정됨 |
 | `uploaded` | 업로드됨 |

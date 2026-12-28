@@ -55,17 +55,20 @@ public final class ThreadDeleteCascadeVerifier {
 		assertGone(connection, "msg_idm_key", "thr_id", threadId);
 	}
 
-	/** COLLAB 방 생성 idempotency 키(thr_idm_key)가 남아 있어도 Thread 삭제가 FK 위반 없이 끝나는지 확인한다. */
+	/** COLLAB 방 생성 idempotency 키(thr_idm_key)와 배경 요약(thr_smm·thr_smm_item, 이슈 #532)이 남아 있어도 Thread 삭제가 FK 위반 없이 끝나는지 확인한다. */
 	private static void verifyCollabThreadWithThrIdmKey(Connection connection, FixtureScope scope) throws SQLException {
 		UUID userId = insertUser(connection, "fixture-251-collab");
 		UUID threadId = insertThread(connection, "COLLAB", userId, scope);
 		insertMember(connection, threadId, userId);
 		insertThrIdmKey(connection, userId, threadId);
+		insertSummary(connection, threadId);
 
 		deleteThread(connection, threadId);
 
 		assertGone(connection, "thr", threadId);
 		assertGone(connection, "thr_idm_key", "thr_id", threadId);
+		assertGone(connection, "thr_smm", "thr_id", threadId);
+		assertGone(connection, "thr_smm_item", "thr_id", threadId);
 	}
 
 	private static UUID insertUser(Connection connection, String subject) throws SQLException {
@@ -189,6 +192,21 @@ public final class ThreadDeleteCascadeVerifier {
 			statement.setString(3, "fixture-251-thr-key");
 			statement.setString(4, "#251 fixture");
 			statement.setObject(5, threadId);
+			statement.executeUpdate();
+		}
+	}
+
+	private static void insertSummary(Connection connection, UUID threadId) throws SQLException {
+		try (PreparedStatement statement = connection.prepareStatement("insert into thr_smm (thr_id, last_seq) values (?, 1)")) {
+			statement.setObject(1, threadId);
+			statement.executeUpdate();
+		}
+		try (PreparedStatement statement = connection.prepareStatement("""
+				insert into thr_smm_item (id, thr_id, kind, tpc, content, frs_seq, last_seq)
+				values (?, ?, 'DECISION', 'fixture', 'fixture', 0, 1)
+				""")) {
+			statement.setObject(1, UUID.randomUUID());
+			statement.setObject(2, threadId);
 			statement.executeUpdate();
 		}
 	}

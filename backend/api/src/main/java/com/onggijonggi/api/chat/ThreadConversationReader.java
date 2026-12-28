@@ -12,6 +12,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -127,21 +128,17 @@ public class ThreadConversationReader {
 		Sort order = Sort.by(fromEnd ? Sort.Direction.DESC : Sort.Direction.ASC, "seq");
 		List<Msg> found = messages.findConversation(threadId, range.fromSeq(), range.toSeq(), range.from(), range.to(),
 				excepting(exceptId), PageRequest.of(0, MAX_ROWS, order));
-		Map<UUID, List<String>> attached = found.isEmpty() ? Map.of()
-				: files.findNamesByMsgIds(found.stream().map(Msg::getId).toList()).stream()
-						.collect(Collectors.groupingBy(AttachedName::getMsgId,
-								Collectors.mapping(AttachedName::getFileName, Collectors.toList())));
-		Map<UUID, String> names = names(found.stream().map(Msg::getThrMbrId).filter(Objects::nonNull).distinct().toList());
+		Map<UUID, Entry> readable = entries(found, labels);
 
 		List<Entry> entries = new ArrayList<>();
 		int used = 0;
 		Msg last = null;
 		for (Msg msg : found) {
-			Entry entry = entry(msg, names, attached.get(msg.getId()), labels);
+			Entry entry = readable.get(msg.getId());
 			if (entry != null) {
 				int size = entry.label().length() + entry.body().length();
 				if (!entries.isEmpty() && used + size > maxChars) break;
-				entries.add(size > maxChars ? shortened(entry) : entry);
+				entries.add(size > maxChars ? shortened(entry, maxChars) : entry);
 				used += size;
 			}
 			last = msg;
@@ -153,6 +150,20 @@ public class ThreadConversationReader {
 		long first = found.get(0).getSeq();
 		return new Slice(List.copyOf(entries), Math.min(first, last.getSeq()), Math.max(first, last.getSeq()),
 				extent(threadId, rest, exceptId));
+	}
+
+	/** 메시지마다 이름표와 본문을 만든다. 돌려줄 글이 없는 메시지는 결과에 없다. 배경 요약(이슈 #532)도 같은 모양으로 읽는다. */
+	Map<UUID, Entry> entries(List<Msg> found, SpeakerLabels labels) {
+		if (found.isEmpty()) return Map.of();
+		Map<UUID, List<String>> attached = files.findNamesByMsgIds(found.stream().map(Msg::getId).toList()).stream()
+				.collect(Collectors.groupingBy(AttachedName::getMsgId, Collectors.mapping(AttachedName::getFileName, Collectors.toList())));
+		Map<UUID, String> names = names(found.stream().map(Msg::getThrMbrId).filter(Objects::nonNull).distinct().toList());
+		Map<UUID, Entry> entries = new HashMap<>();
+		for (Msg msg : found) {
+			Entry entry = entry(msg, names, attached.get(msg.getId()), labels);
+			if (entry != null) entries.put(msg.getId(), entry);
+		}
+		return entries;
 	}
 
 	/** 조회 조건의 `<>`는 null과 견주면 아무것도 고르지 않으므로, 뺄 메시지가 없으면 있을 수 없는 id를 넘긴다. */
@@ -173,7 +184,8 @@ public class ThreadConversationReader {
 		return new Entry(msg.getSeq(), msg.getId(), msg.getCreatedAt(), label, body, false);
 	}
 
-	private Entry shortened(Entry entry) {
+	/** 이름표까지 maxChars자가 되게 앞부분만 남긴다. */
+	static Entry shortened(Entry entry, int maxChars) {
 		String body = entry.body();
 		int end = Math.max(1, Math.min(body.length(), maxChars - entry.label().length()));
 		if (end < body.length() && Character.isHighSurrogate(body.charAt(end - 1))) end--;

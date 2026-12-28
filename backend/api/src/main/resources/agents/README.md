@@ -28,8 +28,9 @@ handoff: [law, sol]
 | `color` | 배지 색(Tailwind 색 이름) |
 | `description` | 한 줄 역할 |
 | `handoff` | 이 전문가의 답변을 넘겨줄 전문가의 `key` 목록. 답변 아래 [LAW에게도 물어보기] 버튼이 이 순서로 보인다 |
+| `categories` | 대화 요약에서 먼저 볼 안건의 분야 목록(이슈 #532). 문서 태깅의 분야 이름과 같게 적는다 |
 
-`handoff`만 생략할 수 있고, 생략하면 버튼이 없다. 자기 자신이나 같은 전문가를 두 번 적으면 서버가 뜨지 않는다. `label`·`color`·
+`handoff`와 `categories`만 생략할 수 있다. `handoff`를 생략하면 버튼이 없고, `categories`를 생략하면 요약을 번호 순서로 본다. 자기 자신이나 같은 전문가를 두 번 적으면 서버가 뜨지 않는다. `label`·`color`·
 `description`·`handoff`는 화면이 쓰는 값(`frontend/lib/collab/agents.ts`, `frontend/components/collab/agent-style.ts`)과 같아야
 하며, 다르면 프론트 테스트가 실패한다.
 

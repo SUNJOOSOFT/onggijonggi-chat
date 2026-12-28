@@ -32,7 +32,7 @@ import org.junit.jupiter.api.extension.TestWatcher;
  *               주기적으로 찍어둬야 한다 — 그래서 실패 시점이 아니라 실행 내내 샘플링한다.
  *
  *               외부 `jstack` 프로세스를 실행하지 않는다 — JVM 내장 {@link ThreadMXBean}만
- *               쓰므로 OS 의존성이 없다.
+ *               쓰므로 OS 의존성이 없다. 실패한 까닭(예외 문구)도 파일 첫머리에 적는다.
  *
  *               스냅샷은 최근 {@link #MAX_SNAPSHOTS}개까지만 링버퍼로 유지한다. 이 확장이 붙는
  *               테스트는 전부 {@code WsTestTimeouts.BLOCK}(5초) 안에서 끝나 정상적인 실패는
@@ -66,7 +66,10 @@ final class ThreadDumpOnStallExtension implements BeforeEachCallback, AfterEachC
 
 	@Override
 	public void testFailed(ExtensionContext context, Throwable cause) {
-		writeToFile(context, sampler(context).snapshots());
+		// CI 로그에는 예외 이름과 줄 번호만 남는다. 단언에 적은 문구(받은 프레임 등)를 보려면 파일에 함께 남겨야 한다.
+		List<String> contents = sampler(context).snapshots();
+		contents.add(0, "실패: " + cause);
+		writeToFile(context, contents);
 	}
 
 	@Override

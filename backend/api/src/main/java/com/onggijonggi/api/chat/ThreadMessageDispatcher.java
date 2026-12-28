@@ -86,6 +86,9 @@ public class ThreadMessageDispatcher {
 	/** 회사 지침(이슈 #534). 없으면(테스트용 생성자) 지침이 없는 회사로 본다. */
 	private final AgentInstructionStore agentInstructions;
 
+	/** 배경 요약(이슈 #532). 없으면(테스트용 생성자) 요약 없이 답한다. */
+	private final ThreadSummaryContext summaryContext;
+
 	private final ObjectMapper json;
 
 	private final String modelId;
@@ -175,6 +178,7 @@ public class ThreadMessageDispatcher {
 			SpeakerNames speakerNames,
 			ThreadConversationReader conversationReader,
 			AgentInstructionStore agentInstructions,
+			ThreadSummaryContext summaryContext,
 			ObjectMapper json,
 			@Value("${app.thread.ai.model:${spring.ai.openai.chat.options.model}}") String modelId,
 			@Value("${app.thread.ai.turn-timeout:120s}") Duration turnTimeout,
@@ -184,7 +188,7 @@ public class ThreadMessageDispatcher {
 		this(roomSessionRegistry, llmChatStreamService, msgPersistenceService, threadDocumentSearch, json, modelId,
 				turnTimeout, maxPendingPerRoom, maxContextMessages, Schedulers.parallel(), webTools.enabled(), documentRevision,
 				documentCreation, agentDefinitions, currentTimeTool, speakerNames, conversationReader, agentInstructions,
-				maxAgentsPerMessage);
+				summaryContext, maxAgentsPerMessage);
 	}
 
 	/** 웹 도구가 켜진 배포(기본값)로 만든다. */
@@ -233,7 +237,7 @@ public class ThreadMessageDispatcher {
 			SpeakerNames speakerNames, ThreadConversationReader conversationReader) {
 		this(roomSessionRegistry, llmChatStreamService, msgPersistenceService, threadDocumentSearch, json, modelId,
 				turnTimeout, maxPendingPerRoom, maxContextMessages, deadlineScheduler, webEnabled, documentRevision,
-				documentCreation, agentDefinitions, currentTimeTool, speakerNames, conversationReader, null, 3);
+				documentCreation, agentDefinitions, currentTimeTool, speakerNames, conversationReader, null, null, 3);
 	}
 
 	ThreadMessageDispatcher(RoomSessionRegistry roomSessionRegistry, LlmChatStreamService llmChatStreamService,
@@ -242,7 +246,7 @@ public class ThreadMessageDispatcher {
 			Scheduler deadlineScheduler, boolean webEnabled, ThreadDocumentRevision documentRevision,
 			ThreadDocumentCreation documentCreation, AgentDefinitions agentDefinitions, CurrentTimeTool currentTimeTool,
 			SpeakerNames speakerNames, ThreadConversationReader conversationReader, AgentInstructionStore agentInstructions,
-			int maxAgentsPerMessage) {
+			ThreadSummaryContext summaryContext, int maxAgentsPerMessage) {
 		if (modelId == null || modelId.isBlank()) {
 			throw new IllegalArgumentException("app.thread.ai.model must not be blank");
 		}
@@ -278,6 +282,7 @@ public class ThreadMessageDispatcher {
 		this.speakerNames = speakerNames;
 		this.conversationReader = conversationReader;
 		this.agentInstructions = agentInstructions;
+		this.summaryContext = summaryContext;
 		// 방 프레임은 registry의 대기열에서 비동기로 나가 실패를 방송한 자리로 돌려받을 수 없다(이슈 #405) — 실패한
 		// 프레임의 세대를 registry가 알려 주면 그 방의 AI 작업을 실패로 닫는다(예전에 방송이 예외를 던질 때 하던 처리와 같다).
 		roomSessionRegistry.onBroadcastFailure(this::closeAfterBroadcastFailure);
@@ -1029,16 +1034,19 @@ public class ThreadMessageDispatcher {
 		// 턴 제한은 LLM 호출 앞 단계(문맥 조회·문서 목록)까지 덮는다 — 연결이 끊겨도 턴이 끝나지 않으므로(이슈 #413)
 		// 앞 단계가 멈추면 이 방의 다음 턴과 상태 정리가 영영 막힌다. 예전엔 방이 비면 세대를 닫아 끊겼다.
 		Disposable subscription = withTotalDeadline(activeTurn.turn.context()
-				.flatMap(context -> withoutUnansweredRequests(activeTurn.turn.threadId(), context))
-				.flatMap(context -> {
-					// 차례로 도는 턴이라, 같은 메시지를 받은 앞 전문가의 답은 이미 모두 들어 있다.
-					List<Msg> seen = withMessages(withHandoff(context, activeTurn.turn.handoff()), activeTurn.turn.answers());
-					return promptMessages(activeTurn, seen)
-							.flatMap(messages -> withDocumentTool(activeTurn, messages))
-							.flatMap(prompt -> withConversationTool(activeTurn, context, seen, prompt))
-							.map(prompt -> withHandoffGuide(activeTurn.turn, context, seen, prompt))
-							.map(prompt -> withTurnOrderGuide(activeTurn.turn, seen, prompt));
-				})
+				.flatMap(window -> withBackground(activeTurn, window))
+				.flatMap(background -> withoutUnansweredRequests(activeTurn.turn.threadId(), background.context())
+						.flatMap(context -> {
+							// 차례로 도는 턴이라, 같은 메시지를 받은 앞 전문가의 답은 이미 모두 들어 있다.
+							List<Msg> seen = withMessages(withHandoff(context, activeTurn.turn.handoff()), activeTurn.turn.answers());
+							return promptMessages(activeTurn, seen)
+									.map(messages -> withSummary(messages, background.summary()))
+									.flatMap(messages -> withDocumentTool(activeTurn, messages))
+									.map(prompt -> withLagGuide(prompt, background.lagGuide()))
+									.flatMap(prompt -> withConversationTool(activeTurn, context, seen, prompt))
+									.map(prompt -> withHandoffGuide(activeTurn.turn, context, seen, prompt))
+									.map(prompt -> withTurnOrderGuide(activeTurn.turn, seen, prompt));
+						}))
 				.flatMapMany(prompt -> {
 					if (abandoned(activeTurn)) {
 						return Flux.<String>never();
@@ -1118,6 +1126,42 @@ public class ThreadMessageDispatcher {
 	/** 발화가 모델을 지정하지 않았으면 서버 기본값(app.thread.ai.model)으로 돌아간다(이슈 #160). */
 	private String modelIdFor(PendingTurn turn) {
 		return resolveModelId(turn.model());
+	}
+
+	/**
+	* 협업방 턴에 배경 요약과, 요약 뒤부터 문맥 창 앞까지의 원문을 더한다(이슈 #532). 요약이 꺼졌거나 읽지 못하면 문맥 창만으로 답한다. 답하지
+	* 못한 요청을 빼기 전에 부른다 — 요약과 창 사이의 원문에서도 빼고, 창이 어디서 시작하는지는 빼기 전의 것으로 정한다.
+	*/
+	private Mono<ThreadSummaryContext.Background> withBackground(ActiveTurn activeTurn, List<Msg> window) {
+		PendingTurn turn = activeTurn.turn;
+		ThreadSummaryContext.Background none = ThreadSummaryContext.Background.none(window);
+		if (summaryContext == null || turn.labels() == null || !summaryContext.enabled()) {
+			return Mono.just(none);
+		}
+		return Mono.fromCallable(() -> summaryContext.load(turn.threadId(), window, activeTurn.seq, turn.humanMsgId(), turn.agent(),
+						turn.labels()))
+				.subscribeOn(Schedulers.boundedElastic())
+				.onErrorResume(error -> {
+					log.warn("대화 요약 조회 실패 — 요약 없이 답한다 threadId={} traceId={}", turn.threadId(), turn.traceId(), error);
+					return Mono.just(none);
+				});
+	}
+
+	/**
+	* 요약(이슈 #532)을 맨 앞 지시 바로 뒤에 둔다. system으로 두면 대화에 섞인 지시문이 요약을 거쳐 서버의 지시처럼 읽힐 수 있어 user로 넘기고,
+	* 사람이 이번에 쓴 글이 아니라고 표시해 안에 든 주소가 웹 읽기 허락 목록에 들지 않게 한다.
+	*/
+	private static List<ChatMessage> withSummary(List<ChatMessage> messages, String summary) {
+		if (summary == null) {
+			return messages;
+		}
+		List<ChatMessage> withSummary = new ArrayList<>(messages);
+		withSummary.add(1, new ChatMessage("user", summary, true));
+		return withSummary;
+	}
+
+	private static TurnPrompt withLagGuide(TurnPrompt prompt, String lagGuide) {
+		return lagGuide == null ? prompt : new TurnPrompt(withSystem(prompt.messages(), lagGuide), prompt.documentTool());
 	}
 
 	/**

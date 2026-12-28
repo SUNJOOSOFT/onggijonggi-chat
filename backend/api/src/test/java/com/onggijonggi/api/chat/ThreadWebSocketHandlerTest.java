@@ -476,6 +476,9 @@ class ThreadWebSocketHandlerTest {
 		Sinks.Many<String> readerOutbound = Sinks.many().unicast().onBackpressureBuffer();
 		List<String> writerReceived = new CopyOnWriteArrayList<>();
 		List<String> readerReceived = new CopyOnWriteArrayList<>();
+		// 기다리는 종류가 아닌 프레임(거절 알림 등)까지 적는다 — 실패했을 때 메시지가 빠졌는지 거절됐는지 가린다.
+		List<String> writerAll = new CopyOnWriteArrayList<>();
+		List<String> readerAll = new CopyOnWriteArrayList<>();
 		CountDownLatch subscribed = new CountDownLatch(2);
 		CountDownLatch writerReceivedOne = new CountDownLatch(1);
 		CountDownLatch readerReceivedBoth = new CountDownLatch(2);
@@ -483,17 +486,23 @@ class ThreadWebSocketHandlerTest {
 		AtomicReference<Throwable> failure = new AtomicReference<>();
 
 		Disposable writer = openClient("typing-writer", threadId, writerOutbound, writerReceived,
-				subscribed, writerReceivedOne, completed, failure, 1, frameTypes("chat.typing", "chat.message"));
+				subscribed, writerReceivedOne, completed, failure, 1,
+				recording(writerAll, frameTypes("chat.typing", "chat.message")));
 		Disposable reader = openClient("typing-reader", threadId, readerOutbound, readerReceived,
-				subscribed, readerReceivedBoth, completed, failure, 2, frameTypes("chat.typing", "chat.message"));
+				subscribed, readerReceivedBoth, completed, failure, 2,
+				recording(readerAll, frameTypes("chat.typing", "chat.message")));
 
 		try {
 			assertThat(subscribed.await(5, TimeUnit.SECONDS)).isTrue();
 			writerOutbound.tryEmitNext("{\"type\":\"chat.typing\",\"threadId\":\"" + threadId + "\",\"active\":true}");
 			writerOutbound.tryEmitNext(WsTestExchange.chatMessageFrame(threadId, "after typing"));
 
-			assertThat(writerReceivedOne.await(5, TimeUnit.SECONDS)).isTrue();
-			assertThat(readerReceivedBoth.await(5, TimeUnit.SECONDS)).isTrue();
+			assertThat(writerReceivedOne.await(5, TimeUnit.SECONDS))
+					.as("입력한 쪽이 메시지를 받는다. 입력한 쪽이 받은 것 %s, 다른 쪽이 받은 것 %s, 연결 오류 %s",
+							writerAll, readerAll, failure.get()).isTrue();
+			assertThat(readerReceivedBoth.await(5, TimeUnit.SECONDS))
+					.as("다른 쪽이 입력 중 알림과 메시지를 받는다. 입력한 쪽이 받은 것 %s, 다른 쪽이 받은 것 %s, 연결 오류 %s",
+							writerAll, readerAll, failure.get()).isTrue();
 			assertThat(failure.get()).isNull();
 
 			ChatTypingFrame typing = (ChatTypingFrame) objectMapper.readValue(readerReceived.get(0), WsFrame.class);
@@ -965,7 +974,7 @@ class ThreadWebSocketHandlerTest {
 								frames.add(message.getPayloadAsText());
 								received.countDown();
 							}, () -> {
-							}, snapshot.or(interesting))
+							}, interesting.or(snapshot))
 							.doFinally(ignored -> outbound.tryEmitComplete())
 							.then(session.close(CloseStatus.NORMAL));
 				}))
@@ -997,6 +1006,14 @@ class ThreadWebSocketHandlerTest {
 				}
 			}
 			return false;
+		};
+	}
+
+	/** 고르기 전에 받은 프레임을 모두 적어 둔다. 무엇을 기다릴지는 바꾸지 않는다. */
+	private static Predicate<WebSocketMessage> recording(List<String> all, Predicate<WebSocketMessage> interesting) {
+		return message -> {
+			all.add(message.getPayloadAsText());
+			return interesting.test(message);
 		};
 	}
 
