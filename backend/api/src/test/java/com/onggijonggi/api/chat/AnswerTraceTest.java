@@ -63,7 +63,7 @@ class AnswerTraceTest {
 
 		Msg answer = Msg.pendingAgent(UUID.randomUUID(), UUID.randomUUID(), 1);
 		answer.complete("저장했습니다", null, trace, null);
-		MemoryView saved = new MemoryView(UUID.randomUUID(), "common", "회사", "사실", "CONFIRMED", false);
+		MemoryView saved = new MemoryView(UUID.randomUUID(), "common", "회사", "사실", "CONFIRMED", false, false);
 		assertThat(MsgItem.from(answer, null, null, List.of(), null, null, false, null, List.of(), null, json).nothingSaved()).isTrue();
 		assertThat(MsgItem.from(answer, null, null, List.of(), null, null, false, null, List.of(saved), null, json).nothingSaved()).isFalse();
 

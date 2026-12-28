@@ -33,6 +33,7 @@ const api = vi.hoisted(() => ({
   readMemorySource: vi.fn(),
   listSimilarMemories: vi.fn(),
   listRelatedDocuments: vi.fn(),
+  listMemoryGrounds: vi.fn(),
   listMemoryUses: vi.fn(),
   listMemoryHistory: vi.fn(),
   approveMemory: vi.fn(),
@@ -47,6 +48,7 @@ vi.mock('@/lib/api/knowledge', () => tree);
 vi.mock('@/lib/api/knowledge-memories', () => api);
 vi.mock('sonner', () => ({ toast: { error: vi.fn() } }));
 
+const gradeNames = { NORMAL: '공개', INTERNAL: '사내용', SECRET: '극비' };
 const node = (id: string, name: string) => ({
   id,
   name,
@@ -78,6 +80,7 @@ const memory = (change: Partial<KnowledgeMemory> = {}): KnowledgeMemory => ({
   revives: false,
   uses: 0,
   lastUsedAt: null,
+  grade: 'NORMAL',
   ...change,
 });
 const candidate = (change: Partial<KnowledgeMemory> = {}) =>
@@ -143,6 +146,12 @@ beforeEach(() => {
       node('fin', '재무팀'),
       node('sales', '영업팀'),
     ],
+    gradeNames,
+  });
+  api.listMemoryGrounds.mockResolvedValue({
+    documents: [],
+    others: [],
+    raised: false,
   });
   api.countMemories.mockResolvedValue({ waiting: 2, nodes: { fin: 3 } });
   api.readMemorySource.mockResolvedValue({ deleted: false, messages: [] });
@@ -175,6 +184,109 @@ describe('승인 대기', () => {
     expect(api.countMemories).toHaveBeenCalledTimes(before + 1);
   });
 
+  it('등급을 배포가 정한 이름으로 보이고, 등급이 생기기 전의 기억은 등급 없음으로 보인다(이슈 #545)', async () => {
+    waits(
+      [candidate({ grade: 'SECRET' }), candidate({ id: 'm2', grade: null })],
+      [objection()],
+    );
+    await open();
+    await screen.findByText('극비');
+    const rows = (name: string) =>
+      within(screen.getByRole('list', { name })).getAllByRole('listitem');
+    expect(rows('저장 요청')[0].textContent).toContain('극비');
+    expect(rows('저장 요청')[1].textContent).toContain('등급 없음');
+    expect(rows('이의 요청')[0].textContent).toContain('공개');
+  });
+
+  it('등급의 근거를 저장할 때와 지금의 등급으로 보이고, 볼 수 없는 것은 건수만 보인다', async () => {
+    waits([candidate({ grade: 'SECRET' })]);
+    api.listMemoryGrounds.mockResolvedValue({
+      documents: [
+        {
+          kind: 'KNOWLEDGE_DOCUMENT',
+          title: '취업규칙',
+          saved: 'PENDING',
+          now: 'NORMAL',
+        },
+        { kind: 'THREAD_DOCUMENT', title: null, saved: 'INTERNAL', now: null },
+      ],
+      others: [
+        { kind: 'HIDDEN_DOCUMENT', count: 2, grade: 'SECRET', now: 'NORMAL' },
+        { kind: 'MEMORY', count: 1, grade: 'INTERNAL', now: null },
+      ],
+      raised: false,
+    });
+    api.listMemoryHistory.mockResolvedValue({
+      lineage: [],
+      events: [
+        {
+          seq: 1,
+          action: 'CREATED',
+          actorName: '황정민 대리',
+          source: null,
+          before: null,
+          after: { status: 'CANDIDATE', grade: 'SECRET' },
+          createdAt: '2026-12-01T00:00:00Z',
+        },
+      ],
+    });
+    await open();
+    click(/^원문과 비교: /);
+    const part = await screen.findByRole('region', {
+      name: '보안 등급의 근거',
+    });
+    await within(part).findByText('취업규칙');
+    expect(
+      within(part)
+        .getAllByRole('listitem')
+        .map((each) => each.textContent),
+    ).toEqual([
+      '취업규칙서류철 · 저장할 때 등급 판정 전 · 지금 공개',
+      '삭제된 문서방 문서 · 저장할 때 사내용',
+      '볼 수 없는 방 문서 2건가장 높은 등급 저장할 때 극비 · 지금 공개',
+      '저장된 기억 1건가장 높은 등급 사내용',
+    ]);
+    expect(part.textContent).not.toContain('저장할 때는');
+    expect(api.listMemoryGrounds).toHaveBeenCalledWith('acme', 'm1');
+    await screen.findByText(/저장을 요청함 · 등급 극비/);
+  });
+
+  it('적힌 근거보다 기억의 등급이 높으면 그 사실을 알린다', async () => {
+    const LINE =
+      '저장할 때는 사내용(으)로 본 내용이 있었어요. 그 뒤 판정이 바뀌어도 기억의 등급은 그대로예요.';
+    waits([candidate({ grade: 'INTERNAL' })]);
+    api.listMemoryGrounds.mockResolvedValue({
+      documents: [],
+      others: [{ kind: 'SKILL', count: 1, grade: 'NORMAL', now: null }],
+      raised: true,
+    });
+    await open();
+    click(/^원문과 비교: /);
+    await screen.findByText(LINE);
+    await screen.findByText(/스킬 1건/);
+    cleanup();
+    api.listMemoryGrounds.mockResolvedValue({
+      documents: [],
+      others: [],
+      raised: true,
+    });
+    await open();
+    click(/^원문과 비교: /);
+    await screen.findByText(LINE);
+    expect(screen.queryByText(/저장하기 전에 본/)).toBeNull();
+  });
+
+  it('근거가 없는 것과 등급이 생기기 전이라 모르는 것을 가른다', async () => {
+    await open();
+    click(/^원문과 비교: /);
+    await screen.findByText('저장하기 전에 본 문서나 기억이 없습니다.');
+    cleanup();
+    waits([candidate({ grade: null })]);
+    await open();
+    click(/^원문과 비교: /);
+    await screen.findByText(/등급이 생기기 전에 저장해 근거를 알 수 없습니다/);
+  });
+
   it('보기를 열 때마다 건수를 다시 읽는다', async () => {
     await open();
     api.countMemories.mockResolvedValue({ waiting: 5, nodes: {} });
@@ -193,6 +305,7 @@ describe('승인 대기', () => {
     tree.fetchKnowledgeNodes.mockResolvedValue({
       maxFileBytes: 1,
       nodes: [node('fin', '재무팀'), node('new', '새 조직')],
+      gradeNames,
     });
     click('새로고침');
     await screen.findByText('방금 승인한 기억');
@@ -610,13 +723,14 @@ describe('정리 후보와 끝난 기억', () => {
       .mockResolvedValueOnce({
         maxFileBytes: 1,
         nodes: [node('new', '새 조직')],
+        gradeNames,
       });
     click('새로고침');
     click('새로고침');
     click(/^옮기기: /);
     await dialog().findByRole('button', { name: '새 조직' });
     await act(async () =>
-      late({ maxFileBytes: 1, nodes: [node('old', '옛 조직')] }),
+      late({ maxFileBytes: 1, nodes: [node('old', '옛 조직')], gradeNames }),
     );
     dialog().getByRole('button', { name: '새 조직' });
     expect(dialog().queryByRole('button', { name: '옛 조직' })).toBeNull();

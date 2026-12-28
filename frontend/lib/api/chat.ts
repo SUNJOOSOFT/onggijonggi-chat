@@ -51,8 +51,8 @@ export interface Citation {
   read?: boolean | null;
   /** 방 대화 출처가 가리키는 메시지 id(이슈 #531). 누르면 그 메시지로 이동한다. 다른 종류는 null이다. */
   msgId?: string | null;
-  /** 답할 때 이 방 문서나 서류철의 보안 등급(이슈 #544·#545) — 'NORMAL'·'INTERNAL'·'SECRET', 판정 전이면 'PENDING'. 등급을 싣기 전의 답변과 다른
-   * 종류의 근거는 없거나 null이다. 화면은 citationGrade(lib/chat/citations.ts)로 읽는다. */
+  /** 답할 때 이 방 문서나 서류철, 기억의 보안 등급(이슈 #544·#545) — 'NORMAL'·'INTERNAL'·'SECRET', 판정 전이면 'PENDING'. 등급을 싣기 전의 답변이나 등급이 없는
+   * 기억, 다른 종류의 근거는 없거나 null이다. 화면은 citationGrade(lib/chat/citations.ts)로 읽는다. */
   grade?: string | null;
   /** 답할 때 서류철이나 기억이 붙어 있던 노드의 이름과, 서류철의 버전 번호(이슈 #537). 다른 종류는 없거나 null이다. */
   node?: string | null;

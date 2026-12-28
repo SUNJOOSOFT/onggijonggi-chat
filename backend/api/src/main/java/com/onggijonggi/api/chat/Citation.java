@@ -26,7 +26,7 @@ import tools.jackson.databind.ObjectMapper;
  *        읽을 수 있게 boolean이 아니라 Boolean으로 받는다 — Jackson 3는 없는 primitive 필드를 거부한다
  *        (FAIL_ON_NULL_FOR_PRIMITIVES 기본 켬).
  * @param msgId 방 대화 출처가 가리키는 메시지 id. 누르면 그 메시지로 이동한다. 다른 종류는 null이다
- * @param grade 답할 때 이 방 문서나 서류철(이슈 #545)의 보안 등급(이슈 #544) — NORMAL·INTERNAL·SECRET, 판정 전이면 PENDING. 웹·방 대화 출처, 등급을 읽지 못한
+ * @param grade 답할 때 이 방 문서나 서류철·기억(이슈 #545)의 보안 등급(이슈 #544) — NORMAL·INTERNAL·SECRET, 판정 전이면 PENDING. 웹·방 대화 출처, 등급을 읽지 못한
  *        근거, 이 필드가 없던 과거 근거는 null이다. 방 문서가 null이거나 PENDING이면 화면이 방 문서 목록에서 지금 등급을 찾는다
  * @param node 답할 때 서류철이나 기억이 붙어 있던 노드의 이름. 다른 종류는 null이다
  * @param version 답할 때 서류철의 버전 번호. 다른 종류는 null이다
@@ -71,10 +71,11 @@ public record Citation(String kind, String docId, String title, String snippet, 
 		return new Citation(KNOWLEDGE, docId.toString(), title, snippet, score, chunkId, loc, null, null, false, null, grade.name(), node, version, null, null);
 	}
 
-	/** 저장된 기억(이슈 #541). 문장과 노드·저장일은 그때의 값이라, 뒤에 취소되거나 대체돼도 그대로 보인다.
+	/** 저장된 기억(이슈 #541). 문장과 노드·저장일·등급은 그때의 값이라, 뒤에 취소되거나 대체돼도 그대로 보인다.
 	 * 요청자와 기억이 나온 방은 싣지 않는다 — 볼 수 있는지가 사람마다 달라, 누를 때 서버가 확인해 준다(MemorySource). */
 	static Citation memory(MemoryRecall.Memory memory) {
-		return new Citation(MEMORY, null, "기억", memory.fact(), memory.score(), memory.id().toString(), null, null, null, false, null, null,
+		return new Citation(MEMORY, null, "기억", memory.fact(), memory.score(), memory.id().toString(), null, null, null, false, null,
+				memory.grade() == null ? null : memory.grade().name(),
 				memory.node(), null, memory.agent(), memory.savedOn().toString());
 	}
 

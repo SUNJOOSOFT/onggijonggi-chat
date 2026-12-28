@@ -11,9 +11,12 @@ import java.util.UUID;
  */
 public record RoomMemoriesView(boolean savable, List<Usable> memories, List<Request> requests, List<Objection> objections) {
 
-	/** 틀렸다고 할 때 바로 거두는가(노드의 관리자), 이의 요청을 남기는가. 누를 때 서버가 다시 확인한다. */
+	/**
+	 * 틀렸다고 할 때 바로 거두거나 고치는가(노드의 관리자), 이의 요청을 남기는가. WITHDRAW는 바로 거둘 수만 있고 고치려면 이의 요청을 남긴다 —
+	 * 기밀이거나 등급이 없는 기억의 새 문장은 회사 관리자가 확인한다(#545). 누를 때 서버가 다시 확인한다.
+	 */
 	public enum Action {
-		DIRECT, OBJECT
+		DIRECT, WITHDRAW, OBJECT
 	}
 
 	/**

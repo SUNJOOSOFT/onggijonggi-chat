@@ -10,6 +10,7 @@ import {
   knowledgePath,
 } from './knowledge';
 import { rbacRequest } from './rbac-management';
+import type { DocumentGrade, Grade } from './thread-documents';
 import type { MemorySource } from './thread-memories';
 
 export type MemoryStatus =
@@ -53,6 +54,8 @@ export interface KnowledgeMemory {
   /** 쓰인 답변 수. */
   uses: number;
   lastUsedAt: string | null;
+  /** 저장할 때 정해져 바뀌지 않는 보안 등급. 등급이 생기기 전에 저장했으면 null이다. */
+  grade: Grade | null;
 }
 
 export interface KnowledgeObjection {
@@ -105,6 +108,29 @@ export interface RelatedDocuments {
   }[];
 }
 
+/** 기억의 등급이 어디서 왔는지. 저장하기 전에 그 답변이 본 것이다. */
+export interface MemoryGrounds {
+  documents: {
+    kind: 'THREAD_DOCUMENT' | 'KNOWLEDGE_DOCUMENT';
+    /** 삭제된 문서면 null이다. */
+    title: string | null;
+    /** 저장할 때의 등급. */
+    saved: DocumentGrade;
+    /** 지금 등급. 알 수 없으면 null이다. */
+    now: DocumentGrade | null;
+  }[];
+  /** 이름을 보일 수 없거나 등급만 세는 것. grade는 저장할 때의 등급 가운데 가장 높은 것이다. */
+  others: {
+    kind: 'HIDDEN_DOCUMENT' | 'MEMORY' | 'SKILL';
+    count: number;
+    grade: DocumentGrade;
+    /** 지금 등급 가운데 가장 높은 것. HIDDEN_DOCUMENT에만 있다. */
+    now: DocumentGrade | null;
+  }[];
+  /** 기억의 등급이 위에 적힌 것들의 저장할 때 등급보다 높은가. 어느 것 때문인지는 모른다. */
+  raised: boolean;
+}
+
 export interface MemoryUses {
   /** 모두 센 수. answers에는 최근 것만 있다. */
   total: number;
@@ -124,6 +150,7 @@ export interface MemoryEventValues {
   nodeId?: string;
   replaces?: string;
   withoutReplacing?: boolean;
+  grade?: Grade;
 }
 
 export interface MemoryHistory {
@@ -170,6 +197,8 @@ export const listSimilarMemories = (tenantKey: string, id: string) =>
   rbacRequest<SimilarMemories>(`${memoryPath(tenantKey, id)}/similar`);
 export const listRelatedDocuments = (tenantKey: string, id: string) =>
   rbacRequest<RelatedDocuments>(`${memoryPath(tenantKey, id)}/documents`);
+export const listMemoryGrounds = (tenantKey: string, id: string) =>
+  rbacRequest<MemoryGrounds>(`${memoryPath(tenantKey, id)}/grounds`);
 export const listMemoryUses = (tenantKey: string, id: string) =>
   rbacRequest<MemoryUses>(`${memoryPath(tenantKey, id)}/uses`);
 export const listMemoryHistory = (tenantKey: string, id: string) =>

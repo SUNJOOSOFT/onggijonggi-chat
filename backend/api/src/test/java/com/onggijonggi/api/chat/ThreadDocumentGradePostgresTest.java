@@ -26,6 +26,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -163,6 +164,20 @@ class ThreadDocumentGradePostgresTest {
 		assertThat(settled(grades)).as("태깅이 켜져 있으면 판정 전이다").isNull();
 		judge(NORMAL, null);
 		assertThat(settled(off(SECRET))).isEqualTo(NORMAL);
+	}
+
+	/** AI가 고쳐 등록한 문서는 물려받은 등급과 기본 등급 가운데 높은 것이다. 태깅이 켜졌으면 AI 판정을 기다려 그것을 쓴다. */
+	@Test void aRevisedCopyKeepsTheInheritedGradeWhereNothingJudgesIt() {
+		document = UUID.randomUUID();
+		service.uploadRevision(room, document, uploader, "guide_v1.docx", "원문".getBytes(StandardCharsets.UTF_8), SECRET);
+		assertThat(settled(off(null))).isEqualTo(SECRET);
+		assertThat(settled(grades)).as("태깅이 켜져 있으면 판정 전이다").isNull();
+
+		jdbc.update("update thr_doc set ans_grd = 'NORMAL' where id = ?", document);
+		assertThat(settled(off(null))).as("기본 등급보다 낮아지지 않는다").isEqualTo(INTERNAL);
+
+		jdbc.update("update thr_doc set ans_grd = 'SECRET', status = 'DELETED', deleted_at = now() where id = ?", document);
+		assertThat(settled(off(null))).as("판정 없이 지운 것").isEqualTo(SECRET);
 	}
 
 	/** 등급은 방 안의 검색과 프롬프트를 바꾸지 않는다. */
@@ -466,6 +481,18 @@ class ThreadDocumentGradePostgresTest {
 		judge(NORMAL, null);
 		judge(judged, 1, SECRET, null);
 		assertThat(outputGrades()).containsEntry("대기.md", "INTERNAL").containsEntry("정해짐.md", "INTERNAL");
+	}
+
+	/** 본 기억의 등급을 모른 채 만든 옛 문서도 그 기억의 등급으로 푼다. */
+	@Test void anOutputMadeWithAMemoryOfUnknownGradeIsResolvedFromTheMemory() {
+		UUID memory = UUID.randomUUID();
+		jdbc.update("insert into knw_mem(id, tnn_id, wrk_node_id, agn, fact, salt, status, thr_id, msg_id, ans_msg_id, user_id, vld_from, exp_at, grd, grd_json)"
+				+ " values (?, ?, ?, '{common}', '문장', 's', 'CANDIDATE', ?, ?, ?, ?, now(), now() + interval '1 day', 'INTERNAL', '{\"grade\":\"INTERNAL\",\"docs\":{}}')",
+				memory, tenant, node, room, UUID.randomUUID(), UUID.randomUUID(), owner.userId());
+		output("기억.md", UUID.randomUUID(), SeenGrade.memories(Collections.singletonMap(memory, null)));
+		jdbc.update("update thr_out set grd_json = ?::jsonb where file_name = '기억.md'",
+				SeenGrade.memories(Collections.singletonMap(memory, null)).toJson(json));
+		assertThat(outputGrades()).containsOnly(entry("기억.md", "INTERNAL"));
 	}
 
 	/** 등급을 읽지 못해도 등록과 목록은 된다. 파일은 남았는데 만들지 못했다고 답하면 안 된다. */

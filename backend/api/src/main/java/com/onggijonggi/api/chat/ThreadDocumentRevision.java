@@ -31,6 +31,8 @@ import tools.jackson.databind.ObjectMapper;
  *               빈 번호까지 더 올린다 — 같은 이름이 둘이면 어느 쪽이 최신인지 알 수 없고, 둘 다 고정하면 그 이름으로 다시 고칠 수 없다.
  *               방 접근·쓰기 권한은 ThreadDocumentService의 원본 읽기·등록과 같다. 결과는 모델에 돌려줄 문장이다 —
  *               원문을 찾지 못하면 모델이 원문을 확인해 다시 부를 수 있게 이유를 알려 준다. 고장 원인(주소·키)은 넣지 않는다.
+ *               개정본은 이 답변이 본 것과 원본의 등급을 물려받는다(#545). 원본의 글이 모두 들어가므로, 검색하지 않고 불렀어도 원본을 센다.
+ *               AI 판정을 켠 배포에서는 판정만으로 등급을 정해, 사람이 올린 원본의 등급보다 낮을 수 있다.
  *               실패 문장은 모두 FAILED로 시작한다 — 거절 뒤 재시도까지 실패한 모델이 파일을 만든 것처럼 답한 일이 있었다.
  */
 @Component
@@ -45,21 +47,24 @@ public class ThreadDocumentRevision {
 	private static final Pattern VERSION = Pattern.compile("_v(\\d{1,4})$", Pattern.CASE_INSENSITIVE);
 
 	private final ThreadDocumentService documents;
+	private final DocumentGrades grades;
 	private final ObjectMapper json;
 	private final WebClient client;
 	private final String apiKey;
 
-	public ThreadDocumentRevision(ThreadDocumentService documents, ObjectMapper json, WebClient.Builder builder,
+	public ThreadDocumentRevision(ThreadDocumentService documents, DocumentGrades grades, ObjectMapper json, WebClient.Builder builder,
 			@Value("${app.document.worker-url:http://localhost:8100}") String workerUrl,
 			@Value("${app.document.internal-api-key:}") String apiKey) {
 		this.documents = documents;
+		this.grades = grades;
 		this.json = json;
 		this.apiKey = apiKey;
 		this.client = builder.clone().baseUrl(workerUrl)
 				.codecs(config -> config.defaultCodecs().maxInMemorySize(ThreadDocumentService.MAX_FILE_BYTES * 3)).build();
 	}
 
-	public String revise(UUID thread, CurrentActor actor, String fileName, List<ThreadDocumentTool.Edit> edits) {
+	/** seen은 부른 순간까지 이 답변이 본 것의 등급이다. */
+	String revise(UUID thread, CurrentActor actor, String fileName, List<ThreadDocumentTool.Edit> edits, SeenGrade seen) {
 		if (edits == null || edits.isEmpty()) return FAILED + "바꿀 문장을 하나 이상 넘기세요.";
 		if (fileName == null || !fileName.toLowerCase(Locale.ROOT).endsWith(".docx"))
 			return FAILED + "docx 문서만 서식을 유지한 채 고칠 수 있습니다.";
@@ -72,7 +77,8 @@ public class ThreadDocumentRevision {
 			byte[] revised = request(scope.tenant(), original, edits);
 			String name = revisionName(fileName, documents.list(thread, actor, false).documents().stream()
 					.map(ThreadDocumentView::fileName).collect(Collectors.toSet()));
-			documents.upload(thread, UUID.randomUUID(), actor, name, revised);
+			SeenGrade inherited = grades.resolve(seen.plus(SeenGrade.unjudged(List.of(targets.get(0).document()))));
+			documents.uploadRevision(thread, UUID.randomUUID(), actor, name, revised, inherited.effective());
 			return "'" + fileName + "'에서 " + edits.size() + "곳을 고친 '" + name + "'을 방 문서에 등록했습니다. 끝에 신구조문 대비표를 붙였습니다. "
 					+ "고정하지 않아 답변 검색에는 쓰이지 않습니다. 사용자에게 방 문서 패널에서 내려받을 수 있다고 알리세요.";
 		} catch (Rejected rejected) {

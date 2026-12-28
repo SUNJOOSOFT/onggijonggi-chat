@@ -102,6 +102,8 @@ export interface SavedMemory {
   fact: string;
   /** CONFIRMED·CANDIDATE·CANCELLED·REPLACED·REJECTED·EXPIRED. 서버가 상태를 더해도 깨지지 않게 string으로 받는다. */
   status: string;
+  /** 보안 등급이 기밀이다(이슈 #545). 옛 서버는 보내지 않는다. */
+  secret?: boolean;
   /** 받는 사람이 지금 취소할 수 있는지. 취소할 때 서버가 다시 확인한다. */
   cancellable: boolean;
 }

@@ -2,7 +2,7 @@
  파일명 : citations.ts (lib/chat)
  설 명 : 근거(citations) 한 건을 다루는 작은 규칙들(이슈 #401). 방 문서 근거·웹 출처·방 대화 출처(이슈 #531)·서류철 근거(이슈 #537)·저장된 기억(이슈 #541)이 한 배열로 오므로
  종류를 가리고(kind가 없던 과거 근거는 방 문서), 같은 근거를 합치는 키를 고르고, 웹 주소를 링크로 열어도
- 되는지 판단한다. 방 문서 근거의 보안 등급(이슈 #544)도 여기서 고른다.
+ 되는지 판단한다. 근거의 보안 등급(이슈 #544)도 여기서 고른다.
  *********************************************************/
 
 import type { Citation } from '@/lib/api/chat';
@@ -34,7 +34,7 @@ export function citationKey(citation: Citation): string | null {
 type GradedDocument = { id: string; grade: DocumentGrade };
 
 /**
- * 방 문서와 서류철 근거의 등급. 답할 때의 등급이 정본이고, 그때 판정 전이었거나 등급이 실리지 않은 방 문서만 문서 목록에서 지금
+ * 방 문서·서류철·기억 근거의 등급. 답할 때의 등급이 정본이고, 그때 판정 전이었거나 등급이 실리지 않은 방 문서만 문서 목록에서 지금
  * 등급을 찾는다. 다른 종류이거나 알 수 없으면 null이다.
  */
 export function citationGrade(
@@ -42,18 +42,18 @@ export function citationGrade(
   documents: readonly GradedDocument[],
 ): DocumentGrade | null {
   const kind = citationKind(citation);
-  if (kind !== DOCUMENT_CITATION && kind !== KNOWLEDGE_CITATION) return null;
+  if (kind === WEB_CITATION || kind === CONVERSATION_CITATION) return null;
   const { grade } = citation;
   if (grade === 'NORMAL' || grade === 'INTERNAL' || grade === 'SECRET')
     return grade;
-  if (kind === KNOWLEDGE_CITATION) return null;
+  if (kind !== DOCUMENT_CITATION) return null;
   return (
     documents.find((doc) => doc.id === citation.docId)?.grade ??
     (grade === 'PENDING' ? grade : null)
   );
 }
 
-/** 인용된 방 문서와 서류철 가운데 가장 높은 등급. 대외비 이상이 없으면 null이다 — 일반과 판정 전은 답변에 알리지 않는다. */
+/** 근거로 쓴 방 문서·서류철·기억 가운데 가장 높은 등급. 대외비 이상이 없으면 null이다 — 일반과 판정 전은 답변에 알리지 않는다. */
 export function topGrade(
   citations: readonly Citation[],
   documents: readonly GradedDocument[],

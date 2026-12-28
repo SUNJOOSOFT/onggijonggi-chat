@@ -14,6 +14,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.onggijonggi.api.auth.CurrentActor;
+import com.onggijonggi.common.document.Grade;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
@@ -37,6 +38,7 @@ class SaveMemoryToolTest {
 	private final UUID answer = UUID.randomUUID();
 	private final UUID origin = UUID.randomUUID();
 	private final AtomicBoolean ended = new AtomicBoolean();
+	private SeenGrade seen = SeenGrade.NONE;
 	private SaveMemoryTool tool;
 
 	@BeforeEach
@@ -47,11 +49,11 @@ class SaveMemoryToolTest {
 
 	private SaveMemoryTool tool() {
 		return new SaveMemoryTool(memories, UUID.randomUUID(), new CurrentActor(UUID.randomUUID(), "kc-1", "황정민"), origin, answer, Agent.FIN, ended::get,
-				text -> text == null ? null : text.replace("[[12]]", ""), similar -> { });
+				text -> text == null ? null : text.replace("[[12]]", ""), similar -> { }, () -> seen);
 	}
 
 	private static ThreadMemoryService.Outcome saved(ThreadMemoryService.Save command, String status, boolean checked) {
-		return new ThreadMemoryService.Outcome(new MemoryView(UUID.randomUUID(), command.mark(), "재무팀", command.fact(), status, true), List.of(), checked);
+		return new ThreadMemoryService.Outcome(new MemoryView(UUID.randomUUID(), command.mark(), "재무팀", command.fact(), status, false, true), List.of(), checked);
 	}
 
 	@Test
@@ -101,8 +103,8 @@ class SaveMemoryToolTest {
 	void aSimilarMemoryIsShownAndTheUserMustAnswerBeforeReplacing() {
 		UUID old = UUID.randomUUID();
 		doReturn(new ThreadMemoryService.Outcome(null,
-				List.of(new ThreadMemoryService.Similar(old, "기준은 300만 원이다", LocalDate.of(2026, 7, 2), false),
-						new ThreadMemoryService.Similar(UUID.randomUUID(), "기준은 400만 원이다", LocalDate.of(2026, 7, 3), true)), true)).when(memories).save(any());
+				List.of(new ThreadMemoryService.Similar(old, "기준은 300만 원이다", LocalDate.of(2026, 7, 2), false, Grade.NORMAL),
+						new ThreadMemoryService.Similar(UUID.randomUUID(), "기준은 400만 원이다", LocalDate.of(2026, 7, 3), true, Grade.NORMAL)), true)).when(memories).save(any());
 
 		assertThat(save("기준은 500만 원이다")).startsWith("비슷한 기억이 있습니다. 저장하지 않았습니다.")
 				.contains("- 기준은 300만 원이다 (id " + old + ", 2026-07-02 저장)", "2026-07-03 저장, 관리자 승인을 기다리는 중", "대체할지 따로 남길지 사용자에게 묻습니다");
@@ -119,8 +121,8 @@ class SaveMemoryToolTest {
 	/** 앞 답변에서 이미 물었으면 사용자가 답한 뒤다. 모델이 id를 몰라 한 번 더 불러 받아 와도, 같은 턴에서 대체할 수 있다. */
 	@Test
 	void aMemoryAskedAboutInTheLastAnswerCanBeReplacedInThisTurn() {
-		var old = new ThreadMemoryService.Similar(UUID.randomUUID(), "기준은 300만 원이다", LocalDate.of(2026, 7, 2), false);
-		var other = new ThreadMemoryService.Similar(UUID.randomUUID(), "출장비는 월말에 낸다", LocalDate.of(2026, 7, 2), false);
+		var old = new ThreadMemoryService.Similar(UUID.randomUUID(), "기준은 300만 원이다", LocalDate.of(2026, 7, 2), false, Grade.NORMAL);
+		var other = new ThreadMemoryService.Similar(UUID.randomUUID(), "출장비는 월말에 낸다", LocalDate.of(2026, 7, 2), false, Grade.NORMAL);
 		doReturn(Map.of(old.id(), old.fact())).when(memories).takeAsked(any());
 		doReturn(new ThreadMemoryService.Outcome(null, List.of(old), true)).doReturn(new ThreadMemoryService.Outcome(null, List.of(other), true))
 				.doAnswer(call -> saved(call.getArgument(0), "CONFIRMED", true)).when(memories).save(any());
@@ -150,7 +152,7 @@ class SaveMemoryToolTest {
 	@Test
 	void aRequestAlreadyWaitingForApprovalIsNotOfferedForReplacement() {
 		doReturn(new ThreadMemoryService.Outcome(null,
-				List.of(new ThreadMemoryService.Similar(UUID.randomUUID(), "하나", LocalDate.of(2026, 7, 2), true)), true)).when(memories).save(any());
+				List.of(new ThreadMemoryService.Similar(UUID.randomUUID(), "하나", LocalDate.of(2026, 7, 2), true, Grade.NORMAL)), true)).when(memories).save(any());
 		assertThat(save("하나")).contains("이미 승인을 기다리고 있으니").doesNotContain("대체할지 따로 남길지");
 	}
 
@@ -181,6 +183,26 @@ class SaveMemoryToolTest {
 		ended.set(true);
 		assertThat(save("하나")).contains("답변이 이미 끝났습니다");
 		verify(memories, never()).save(any());
+	}
+
+	/** 물려받는 등급은 저장을 부른 순간의 것이다(#545). 저장한 뒤에 본 것은 앞서 저장한 기억에 세지 않는다. */
+	@Test
+	void eachMemoryCarriesWhatTheAnswerHadSeenWhenItWasSaved() {
+		save("하나");
+		SeenGrade secret = SeenGrade.knowledge(Map.of(UUID.randomUUID(), Grade.SECRET));
+		seen = secret;
+		save("둘");
+		assertThat(commands()).extracting(ThreadMemoryService.Save::seen).containsExactly(SeenGrade.NONE, secret);
+	}
+
+	/** 권한이 없어서가 아니라 기밀 근거 때문에 요청이 됐으면 모델이 그렇게 알리게 한다. */
+	@Test
+	void aSecretCandidateIsExplainedByItsGrounds() {
+		doAnswer(call -> new ThreadMemoryService.Outcome(new MemoryView(UUID.randomUUID(), "fin", "재무팀", "하나", "CANDIDATE", true, true), List.of(), true))
+				.when(memories).save(any());
+		assertThat(save("하나")).contains("기밀 근거가 쓰인 대화라");
+		doAnswer(call -> saved(call.getArgument(0), "CANDIDATE", true)).when(memories).save(any());
+		assertThat(save("둘")).startsWith("승인 요청을 남겼습니다").doesNotContain("기밀");
 	}
 
 	/** 저장하지 않는 부탁도 도구가 받아 거절한다. 문구가 앞 답변에만 남으면 모델이 사실 앞에서도 따라 쓴다. */

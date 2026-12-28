@@ -26,7 +26,10 @@ function labelOf(memory: SavedMemory, status: string): string {
       memory.agent === 'common' ? '공통' : memory.agent.toUpperCase();
     return `📝 ${owner} 기억 · ${memory.nodeName} 범위로 저장했어요`;
   }
-  if (status === 'CANDIDATE') return '관리자 확인이 필요해요. 요청을 남겼어요';
+  if (status === 'CANDIDATE')
+    return memory.secret
+      ? '기밀 근거가 쓰인 대화라 관리자 확인이 필요해요. 요청을 남겼어요'
+      : '관리자 확인이 필요해요. 요청을 남겼어요';
   return ENDED_LABEL[status] ?? '지금은 쓰지 않는 기억이에요';
 }
 

@@ -141,6 +141,12 @@ describe('CollabRoom — 저장한 기억(이슈 #541)', () => {
       memory({ id: 'mem-3', status: 'CANDIDATE', cancellable: false }),
       memory({ id: 'mem-4', status: 'CANCELLED', cancellable: false }),
       memory({ id: 'mem-5', status: 'NEW_STATE', cancellable: false }),
+      memory({
+        id: 'mem-6',
+        status: 'CANDIDATE',
+        secret: true,
+        cancellable: false,
+      }),
     ]);
 
     const items = [...line().children].map((item) => item.textContent);
@@ -150,6 +156,7 @@ describe('CollabRoom — 저장한 기억(이슈 #541)', () => {
       "관리자 확인이 필요해요. 요청을 남겼어요: '품의 기준은 500만 원이다'",
       "취소한 기억이에요: '품의 기준은 500만 원이다'",
       "지금은 쓰지 않는 기억이에요: '품의 기준은 500만 원이다'",
+      "기밀 근거가 쓰인 대화라 관리자 확인이 필요해요. 요청을 남겼어요: '품의 기준은 500만 원이다'",
     ]);
   });
 

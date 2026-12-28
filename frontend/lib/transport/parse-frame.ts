@@ -82,6 +82,7 @@ const chatAnswerFrameSchema = z.object({
         nodeName: z.string(),
         fact: z.string(),
         status: z.string(),
+        secret: z.boolean().optional(),
         cancellable: z.boolean(),
       }),
     )

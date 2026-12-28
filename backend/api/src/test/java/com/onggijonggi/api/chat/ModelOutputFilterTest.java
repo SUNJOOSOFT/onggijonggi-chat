@@ -147,13 +147,13 @@ class ModelOutputFilterTest {
 	/** 앞 답변에 붙이는 저장 표시(이슈 #541)를 흉내 내면 이름표와 함께 지운다. 흐르는 동안에도 보이지 않고, 본문 가운데의 것은 둔다. */
 	@Test
 	void aMimickedSaveMarkAtTheStartIsRemoved() {
-		MemoryView memory = new MemoryView(UUID.randomUUID(), "fin", "재무팀", "기준은 [월 단위] \"500만 원\"이다", "CANDIDATE", true);
-		MemoryView cancelled = new MemoryView(UUID.randomUUID(), "fin", "재무팀", "틀린 사실", "CANCELLED", false);
+		MemoryView memory = new MemoryView(UUID.randomUUID(), "fin", "재무팀", "기준은 [월 단위] \"500만 원\"이다", "CANDIDATE", false, true);
+		MemoryView cancelled = new MemoryView(UUID.randomUUID(), "fin", "재무팀", "틀린 사실", "CANCELLED", false, false);
 		String mark = SpeakerLabels.saved(List.of(memory, cancelled), false);
 		assertThat(mark).isEqualTo("[saveMemory로 저장: \"기준은  월 단위  '500만 원'이다\" (승인 요청); (취소된 기억)]");
 		assertThat(SpeakerLabels.saved(List.of(), false)).isNull();
 		for (String status : List.of("REJECTED", "EXPIRED"))
-			assertThat(SpeakerLabels.saved(List.of(new MemoryView(UUID.randomUUID(), "fin", "재무팀", "틀린 사실", status, false)), false))
+			assertThat(SpeakerLabels.saved(List.of(new MemoryView(UUID.randomUUID(), "fin", "재무팀", "틀린 사실", status, false, false)), false))
 					.isEqualTo("[saveMemory로 저장: (쓰지 않는 기억)]");
 		String drafted = SpeakerLabels.drafted(new SkillDraftView(UUID.randomUUID(), "acme", "[품의]\n\"확인\"", true), false);
 		assertThat(drafted).isEqualTo("[draftSkill로 만든 초안: \" 품의  '확인'\" (승인 대기)]");
@@ -181,6 +181,26 @@ class ModelOutputFilterTest {
 			assertThat(ModelOutputFilter.finished(text, "AI")).isEqualTo(text);
 		}
 		assertThat(ModelOutputFilter.streaming("[12/22 14:00 주", "AI")).isEqualTo("[12/22 14:00 주");
+	}
+
+	/** 시각 없이 날짜만 있는 이름표는 자기 이름일 때만 지운다. 다른 전문가의 것은 날짜별로 나눠 정리한 제목일 수 있다. */
+	@Test
+	void aLabelWithOnlyADateIsRemovedOnlyForTheAnsweringAgent() {
+		for (String raw : List.of("[12/28 @FIN]\n답", "[2025/12/28 @FIN의 답변] 답", "[12/28 @FIN] [12/28 14:05 @FIN]\n답")) {
+			assertThat(ModelOutputFilter.finished(raw, "FIN")).isEqualTo("답");
+			for (int end = 1; end < raw.length(); end++)
+				assertThat(ModelOutputFilter.streaming(raw.substring(0, end), "FIN")).as(raw.substring(0, end)).isEmpty();
+			assertThat(ModelOutputFilter.streaming(raw, "FIN")).isEqualTo("답");
+		}
+		for (String text : List.of("[12/27 @LAW]\n- 계약", "[12/28 주간 회의] 요약", "[12/28 @FIN]에 따르면 부족합니다", "앞서 [12/28 @FIN]에서")) {
+			String previous = "";
+			for (int end = 1; end <= text.length(); end++) {
+				String now = ModelOutputFilter.streaming(text.substring(0, end), "FIN");
+				assertThat(now).startsWith(previous);
+				previous = now;
+			}
+			assertThat(previous).isEqualTo(text).isEqualTo(ModelOutputFilter.finished(text, "FIN"));
+		}
 	}
 
 	@Test

@@ -42,6 +42,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -1748,6 +1750,8 @@ public class ThreadMessageDispatcher {
 	private String reviseDocument(ActiveTurn activeTurn, String fileName, List<ThreadDocumentTool.Edit> edits) {
 		if (documentRevision == null) return ThreadDocumentRevision.FAILED + "이 배포에서는 개정본을 만들 수 없습니다.";
 		PendingTurn turn = activeTurn.turn;
+		// 이 뒤에 다른 도구가 읽은 것은 개정본에 들어갈 수 없으므로 부른 순간의 등급을 쓴다(#545).
+		SeenGrade seen = activeTurn.seen();
 		synchronized (activeTurn.revisionLock) {
 			if (activeTurn.revisionResult != null) {
 				log.info("이 턴에서 이미 개정본을 등록해 다시 만들지 않는다 threadId={} traceId={}", turn.threadId(), turn.traceId());
@@ -1760,7 +1764,7 @@ public class ThreadMessageDispatcher {
 			log.info("개정본 만들기 threadId={} traceId={} edits={}", turn.threadId(), turn.traceId(), edits == null ? 0 : edits.size());
 			List<ThreadDocumentTool.Edit> clean = edits == null ? null : edits.stream()
 					.map(edit -> edit == null ? null : new ThreadDocumentTool.Edit(edit.before(), activeTurn.withoutMarks(edit.before(), edit.after()))).toList();
-			String result = documentRevision.revise(turn.threadId(), actorOf(turn), fileName, clean);
+			String result = documentRevision.revise(turn.threadId(), actorOf(turn), fileName, clean, seen);
 			if (result.startsWith(ThreadDocumentRevision.FAILED)) activeTurn.revisionFailures++;
 			else activeTurn.revisionResult = result;
 			return result;
@@ -1817,10 +1821,10 @@ public class ThreadMessageDispatcher {
 	 * 않게 한다. 기억을 찾을 수 없는 배포에는 붙이지 않는다.
 	 */
 	private SaveMemoryTool memoryTool(PendingTurn turn, UUID answerMsgId, BooleanSupplier ended, UnaryOperator<String> withoutMarks,
-			Consumer<List<ThreadMemoryService.Similar>> onSimilar) {
+			Consumer<List<ThreadMemoryService.Similar>> onSimilar, Supplier<SeenGrade> seen) {
 		if (memories == null || turn.labels() == null || !turn.earlierAgents().isEmpty() || !memories.enabled()) return null;
 		return new SaveMemoryTool(memories, turn.threadId(), actorOf(turn), turn.humanMsgId(), answerMsgId, turn.agent(), ended,
-				withoutMarks, onSimilar);
+				withoutMarks, onSimilar, seen);
 	}
 
 	/**
@@ -2769,14 +2773,16 @@ public class ThreadMessageDispatcher {
 		/** 저장된 기억을 이 답변이 본 것으로 남긴다. 도구가 아니라 프롬프트로 들어가 cite()로 넣지 않는다 — 문서 근거를 찾은 것으로 읽힌다. */
 		void recalled(MemoryRecall found) {
 			recall = found;
-			remember(found.memories().stream().collect(Collectors.toMap(MemoryRecall.Memory::id, MemoryRecall.Memory::fact)));
+			remember(found.memories(), MemoryRecall.Memory::id, MemoryRecall.Memory::fact, MemoryRecall.Memory::grade);
 		}
 
-		/** 모델에 문장(id → 문장)을 보인 기억. 웹 검색어로 나가지 않게 하고 이 답변의 등급에 넣는다. 모델에 넘기기 전에 부른다. */
-		private void remember(Map<UUID, String> facts) {
-			if (facts.isEmpty()) return;
-			see(SeenGrade.memories(facts.keySet()));
-			facts.values().forEach(webGuard::addEvidence);
+		/** 모델에 문장을 보인 기억. 웹 검색어로 나가지 않게 하고 이 답변의 등급에 넣는다. 모델에 넘기기 전에 부른다. */
+		private <M> void remember(List<M> shown, Function<M, UUID> id, Function<M, String> fact, Function<M, Grade> grade) {
+			// 등급 없는 기억이 있어 Collectors.toMap을 쓸 수 없다.
+			Map<UUID, Grade> grades = new HashMap<>();
+			shown.forEach(memory -> grades.put(id.apply(memory), grade.apply(memory)));
+			see(SeenGrade.memories(grades));
+			shown.forEach(memory -> webGuard.addEvidence(fact.apply(memory)));
 		}
 
 		/** 문서 근거를 우선하라는 지시가 저장된 기억과 다르다는 사실을 감추지 않게 한다. 기억이 없는 턴의 문구는 그대로다. */
@@ -2969,7 +2975,7 @@ public class ThreadMessageDispatcher {
 						.cache();
 			}
 			this.memory = memoryTool(turn, msgId, terminalClaimed::get, this::withoutMarks, similar ->
-					remember(similar.stream().collect(Collectors.toMap(ThreadMemoryService.Similar::id, ThreadMemoryService.Similar::fact))));
+					remember(similar, ThreadMemoryService.Similar::id, ThreadMemoryService.Similar::fact, ThreadMemoryService.Similar::grade), this::seen);
 			this.memoryAsked = memory != null && memories.asked(turn.threadId());
 			this.draft = draftTool(this, turn, terminalClaimed::get, this::withoutMarks);
 			this.answer = Msg.pendingAgent(this.msgId, turn.threadId(), this.seq, turn.humanMsgId());

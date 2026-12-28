@@ -217,7 +217,7 @@ class LlmChatStreamServiceTest {
 		LlmChatStreamService service = new LlmChatStreamService(ChatClient.builder(model), new CurrentTimeTool("Asia/Seoul"), mock(WebTools.class));
 		List<ChatMessage> messages = List.of(new ChatMessage("user", "기억해줘"));
 		SaveMemoryTool memory = new SaveMemoryTool(mock(ThreadMemoryService.class), UUID.randomUUID(), new CurrentActor(UUID.randomUUID(), "kc-1", "황정민"),
-				UUID.randomUUID(), UUID.randomUUID(), null, () -> true, text -> text, similar -> { });
+				UUID.randomUUID(), UUID.randomUUID(), null, () -> true, text -> text, similar -> { }, () -> SeenGrade.NONE);
 
 		service.streamChat(new ChatStreamRequest(UUID.randomUUID(), "test-model", messages, null, null, null, null, null, null, null, null, memory)).blockLast();
 		ToolCallback save = ((ToolCallingChatOptions) received.get().getOptions()).getToolCallbacks().stream()

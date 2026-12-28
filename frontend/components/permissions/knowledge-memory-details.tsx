@@ -1,26 +1,30 @@
 /********************************************************
  파일명 : knowledge-memory-details.tsx (components/permissions)
- 설 명 : 기억 한 건을 펼쳤을 때 보이는 것(이슈 #542) — 처리할 때 견줄 원문·비슷한 기억·서류철과, 쓰인 답변·대체 이력·변경 기록.
+ 설 명 : 기억 한 건을 펼쳤을 때 보이는 것(이슈 #542) — 처리할 때 견줄 원문·비슷한 기억·서류철과, 보안 등급의 근거(이슈 #545), 쓰인 답변·대체 이력·변경 기록.
  칸마다 따로 읽어, 하나를 못 읽어도 나머지를 보고 처리할 수 있다.
  *********************************************************/
 
 import Link from 'next/link';
-import { type ReactNode, useEffect, useState } from 'react';
+import { type ReactNode, useContext, useEffect, useState } from 'react';
 
+import { GradesContext, gradeName } from '@/components/grade-chip';
 import { Button } from '@/components/ui/button';
 import type { KnowledgeNode } from '@/lib/api/knowledge';
 import {
   type KnowledgeMemory,
   type MemoryEvent,
+  type MemoryGrounds,
   type MemoryStatus,
   type MemoryUses,
   type SourceMessage,
+  listMemoryGrounds,
   listMemoryHistory,
   listMemoryUses,
   listRelatedDocuments,
   listSimilarMemories,
   readMemorySource,
 } from '@/lib/api/knowledge-memories';
+import type { DocumentGrade, Grade } from '@/lib/api/thread-documents';
 import { withoutDisguising } from '@/lib/chat/visible-text';
 import { markLabel, timeOf } from '@/lib/knowledge/documents';
 import { cn } from '@/lib/utils';
@@ -46,6 +50,7 @@ export function MemoryDetails({
   revision: number;
 }) {
   const { id } = memory;
+  const { gradeNames } = useContext(GradesContext);
   return (
     <div className="flex flex-col gap-4 border-t pt-3">
       {waiting && (
@@ -109,6 +114,15 @@ export function MemoryDetails({
         </>
       )}
       <Part
+        title="보안 등급의 근거"
+        revision={revision}
+        load={() => listMemoryGrounds(tenantKey, id)}
+      >
+        {(grounds) => (
+          <Grounds grounds={grounds} grade={memory.grade} names={gradeNames} />
+        )}
+      </Part>
+      <Part
         title="쓰인 답변"
         revision={revision}
         load={() => listMemoryUses(tenantKey, id)}
@@ -148,6 +162,8 @@ export function MemoryDetails({
                     ? withoutDisguising(event.actorName ?? UNKNOWN)
                     : '시스템'}{' '}
                   · {describeEvent(event, nodes)}
+                  {event.after?.grade &&
+                    ` · 등급 ${gradeName(event.after.grade, gradeNames)}`}
                 </li>
               ))}
             </ol>
@@ -276,6 +292,77 @@ function SourceMessages({ messages }: { messages: SourceMessage[] }) {
         </li>
       ))}
     </ol>
+  );
+}
+
+const OTHER_GROUNDS: Record<MemoryGrounds['others'][number]['kind'], string> = {
+  HIDDEN_DOCUMENT: '볼 수 없는 방 문서',
+  MEMORY: '저장된 기억',
+  SKILL: '스킬',
+};
+
+/** 판정 전이라 기밀이 된 기억도 있어, 문서는 저장할 때와 지금의 등급을 함께 보인다. */
+function Grounds({
+  grounds: { documents, others, raised },
+  grade: memoryGrade,
+  names,
+}: {
+  grounds: MemoryGrounds;
+  grade: Grade | null;
+  names: Record<Grade, string>;
+}) {
+  if (memoryGrade === null)
+    return (
+      <p className="text-muted-foreground">
+        등급이 생기기 전에 저장해 근거를 알 수 없습니다. 답변의 등급을 정할 때는{' '}
+        {names.SECRET}(으)로 봅니다.
+      </p>
+    );
+  const higher = raised && (
+    <p className="text-muted-foreground">
+      저장할 때는 {names[memoryGrade]}(으)로 본 내용이 있었어요. 그 뒤 판정이
+      바뀌어도 기억의 등급은 그대로예요.
+    </p>
+  );
+  if (documents.length + others.length === 0)
+    return (
+      higher || (
+        <p className="text-muted-foreground">
+          저장하기 전에 본 문서나 기억이 없습니다.
+        </p>
+      )
+    );
+  const nameOf = (grade: DocumentGrade) => gradeName(grade, names);
+  return (
+    <>
+      {higher}
+      <ul className="flex max-h-60 flex-col gap-1 overflow-y-auto">
+        {documents.map((each, index) => (
+          // biome-ignore lint/suspicious/noArrayIndexKey: 서버가 문서 id를 주지 않고, 한 번 읽으면 바뀌지 않는다.
+          <li key={index}>
+            {each.title === null
+              ? '삭제된 문서'
+              : withoutDisguising(each.title)}
+            <Small>
+              {each.kind === 'THREAD_DOCUMENT' ? '방 문서' : '서류철'} · 저장할
+              때 {nameOf(each.saved)}
+              {each.now && ` · 지금 ${nameOf(each.now)}`}
+            </Small>
+          </li>
+        ))}
+        {others.map(({ kind, count, grade, now }) => (
+          <li key={kind}>
+            {OTHER_GROUNDS[kind]} {count.toLocaleString()}건
+            <Small>
+              가장 높은 등급{' '}
+              {now
+                ? `저장할 때 ${nameOf(grade)} · 지금 ${nameOf(now)}`
+                : nameOf(grade)}
+            </Small>
+          </li>
+        ))}
+      </ul>
+    </>
   );
 }
 

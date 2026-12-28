@@ -5,6 +5,8 @@ import com.onggijonggi.api.rag.KnowledgeSearch;
 import com.onggijonggi.api.rag.MemorySearcher;
 import com.onggijonggi.api.rag.RagUnavailableException;
 import com.onggijonggi.api.rag.SearchResult;
+import com.onggijonggi.common.document.DocumentGrade;
+import com.onggijonggi.common.document.Grade;
 import com.onggijonggi.common.knowledge.KnowledgeAuditEntry;
 import com.onggijonggi.common.knowledge.KnowledgeTargetKind;
 import java.sql.ResultSet;
@@ -12,6 +14,7 @@ import java.sql.SQLException;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -58,20 +61,23 @@ public class KnowledgeMemoryService {
 			+ " and p.wrk_node_id = m.wrk_node_id and p.status = 'REPLACED' and p.fact is not null as revives,"
 			+ " used.total as uses, used.last_at from knw_mem m join wrk_node n on n.id = m.wrk_node_id left join knw_mem p on p.id = m.prv_id"
 			+ " cross join lateral (select count(*) as total, max(created_at) as last_at from knw_mem_use where mem_id = m.id) used where m.tnn_id = ? and ";
-	private static final List<String> EVENT_VALUES = List.of("status", "nodeId", "replaces", "withoutReplacing");
+	private static final List<String> EVENT_VALUES = List.of("status", "nodeId", "replaces", "withoutReplacing", "grade");
 	private static final String NEWEST = " order by m.created_at desc, m.id desc";
 
 	private final JdbcTemplate jdbc;
 	private final ThreadMemoryService memories;
 	private final MemorySearcher searcher;
 	private final KnowledgeSearch documents;
+	private final DocumentGrades grades;
 	private final ObjectMapper json;
 
-	KnowledgeMemoryService(JdbcTemplate jdbc, ThreadMemoryService memories, MemorySearcher searcher, KnowledgeSearch documents, ObjectMapper json) {
+	KnowledgeMemoryService(JdbcTemplate jdbc, ThreadMemoryService memories, MemorySearcher searcher, KnowledgeSearch documents, DocumentGrades grades,
+			ObjectMapper json) {
 		this.jdbc = jdbc;
 		this.memories = memories;
 		this.searcher = searcher;
 		this.documents = documents;
+		this.grades = grades;
 		this.json = json;
 	}
 
@@ -193,6 +199,62 @@ public class KnowledgeMemoryService {
 				});
 	}
 
+	/**
+	 * 기억의 등급이 어디서 왔는지(#545). 그때 판정 전이라 기밀이 된 기억도 있어, 문서마다 저장할 때와 지금의 등급을 함께 준다. 방 문서의 제목은 관리자도 그
+	 * 방을 볼 수 있을 때만 있다.
+	 */
+	KnowledgeMemoriesView.Grounds grounds(String tenantKey, UUID id, CurrentActor viewer) {
+		UUID tenant = tenant(tenantKey);
+		requireMemory(tenant, id);
+		record Saved(String grade, String seen) {
+		}
+		Saved saved = jdbc.queryForObject("select grd, grd_json from knw_mem where id = ?",
+				(rs, row) -> new Saved(rs.getString("grd"), rs.getString("grd_json")), id);
+		if (saved.grade() == null) return new KnowledgeMemoriesView.Grounds(List.of(), List.of(), false);
+		SeenGrade seen = SeenGrade.fromJson(json, saved.seen());
+		record Found(UUID room, String title) {
+		}
+		// 지운 문서의 이름은 보이지 않는다.
+		Map<UUID, Found> threadDocuments = new HashMap<>();
+		jdbc.query("select id, thr_id, case when status <> 'DELETED' then file_name end as title from thr_doc where tnn_id = ? and id = any(?)",
+				rs -> { threadDocuments.put(rs.getObject("id", UUID.class), new Found(rs.getObject("thr_id", UUID.class), rs.getString("title"))); },
+				tenant, seen.docs().keySet().toArray(UUID[]::new));
+		Map<UUID, String> titles = new HashMap<>();
+		jdbc.query("select id, title from knw_doc where tnn_id = ? and id = any(?) and status <> 'DELETED'",
+				rs -> { titles.put(rs.getObject("id", UUID.class), rs.getString("title")); }, tenant, seen.knowledge().keySet().toArray(UUID[]::new));
+		Map<UUID, DocumentGrades.Row> threadGrades = grades.find(threadDocuments.keySet());
+		Map<UUID, Grade> knowledgeGrades = grades.knowledge(seen.knowledge().keySet());
+
+		List<KnowledgeMemoriesView.GroundDocument> shown = new ArrayList<>();
+		List<Grade> hidden = new ArrayList<>();
+		List<Grade> hiddenNow = new ArrayList<>();
+		Map<UUID, Boolean> visible = new HashMap<>();
+		seen.docs().forEach((document, then) -> {
+			Found found = threadDocuments.get(document);
+			Grade now = found == null ? null : threadGrades.get(document).grade().settled();
+			if (found != null && !visible.computeIfAbsent(found.room(), room -> memories.room(room, viewer).state() == MemorySource.RoomState.VISIBLE)) {
+				hidden.add(then);
+				hiddenNow.add(now);
+			} else shown.add(new KnowledgeMemoriesView.GroundDocument(KnowledgeMemoriesView.GroundKind.THREAD_DOCUMENT, found == null ? null : found.title(),
+					DocumentGrade.name(then), found == null ? null : DocumentGrade.name(now)));
+		});
+		seen.knowledge().forEach((document, then) -> shown.add(new KnowledgeMemoriesView.GroundDocument(KnowledgeMemoriesView.GroundKind.KNOWLEDGE_DOCUMENT,
+				titles.get(document), DocumentGrade.name(then), DocumentGrade.name(knowledgeGrades.get(document)))));
+		return new KnowledgeMemoriesView.Grounds(shown, Stream.of(group(KnowledgeMemoriesView.GroundKind.HIDDEN_DOCUMENT, hidden, highest(hiddenNow)),
+				group(KnowledgeMemoriesView.GroundKind.MEMORY, seen.memories().values(), null),
+				group(KnowledgeMemoriesView.GroundKind.SKILL, seen.skills().values(), null)).filter(group -> group.count() > 0).toList(),
+				seen.itemized().compareTo(Grade.valueOf(saved.grade())) < 0);
+	}
+
+	private static KnowledgeMemoriesView.GroundGroup group(KnowledgeMemoriesView.GroundKind kind, Collection<Grade> saved, String now) {
+		return new KnowledgeMemoriesView.GroundGroup(kind, saved.size(), highest(saved), now);
+	}
+
+	private static String highest(Collection<Grade> grades) {
+		return DocumentGrade.name(grades.contains(Grade.SECRET) ? Grade.SECRET : grades.contains(null) ? null
+				: grades.stream().reduce(Grade.NORMAL, Grade::max));
+	}
+
 	// ------------------------------------------------------------------ 영향과 이력
 
 	/** 이 기억이 쓰인 답변. 방의 제목은 관리자도 그 방을 볼 수 있을 때만 있다. 답변이나 방이 지워졌어도 센다. */
@@ -256,7 +318,7 @@ public class KnowledgeMemoryService {
 				instant(rs, "vld_from"), instant(rs, "vld_unt"), rs.getBoolean("waiting") ? instant(rs, "exp_at") : null,
 				rs.getBoolean("waiting") && rs.getBoolean("expiring"), rs.getObject("prv_id") != null, rs.getString("previous_fact"),
 				rs.getObject("previous_node_id", UUID.class), rs.getBoolean("revives"),
-				rs.getInt("uses"), instant(rs, "last_at")), args);
+				rs.getInt("uses"), instant(rs, "last_at"), rs.getString("grd") == null ? null : Grade.valueOf(rs.getString("grd"))), args);
 	}
 
 	/** 다른 회사의 것이거나 완전 삭제됐으면 404다. */

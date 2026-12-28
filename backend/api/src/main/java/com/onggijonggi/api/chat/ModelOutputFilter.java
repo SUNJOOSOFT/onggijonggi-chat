@@ -15,9 +15,10 @@ import tools.jackson.databind.json.JsonMapper;
  *               - 생각 채널 구간(THOUGHT_START ~ THOUGHT_END)은 지운다. 끝 표지가 아직 오지 않았으면 그 뒤는 모두 생각으로 본다.
  *               - 본문에 {"name": …, "arguments": {…}} 꼴의 도구 호출문이 있으면(설명 글이 앞뒤에 붙어도, 코드 펜스 안은 제외) 실행되지 않은 호출이다.
  *                 이미 저장된 그런 답변은 다음 문맥에서 뺀다 — 문맥에 남으면 모델이 그 형식을 따라 하며 점점 늘어난다.
- *               - 흉내 낸 이름표(이슈 #530) — 협업방 문맥의 이름표(SpeakerLabels)를 따라 답변 첫머리에 `[12/21 14:05 @FIN]`을 붙인 것. 지운다.
- *                 다른 전문가를 가리키는 `[@LAW의 답변]`은 답을 나눠 정리한 제목일 수 있고, 사람 이름의 이름표는 회의록 제목
- *                 (`[12/22 14:00 주간 회의]`)과 구별할 수 없어 둘 다 건드리지 않는다.
+ *               - 흉내 낸 이름표(이슈 #530) — 협업방 문맥의 이름표(SpeakerLabels)를 따라 답변 첫머리에 `[12/21 14:05 @FIN]`을 붙인 것. 지운다. 자기 이름이면
+ *                 시각 없이 날짜만 있는 `[12/21 @FIN]`도 지운다.
+ *                 다른 전문가를 가리키는 `[@LAW의 답변]`과 `[12/21 @LAW]`는 답을 나눠 정리한 제목일 수 있고, 사람 이름의 이름표는 회의록 제목
+ *                 (`[12/22 14:00 주간 회의]`)과 구별할 수 없어 건드리지 않는다.
  *                 이름표 아래에 붙는 기억 저장 표시(`[saveMemory로 저장: …]`, 이슈 #541)와 스킬 초안 표시(`[draftSkill로 만든 초안: …]`,
  *                 이슈 #540)도 첫머리에 있으면 지운다.
  *               - 대화 구간 읽기 도구를 쓴 답변의 메시지 번호 표시 `[[12]]`(이슈 #531). 지우고 번호는 출처로 바꾼다(ConversationMarks).
@@ -41,8 +42,8 @@ final class ModelOutputFilter {
 			.compile("\\{\\s*\"name\"\\s*:\\s*\"[\\w.:-]{1,64}\"\\s*,\\s*\"arguments\"\\s*:\\s*\\{");
 	/** 코드 펜스·인라인 코드 구간. 닫히지 않은 펜스는 끝까지다. 예시로 보여 주는 JSON은 호출문으로 보지 않는다. */
 	private static final Pattern CODE = Pattern.compile("```[\\s\\S]*?(?:```|$)|`[^`\\r\\n]*`");
-	/** SpeakerLabels가 AI 답에 붙이는 이름표(1 시각, 2 이름, 3 "의 답변"). 바로 뒤에 글이 붙은 `[…]에 따르면`은 본문이라 보지 않는다. */
-	private static final Pattern AGENT_LABEL = Pattern.compile("\\[((?:\\d{4}/)?\\d{2}/\\d{2} \\d{2}:\\d{2} )?@("
+	/** SpeakerLabels가 AI 답에 붙이는 이름표(1 시각, 2 이름, 3 "의 답변"). 모델이 시각을 빼고 날짜만 넣은 꼴도 본다. 바로 뒤에 글이 붙은 `[…]에 따르면`은 본문이라 보지 않는다. */
+	private static final Pattern AGENT_LABEL = Pattern.compile("\\[(?:(?:\\d{4}/)?\\d{2}/\\d{2} (\\d{2}:\\d{2} )?)?@("
 			+ Stream.concat(Stream.of(SpeakerLabels.nameOf(null)), Arrays.stream(Agent.values()).map(SpeakerLabels::nameOf))
 					.collect(Collectors.joining("|"))
 			+ ")(의 답변)?](?=\\s|\\z)");

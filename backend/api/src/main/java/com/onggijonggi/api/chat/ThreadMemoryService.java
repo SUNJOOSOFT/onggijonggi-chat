@@ -7,6 +7,7 @@ import com.onggijonggi.api.rag.RagUnavailableException;
 import com.onggijonggi.common.authz.WorkspaceNodeRepository;
 import com.onggijonggi.common.chat.domain.Thr;
 import com.onggijonggi.common.chat.domain.ThrKind;
+import com.onggijonggi.common.document.Grade;
 import com.onggijonggi.common.knowledge.KnowledgeActor;
 import com.onggijonggi.common.knowledge.KnowledgeAuditWriter;
 import com.onggijonggi.common.knowledge.KnowledgeChange;
@@ -57,12 +58,14 @@ import org.springframework.web.server.ResponseStatusException;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Scheduler;
 import reactor.core.scheduler.Schedulers;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * Class Name : ThreadMemoryService.java
  * Description : 협업방에서 남긴 기억(knw_mem, #541)의 저장·확정·반려·취소·고치기·옮기기·삭제·만료와 이의 요청(#542), 답변에 쓸
  *               기억 고르기. 기억의 상태는 여기서만 바꾼다. 정본은 DB이고 색인은 ETL이 따라간다.
  *               바꾸는 길은 모두 고객사 → (방) → 노드 → 기억 → 이의 요청 → 변경 기록 순서로 잠근다. 노드 행이 같은 노드의 저장·대체·취소를 줄 세운다.
+ *               기억의 등급(#545)은 저장할 때 한 번 정하고 뒤에 바꾸지 않는다. 고친 기억은 옛 기억의 등급을 잇는다.
  *               변경 기록과 서버 로그에 문장과 이유를 남기지 않는다. 기록에는 salt를 섞은 해시만 남는다.
  *               관리 화면의 조회는 KnowledgeMemoryService다.
  */
@@ -113,6 +116,8 @@ public class ThreadMemoryService {
 	private final WorkspaceNodeRepository nodes;
 	private final DirectManageAuthorizer managers;
 	private final MemorySearcher searcher;
+	private final DocumentGrades grades;
+	private final ObjectMapper json;
 	private final ZoneId zone;
 	private final Scheduler searches;
 	private final Duration recallTimeout;
@@ -120,7 +125,7 @@ public class ThreadMemoryService {
 	private final Map<UUID, Question> questions = new ConcurrentHashMap<>();
 
 	public ThreadMemoryService(JdbcTemplate jdbc, PlatformTransactionManager manager, KnowledgeAuditWriter audits, ThreadOutputService rooms,
-			WorkspaceNodeRepository nodes, DirectManageAuthorizer managers, MemorySearcher searcher,
+			WorkspaceNodeRepository nodes, DirectManageAuthorizer managers, MemorySearcher searcher, DocumentGrades grades, ObjectMapper json,
 			@Qualifier("ragSearchScheduler") Scheduler searches, @Value("${app.memory.recall.timeout:1s}") Duration recallTimeout,
 			@Value("${app.thread.ai.time-zone:Asia/Seoul}") String zone) {
 		this.jdbc = jdbc;
@@ -130,6 +135,8 @@ public class ThreadMemoryService {
 		this.nodes = nodes;
 		this.managers = managers;
 		this.searcher = searcher;
+		this.grades = grades;
+		this.json = json;
 		this.zone = ZoneId.of(zone);
 		this.searches = searches;
 		this.recallTimeout = recallTimeout;
@@ -144,9 +151,10 @@ public class ThreadMemoryService {
 	 * @param replaces 사용자가 대체하라고 한 기억의 id나 문장. 없으면 null
 	 * @param keepBoth 비슷한 기억이 있어도 따로 남기라고 했는가
 	 * @param ended 턴이 끝났는가. 비슷한 기억을 찾는 데 오래 걸릴 수 있어, 저장하기 직전에 한 번 더 본다
+	 * @param seen 저장을 부른 순간까지 그 답변이 본 것의 등급. 기억이 이것을 물려받는다(#545)
 	 */
 	record Save(UUID thread, CurrentActor actor, UUID key, UUID originMsg, UUID answerMsg, Agent called, boolean common, String fact,
-			LocalDate validFrom, String replaces, boolean keepBoth, Predicate<UUID> asked, BooleanSupplier ended) {
+			LocalDate validFrom, String replaces, boolean keepBoth, Predicate<UUID> asked, BooleanSupplier ended, SeenGrade seen) {
 
 		String mark() {
 			return common || called == null ? COMMON : called.key();
@@ -158,8 +166,8 @@ public class ThreadMemoryService {
 		}
 	}
 
-	/** 이미 있는 비슷한 기억. waiting이면 아직 승인을 기다리는 후보라 대체할 수 없다. */
-	record Similar(UUID id, String fact, LocalDate savedOn, boolean waiting) {
+	/** 이미 있는 비슷한 기억. waiting이면 아직 승인을 기다리는 후보라 대체할 수 없다. grade가 null이면 등급이 생기기 전에 저장한 것이다. */
+	record Similar(UUID id, String fact, LocalDate savedOn, boolean waiting, Grade grade) {
 	}
 
 	/** saved가 null이면 저장하지 않았고 similar에 이유가 있다. similarityChecked가 false면 비슷한 기억을 확인하지 못하고 저장했다. */
@@ -174,10 +182,15 @@ public class ThreadMemoryService {
 	}
 
 	private record Memory(UUID id, UUID tenant, UUID node, List<String> agents, String fact, String salt, String status, UUID thread, UUID user,
-			Instant createdAt, Instant validFrom, UUID previous, boolean edited, boolean live, boolean waiting) {
+			Instant createdAt, Instant validFrom, UUID previous, boolean edited, Grade grade, boolean live, boolean waiting) {
 
 		String hash() {
 			return hashOf(salt, fact);
+		}
+
+		/** 등급이 생기기 전에 저장했으면 기밀로 다룬다. */
+		Grade treatedAs() {
+			return grade == null ? Grade.SECRET : grade;
 		}
 	}
 
@@ -223,10 +236,11 @@ public class ThreadMemoryService {
 		String fact = clean(command.fact());
 		// 임베딩과 색인은 느릴 수 있어 잠금 밖에서 부른다. 찾은 기억이 그대로인지는 잠근 뒤 DB에서 다시 본다.
 		Nearby nearby = command.keepBoth() ? new Nearby(List.of(), true) : nearby(command, fact);
-		return applied(() -> save(command, fact, nearby));
+		SeenGrade seen = grades.resolve(command.seen());
+		return applied(() -> save(command, fact, nearby, seen));
 	}
 
-	private Outcome save(Save command, String fact, Nearby nearby) {
+	private Outcome save(Save command, String fact, Nearby nearby, SeenGrade seen) {
 		Thr thread = rooms.access(command.thread(), command.actor());
 		Node node = lockNode(thread.getWorkspaceNodeId());
 		KnowledgeRequest request = new KnowledgeRequest(thread.getTenantId(), command.key(), KnowledgeActor.user(command.actor().userId()),
@@ -253,19 +267,23 @@ public class ThreadMemoryService {
 			if (command.replaces() != null) throw new Refused("대체할 기억을 찾지 못했습니다. 이미 취소됐거나 대체됐을 수 있습니다.");
 		}
 
-		boolean confirmed = manages(command.actor(), node.id());
+		// 옛 문장을 고쳐 쓴 것이라 옛 기억의 등급도 함께 센다.
+		SeenGrade sources = old == null ? seen : seen.plus(SeenGrade.memories(Map.of(old.id(), old.treatedAs())));
+		Grade grade = sources.effective();
+		// 기밀 근거에서 나온 문장이 방을 넘어 퍼지기 전에 회사 관리자가 본다.
+		boolean confirmed = grade != Grade.SECRET && manages(command.actor(), node.id());
 		UUID id = UUID.randomUUID();
 		UUID approver = confirmed ? command.actor().userId() : null;
 		jdbc.update("""
 				insert into knw_mem(id, tnn_id, wrk_node_id, agn, fact, salt, status, thr_id, msg_id, ans_msg_id, user_id, call_agn,
-					apv_user_id, apv_at, vld_from, prv_id, exp_at)
-				values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, case when ? then now() end, coalesce(?::timestamptz, now()), ?,
+					apv_user_id, apv_at, vld_from, prv_id, grd, grd_json, exp_at)
+				values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, case when ? then now() end, coalesce(?::timestamptz, now()), ?, ?, ?::jsonb,
 					case when ? then null else now() + make_interval(days => ?) end)""",
 				id, thread.getTenantId(), node.id(), new String[] { command.mark() }, fact, salt(),
 				confirmed ? "CONFIRMED" : "CANDIDATE", command.thread(), command.originMsg(), command.answerMsg(), command.actor().userId(),
 				command.called() == null ? null : command.called().key(), approver, confirmed,
 				command.validFrom() == null ? null : command.validFrom().atStartOfDay(zone).toOffsetDateTime(),
-				old == null ? null : old.id(), confirmed, CANDIDATE_DAYS);
+				old == null ? null : old.id(), grade.name(), sources.toJson(json), confirmed, CANDIDATE_DAYS);
 		Memory saved = find(id);
 		List<Related> related = confirmed && old != null ? replace(old, saved, command.actor()) : List.of();
 
@@ -320,7 +338,7 @@ public class ThreadMemoryService {
 	}
 
 	private Similar similar(Memory memory) {
-		return new Similar(memory.id(), memory.fact(), LocalDate.ofInstant(memory.createdAt(), zone), memory.waiting());
+		return new Similar(memory.id(), memory.fact(), LocalDate.ofInstant(memory.createdAt(), zone), memory.waiting(), memory.grade());
 	}
 
 	/**
@@ -380,7 +398,7 @@ public class ThreadMemoryService {
 			Memory confirmed = find(id);
 			List<Related> related = old == null ? List.of() : replace(old, confirmed, approver);
 			Map<String, Object> before = values(candidate);
-			Map<String, Object> after = values(confirmed);
+			Map<String, Object> after = graded(values(confirmed), confirmed);
 			if (!node.equals(candidate.node())) {
 				before.put("nodeId", candidate.node().toString());
 				after.put("nodeId", node.toString());
@@ -528,8 +546,8 @@ public class ThreadMemoryService {
 	}
 
 	/**
-	 * 고친 문장으로 새 기억을 만들고 옛 기억을 끝낸다. 출처(방·원문·답변)는 옛 기억의 것이다 — 고친 글에는 원문이 없고, 등급(#545)도 그 답변에서
-	 * 온다. 저장한 사람은 고친 사람이다. 원래 요청한 사람으로 두면 그 사람이 정정을 취소할 수 있다.
+	 * 고친 문장으로 새 기억을 만들고 옛 기억을 끝낸다. 출처(방·원문·답변)는 옛 기억의 것이다 — 고친 글에는 원문이 없다. 등급(#545)도 옛 기억의 것을
+	 * 그대로 잇는다. 저장한 사람은 고친 사람이다. 원래 요청한 사람으로 두면 그 사람이 정정을 취소할 수 있다.
 	 */
 	private void rewrite(Memory old, KnowledgeRequest request, CurrentActor actor, String fact) {
 		if (!old.live() || fact.equals(old.fact())) throw ThreadDocumentException.memoryConflict();
@@ -537,8 +555,8 @@ public class ThreadMemoryService {
 		// 아직 시작하지 않은 사실을 고쳤으면 시작일도 그대로다.
 		jdbc.update("""
 				insert into knw_mem(id, tnn_id, wrk_node_id, agn, fact, salt, status, thr_id, msg_id, ans_msg_id, user_id, call_agn, apv_user_id,
-					apv_at, vld_from, prv_id)
-				select ?, tnn_id, wrk_node_id, agn, ?, ?, 'CONFIRMED', thr_id, msg_id, ans_msg_id, ?, call_agn, ?, now(), greatest(now(), vld_from), id
+					apv_at, vld_from, prv_id, grd, grd_json)
+				select ?, tnn_id, wrk_node_id, agn, ?, ?, 'CONFIRMED', thr_id, msg_id, ans_msg_id, ?, call_agn, ?, now(), greatest(now(), vld_from), id, grd, grd_json
 				from knw_mem where id = ?""", id, fact, salt(), actor.userId(), actor.userId(), old.id());
 		Memory next = find(id);
 		record(request, created(next, old), replace(old, next, actor));
@@ -598,12 +616,16 @@ public class ThreadMemoryService {
 		}
 	}
 
-	/** 노드의 관리자가 방에서 틀린 기억을 바로 거둔다. fact가 있으면 그 문장으로 대체한다. 그사이 권한이 없어졌으면 403이다. expected는 cancel, from은 withdraw와 같다. */
+	/**
+	 * 노드의 관리자가 방에서 틀린 기억을 바로 거둔다. fact가 있으면 그 문장으로 대체한다. 그사이 권한이 없어졌으면 403이다. 기밀로 다루는 기억의 새 문장은
+	 * 회사 관리자가 확인해야 해서 역시 403이다 — 화면은 이의 요청으로 보낸다(RoomMemoriesView.Action). expected는 cancel, from은 withdraw와 같다.
+	 */
 	void correct(UUID threadId, UUID id, UUID requestId, CurrentActor actor, String expected, UUID from, String fact) {
 		String text = fact == null ? null : text(fact);
 		applied(() -> {
 			Memory memory = lockInRoom(threadId, actor, id);
-			if (!manages(actor, memory.node())) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+			if (!manages(actor, memory.node()) || (text != null && memory.treatedAs() == Grade.SECRET))
+				throw new ResponseStatusException(HttpStatus.FORBIDDEN);
 			Map<String, Object> asked = Map.of("expectedStatus", expected, "expectedNodeId", from.toString());
 			KnowledgeRequest request = text == null ? cancelling(memory, requestId, actor, asked) : rewriting(memory, requestId, actor, asked);
 			if (text == null ? audits.replayed(request).isPresent() : rewritten(request, text)) return null;
@@ -722,12 +744,12 @@ public class ThreadMemoryService {
 						Memory memory = memory(rs, row);
 						Instant until = instant(rs, "vld_unt");
 						RoomMemoriesView.Action action = !memory.live() ? null
-								: managed.computeIfAbsent(memory.node(), node -> manages(viewer, node)) ? RoomMemoriesView.Action.DIRECT
-										: RoomMemoriesView.Action.OBJECT;
+								: !managed.computeIfAbsent(memory.node(), node -> manages(viewer, node)) ? RoomMemoriesView.Action.OBJECT
+										: memory.treatedAs() == Grade.SECRET ? RoomMemoriesView.Action.WITHDRAW : RoomMemoriesView.Action.DIRECT;
 						return new RoomMemoriesView.Usable(memory.id(), memory.node(), memory.agents().get(0), rs.getString("node_name"), memory.fact(),
 								day(memory.createdAt()), memory.validFrom().isAfter(Instant.now()) ? day(memory.validFrom()) : null,
 								until == null ? null : day(until), memory.status(), action,
-								action == RoomMemoriesView.Action.DIRECT ? rs.getString("revives") : null, rs.getBoolean("objected"));
+								action != null && action != RoomMemoriesView.Action.OBJECT ? rs.getString("revives") : null, rs.getBoolean("objected"));
 					}, viewer.userId(), threadId);
 			// 승인된 것은 다른 사람이 승인했을 때만 요청의 결과다. 관리자가 바로 저장한 것은 요청이 아니다.
 			List<RoomMemoriesView.Request> requests = jdbc.query("select m.*, n.name as node_name, m.status = 'CANDIDATE' and m.exp_at <= now() as overdue"
@@ -806,7 +828,7 @@ public class ThreadMemoryService {
 						return new Usable(rs.getObject("tnn_id", UUID.class), new MemoryRecall.Memory(rs.getObject("id", UUID.class),
 								rs.getString("fact"), ((String[]) rs.getArray("agn").getArray())[0], rs.getString("node_name"),
 								LocalDate.ofInstant(rs.getObject("created_at", OffsetDateTime.class).toInstant(), zone),
-								from.isAfter(now) ? LocalDate.ofInstant(from, zone) : null, 0),
+								from.isAfter(now) ? LocalDate.ofInstant(from, zone) : null, 0, grade(rs)),
 								rs.getBoolean("indexed"), rs.getBoolean("overdue"));
 					},
 					searcher.model(), INDEX_LAG.toSeconds(), thread, marks);
@@ -892,7 +914,7 @@ public class ThreadMemoryService {
 
 	private static MemoryView view(Memory memory, String nodeName, boolean mine) {
 		return new MemoryView(memory.id(), memory.agents().get(0), nodeName, memory.fact(), memory.status(),
-				mine && (memory.live() || memory.waiting()));
+				memory.grade() == Grade.SECRET, mine && (memory.live() || memory.waiting()));
 	}
 
 	// ------------------------------------------------------------------ 공통
@@ -938,7 +960,7 @@ public class ThreadMemoryService {
 	}
 
 	private static KnowledgeChange created(Memory saved, Memory replaced) {
-		Map<String, Object> after = values(saved);
+		Map<String, Object> after = graded(values(saved), saved);
 		after.put("agents", Set.copyOf(saved.agents()));
 		after.put("nodeId", saved.node().toString());
 		after.put("validFrom", saved.validFrom().toString());
@@ -953,6 +975,12 @@ public class ThreadMemoryService {
 
 	private static Map<String, Object> values(Memory memory) {
 		return new LinkedHashMap<>(Map.of("status", memory.status()));
+	}
+
+	/** 저장하고 승인한 기록에 등급을 남긴다. 요청의 값이 아니라 서버가 정한 값이라 요청 지문에는 넣지 않는다. */
+	private static Map<String, Object> graded(Map<String, Object> values, Memory memory) {
+		if (memory.grade() != null) values.put("grade", memory.grade().name());
+		return values;
 	}
 
 	private static KnowledgeRequest request(Memory memory, UUID key, KnowledgeActor actor, String action, Map<String, Object> asked) {
@@ -1007,7 +1035,12 @@ public class ThreadMemoryService {
 				List.of((String[]) rs.getArray("agn").getArray()), rs.getString("fact"), rs.getString("salt"), rs.getString("status"),
 				rs.getObject("thr_id", UUID.class), rs.getObject("user_id", UUID.class), rs.getObject("created_at", OffsetDateTime.class).toInstant(),
 				rs.getObject("vld_from", OffsetDateTime.class).toInstant(), rs.getObject("prv_id", UUID.class), rs.getBoolean("edt"),
-				rs.getBoolean("live"), rs.getBoolean("waiting"));
+				grade(rs), rs.getBoolean("live"), rs.getBoolean("waiting"));
+	}
+
+	private static Grade grade(ResultSet rs) throws SQLException {
+		String grade = rs.getString("grd");
+		return grade == null ? null : Grade.valueOf(grade);
 	}
 
 	/** 공백을 하나로 모아 저장한다. 그래서 같은 문장인지는 글자 그대로 비교하면 된다. */
