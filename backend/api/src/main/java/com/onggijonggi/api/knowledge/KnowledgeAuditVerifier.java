@@ -6,12 +6,15 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
+import reactor.core.scheduler.Schedulers;
 import tools.jackson.databind.ObjectMapper;
 
 /**
@@ -49,6 +52,8 @@ public class KnowledgeAuditVerifier {
 
 	private final JdbcTemplate jdbc;
 	private final ObjectMapper objectMapper;
+	/** 이 서버에서 검사가 도는 회사. */
+	private final Set<UUID> running = ConcurrentHashMap.newKeySet();
 
 	public KnowledgeAuditVerifier(JdbcTemplate jdbc, ObjectMapper objectMapper) {
 		this.jdbc = jdbc;
@@ -60,11 +65,32 @@ public class KnowledgeAuditVerifier {
 	public void verifyAll() {
 		// 기록 표도 함께 본다. 사슬 끝 행이 지워진 회사를 빠뜨리지 않는다.
 		for (UUID tenantId : jdbc.queryForList("select tnn_id from knw_adt_tail union select tnn_id from knw_adt", UUID.class)) {
-			try {
-				verify(tenantId);
-			} catch (RuntimeException failure) {
-				log.error("지식 변경 기록을 검사하지 못했다 tenantId={}", tenantId, failure);
-			}
+			if (running.add(tenantId)) run(tenantId);
+		}
+	}
+
+	/** 회사 하나의 검사를 배경에서 시작한다(지식 감사 화면의 [무결성 검사]). 이미 도는 중이면 새로 돌리지 않는다. */
+	public void start(UUID tenantId) {
+		if (!running.add(tenantId)) return;
+		try {
+			Schedulers.boundedElastic().schedule(() -> run(tenantId));
+		} catch (RuntimeException rejected) {
+			running.remove(tenantId);
+			throw rejected;
+		}
+	}
+
+	public boolean isRunning(UUID tenantId) {
+		return running.contains(tenantId);
+	}
+
+	private void run(UUID tenantId) {
+		try {
+			verify(tenantId);
+		} catch (RuntimeException failure) {
+			log.error("지식 변경 기록을 검사하지 못했다 tenantId={}", tenantId, failure);
+		} finally {
+			running.remove(tenantId);
 		}
 	}
 

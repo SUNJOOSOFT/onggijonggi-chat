@@ -56,7 +56,7 @@ const TENANTS_PATH = '/api/platform/agents/tenants';
 const tenantPath = (tenantKey: string) =>
   `${TENANTS_PATH}/${encodeURIComponent(tenantKey)}`;
 
-/** 플랫폼 관리자만 읽을 수 있고 권한 기능이 꺼진 배포에도 있어, 사이드바가 관리 메뉴를 보일지도 이것으로 정한다(이슈 #538). */
+/** 플랫폼 관리자만 읽을 수 있고 권한 기능이 꺼진 배포에도 있다. */
 export const listAgentTenants = () => rbacRequest<AgentTenant[]>(TENANTS_PATH);
 
 export const fetchAgentInstructions = (tenantKey: string) =>

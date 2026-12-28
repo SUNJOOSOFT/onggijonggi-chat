@@ -128,6 +128,8 @@ function describeEvent(
       return `등급 낮춤${grades()}`;
     case 'ACCEPTED':
       return `AI 판정을 받아들임(${recordedGrade(after, gradeNames)})`;
+    case 'REVIEWED':
+      return '확인함(지식 감사)';
     default:
       return action;
   }

@@ -76,6 +76,8 @@ public class SecurityConfig {
 				.authorizeExchange(exchange -> exchange
 						.pathMatchers(HttpMethod.OPTIONS).permitAll()
 						.pathMatchers("/actuator/health").permitAll()
+						// 지식 감사자(#546)에게 여는 것은 이 경로뿐이다. 아래 줄보다 먼저 와야 한다.
+						.pathMatchers("/api/platform/knowledge-audit/**").access(activeWithRole("PLATFORM_ADMIN", "KNOWLEDGE_AUDITOR"))
 						.pathMatchers("/api/platform/**").access(activeWithRole("PLATFORM_ADMIN"))
 						.pathMatchers("/api/**").hasRole("USER")
 						.anyExchange().denyAll())
@@ -90,10 +92,10 @@ public class SecurityConfig {
 				.build();
 	}
 
-	/** 관리 API의 문. 토큰은 만료될 때까지 역할을 들고 있어, 그사이 비활성이 된 계정은 역할이 맞아도 거절한다. */
-	private ReactiveAuthorizationManager<AuthorizationContext> activeWithRole(String role) {
-		ReactiveAuthorizationManager<AuthorizationContext> hasRole = AuthorityReactiveAuthorizationManager.hasRole(role);
-		return (authentication, context) -> hasRole.authorize(authentication, context)
+	/** 관리 API의 문. 역할은 하나만 맞으면 된다. 토큰은 만료될 때까지 역할을 들고 있어, 그사이 비활성이 된 계정은 역할이 맞아도 거절한다. */
+	private ReactiveAuthorizationManager<AuthorizationContext> activeWithRole(String... roles) {
+		ReactiveAuthorizationManager<AuthorizationContext> hasAnyRole = AuthorityReactiveAuthorizationManager.hasAnyRole(roles);
+		return (authentication, context) -> hasAnyRole.authorize(authentication, context)
 				.filter(AuthorizationResult::isGranted)
 				.flatMap(granted -> authentication.cast(JwtAuthenticationToken.class))
 				.flatMap(token -> userIdentityService.isDeactivated(token.getToken().getSubject()))

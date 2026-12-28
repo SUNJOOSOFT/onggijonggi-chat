@@ -53,8 +53,18 @@ public class ThreadSourceStorage {
 	}
 
 	public byte[] read(UUID tenant, UUID thread, UUID document, String digest, UUID attempt) {
+		return read(client, tenant, thread, document, digest, attempt);
+	}
+
+	/** 서류철 원본. 방 문서와 크기 상한이 다르고, 저장 시도가 없다. */
+	byte[] readKnowledge(UUID tenant, UUID document, UUID version, String digest, int maxBytes) {
+		return read(client.mutate().codecs(config -> config.defaultCodecs().maxInMemorySize(maxBytes)).build(), tenant, document, version,
+				digest, null);
+	}
+
+	private byte[] read(WebClient from, UUID tenant, UUID thread, UUID document, String digest, UUID attempt) {
 		try {
-			byte[] content = client.get().uri(path(thread, document, digest))
+			byte[] content = from.get().uri(path(thread, document, digest))
 					.headers(headers -> { if (attempt != null) headers.set(ThreadSourcePaths.ATTEMPT_HEADER, attempt.toString()); })
 					.header(ThreadSourcePaths.API_KEY_HEADER, apiKey).header(ThreadSourcePaths.TENANT_HEADER, tenant.toString())
 					.retrieve().bodyToMono(byte[].class).block(Duration.ofSeconds(60));

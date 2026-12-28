@@ -9,7 +9,6 @@ import com.onggijonggi.common.knowledge.KnowledgeChange;
 import com.onggijonggi.common.knowledge.KnowledgeRequest;
 import com.onggijonggi.common.knowledge.KnowledgeTargetKind;
 import java.time.Duration;
-import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -96,11 +95,12 @@ public class KnowledgeTagStore {
 	private void recordRaise(RunStore.Job target, KnowledgeGrade before, KnowledgeGrade after) {
 		Grade raised = after.settled();
 		if (raised.compareTo(before.known()) <= 0) return;
-		Map<String, Object> values = KnowledgeGrade.recorded(raised, after.picked());
+		int version = jdbc.queryForObject("select ver_seq from knw_doc_ver where id = ?", Integer.class, target.document());
 		audits.record(new KnowledgeRequest(target.tenant(), UUID.randomUUID(), KnowledgeActor.system(KnowledgeActor.Source.ETL),
-				KnowledgeTargetKind.GRADE, target.thread(), "RAISED", null, values),
+				KnowledgeTargetKind.GRADE, target.thread(), "RAISED", null, KnowledgeGrade.requested(raised, after.picked())),
 				new KnowledgeChange(target.thread(), jdbc.queryForObject("select wrk_node_id from knw_doc where id = ?", UUID.class, target.thread()),
-						KnowledgeGrade.recorded(before.known(), before.picked()), values, null, null));
+						KnowledgeGrade.recorded(before.known(), before.picked(), version),
+						KnowledgeGrade.recorded(raised, after.picked(), version), null, null));
 	}
 
 	/**

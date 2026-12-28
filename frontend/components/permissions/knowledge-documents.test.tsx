@@ -1095,6 +1095,14 @@ describe('버전과 이력', () => {
         before: { version: 1 },
         after: { version: 2 },
       },
+      {
+        ...event,
+        seq: 0,
+        action: 'REVIEWED',
+        actorName: '감사자',
+        before: null,
+        after: { reviewedSeq: 1 },
+      },
     ]);
     await open();
     click('버전과 이력');
@@ -1119,6 +1127,7 @@ describe('버전과 이력', () => {
       expect.stringContaining(
         '이름을 알 수 없는 관리자 · 새 버전 올림(v1 → v2)',
       ),
+      expect.stringContaining('감사자 · 확인함(지식 감사)'),
     ]);
 
     has(item({ updatedAt: '2026-12-28T02:00:00Z' }));

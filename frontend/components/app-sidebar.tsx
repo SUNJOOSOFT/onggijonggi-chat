@@ -42,9 +42,9 @@ import {
   useSidebar,
 } from '@/components/ui/sidebar';
 import { fetchChatSessions } from '@/lib/api/chat';
-import { listAgentTenants } from '@/lib/api/agents';
-import { managementAccess } from '@/lib/api/rbac-management';
+import { fetchAuditTenants } from '@/lib/api/knowledge-audit';
 import { useRateLimit, useRateLimitRecovery } from '@/lib/api/rate-limit';
+import { managementAccess } from '@/lib/api/rbac-management';
 import {
   deleteChatSession,
   pathAfterDeleting,
@@ -123,13 +123,16 @@ export function AppSidebar({
     };
   }, []);
 
-  // 전문가 지식 관리는 권한 기능이 꺼진 배포에서도 쓴다(이슈 #538). 그래서 위의 판정과 따로, 플랫폼 관리자만 읽을 수 있고 늘 있는 API로 묻는다.
-  const [platformAdmin, setPlatformAdmin] = useState(false);
+  // 지식 화면 둘은 권한 기능이 꺼진 배포에서도 쓴다(이슈 #538·#546). 그래서 위의 판정과 따로, 플랫폼 관리자와 지식 감사자만 읽을 수
+  // 있고 늘 있는 API로 묻는다. 고치는 화면(전문가 지식 관리)은 플랫폼 관리자에게만 보인다.
+  const [knowledgeAccess, setKnowledgeAccess] = useState<
+    'manage' | 'audit' | null
+  >(null);
   useEffect(() => {
     let alive = true;
-    listAgentTenants().then(
-      () => {
-        if (alive) setPlatformAdmin(true);
+    fetchAuditTenants().then(
+      ({ manages }) => {
+        if (alive) setKnowledgeAccess(manages ? 'manage' : 'audit');
       },
       () => undefined,
     );
@@ -276,7 +279,7 @@ export function AppSidebar({
                   </SidebarMenuButton>
                 </SidebarMenuItem>
               )}
-              {platformAdmin && (
+              {knowledgeAccess === 'manage' && (
                 <SidebarMenuItem>
                   <SidebarMenuButton asChild>
                     <Link
@@ -286,6 +289,20 @@ export function AppSidebar({
                       }}
                     >
                       전문가 지식 관리
+                    </Link>
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
+              )}
+              {knowledgeAccess !== null && (
+                <SidebarMenuItem>
+                  <SidebarMenuButton asChild>
+                    <Link
+                      href="/admin/knowledge-audit"
+                      onClick={() => {
+                        setOpenMobile(false);
+                      }}
+                    >
+                      지식 감사
                     </Link>
                   </SidebarMenuButton>
                 </SidebarMenuItem>

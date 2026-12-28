@@ -1,0 +1,143 @@
+/********************************************************
+ 파일명 : audit.test.ts (lib/knowledge)
+ 설 명 : 지식 감사 화면(이슈 #546)이 기록의 값을 사람 말로 바꾸는 규칙 — 조직 · 전문가 · 등급의 이름, 모르는 값을 그대로 보이는 것.
+ *********************************************************/
+
+import { describe, expect, it } from 'vitest';
+
+import type { AuditOptions } from '@/lib/api/knowledge-audit';
+import {
+  actionLabel,
+  actorLabel,
+  changedFields,
+  nodeLabel,
+  targetLabel,
+} from './audit';
+
+const options: AuditOptions = {
+  nodes: [
+    { id: 'top', parentId: null, name: '경영본부', active: true },
+    { id: 'fin', parentId: 'top', name: '재무팀', active: false },
+  ],
+  people: [],
+  gradeNames: { NORMAL: '공개', INTERNAL: '사내', SECRET: '비밀' },
+};
+
+describe('바뀐 칸', () => {
+  it('조직과 전문가와 등급을 이름으로 보이고, 같은 칸은 뺀다', () => {
+    expect(
+      changedFields(
+        {
+          before: {
+            nodeId: 'top',
+            agents: ['common', 'fin'],
+            grade: 'PENDING',
+            version: 1,
+            agent: 'fin',
+          },
+          after: {
+            nodeId: 'fin',
+            agents: ['law'],
+            grade: 'SECRET',
+            version: 2,
+            agent: 'fin',
+          },
+        },
+        options,
+      ),
+    ).toEqual([
+      { field: '조직', label: '경영본부 → 경영본부 › 재무팀(비활성)' },
+      { field: '전문가 표시', label: '공통 · FIN → LAW' },
+      { field: '등급', label: '판정 전 → 비밀' },
+      { field: '버전', label: 'v1 → v2' },
+    ]);
+  });
+
+  it('모르는 칸과 값은 이름과 값을 그대로 보인다', () => {
+    expect(
+      changedFields(
+        {
+          before: null,
+          after: {
+            until: '2027-01-01',
+            grade: 'TOP',
+            agents: 'fin',
+            extra: { a: [1] },
+            toString: 3,
+          },
+        },
+        options,
+      ),
+    ).toEqual([
+      { field: 'until', label: '2027-01-01' },
+      { field: '등급', label: 'TOP' },
+      { field: '전문가 표시', label: 'fin' },
+      { field: 'extra', label: '{"a":[1]}' },
+      { field: 'toString', label: '3' },
+    ]);
+  });
+
+  it('서류철의 등급은 고른 등급과 최종 등급을 이름으로 보인다', () => {
+    const of = 'KNOWLEDGE_DOCUMENT';
+    expect(
+      changedFields(
+        {
+          before: { of, grade: 'PENDING', picked: 'NORMAL' },
+          after: { of, grade: 'SECRET', picked: 'SECRET' },
+        },
+        options,
+      ),
+    ).toEqual([
+      { field: '등급', label: '판정 전 → 비밀' },
+      { field: '고른 등급', label: '공개 → 비밀' },
+    ]);
+  });
+
+  it('스킬과 기억의 상태를 사람 말로 보인다', () => {
+    expect(
+      changedFields(
+        { before: { status: 'ACTIVE' }, after: { status: 'DISABLED' } },
+        options,
+      ),
+    ).toEqual([{ field: '상태', label: '사용 중 → 사용 안 함' }]);
+  });
+
+  it('역할 설명을 비우면 기본 설명으로 보인다', () => {
+    expect(
+      changedFields(
+        { before: { role: '자금 검토' }, after: { role: null } },
+        options,
+      ),
+    ).toEqual([{ field: '역할 설명', label: '자금 검토 → 기본 설명' }]);
+  });
+});
+
+it('무엇을 누가 어떻게 바꿨는지 보인다', () => {
+  expect(targetLabel({ kind: 'INSTRUCTION', title: 'fin' })).toBe('FIN 지침');
+  expect(targetLabel({ kind: 'INSTRUCTION', title: 'hr' })).toBe('hr 지침');
+  expect(targetLabel({ kind: 'FOLDER', title: '예산' })).toBe('서류철 "예산"');
+  expect(targetLabel({ kind: 'GRADE', title: null })).toBe('방 문서의 등급');
+  expect(targetLabel({ kind: 'GRADE', title: '예산' })).toBe(
+    '서류철 "예산"의 등급',
+  );
+  expect(targetLabel({ kind: 'SKILL', title: '주간 보고' })).toBe(
+    '스킬 "주간 보고"',
+  );
+  expect(targetLabel({ kind: 'MEMORY', title: null })).toBe('기억');
+  expect(targetLabel({ kind: 'NEW_KIND', title: null })).toBe('NEW_KIND');
+
+  const label = (kind: string, action: string) =>
+    actionLabel({ kind, action, after: { reviewedSeq: 7 } });
+  expect(label('FOLDER', 'REVIEWED')).toBe('확인함(기록 7번)');
+  expect(label('INSTRUCTION', 'RESTORED')).toBe('이전 버전으로 되돌림');
+  expect(label('MEMORY', 'RESTORED')).toBe('다시 확정');
+  expect(label('MEMORY', 'NEW_ACTION')).toBe('NEW_ACTION');
+
+  expect(actorLabel({ actorName: null, source: 'ETL' })).toBe(
+    '시스템(문서 처리)',
+  );
+  expect(actorLabel({ actorName: null, source: null })).toBe(
+    '이름을 알 수 없는 사람',
+  );
+  expect(nodeLabel(options.nodes, 'gone')).toBe('알 수 없는 조직');
+});

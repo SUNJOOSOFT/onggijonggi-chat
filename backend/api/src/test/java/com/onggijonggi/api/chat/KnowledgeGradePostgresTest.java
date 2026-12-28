@@ -24,8 +24,11 @@ import com.onggijonggi.common.chat.persistence.ThrMbrRepository;
 import com.onggijonggi.common.chat.persistence.ThrRepository;
 import com.onggijonggi.common.document.Grade;
 import com.onggijonggi.common.document.KnowledgeGrade.Block;
+import com.onggijonggi.common.knowledge.KnowledgeActor;
 import com.onggijonggi.common.knowledge.KnowledgeAuditWriter;
+import com.onggijonggi.common.knowledge.KnowledgeRequest;
 import com.onggijonggi.common.knowledge.KnowledgeRequestConflictException;
+import com.onggijonggi.common.knowledge.KnowledgeTargetKind;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -332,6 +335,28 @@ class KnowledgeGradePostgresTest {
 		assertThatThrownBy(() -> service.changeGrade(tenantKey, document, admin,
 				change(lower.requestId(), NORMAL, lower.version(), "INTERNAL", INTERNAL, "INTERNAL", "다른 이유")))
 				.isInstanceOf(KnowledgeRequestConflictException.class);
+	}
+
+	/** 기록에는 그때의 버전이 남지만 요청 지문에는 들어가지 않는다. 버전을 남기기 전에 만든 지문도 그대로 통한다. */
+	@Test void theRecordKeepsTheVersionButTheRequestStaysTheSame() {
+		UUID document = register(sales, INTERNAL);
+		finish(document);
+		judge(document, INTERNAL);
+		var lower = change(UUID.randomUUID(), NORMAL, current(document), "INTERNAL", INTERNAL, "INTERNAL", "공개된 자료");
+		service.changeGrade(tenantKey, document, admin, lower);
+
+		KnowledgeDocumentView.Event event = service.history(tenantKey, document).get(0);
+		assertThat(List.of(event.before(), event.after())).extracting(value -> value.get("version").asInt()).containsExactly(1, 1);
+		Map<String, Object> values = Map.of("of", "KNOWLEDGE_DOCUMENT", "grade", "NORMAL", "picked", "INTERNAL", "version",
+				lower.version().toString(), "expected", "INTERNAL", "expectedJudged", "INTERNAL");
+		UUID tenant = jdbc.queryForObject("select tnn_id from knw_doc where id = ?", UUID.class, document);
+		assertThat(audits.replayed(new KnowledgeRequest(tenant, lower.requestId(), KnowledgeActor.user(admin.userId()), KnowledgeTargetKind.GRADE,
+				document, "LOWERED", "공개된 자료", values))).isPresent();
+
+		service.replace(tenantKey, document, admin, UUID.randomUUID(), "새.txt", unique());
+		finish(document);
+		service.changeGrade(tenantKey, document, admin, lower);
+		assertThat(actions(document)).as("새 버전이 올라온 뒤의 재전송").filteredOn("LOWERED"::equals).hasSize(1);
 	}
 
 	@Test void theHistoryShowsWhoChangedTheGradeAndWhy() {

@@ -7,16 +7,17 @@
  *********************************************************/
 
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
-import { type KeyboardEvent, useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { SidebarToggle } from '@/components/sidebar-toggle';
 import { Button } from '@/components/ui/button';
 import { type AgentTenant, listAgentTenants } from '@/lib/api/agents';
-import { cn } from '@/lib/utils';
 import { AgentInstructions, type MarkDirty } from './agent-instructions-admin';
 import { KnowledgeDocuments } from './knowledge-documents';
 import { KnowledgeSkills } from './knowledge-skills';
-import { fieldClass, messageOf } from './management-controls';
+import { messageOf } from './management-controls';
+import { TabList, tabPanel } from './tab-list';
+import { TenantSelect } from './tenant-select';
 
 const LEAVE_QUESTION =
   '저장하지 않은 글이 있어요. 저장하지 않고 이동할까요? 쓰던 글은 사라집니다.';
@@ -38,7 +39,10 @@ export function KnowledgeAdmin() {
   useLeaveGuard(dirty);
   const router = useRouter();
   const pathname = usePathname();
-  const requested = useSearchParams().get('tab');
+  const address = useSearchParams();
+  const requested = address.get('tab');
+  /** 지식 감사 화면(이슈 #546)에서 넘어올 때 보던 회사. */
+  const from = useRef(address.get('tenant'));
   const tab: Tab =
     TABS.find(({ key }) => key === requested)?.key ?? TABS[0].key;
   const tenant = tenants?.find(({ key }) => key === tenantKey);
@@ -51,7 +55,10 @@ export function KnowledgeAdmin() {
       .then((values) => {
         if (!alive) return;
         setTenants(values);
-        setTenantKey(values[0]?.key ?? '');
+        setTenantKey(
+          (values.find(({ key }) => key === from.current) ?? values[0])?.key ??
+            '',
+        );
       })
       .catch((reason) => {
         if (alive)
@@ -68,15 +75,6 @@ export function KnowledgeAdmin() {
     if (next === tab || !mayLeave()) return false;
     router.replace(`${pathname}?tab=${next}`, { scroll: false });
     return true;
-  }
-  /** 좌우 화살표로 탭을 옮긴다(WAI-ARIA 탭 패턴). */
-  function moveTab(event: KeyboardEvent<HTMLDivElement>) {
-    const step = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
-    if (!step) return;
-    event.preventDefault();
-    const index = TABS.findIndex(({ key }) => key === tab);
-    const next = TABS[(index + step + TABS.length) % TABS.length].key;
-    if (open(next)) document.getElementById(`knowledge-tab-${next}`)?.focus();
   }
 
   return (
@@ -98,53 +96,22 @@ export function KnowledgeAdmin() {
         {tenants?.length === 0 && <p>활성 상태인 회사가 없습니다.</p>}
         {tenants && tenant && (
           <>
-            <label className="text-sm">
-              회사{' '}
-              <select
-                className={fieldClass}
-                value={tenantKey}
-                onChange={(event) => {
-                  if (mayLeave()) setTenantKey(event.target.value);
-                }}
-              >
-                {tenants.map(({ key, name }) => (
-                  <option key={key} value={key}>
-                    {name} ({key})
-                  </option>
-                ))}
-              </select>
-            </label>
+            <TenantSelect
+              tenants={tenants}
+              value={tenantKey}
+              onChange={(key) => {
+                if (mayLeave()) setTenantKey(key);
+              }}
+            />
+            <TabList
+              id="knowledge"
+              label="전문가 지식 구분"
+              tabs={TABS}
+              selected={tab}
+              onOpen={open}
+            />
             <div
-              role="tablist"
-              aria-label="전문가 지식 구분"
-              className="flex shrink-0 gap-1 border-b"
-              onKeyDown={moveTab}
-            >
-              {TABS.map(({ key, label }) => (
-                <button
-                  key={key}
-                  type="button"
-                  role="tab"
-                  id={`knowledge-tab-${key}`}
-                  aria-selected={key === tab}
-                  aria-controls="knowledge-tabpanel"
-                  tabIndex={key === tab ? 0 : -1}
-                  onClick={() => open(key)}
-                  className={cn(
-                    '-mb-px border-b-2 px-3 py-2 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-                    key === tab
-                      ? 'border-primary text-foreground'
-                      : 'border-transparent text-muted-foreground hover:text-foreground',
-                  )}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-            <div
-              role="tabpanel"
-              id="knowledge-tabpanel"
-              aria-labelledby={`knowledge-tab-${tab}`}
+              {...tabPanel('knowledge', tab)}
               className="flex flex-col gap-5"
             >
               {tab === 'instructions' && (

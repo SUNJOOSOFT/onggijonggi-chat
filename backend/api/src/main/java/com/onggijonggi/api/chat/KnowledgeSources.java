@@ -9,6 +9,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
+import org.springframework.util.unit.DataSize;
 
 /**
  * Class Name : KnowledgeSources.java
@@ -22,11 +23,13 @@ class KnowledgeSources {
 	private static final Logger log = LoggerFactory.getLogger(KnowledgeSources.class);
 	private final JdbcTemplate jdbc;
 	private final ThreadSourceStorage storage;
+	private final int maxFileBytes;
 	@Value("${app.document.cleanup-enabled:true}") private boolean cleanupEnabled;
 
-	KnowledgeSources(JdbcTemplate jdbc, ThreadSourceStorage storage) {
+	KnowledgeSources(JdbcTemplate jdbc, ThreadSourceStorage storage, @Value("${app.knowledge.max-file-size}") DataSize maxFileSize) {
 		this.jdbc = jdbc;
 		this.storage = storage;
+		this.maxFileBytes = Math.toIntExact(maxFileSize.toBytes());
 	}
 
 	record Reserved(UUID tenant, UUID document, UUID version, String hash, Instant expiresAt) { }
@@ -45,6 +48,14 @@ class KnowledgeSources {
 	/** 원본 통신이라 트랜잭션 밖에서 부른다. */
 	void save(Reserved reserved, byte[] content) {
 		storage.save(reserved.tenant(), reserved.document(), reserved.version(), reserved.hash(), content, reserved.expiresAt(), null);
+	}
+
+	/** 보관된 원본. 삭제된 문서인지는 부르는 쪽이 본다. */
+	byte[] read(UUID tenant, UUID document, UUID version, String hash) {
+		byte[] content = storage.readKnowledge(tenant, document, version, hash, maxFileBytes);
+		if (!ThreadDocumentService.digest(content).equals(hash))
+			throw ThreadDocumentException.storageUnavailable(new IllegalStateException("서류철 원본 digest 불일치: " + version));
+		return content;
 	}
 
 	/** 등록을 확정하는 트랜잭션에서 정리 참조를 뺀다. 정리가 먼저 집어 갔으면 원본이 없을 수 있어 등록을 되돌린다. */
