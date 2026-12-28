@@ -65,6 +65,7 @@
 | `denied` | 거부됨 |
 | `dim` | 차원 |
 | `direct` | 1:1 |
+| `description` | 설명 |
 | `document` | 문서 |
 | `embedding` | 임베딩 |
 | `end` | 종료 |
@@ -90,6 +91,7 @@
 | `keyword` | 핵심어 |
 | `kind` | 종류 |
 | `knowledge` | 지식 |
+| `label` | 화면용 이름 |
 | `last` | 마지막 |
 | `location` | 위치 |
 | `locked` | 잠김 |
@@ -110,6 +112,7 @@
 | `pinned` | 고정됨 |
 | `previous` | 직전 |
 | `size` | 크기 |
+| `skill` | 스킬 |
 | `question` | 질문 |
 | `rank` | 직급 |
 | `read` | 읽음 |

@@ -15,7 +15,8 @@ import tools.jackson.databind.ObjectMapper;
  * @param model        답을 요청한 모델(게이트웨이에 등록된 이름)
  * @param baseVersion  전문가 기본판 버전(본문 SHA-256). 기본판이 없는 `@AI`와 1:1은 null이다.
  * @param instructions 들어간 회사 지침의 칸별 버전. 지침이 없었으면 빈 값이고, 읽지 못했거나 읽기 전에 끝났으면 null이다.
- * @param skills       불러온 스킬의 이름과 버전, 부른 순서대로(이슈 #539). 내장 스킬의 버전은 본문 SHA-256이다. 하나도 없으면 칸을 뺀다.
+ * @param skills       불러온 스킬의 이름과 버전, 부른 순서대로(이슈 #539). 내장 스킬의 버전은 본문 SHA-256이고,
+ *                     조직 스킬(이슈 #540)은 `<스킬 id>:<버전 번호>`다. 하나도 없으면 칸을 뺀다.
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
 record AnswerTrace(Agent agent, String model, String baseVersion, Map<String, Integer> instructions,

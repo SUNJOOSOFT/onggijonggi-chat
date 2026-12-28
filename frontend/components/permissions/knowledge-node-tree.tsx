@@ -1,13 +1,17 @@
 /********************************************************
  파일명 : knowledge-node-tree.tsx (components/permissions)
- 설 명 : 서류철을 붙일 조직의 트리(이슈 #538). [서류철] 탭의 왼쪽 목록과 "옮기기" 창이 함께 쓴다. 조직마다 바로 붙은 서류철 수를
- 보여, 하위 조직에 붙은 문서가 어디 있는지 알 수 있다.
+ 설 명 : 서류철과 스킬을 붙일 조직의 트리(이슈 #538·#540). 두 탭의 왼쪽 목록과 "옮기기" 창이 함께 쓴다. 조직마다 바로 붙은 것의
+ 수를 보여, 하위 조직에 붙은 것이 어디 있는지 알 수 있다.
  *********************************************************/
 
 import type { KnowledgeNode } from '@/lib/api/knowledge';
 import { cn } from '@/lib/utils';
 
+/** 조직에 붙이는 것. 트리의 숫자는 이것을 센다. */
+export type KnowledgeNoun = '서류철' | '스킬';
+
 export function NodeTree({
+  noun,
   nodes,
   parentId = null,
   selected,
@@ -15,10 +19,11 @@ export function NodeTree({
   label,
   onSelect,
 }: {
+  noun: KnowledgeNoun;
   nodes: readonly KnowledgeNode[];
   parentId?: string | null;
   selected: string | null;
-  /** 고를 수 없는 조직(문서가 이미 붙어 있는 곳). */
+  /** 고를 수 없는 조직(이미 붙어 있는 곳). */
   disabled?: string;
   label?: string;
   onSelect: (id: string) => void;
@@ -50,11 +55,12 @@ export function NodeTree({
               )}
             </span>
             <span className="tabular-nums text-xs text-muted-foreground">
-              <span className="sr-only">서류철 </span>
-              {node.documentCount}
+              <span className="sr-only">{noun} </span>
+              {noun === '서류철' ? node.documentCount : node.skillCount}
             </span>
           </button>
           <NodeTree
+            noun={noun}
             nodes={nodes}
             parentId={node.id}
             selected={selected}

@@ -1,9 +1,11 @@
 package com.onggijonggi.api.chat;
 
+import com.onggijonggi.common.knowledge.KnowledgeAuditEntry;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * Class Name : KnowledgeDocumentView.java
@@ -28,6 +30,12 @@ public record KnowledgeDocumentView(UUID id, UUID nodeId, String title, List<Str
 
 	/** 공통 지식 변경 기록 한 줄. before·after에는 바뀐 속성만 있고 파일 내용은 없다. 이름을 못 찾으면 actorName이 null이다. */
 	public record Event(long seq, String action, UUID actorUserId, String actorName, JsonNode before, JsonNode after, Instant createdAt) {
+
+		static Event of(KnowledgeAuditEntry entry, ObjectMapper json) {
+			return new Event(entry.seq(), entry.action(), entry.actorUserId(), null,
+					entry.beforeJson() == null ? null : json.readTree(entry.beforeJson()),
+					entry.afterJson() == null ? null : json.readTree(entry.afterJson()), entry.createdAt());
+		}
 
 		Event withActorName(String name) {
 			return new Event(seq, action, actorUserId, name, before, after, createdAt);

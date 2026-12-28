@@ -13,3 +13,9 @@ create table knw_mem (
     status      varchar(16) not null,
     vld_unt     timestamptz
 );
+-- V20261228015119590__knw_skl.sql(#540) — 노드를 비활성화할 때 사용 중인 스킬이 붙어 있는지 본다(WorkspaceKnowledge).
+create table knw_skl (
+    id          uuid        not null primary key,
+    wrk_node_id uuid        not null,
+    status      varchar(16) not null
+);

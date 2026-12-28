@@ -166,7 +166,7 @@ class KnowledgeDocumentHttpTest {
 		String path = "/api/platform/knowledge/tenants/acme/nodes";
 		UUID common = UUID.randomUUID();
 		when(documents.nodes("acme")).thenReturn(new KnowledgeNodesView(10485760,
-				List.of(new KnowledgeNodesView.Node(common, null, "공통", true, 0), new KnowledgeNodesView.Node(node, common, "영업", false, 3))));
+				List.of(new KnowledgeNodesView.Node(common, null, "공통", true, 0, 0), new KnowledgeNodesView.Node(node, common, "영업", false, 3, 1))));
 
 		client.get().uri(path).exchange().expectStatus().isEqualTo(HttpStatus.UNAUTHORIZED);
 		client.get().uri(path).header(HttpHeaders.AUTHORIZATION, bearer("USER")).exchange().expectStatus().isEqualTo(HttpStatus.FORBIDDEN);
@@ -174,8 +174,8 @@ class KnowledgeDocumentHttpTest {
 
 		client.get().uri(path).header(HttpHeaders.AUTHORIZATION, bearer("PLATFORM_ADMIN")).exchange().expectStatus().isOk()
 				.expectBody().json("{\"maxFileBytes\":10485760,\"nodes\":[{\"id\":\"" + common
-						+ "\",\"parentId\":null,\"name\":\"공통\",\"common\":true,\"documentCount\":0},{\"id\":\"" + node + "\",\"parentId\":\"" + common
-						+ "\",\"name\":\"영업\",\"common\":false,\"documentCount\":3}]}", JsonCompareMode.STRICT);
+						+ "\",\"parentId\":null,\"name\":\"공통\",\"common\":true,\"documentCount\":0,\"skillCount\":0},{\"id\":\"" + node + "\",\"parentId\":\"" + common
+						+ "\",\"name\":\"영업\",\"common\":false,\"documentCount\":3,\"skillCount\":1}]}", JsonCompareMode.STRICT);
 	}
 
 	@Test

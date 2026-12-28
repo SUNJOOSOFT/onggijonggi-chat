@@ -10,7 +10,7 @@ import reactor.core.scheduler.Schedulers;
 
 /**
  * Class Name : KnowledgeNodeController.java
- * Description : 전문가 지식 관리 화면(#538)이 서류철을 붙일 노드를 고르는 트리 조회. `/api/platform/**`이라 PLATFORM_ADMIN만 들어온다
+ * Description : 전문가 지식 관리 화면(#538)이 서류철과 스킬을 붙일 노드를 고르는 트리 조회. `/api/platform/**`이라 PLATFORM_ADMIN만 들어온다
  *               (SecurityConfig). 권한 관리의 트리 조회(WorkspaceManagementQueryController)는 casbin 프로필에만 있어, 권한 판정이 꺼진
  *               배포에서도 쓰도록 프로필 없이 따로 둔다. 비활성이 된 관리자가 읽지 못하게 요청자를 해석한다.
  */

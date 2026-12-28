@@ -53,7 +53,7 @@ class SkillDefinitionsTest {
 		String guide = ThreadConversationTool.MINUTES_GUIDE;
 
 		assertThat(new SkillDefinitions(LIMIT).usableBy(null)).filteredOn(skill -> skill.name().equals(SkillDefinitions.MEETING_MINUTES))
-				.singleElement().extracting(SkillDefinition::body).isEqualTo(guide.substring(guide.indexOf('\n') + 1));
+				.singleElement().extracting(skill -> skill.body().get()).isEqualTo(guide.substring(guide.indexOf('\n') + 1));
 	}
 
 	@Test
@@ -83,8 +83,8 @@ class SkillDefinitionsTest {
 		assertThat(skill.name()).isEqualTo("budget-check");
 		assertThat(skill.label()).isEqualTo("예산 검토");
 		assertThat(skill.description()).as("목록에 한 줄로 들어간다").isEqualTo("예산을 볼 때 쓰는 절차.");
-		assertThat(skill.body()).isEqualTo("1. 표를 본다.\n---\n2. 적는다.");
-		assertThat(skill.version()).isEqualTo(AgentDefinitions.sha256(skill.body()));
+		assertThat(skill.body().get()).isEqualTo("1. 표를 본다.\n---\n2. 적는다.");
+		assertThat(skill.version()).isEqualTo(AgentDefinitions.sha256(skill.body().get()));
 	}
 
 	@Test

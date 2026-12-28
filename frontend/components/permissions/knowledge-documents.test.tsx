@@ -46,6 +46,7 @@ const node = (id: string, name: string, parentId: string | null = null) => ({
   parentId,
   common: id === 'common',
   documentCount: 0,
+  skillCount: 0,
 });
 const version = (
   seq: number,

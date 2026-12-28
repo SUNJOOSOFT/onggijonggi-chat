@@ -5,6 +5,7 @@ import com.onggijonggi.api.authz.RbacStateConflictException;
 import com.onggijonggi.api.chat.AgentInstructionException;
 import com.onggijonggi.api.chat.IdempotencyKeyConflictException;
 import com.onggijonggi.api.chat.InviteeOutsideWorkspaceException;
+import com.onggijonggi.api.chat.KnowledgeSkillException;
 import com.onggijonggi.api.chat.MsgFileRejectedException;
 import com.onggijonggi.api.chat.ThreadApprovalException;
 import com.onggijonggi.api.chat.ThreadDocumentException;
@@ -123,6 +124,13 @@ public class GlobalExceptionHandler {
 	/** 전문가 지침·역할 설명(#535)을 저장할 수 없는 이유. 관리자가 무엇을 고칠지 알 수 있게 코드를 붙인다. */
 	@ExceptionHandler(AgentInstructionException.class)
 	public ResponseEntity<ErrorResponse> handleAgentInstruction(AgentInstructionException ex, ServerWebExchange exchange) {
+		return ResponseEntity.status(ex.getStatusCode())
+				.body(ErrorResponse.of(ex.getCode(), ex.getReason(), traceId(exchange)));
+	}
+
+	/** 조직 스킬(#540)을 바꿀 수 없는 이유. */
+	@ExceptionHandler(KnowledgeSkillException.class)
+	public ResponseEntity<ErrorResponse> handleKnowledgeSkill(KnowledgeSkillException ex, ServerWebExchange exchange) {
 		return ResponseEntity.status(ex.getStatusCode())
 				.body(ErrorResponse.of(ex.getCode(), ex.getReason(), traceId(exchange)));
 	}

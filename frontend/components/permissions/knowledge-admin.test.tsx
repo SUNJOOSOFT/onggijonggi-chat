@@ -62,6 +62,27 @@ vi.mock('./knowledge-documents', () => ({
     return <p>서류철 화면 {opened}</p>;
   },
 }));
+vi.mock('./knowledge-skills', () => ({
+  KnowledgeSkills: ({
+    tenant,
+    onDirty,
+    mayLeave,
+  }: {
+    tenant: { name: string };
+    onDirty: (key: string, dirty: boolean) => void;
+    mayLeave: () => boolean;
+  }) => (
+    <>
+      <p>스킬 화면 {tenant.name}</p>
+      <button type="button" onClick={() => onDirty('skill', true)}>
+        쓰기
+      </button>
+      <button type="button" onClick={mayLeave}>
+        조직 바꾸기
+      </button>
+    </>
+  ),
+}));
 
 const tab = (name: string) => screen.getByRole('tab', { name });
 
@@ -106,6 +127,8 @@ it('기본은 지침이고, 탭을 바꾸면 주소가 바뀌며 고른 회사�
   });
 
   fireEvent.keyDown(tab('서류철'), { key: 'ArrowRight' });
+  await screen.findByText('스킬 화면 베타');
+  fireEvent.keyDown(tab('스킬'), { key: 'ArrowRight' });
   await screen.findByText('지침 화면 beta');
 });
 
@@ -115,6 +138,10 @@ it('주소의 탭으로 열고, 모르는 탭이면 지침을 연다', async () 
   await screen.findByText('서류철 화면 에이스');
   cleanup();
   address.query = 'tab=skills';
+  render(<KnowledgeAdmin />);
+  await screen.findByText('스킬 화면 에이스');
+  cleanup();
+  address.query = 'tab=memory';
   render(<KnowledgeAdmin />);
   await screen.findByText('지침 화면 acme');
 });
@@ -133,6 +160,23 @@ it('저장하지 않은 글이 있으면 탭을 바꾸기 전에 묻고, 거절�
   ask.mockReturnValue(true);
   fireEvent.click(tab('서류철'));
   await screen.findByText('서류철 화면 에이스');
+});
+
+it('쓰던 스킬이 있으면 회사와 탭, 조직을 바꾸기 전에 묻는다', async () => {
+  const ask = vi.spyOn(window, 'confirm').mockReturnValue(false);
+  address.query = 'tab=skills';
+  render(<KnowledgeAdmin />);
+  fireEvent.click(await screen.findByText('조직 바꾸기'));
+  expect(ask).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText('쓰기'));
+
+  fireEvent.click(tab('지침'));
+  fireEvent.change(screen.getByLabelText(/회사/), {
+    target: { value: 'beta' },
+  });
+  fireEvent.click(screen.getByText('조직 바꾸기'));
+  expect(ask).toHaveBeenCalledTimes(3);
+  screen.getByText('스킬 화면 에이스');
 });
 
 it('플랫폼 관리자가 아니면 이유만 보이고 회사도 탭도 나오지 않는다', async () => {

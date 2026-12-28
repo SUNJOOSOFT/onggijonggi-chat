@@ -11,6 +11,7 @@ import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -99,6 +100,23 @@ class LoadSkillToolTest {
 		} finally {
 			executor.shutdownNow();
 		}
+	}
+
+	/** 조직 스킬(이슈 #540)은 부를 때 본문을 읽는다. 읽지 못하면 그렇다고만 돌려주고 추적에 남기지 않아, 다시 부르면 받을 수 있다. */
+	@Test
+	void aBodyThatCannotBeReadIsNotRecordedAndCanBeAskedAgain() {
+		AtomicBoolean broken = new AtomicBoolean(true);
+		LoadSkillTool organization = new LoadSkillTool(List.of(new SkillDefinition("purchase", "품의", "설명", true, Set.of(), () -> {
+			if (broken.get()) throw new IllegalStateException("db down");
+			return "품의 절차";
+		}, "id:2")), new ObjectMapper());
+
+		assertThat(organization.call("{\"name\":\"purchase\"}")).contains("지금은 이 스킬을 불러올 수 없다").doesNotContain("db down");
+		assertThat(organization.loaded()).isEmpty();
+
+		broken.set(false);
+		assertThat(organization.call("{\"name\":\"purchase\"}")).startsWith(LoadSkillTool.PRODUCT_RULES_FIRST).endsWith("\n\n품의 절차");
+		assertThat(organization.loaded()).containsExactly(Map.entry("purchase", "id:2"));
 	}
 
 	static SkillDefinition skill(String name, String label) {

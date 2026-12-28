@@ -88,15 +88,17 @@ public class KnowledgeDocumentService {
 		return views("wrk_node_id = ? and status = 'ACTIVE'", node);
 	}
 
-	/** 서류철을 붙일 수 있는 노드. COMMON이 먼저고 나머지는 이름순이다. ROOT 바로 아래가 맨 위라 parentId가 없다. */
+	/** 서류철과 스킬을 붙일 수 있는 노드. COMMON이 먼저고 나머지는 이름순이다. ROOT 바로 아래가 맨 위라 parentId가 없다. */
 	public KnowledgeNodesView nodes(String tenantKey) {
 		return new KnowledgeNodesView(maxFileBytes, jdbc.query("""
 				select n.id, p.id as parent, n.name, n.kind = 'COMMON' as common,
-				    (select count(*) from knw_doc d where d.wrk_node_id = n.id and d.status = 'ACTIVE') as documents
+				    (select count(*) from knw_doc d where d.wrk_node_id = n.id and d.status = 'ACTIVE') as documents,
+				    (select count(*) from knw_skl s where s.wrk_node_id = n.id and s.status <> 'DELETED') as skills
 				from wrk_node n left join wrk_node p on p.id = n.prn_id and p.kind <> 'ROOT'
 				where n.tnn_id = ? and n.status = 'ACTIVE' and n.kind <> 'ROOT'
 				order by common desc, n.name, n.id""", (rs, row) -> new KnowledgeNodesView.Node(rs.getObject("id", UUID.class),
-				rs.getObject("parent", UUID.class), rs.getString("name"), rs.getBoolean("common"), rs.getInt("documents")), tenant(tenantKey)));
+				rs.getObject("parent", UUID.class), rs.getString("name"), rs.getBoolean("common"), rs.getInt("documents"),
+				rs.getInt("skills")), tenant(tenantKey)));
 	}
 
 	/** 새 버전부터. 삭제된 문서도 볼 수 있다. */
@@ -112,9 +114,7 @@ public class KnowledgeDocumentService {
 		return jdbc.query("select " + KnowledgeAuditEntry.COLUMNS
 				+ " from knw_adt where tnn_id = ? and trg_kind = ? and trg_id = ? order by seq desc", KnowledgeAuditEntry.MAPPER,
 				tenant, KnowledgeTargetKind.FOLDER.name(), document).stream()
-				.map(entry -> new KnowledgeDocumentView.Event(entry.seq(), entry.action(), entry.actorUserId(), null,
-						entry.beforeJson() == null ? null : json.readTree(entry.beforeJson()),
-						entry.afterJson() == null ? null : json.readTree(entry.afterJson()), entry.createdAt()))
+				.map(entry -> KnowledgeDocumentView.Event.of(entry, json))
 				.toList();
 	}
 
@@ -341,12 +341,12 @@ public class KnowledgeDocumentService {
 	}
 
 	/** 순서와 상관없이 같은 표시는 같은 목록이 되게 정해진 순서로 돌려준다. */
-	private static List<String> agents(Set<String> agents) {
+	static List<String> agents(Set<String> agents) {
 		if (agents == null || agents.isEmpty() || !AGENTS.containsAll(agents)) throw badRequest();
 		return AGENTS.stream().filter(agents::contains).toList();
 	}
 
-	private static List<String> agents(ResultSet rs) throws SQLException {
+	static List<String> agents(ResultSet rs) throws SQLException {
 		return List.of((String[]) rs.getArray("agn").getArray());
 	}
 

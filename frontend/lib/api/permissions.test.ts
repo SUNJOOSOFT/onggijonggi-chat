@@ -2,8 +2,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('./http', () => ({ authFetch: vi.fn() }));
 
-import { fetchPermissionsOverview } from './permissions';
 import { authFetch } from './http';
+import { fetchPermissionsOverview } from './permissions';
 
 const mockedAuthFetch = vi.mocked(authFetch);
 

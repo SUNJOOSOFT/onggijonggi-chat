@@ -504,7 +504,7 @@ function RoleEditor({
   );
 }
 
-function Count({ length, limit }: { length: number; limit: number }) {
+export function Count({ length, limit }: { length: number; limit: number }) {
   return (
     <span
       className={cn(
@@ -518,10 +518,10 @@ function Count({ length, limit }: { length: number; limit: number }) {
 }
 
 /** 서버가 저장하기 전에 다듬는 모양(AgentInstructionStore.normalize). 떼는 공백까지 같아야 글자 수가 맞는다. */
-const tidy = (text: string) => text.replaceAll('\r\n', '\n').trim();
+export const tidy = (text: string) => text.replaceAll('\r\n', '\n').trim();
 
 /** 서버와 같이 다듬은 뒤 센다. 이모지도 한 글자다(코드 포인트). */
-const countOf = (text: string) => Array.from(tidy(text)).length;
+export const countOf = (text: string) => Array.from(tidy(text)).length;
 
 function savedLine({
   savedBy,
@@ -537,7 +537,11 @@ function savedLine({
 /** 저장하지 않은 글이 있는 칸을 화면 틀에 알린다. */
 export type MarkDirty = (key: string, dirty: boolean) => void;
 
-function useReportDirty(onDirty: MarkDirty, key: string, dirty: boolean) {
+export function useReportDirty(
+  onDirty: MarkDirty,
+  key: string,
+  dirty: boolean,
+) {
   useEffect(() => {
     onDirty(key, dirty);
     return () => onDirty(key, false);
