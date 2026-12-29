@@ -5165,6 +5165,39 @@ class ThreadMessageDispatcherTest {
 		verify(stopped.persistence, timeout(1000)).cancelBlocking(any(), any(), contains("\"webNotice\":\"not_searched\""), any());
 	}
 
+	/**
+	 * 웹과 찾는 일을 함께 말하는 메시지에는 부탁이면 도구를 먼저 부르라는 안내가 이번 메시지 바로 앞에 온다. 1:1도 같다. 웹만 말하거나 절차를
+	 * 스킬로 만들어 달라는 턴에는 없다 — 있으면 필요 없는 검색을 부를 수 있다. 웹 도구가 없는 배포에도 없다.
+	 */
+	@Test
+	void aRequestToSearchTheWebIsPointedAtTheTool() {
+		String guide = "webSearch를 먼저 부르고";
+		SkillsRoom room = new SkillsRoom((KnowledgeSkillService) null, null, request -> Flux.just("답"));
+
+		assertThat(systemBeforeLastUser(room.ask("@FIN 최신 단가를 웹에서 뒤져서 표로 줘").messages())).contains(guide, "결과를 받지 않았으면 웹에서 찾았다고 말하지 마세요");
+		room.ask("@FIN 부가세가 뭐야?");
+		room.dispatcher.dispatch(directCommand(room.room, "웹 검색해줘", UUID.randomUUID(), reservedTurn()));
+		eventually(() -> assertThat(ended(room)).hasSize(3));
+		room.ask("@FIN 웹으로 배포하기 전에 볼 점검표를 써줘");
+		room.ask("@FIN 웹에서 환율을 찾아 넣는 절차를 스킬로 만들어줘");
+		ReflectionTestUtils.setField(room.dispatcher, "webEnabled", false);
+		room.ask("@FIN 웹에서 찾아서 알려줘");
+
+		assertThat(room.requests).extracting(request -> request.messages().stream().anyMatch(message -> message.content().contains(guide)))
+				.containsExactly(true, false, true, false, false, false);
+	}
+
+	/** 찾은 것을 저장해 달라는 부탁에는 저장을 먼저 부르라는 안내도 붙는다. 검색이 먼저라는 말이 그 뒤에 와야 찾은 것을 저장한다. */
+	@Test
+	void searchingComesBeforeSavingWhenBothAreAsked(@TempDir Path folder) throws Exception {
+		ThreadMemoryService memories = memories(MemoryRecall.NONE);
+		when(memories.enabled()).thenReturn(true);
+		SkillsRoom room = new SkillsRoom(testSkills(folder), memories, request -> Flux.just("답"));
+
+		assertThat(room.ask("@FIN 올해 최저임금을 웹에서 찾아서 기억해줘").messages().stream().map(ChatMessage::content).collect(Collectors.joining("\n")))
+				.containsSubsequence("saveMemory를 먼저 부르세요", "webSearch를 먼저 부르고", "저장이나 초안도 부탁받았으면 검색한 다음에 하세요");
+	}
+
 	/** 웹 도구가 없는 배포에서는 부탁받아도 붙지 않는다. 모델이 스스로 할 수 없다고 말한다. */
 	@Test
 	void withoutTheWebToolsNoAnswerCarriesTheWebNotice() {

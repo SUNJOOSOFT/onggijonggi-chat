@@ -1154,7 +1154,8 @@ public class ThreadMessageDispatcher {
 									.map(prompt -> withHandoffGuide(activeTurn.turn, context, seen, prompt))
 									.map(prompt -> withTurnOrderGuide(activeTurn.turn, seen, prompt))
 									.map(prompt -> withMemoryGuide(activeTurn, prompt))
-									.map(prompt -> withDraftGuide(activeTurn, prompt));
+									.map(prompt -> withDraftGuide(activeTurn, prompt))
+									.map(prompt -> withWebGuide(activeTurn, prompt));
 						}))
 				.flatMapMany(prompt -> {
 					if (abandoned(activeTurn)) {
@@ -1360,6 +1361,23 @@ public class ThreadMessageDispatcher {
 				.append("회의록이나 대화 정리를 부탁받았어도 전체를 쓰지 말고, 자기 분야 메모만 짧게 붙이세요. ")
 				.append("문서 파일과 개정본은 앞 전문가가 맡았으니 새로 만들지 말고, 고칠 점은 답변에 적으세요.");
 		return new TurnPrompt(withSystem(prompt.messages(), guide.toString()), prompt.documentTool());
+	}
+
+	/**
+	* 웹에서 찾아 달라고 부탁받은 턴에 도구를 먼저 부르라고 이번 발화 바로 앞에 알린다. 도구 설명에만 적어 두면, 아는 것으로 답할 수 있는 질문이나 회사
+	* 기억이 함께 실린 질문에서 모델이 도구를 부르지 않고 웹에서 찾았다고 말한다. 부탁의 말투는 글로 다 가릴 수 없어, 웹과 찾는 일을 함께 말하는
+	* 메시지에는 모두 넣고 부탁인지는 모델이 가리게 한다. 저장·초안 안내도 도구를 먼저 부르라고 하므로, 찾은 것을 저장하도록 맨 뒤에서 순서를 정한다.
+	*
+	* 스킬을 만들어 달라는 메시지에는 넣지 않는다. "웹에서 환율을 찾아 넣는 스킬"은 절차를 말한 것인데 모델이 지금 찾는다.
+	*/
+	private TurnPrompt withWebGuide(ActiveTurn activeTurn, TurnPrompt prompt) {
+		if (!webEnabled || !WebSearchRequest.mayAsk(activeTurn.turn.prompt()) || SkillRequest.asks(activeTurn.turn.prompt())) {
+			return prompt;
+		}
+		return new TurnPrompt(withSystem(prompt.messages(), "이번 메시지는 웹(인터넷)에서 찾아 달라는 부탁으로 보입니다. 부탁이 맞으면, 이미 아는 내용이거나 위에 회사 기억이나 문서 근거가 있어도 "
+				+ WebTools.SEARCH_NAME + "를 먼저 부르고 그 결과로 답하세요. 우리 화면의 문제나 전에 받은 자료를 말한 것이면 부르지 마세요. "
+				+ "저장이나 초안도 부탁받았으면 검색한 다음에 하세요. "
+				+ "이번 답변에서 " + WebTools.SEARCH_NAME + " 결과를 받지 않았으면 웹에서 찾았다고 말하지 마세요."), prompt.documentTool());
 	}
 
 	/**

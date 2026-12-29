@@ -103,6 +103,20 @@ class WebToolsTest {
 				.isEqualTo("웹 검색을 할 수 없다: DuckDuckGo가 자동 요청으로 보고 막았다." + WebTools.LATER_SEARCH_FAILED);
 	}
 
+	/** 앞의 검색에 결과가 없었으면 받은 것이 없다. "앞에서 받은 검색 결과로 답하라"고 하지 않는다. */
+	@Test
+	void aFailureAfterAnEmptySearchSaysNothingWasFound() {
+		AtomicInteger calls = new AtomicInteger();
+		WebTools flaky = new WebTools(PROPERTIES, (query, limit) -> {
+			if (calls.getAndIncrement() > 0) throw new WebToolException("DuckDuckGo가 자동 요청으로 보고 막았다");
+			return List.of();
+		}, fetcher);
+		ToolContext context = new ToolContext(flaky.context(List.of(), new WebSources()));
+
+		assertThat(flaky.webSearch("처음", context)).isEqualTo("검색 결과가 없다.");
+		assertThat(flaky.webSearch("다음", context)).endsWith(WebTools.SEARCH_FAILED);
+	}
+
 	@Test
 	void theLeakGuardSeesExactlyTheSearchResultAddressesItMayRead() {
 		// 기사 번호·괄호 속 번호처럼 숫자가 개인정보 형태와 맞는 주소도, 이번 턴 검색 결과로 받았으면 웹 가드가 개인정보로 막지 않는다(#468 리뷰).
