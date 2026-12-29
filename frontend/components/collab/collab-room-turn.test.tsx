@@ -393,6 +393,17 @@ describe('CollabRoom — 답변 위 원문 인용(이슈 #488)', () => {
     expect(quotes).toEqual(['↩ 김: 요약해줘', '↩ 김: (첨부)']);
   });
 
+  // 인용은 줄을 바꾸지 않아, 대화 칸이 내용보다 좁아질 수 없으면 긴 질문이 화면을 옆으로 넓힌다.
+  it('긴 질문을 인용해도 대화 칸은 화면 폭에 맞춰 줄어들 수 있다', () => {
+    useRoom.mockReturnValue(
+      room([human('m1', '긴 질문 '.repeat(40)), answerTo('a1', 'm1')]),
+    );
+    render(<CollabRoom threadId="room-1" />);
+    expect(
+      screen.getByTestId('reply-quote').closest('main')?.className,
+    ).toContain('min-w-0');
+  });
+
   it('askedMsgId가 없는 답변과 사람 메시지에는 인용이 없다', () => {
     useRoom.mockReturnValue(room([human('m1', '말'), answerTo('a1', null)]));
     render(<CollabRoom threadId="room-1" />);
