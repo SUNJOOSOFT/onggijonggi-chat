@@ -8,6 +8,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * Class Name : WebLeakGuardTest.java
@@ -222,6 +224,22 @@ class WebLeakGuardTest {
 		// 사용자가 직접 쓴 문장이면 막지 않는다.
 		guard.userTexts(List.of("회원은 만 19세 이상의 임직원으로 한다 라는 규정이 흔한지 찾아줘"));
 		assertThat(guard.check(WebTools.SEARCH_NAME, search("회원은 만 19세 이상의 임직원으로 한다"))).isEmpty();
+	}
+
+	/** 짧은 조항은 문서가 어떤 모양으로 적었든 통째로 옮기면 막는다. 일부만 옮긴 말과 일반적인 검색은 막지 않는다. */
+	@ParameterizedTest
+	@ValueSource(strings = { "%s", "- %s", "1. %s", "1.%s", "1) %s", "(1) %s", "1-2. %s", "1.2 %s", "① %s", "①%s", "⑴ %s", "가. %s", "가.%s", "가) %s",
+			"(가) %s", "Ⅱ. %s", "제3조 ① %s", "제3조(회비) ① %s", "제3조 제1항 %s", "[동호회운영규정.docx 제3조] ② %s", "1) 가) %s" })
+	void blocksAShortClauseSentenceInAnyLayout(String layout) {
+		for (String clause : List.of("회비는 월 1만 원으로 한다", "동호회 회비는 매월 1만 5천 원으로 정한다")) {
+			WebLeakGuard guard = new WebLeakGuard();
+			guard.addEvidence("동호회 안내\n" + layout.formatted(clause) + ".\n회의는 매월 연다.");
+
+			assertThat(guard.check(WebTools.SEARCH_NAME, search(clause + " 규정 사례"))).as(clause).isPresent();
+			assertThat(guard.check(WebTools.SEARCH_NAME, search(layout.formatted(clause)))).as("그대로 옮긴 " + clause).isPresent();
+			assertThat(guard.check(WebTools.SEARCH_NAME, search("동호회 회비 월 1만 원 사례"))).isEmpty();
+			assertThat(guard.check(WebTools.SEARCH_NAME, search("제3조 1항 회비"))).isEmpty();
+		}
 	}
 
 	@Test
