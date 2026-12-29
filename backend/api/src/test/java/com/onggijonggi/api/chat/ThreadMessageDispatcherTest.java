@@ -753,6 +753,36 @@ class ThreadMessageDispatcherTest {
 		}
 	}
 
+	/**
+	* 1:1에서 메시지 대기열이 가득 차면 예약해 둔 답변을 실패로 닫는다(이슈 #572) — 다시 보내라고 알리는데, 멈춘 것(CANCELLED)으로
+	* 닫으면 같은 질문을 다시 물을 수 없다.
+	*/
+	@Test
+	void failsTheReservedAnswerOfADirectQuestionRefusedByAFullInbox() throws InterruptedException {
+		FailingRoomSessionRegistry registry = new FailingRoomSessionRegistry();
+		TestRoom room = new TestRoom(registry);
+		MsgPersistenceService persistence = mock(MsgPersistenceService.class);
+		ThreadMessageDispatcher dispatcher = dispatcher(registry, mock(LlmChatStreamService.class), persistence);
+		registry.blockOnContent = "붙잡힌 발화";
+
+		try {
+			dispatcher.dispatch(directCommand(room, "붙잡힌 발화", UUID.randomUUID(), reservedTurn()));
+			assertThat(registry.workerBlocked.await(1, TimeUnit.SECONDS)).isTrue();
+			Optional<ErrorFrame> refusal = Optional.empty();
+			ChatMessageCommand.ReservedTurn last = null;
+			for (int sent = 0; refusal.isEmpty() && sent < 102; sent++) {
+				last = reservedTurn();
+				refusal = dispatcher.dispatch(directCommand(room, "뒤의 발화", UUID.randomUUID(), last));
+			}
+
+			assertThat(refusal).isPresent();
+			verify(persistence, timeout(1000)).failBlocking(last.agentMsgId(), MsgStatus.FAILED, null);
+			verify(persistence, never()).cancelBlocking(any(), any(), any(), any());
+		} finally {
+			registry.releaseWorker.countDown();
+		}
+	}
+
 	/** 방이 지워지면 다시 보낼 곳이 없다 — 기다리던 메시지를 다시 보내 달라고 알리지 않는다(이슈 #557). */
 	@Test
 	void doesNotAskToResendWhenTheRoomIsDeleted() throws InterruptedException {
@@ -3158,6 +3188,9 @@ class ThreadMessageDispatcherTest {
 		assertThat(room.frames).filteredOn(ChatAnswerFrame.class::isInstance)
 				.extracting(frame -> ((ChatAnswerFrame) frame).msgId(), frame -> ((ChatAnswerFrame) frame).seq())
 				.containsOnly(tuple(reserved.agentMsgId(), reserved.agentSeq()));
+		// 화면은 다시 물은 질문의 새 답을 이 값으로 그 질문에 잇는다(이슈 #572).
+		assertThat(room.frames).filteredOn(ChatAnswerFrame.class::isInstance)
+				.extracting(frame -> ((ChatAnswerFrame) frame).askedMsgId()).containsOnly(reserved.humanMsgId());
 		// HUMAN을 다시 저장하지 않는다 — DirectChatTurnService가 이미 저장했다.
 		verify(msgPersistenceService, never()).persistHumanMessageBlocking(any(), anyLong(), any(), any(), any(), anyList(), any(), any());
 		verify(msgPersistenceService, never()).persistHumanMessageAndFetchContextBlocking(any(), anyLong(), any(),
@@ -3211,8 +3244,8 @@ class ThreadMessageDispatcherTest {
 				.contains("RATE_LIMITED");
 		assertThat(room.frames).filteredOn(frame -> frame instanceof ChatAnswerFrame answerFrame
 						&& answerFrame.msgId().equals(second.agentMsgId()))
-				.extracting(frame -> ((ChatAnswerFrame) frame).status())
-				.containsExactly(ChatAnswerStatus.DENIED);
+				.extracting(frame -> ((ChatAnswerFrame) frame).status(), frame -> ((ChatAnswerFrame) frame).askedMsgId())
+				.containsExactly(tuple(ChatAnswerStatus.DENIED, second.humanMsgId()));
 	}
 
 	/** DIRECT는 turnId만으로 취소를 인정한다 — 방의 OWNER만 구독할 수 있어 누구인지는 핸들러가 이미 확인했다(이슈 #162).

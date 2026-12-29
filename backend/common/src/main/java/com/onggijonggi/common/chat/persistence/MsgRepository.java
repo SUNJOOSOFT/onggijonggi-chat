@@ -9,6 +9,7 @@ import java.util.Optional;
 import java.util.UUID;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -35,6 +36,16 @@ public interface MsgRepository extends JpaRepository<Msg, UUID> {
 
 	/** 이 방에서 ids 가운데 어느 사람 메시지에 응한 답변들의 상태(이슈 #482). 본문은 읽지 않는다. 테이블 전체가 아니라 그 방 안에서 찾게 방으로 좁힌다. */
 	List<ReplyStatus> findByThrIdAndRplMsgIdIn(UUID thrId, java.util.Collection<UUID> ids);
+
+	/**
+	* 아직 답하는 중(PENDING)인 답변만 FAILED로 닫는다(이슈 #572). 읽고 나서 저장하지 않고 조건을 문장 안에 둔다 — 그 사이 답이 끝났으면
+	* 끝난 답을 그대로 둔다. 영속성 컨텍스트를 비우지 않으므로 이 답변을 읽기 전에 불러야 한다.
+	*/
+	@Modifying
+	@Query("""
+			update Msg m set m.status = com.onggijonggi.common.chat.domain.MsgStatus.FAILED, m.completedAt = :now
+			where m.id = :id and m.status = com.onggijonggi.common.chat.domain.MsgStatus.PENDING""")
+	int failIfPending(@Param("id") UUID id, @Param("now") Instant now);
 
 	List<Msg> findByThrIdOrderBySeqAsc(UUID thrId);
 

@@ -129,25 +129,10 @@ public class MsgFileService {
 		}).toList();
 	}
 
-	/** 이 메시지가 clientMsgId로 방금 저장한 1:1 질문인지. */
+	/** 이 메시지가 clientMsgId로 저장한 1:1 질문인지. 언제 저장했는지는 보지 않는다 — 한참 뒤에 다시 물어도 같은 질문이다(이슈 #572). */
 	private boolean storedAs(UUID msgId, UUID userId, String clientMsgId) {
 		return clientMsgId != null && msgIdmKeyRepository.findByUserIdAndKey(userId, clientMsgId)
-				.filter(key -> !DirectChatTurnService.isExpired(key) && key.getHumanMsgId().equals(msgId)).isPresent();
-	}
-
-	/**
-	* 답하지 못하고 끝난 질문에서 첨부를 모두 떼고 그 id를 돌려준다(이슈 #564). 같은 질문을 새로 저장할 때 attachBlocking으로 다시
-	* 붙인다 — 떼지 않으면 새 질문에는 파일이 없고, 답하지 못한 질문은 AI 문맥에서 빠져 파일도 함께 빠진다. attachBlocking처럼
-	* 호출부의 트랜잭션 안에서 부른다.
-	*/
-	@Transactional
-	public List<UUID> detachBlocking(UUID msgId) {
-		if (msgId == null) {
-			return List.of();
-		}
-		List<MsgFile> files = msgFileRepository.findByMsgIdInOrderByCreatedAtAsc(List.of(msgId));
-		files.forEach(file -> file.attachTo(null));
-		return files.stream().map(MsgFile::getId).toList();
+				.filter(key -> key.getHumanMsgId().equals(msgId)).isPresent();
 	}
 
 	/**

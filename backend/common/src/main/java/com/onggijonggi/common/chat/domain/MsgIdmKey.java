@@ -12,7 +12,8 @@ import java.util.UUID;
  * Class Name : MsgIdmKey.java
  * Description : DIRECT 발화 저장 요청의 idempotency key(V20260918020045611__msg_idempotency_key.sql
  *               `msg_idm_key`, 이슈 #233). 같은 사용자가 같은 key로 다시 요청하면, 서버는 새
- *               HUMAN·PENDING AGENT를 만드는 대신 이 행이 가리키는 값을 그대로 돌려준다.
+ *               HUMAN·PENDING AGENT를 만드는 대신 이 행이 가리키는 값을 그대로 돌려준다. 답하지 못하고 끝난
+ *               질문을 다시 물으면 질문은 그대로 두고 새 답변을 가리키게 고친다(이슈 #572).
  *
  *               COLLAB 방 생성의 {@link ThrIdmKey}(#149)와 같은 성격이지만 재사용할 수 없다 —
  *               그쪽은 replay 결과로 thr_id 하나만 돌려주면 되지만, 이쪽은 사람 발화·예약된
@@ -83,6 +84,12 @@ public class MsgIdmKey {
 		this.agentMsgId = agentMsgId;
 		this.agentSeq = agentSeq;
 		this.createdAt = Instant.now();
+	}
+
+	/** 답하지 못하고 끝난 질문을 다시 물었다(이슈 #572) — 이제 이 답변이 그 질문의 답이다. */
+	public void answerWith(UUID agentMsgId, long agentSeq) {
+		this.agentMsgId = agentMsgId;
+		this.agentSeq = agentSeq;
 	}
 
 	public UUID getId() {

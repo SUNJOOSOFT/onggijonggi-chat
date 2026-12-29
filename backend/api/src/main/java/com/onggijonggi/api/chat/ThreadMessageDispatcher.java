@@ -454,8 +454,9 @@ public class ThreadMessageDispatcher {
 						state.askedMsgIds.remove(command.askMsgId());
 					}
 					if (command.kind() == ThrKind.DIRECT && command.reservedTurn() != null) {
+						// 오류가 다시 보내라는 뜻이라 FAILED다 — 멈춘 것(CANCELLED)이면 같은 질문을 다시 물을 수 없다(이슈 #572).
 						persistDirectReservedAgentTerminal(command.reservedTurn(), queued.terminalPersisted(),
-								MsgStatus.CANCELLED);
+								MsgStatus.FAILED);
 					}
 					return Optional.of(new ErrorFrame(command.threadId(), "RATE_LIMITED",
 							"이 방의 메시지 대기열이 가득 찼습니다.", command.traceId(), command.clientMsgId()));
@@ -678,7 +679,7 @@ public class ThreadMessageDispatcher {
 					TurnRef.of(turnId, command.fromSubject()), command.model(), command.timeZone(), context,
 					// 답을 저장했는지는 턴마다 따로 센다. 1:1만 대기열에 들기 전의 종료와 값을 나눈다.
 					direct ? command.reservedTurn() : null, direct ? queued.terminalPersisted() : new AtomicBoolean(),
-					queued.agents(), order, direct ? null : msgId, labels,
+					queued.agents(), order, msgId, labels,
 					command.askMsgId() != null ? command.askMsgCreatedAt() : receivedAt, command.handoff(), answers));
 		}
 		return turns;
@@ -758,7 +759,8 @@ public class ThreadMessageDispatcher {
 		persistDirectReservedAgentTerminal(reserved, turn.terminalPersisted(), terminalStatus);
 		if (answerStatus != null) {
 			broadcastQuietly(turn.threadId(), new ChatAnswerFrame(turn.threadId(), reserved.agentMsgId(), turn.turnId(),
-					modelIdFor(turn), reserved.agentSeq(), "", List.of(), false, answerStatus, null, null));
+					modelIdFor(turn), reserved.agentSeq(), "", List.of(), false, answerStatus, null, null, null, null, null,
+					null, turn.askedMsgId(), null));
 		}
 	}
 
