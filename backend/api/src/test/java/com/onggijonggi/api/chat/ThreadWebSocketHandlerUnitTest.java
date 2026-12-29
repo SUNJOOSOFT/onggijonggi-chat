@@ -398,71 +398,154 @@ class ThreadWebSocketHandlerUnitTest {
 	}
 
 	/**
-	* 기존 DIRECT 방에 이어 쓰다가 HUMAN·PENDING AGENT 예약 저장 자체가 실패하면(이슈 #162, §2.2)
-	* 아직 아무것도 방송되지 않았으므로 요청자에게만 오류를 주는 대신, 방 전체에 warning
-	* system.notice(MESSAGE_DELIVERY_FAILED)를 방송해 다른 탭도 배너로 알 수 있게 한다.
+	* 이미 있는 1:1 방에서 질문을 저장하지 못하면 보낸 연결에만 어느 메시지인지 알린다(이슈 #569) — 화면이 그것으로 질문을 되돌려 주고
+	* 입력창을 푼다. 같은 방의 다른 연결에는 그 질문이 보인 적이 없어 아무것도 보내지 않는다.
 	*/
 	@Test
-	void broadcastsDeliveryFailedNoticeWhenExistingDirectReservationFails() throws Exception {
+	void tellsOnlyTheSenderWhichQuestionCouldNotBeSaved() {
 		UUID threadId = UUID.randomUUID();
-		UUID userId = UUID.randomUUID();
-		RoomSessionRegistry registry = new RoomSessionRegistry(Duration.ofMillis(50));
-		var provisioning = mock(com.onggijonggi.api.auth.UserIdentityService.class);
-		var directChatTurnService = mock(DirectChatTurnService.class);
-		ThreadMembershipService membership = mock(ThreadMembershipService.class);
-		when(membership.isActiveParticipant(any(), any())).thenReturn(Mono.just(true));
-		when(membership.kindOf(any())).thenReturn(Mono.just(Optional.of(ThrKind.DIRECT)));
-		when(membership.isActiveDirectOwner(any(), any())).thenReturn(Mono.just(true));
-		when(membership.canUseDirect(any(), any(), any())).thenReturn(Mono.just(true));
-		when(membership.isOpenForWriting(any())).thenReturn(Mono.just(true));
-		when(directChatTurnService.prepareExistingWithPendingAgentBlocking(eq(threadId), any(), any(), anyList(), any()))
-				.thenThrow(new IllegalStateException("database unavailable"));
-		WebSocketSession session = mock(WebSocketSession.class);
-		HandshakeInfo handshakeInfo = mock(HandshakeInfo.class);
-		Principal principal = () -> "direct-user";
+		UUID clientMsgId = UUID.randomUUID();
+		UUID turnId = UUID.randomUUID();
+		DirectChatTurnService turns = mock(DirectChatTurnService.class);
+		when(turns.prepareExistingWithPendingAgentBlocking(any(), any(), any(), anyList(), any())).thenThrow(databaseDown());
+		List<WsFrame> others = new CopyOnWriteArrayList<>();
 
-		when(handshakeInfo.getPrincipal()).thenReturn(Mono.just(principal));
-		when(session.getHandshakeInfo()).thenReturn(handshakeInfo);
-		when(provisioning.resolveOrProvision("direct-user")).thenReturn(Mono.just(userId));
-		stubTextMessages(session);
-		when(session.receive()).thenReturn(Flux.just(inboundText(WsTestExchange.subscribeFrame(threadId)),
-				inboundText(WsTestExchange.chatMessageFrame(threadId, "안녕"))));
-		when(session.send(any())).thenAnswer(invocation -> Flux.from(invocation.getArgument(0)).then());
-		when(session.close(any(CloseStatus.class))).thenReturn(Mono.empty());
+		List<String> sent = askDirect(threadId, clientMsgId, turnId, turns, mock(ThreadMessageDispatcher.class), true,
+				others::add);
 
-		UUID observerId = UUID.randomUUID();
-		RoomSessionRegistry.RoomMembership observer =
-				registry.join(threadId, observerId, new PresenceParticipant("observer", "관찰자"));
-		CountDownLatch noticeReceived = new CountDownLatch(1);
-		AtomicReference<SystemNoticeFrame> notice = new AtomicReference<>();
-		var observerSubscription = observer.frames().subscribe(frame -> {
-			if (frame instanceof SystemNoticeFrame systemNotice
-					&& "MESSAGE_DELIVERY_FAILED".equals(systemNotice.code())) {
-				notice.set(systemNotice);
-				noticeReceived.countDown();
+		assertThat(sent).singleElement().asString().contains("\"type\":\"error\"", "\"code\":\"INTERNAL_ERROR\"",
+				"\"threadId\":\"" + threadId + "\"", "\"traceId\":\"" + turnId + "\"",
+				"\"clientMsgId\":\"" + clientMsgId + "\"");
+		assertThat(others).isEmpty();
+	}
+
+	/**
+	* 이미 저장된 질문을 다시 묻다 실패하면 그 오류 앞에 에코가 없다(이슈 #569). 화면은 에코를 받으면 그 질문이 닿은 것으로 보고 이력으로 더
+	* 확인하지 않아, 그 사이 연결을 갈아 끼워 오류를 놓치면 답을 계속 기다린다. 구독한 방이든, 새 연결이 구독 없이 보냈든 같다.
+	*/
+	@Test
+	void sendsNoEchoWhenAStoredQuestionCannotBeAskedAgain() {
+		for (boolean subscribed : List.of(true, false)) {
+			UUID threadId = UUID.randomUUID();
+			UUID agentMsgId = UUID.randomUUID();
+			DirectChatTurnService.StoredTurn pending = replay(threadId, agentMsgId, MsgStatus.PENDING);
+
+			DirectChatTurnService orphaned = alreadyStored(pending);
+			when(orphaned.findAgentMessage(agentMsgId)).thenReturn(Optional.of(Msg.pendingAgent(agentMsgId, threadId, 2L)));
+			when(orphaned.recoverOrphanedTurnBlocking(any(), any(), any(), any(), any())).thenThrow(databaseDown());
+			assertRefusedWithoutEcho("중단된 답변을 이어 다시 저장", threadId, orphaned, subscribed);
+
+			DirectChatTurnService failed = alreadyStored(pending);
+			when(failed.findAgentMessage(agentMsgId)).thenReturn(Optional.of(ended(agentMsgId, threadId, MsgStatus.FAILED)));
+			var saving = when(failed.prepareExistingWithPendingAgentBlocking(any(), any(), any(), anyList(), any()));
+			(subscribed ? saving.thenReturn(pending) : saving).thenThrow(databaseDown());
+			assertRefusedWithoutEcho("실패로 끝난 질문을 다시 저장", threadId, failed, subscribed);
+
+			DirectChatTurnService unreadable = alreadyStored(replay(threadId, agentMsgId, MsgStatus.COMPLETE));
+			when(unreadable.findAgentMessage(agentMsgId)).thenThrow(databaseDown());
+			assertRefusedWithoutEcho("저장된 답을 읽기", threadId, unreadable, subscribed);
+		}
+	}
+
+	private static void assertRefusedWithoutEcho(String what, UUID threadId, DirectChatTurnService turns,
+			boolean subscribed) {
+		UUID clientMsgId = UUID.randomUUID();
+		ThreadMessageDispatcher dispatcher = mock(ThreadMessageDispatcher.class);
+
+		List<String> sent = askDirect(threadId, clientMsgId, UUID.randomUUID(), turns, dispatcher, subscribed,
+				ignored -> {});
+
+		assertThat(sent).as("%s, 구독=%s", what, subscribed).singleElement().asString().contains("\"type\":\"error\"",
+				"\"code\":\"INTERNAL_ERROR\"", "\"clientMsgId\":\"" + clientMsgId + "\"");
+		verify(dispatcher, never()).dispatch(any());
+	}
+
+	/**
+	* 돌려줄 답이 있으면 질문의 에코가 그 답보다 먼저 한 번만 간다(이슈 #569). 방의 방송이 밀려 있어도 같다 — 에코를 방송하면 답이 앞질러
+	* 간다. 새 대화는 에코를 봐야 그 방을 구독한 것으로 친다. 같은 방의 다른 연결에는 에코도 가지 않는다 — 갈아 끼운 새 연결이 에코만 받으면
+	* 화면은 답을 놓친 줄 모른다.
+	*/
+	@Test
+	void sendsTheEchoOnceBeforeTheAnswerItReturns() {
+		for (boolean subscribed : List.of(true, false)) {
+			UUID threadId = UUID.randomUUID();
+			UUID agentMsgId = UUID.randomUUID();
+
+			DirectChatTurnService complete = alreadyStored(replay(threadId, agentMsgId, MsgStatus.COMPLETE));
+			when(complete.findAgentMessage(agentMsgId))
+					.thenReturn(Optional.of(ended(agentMsgId, threadId, MsgStatus.COMPLETE)));
+			assertEchoThenAnswer("done", threadId, agentMsgId, complete, null, subscribed);
+
+			assertEchoThenAnswer("cancelled", threadId, agentMsgId,
+					alreadyStored(replay(threadId, agentMsgId, MsgStatus.CANCELLED)), null, subscribed);
+
+			DirectChatTurnService running = alreadyStored(replay(threadId, agentMsgId, MsgStatus.PENDING));
+			assertEchoThenAnswer("streaming", threadId, agentMsgId, running,
+					new ThreadMessageDispatcher.LiveAnswer("지금까지", null), subscribed);
+			// 끝 프레임은 냈고 저장은 아직이다.
+			assertEchoThenAnswer("done", threadId, agentMsgId, running, new ThreadMessageDispatcher.LiveAnswer("끝난 답",
+					new ChatAnswerFrame(threadId, agentMsgId, UUID.randomUUID(), "test-model", 2L, "", List.of(), false,
+							ChatAnswerStatus.DONE, null, null)), subscribed);
+		}
+	}
+
+	private static void assertEchoThenAnswer(String status, UUID threadId, UUID agentMsgId, DirectChatTurnService turns,
+			ThreadMessageDispatcher.LiveAnswer live, boolean subscribed) {
+		UUID clientMsgId = UUID.randomUUID();
+		ThreadMessageDispatcher dispatcher = mock(ThreadMessageDispatcher.class);
+		when(dispatcher.liveAnswer(threadId, agentMsgId)).thenReturn(Optional.ofNullable(live));
+		List<WsFrame> others = new CopyOnWriteArrayList<>();
+
+		List<String> sent = askDirect(threadId, clientMsgId, UUID.randomUUID(), turns, dispatcher, subscribed, frame -> {
+			others.add(frame);
+			try {
+				Thread.sleep(100);
+			} catch (InterruptedException interrupted) {
+				Thread.currentThread().interrupt();
 			}
 		});
 
-		LlmChatStreamService llm = mock(LlmChatStreamService.class);
-		when(llm.streamChat(any())).thenReturn(Flux.never());
-		ThreadMessageDispatcher dispatcher = new ThreadMessageDispatcher(registry, llm,
-				mock(MsgPersistenceService.class), noOpDocumentSearch(), new ObjectMapper(), "test-model",
-				Duration.ofSeconds(120), 20, 20, Schedulers.parallel());
-		ThreadWebSocketHandler handler = new ThreadWebSocketHandler(new JsonMapper(), registry, dispatcher,
-				new CollabAuthorizationRevoker(registry, dispatcher),
-				provisioning, membership, directChatTurnService, noRanks(), mock(MsgFileService.class), mock(MsgAskService.class), mock(MsgHandoffService.class), Clock.systemUTC(), WINDOW_SECONDS,
-				MESSAGES_PER_WINDOW);
+		assertThat(others).as("%s, 구독=%s, 다른 연결", status, subscribed).isEmpty();
+		assertThat(sent).as("%s, 구독=%s", status, subscribed).satisfiesExactly(
+				echo -> assertThat(echo).contains("\"type\":\"chat.message\"", "\"clientMsgId\":\"" + clientMsgId + "\"",
+						"\"content\":\"질문\""),
+				answer -> assertThat(answer).contains("\"type\":\"chat.answer\"", "\"msgId\":\"" + agentMsgId + "\"",
+						"\"status\":\"" + status + "\""));
+	}
 
-		try {
-			handler.handle(session).block();
+	/**
+	* 1:1 질문 하나를 보내고, 그 응답과 방에 밀린 방송까지 다 나간 뒤 이 연결이 받은 것을 돌려준다(구독 완료와 pong은 뺀다). other는 같은
+	* 방에 먼저 들어와 있는 다른 연결이 방송을 받는 자리다.
+	*/
+	private static List<String> askDirect(UUID threadId, UUID clientMsgId, UUID turnId, DirectChatTurnService turns,
+			ThreadMessageDispatcher dispatcher, boolean subscribed, Consumer<WsFrame> other) {
+		AtomicReference<RoomSessionRegistry> room = new AtomicReference<>();
+		String question = WsTestExchange.chatMessageFrame(threadId, "질문", clientMsgId, turnId);
+		String ping = "{\"type\":\"ping\"}";
+		return runFrames(admittingDirectOwner(), ignored -> {}, mock(MsgFileService.class), mock(MsgAskService.class),
+				mock(MsgHandoffService.class), turns, registry -> {
+					room.set(registry);
+					registry.join(threadId, UUID.randomUUID(), new PresenceParticipant("collab-member", "나"), false).frames()
+							.subscribe(other);
+					return dispatcher;
+				}, Flux.concat(subscribed ? Flux.just(WsTestExchange.subscribeFrame(threadId), question, ping)
+						: Flux.just(question, ping), Flux.never()),
+				frames -> seen("\"type\":\"pong\"").test(frames) && room.get().idle(threadId))
+				.stream().filter(frame -> !frame.contains("\"type\":\"room.subscribed\"")
+						&& !frame.contains("\"type\":\"pong\"")).toList();
+	}
 
-			assertThat(noticeReceived.await(1, TimeUnit.SECONDS)).isTrue();
-			assertThat(notice.get().severity()).isEqualTo("warning");
-			assertThat(notice.get().threadId()).isEqualTo(threadId);
-		} finally {
-			observerSubscription.dispose();
-			registry.leave(threadId, observerId, new PresenceParticipant("observer", "관찰자"));
-		}
+	/** 같은 id로 이미 저장된 1:1 질문. 구독한 방의 발화든 새 연결의 첫 발화든 이 결과를 받는다. */
+	private static DirectChatTurnService alreadyStored(DirectChatTurnService.StoredTurn stored) {
+		DirectChatTurnService turns = mock(DirectChatTurnService.class);
+		when(turns.prepareExistingWithPendingAgentBlocking(any(), any(), any(), anyList(), any())).thenReturn(stored);
+		when(turns.prepareOrCreateWithPendingAgentBlocking(any(), any(), any(), anyList(), any(), any()))
+				.thenReturn(stored);
+		return turns;
+	}
+
+	private static RuntimeException databaseDown() {
+		return new CannotCreateTransactionException("db down");
 	}
 
 	/**
@@ -1103,10 +1186,9 @@ class ThreadWebSocketHandlerUnitTest {
 						"{\"type\":\"chat.message\",\"threadId\":\"" + threadId + "\",\"content\":\"질문\","
 								+ "\"clientMsgId\":\"" + clientMsgId + "\",\"turnId\":\"" + UUID.randomUUID() + "\"}"),
 						Flux.never()),
-				seen("\"type\":\"system.notice\"").or(seen("\"type\":\"error\"")));
+				seen("\"type\":\"error\""));
 
 		assertThat(errors(sent)).singleElement().asString().contains("IDEMPOTENCY_KEY_CONFLICT");
-		assertThat(sent).noneMatch(frame -> frame.contains("\"type\":\"system.notice\""));
 	}
 
 	/**
@@ -1149,7 +1231,7 @@ class ThreadWebSocketHandlerUnitTest {
 		verify(starting, never()).recoverOrphanedTurnBlocking(any(), any(), any(), any(), any());
 	}
 
-	/** 다시 봐도 그대로면 고아다 — 한 번만 복구해 같은 질문을 다시 묻는다(이슈 #233·#572). */
+	/** 다시 봐도 그대로면 고아다 — 한 번만 복구해 같은 질문을 다시 묻는다(이슈 #233·#572). 에코는 다시 묻는 턴의 방송 하나뿐이다(이슈 #569). */
 	@Test
 	void recoversATurnThatIsStillOrphanedAfterLookingAgain() {
 		UUID threadId = UUID.randomUUID();
@@ -1164,6 +1246,7 @@ class ThreadWebSocketHandlerUnitTest {
 		assertThat(errors(sent)).isEmpty();
 		assertThat(sent).anyMatch(frame -> frame.contains("\"status\":\"done\"") && frame.contains("새 답")
 				&& frame.contains(fresh.agentMessageId().toString()));
+		assertThat(echoes(sent)).singleElement().asString().contains(fresh.humanMessageId().toString());
 		verify(turns, times(1)).recoverOrphanedTurnBlocking(any(), any(), any(), any(), any());
 	}
 
@@ -1183,6 +1266,7 @@ class ThreadWebSocketHandlerUnitTest {
 			assertThat(sent).as("%s", status).noneMatch(frame -> frame.contains("\"msgId\":\"" + agentMsgId + "\""));
 			assertThat(sent).as("%s", status).anyMatch(frame -> frame.contains("\"status\":\"done\"")
 					&& frame.contains(fresh.agentMessageId().toString()));
+			assertThat(echoes(sent)).as("%s", status).singleElement().asString().contains(fresh.humanMessageId().toString());
 			verify(turns, never()).recoverOrphanedTurnBlocking(any(), any(), any(), any(), any());
 		}
 	}
@@ -1235,26 +1319,22 @@ class ThreadWebSocketHandlerUnitTest {
 		assertThat(errors(sent)).isEmpty();
 		assertThat(sent).filteredOn(frame -> frame.contains("\"type\":\"chat.answer\"")).singleElement().asString()
 				.contains(othersMsgId.toString(), "\"status\":\"done\"");
+		assertThat(echoes(sent)).hasSize(1);
 		verify(turns, times(1)).recoverOrphanedTurnBlocking(any(), any(), any(), any(), any());
 	}
 
-	/** 다시 물을 때마다 다른 요청이 먼저 묻고 실패하는 일이 이어지면 두 번까지만 되돌아가고 어느 메시지인지 알린다(이슈 #572). */
+	/**
+	* 다시 물을 때마다 다른 요청이 먼저 묻고 실패하는 일이 이어지면 두 번까지만 되돌아가고 어느 메시지인지 알린다(이슈 #572). 그 오류 앞에도
+	* 에코가 없다(이슈 #569).
+	*/
 	@Test
 	void stopsAskingAgainAfterTwoMoreTries() {
 		UUID threadId = UUID.randomUUID();
-		DirectChatTurnService turns = mock(DirectChatTurnService.class);
-		when(turns.prepareExistingWithPendingAgentBlocking(eq(threadId), any(), eq("질문"), anyList(), any()))
-				.thenReturn(replay(threadId, UUID.randomUUID(), MsgStatus.FAILED));
-		LlmChatStreamService llm = answering("새 답");
-		UUID clientMsgId = UUID.randomUUID();
+		DirectChatTurnService turns = alreadyStored(replay(threadId, UUID.randomUUID(), MsgStatus.FAILED));
 
-		List<String> sent = runDirect(turns, llm, seen("\"type\":\"error\""), List.of(WsTestExchange.subscribeFrame(threadId),
-				WsTestExchange.chatMessageFrame(threadId, "질문", clientMsgId, UUID.randomUUID())));
+		assertRefusedWithoutEcho("두 번 다시 저장", threadId, turns, true);
 
-		assertThat(errors(sent)).singleElement().asString()
-				.contains("\"code\":\"INTERNAL_ERROR\"", "\"clientMsgId\":\"" + clientMsgId + "\"");
 		verify(turns, times(3)).prepareExistingWithPendingAgentBlocking(any(), any(), any(), anyList(), any());
-		verify(llm, never()).streamChat(any());
 	}
 
 	/** 같은 id로 이미 저장된, 답변이 아직 PENDING인 1:1 질문. */
