@@ -7,6 +7,7 @@ import java.net.http.HttpClient;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.boot.context.properties.bind.Bindable;
@@ -85,6 +86,21 @@ class WebToolsTest {
 
 		assertThat(failing.webSearch("q", new ToolContext(failing.context(List.of(), new WebSources()))))
 				.isEqualTo("웹 검색을 할 수 없다: DuckDuckGo가 자동 요청으로 보고 막았다." + WebTools.SEARCH_FAILED);
+	}
+
+	/** 앞의 검색이 됐으면 이미 받은 결과로 답하라고 한다. 찾을 수 없었다고 하면 받은 것까지 없던 일이 된다. */
+	@Test
+	void aLaterSearchFailureKeepsTheEarlierResults() {
+		AtomicInteger calls = new AtomicInteger();
+		WebTools flaky = new WebTools(PROPERTIES, (query, limit) -> {
+			if (calls.getAndIncrement() > 0) throw new WebToolException("DuckDuckGo가 자동 요청으로 보고 막았다");
+			return List.of(new WebSearchProvider.Result("제목", "https://a.com/", "요약"));
+		}, fetcher);
+		ToolContext context = new ToolContext(flaky.context(List.of(), new WebSources()));
+
+		assertThat(flaky.webSearch("처음", context)).contains("https://a.com/");
+		assertThat(flaky.webSearch("다음", context))
+				.isEqualTo("웹 검색을 할 수 없다: DuckDuckGo가 자동 요청으로 보고 막았다." + WebTools.LATER_SEARCH_FAILED);
 	}
 
 	@Test

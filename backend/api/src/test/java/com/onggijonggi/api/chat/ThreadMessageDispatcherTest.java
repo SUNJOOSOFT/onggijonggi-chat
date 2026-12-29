@@ -7,6 +7,7 @@ import com.onggijonggi.api.rag.SearchResult;
 import com.onggijonggi.api.rag.ThreadDocumentSearch;
 import com.onggijonggi.api.web.WebSources;
 import com.onggijonggi.api.web.WebSourcesFixture;
+import com.onggijonggi.api.web.WebTools;
 import com.onggijonggi.common.chat.domain.Msg;
 import com.onggijonggi.common.chat.domain.MsgFile;
 import com.onggijonggi.common.chat.domain.MsgStatus;
@@ -5091,6 +5092,44 @@ class ThreadMessageDispatcherTest {
 		});
 		one.dispatcher.dispatch(command(one.room, "@FIN @LAW 웹에서 찾아서 알려줘"));
 		eventually(() -> assertThat(ended(one)).extracting(ChatAnswerFrame::webNotice).containsExactly(null, WebNotice.NOT_SEARCHED));
+	}
+
+	/** 사내 정보가 나갈 수 있어 막은 검색은 도구 실행 기록에만 남는다. 부르지 않은 것이 아니라 하지 못한 것이다. */
+	@Test
+	void aBlockedSearchIsToldAsFailed() {
+		SkillsRoom room = new SkillsRoom((KnowledgeSkillService) null, null, request -> {
+			@SuppressWarnings("unchecked")
+			List<ToolExecution> executions = (List<ToolExecution>) ReflectionTestUtils.getField(request.toolExecutions(), "executions");
+			executions.add(new ToolExecution(WebTools.SEARCH_NAME, null, 10, "WebLeakBlocked", Duration.ZERO));
+			return Flux.just("답");
+		});
+
+		room.ask("@FIN 웹에서 찾아서 알려줘");
+
+		assertThat(ended(room)).extracting(ChatAnswerFrame::webNotice).containsExactly(WebNotice.FAILED);
+		verify(room.persistence, timeout(1000)).completeBlocking(any(), eq("답"), any(), contains("\"webNotice\":\"failed\""), any());
+	}
+
+	/** 중지하거나 실패한 답변도 웹 검색 안내가 끝 프레임과 이력에서 같다. */
+	@Test
+	void stoppedAndFailedAnswersKeepTheWebNotice() {
+		SkillsRoom failed = new SkillsRoom((KnowledgeSkillService) null, null, request -> {
+			WebSourcesFixture.failed(request.webSources());
+			return Flux.error(new IllegalStateException("gateway failure"));
+		});
+		failed.dispatcher.dispatch(command(failed.room, "@FIN 웹에서 찾아줘"));
+		eventually(() -> assertThat(ended(failed)).extracting(ChatAnswerFrame::status, ChatAnswerFrame::webNotice)
+				.containsExactly(tuple(ChatAnswerStatus.FAILED, WebNotice.FAILED)));
+		verify(failed.persistence, timeout(1000)).failBlocking(any(), any(), contains("\"webNotice\":\"failed\""));
+
+		SkillsRoom stopped = new SkillsRoom((KnowledgeSkillService) null, null, request -> Flux.concat(Flux.just("찾는"), Flux.never()));
+		UUID turnId = UUID.randomUUID();
+		stopped.dispatcher.dispatch(command(stopped.room, "@FIN 웹에서 찾아줘", turnId));
+		eventually(() -> assertThat(stopped.requests).hasSize(1));
+		stopped.dispatcher.cancel(stopped.room.threadId, turnId, stopped.room.participant.subject());
+		eventually(() -> assertThat(ended(stopped)).extracting(ChatAnswerFrame::status, ChatAnswerFrame::webNotice)
+				.containsExactly(tuple(ChatAnswerStatus.CANCELLED, WebNotice.NOT_SEARCHED)));
+		verify(stopped.persistence, timeout(1000)).cancelBlocking(any(), any(), contains("\"webNotice\":\"not_searched\""), any());
 	}
 
 	/** 웹 도구가 없는 배포에서는 부탁받아도 붙지 않는다. 모델이 스스로 할 수 없다고 말한다. */
