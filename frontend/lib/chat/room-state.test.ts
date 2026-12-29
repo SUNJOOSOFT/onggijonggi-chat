@@ -2368,6 +2368,21 @@ describe('skillDraft — 답변이 만든 스킬 초안(이슈 #540)', () => {
     expect(chats(missedEnd)[0].nothingDrafted).toBe(true);
   });
 
+  it('부탁받은 웹 검색을 하지 않았다는 값을 끝 프레임과 이력에서 똑같이 읽는다', () => {
+    const ended = { ...frame('done'), webNotice: 'not_searched' as const };
+    const streamed = fold([answer('웹에서 찾았습니다', 'streaming'), ended]);
+    expect(chats(streamed)[0].webNotice).toBe('not_searched');
+
+    const item = { ...history(null), webNotice: 'failed' as const };
+    const opened = applyHistory(initialRoomState, [item]);
+    expect(chats(opened)[0].webNotice).toBe('failed');
+    expect(chats(applyFrame(opened, frame('done')))[0].webNotice).toBe(
+      'failed',
+    );
+    const missedEnd = applyHistory(fold([answer('답', 'streaming')]), [item]);
+    expect(chats(missedEnd)[0].webNotice).toBe('failed');
+  });
+
   it('이력이 담은 검토 결과를 늦게 온 끝 프레임이 되돌리지 않는다', () => {
     const opened = applyHistory(initialRoomState, [history(reviewed)]);
     expect(chats(applyFrame(opened, frame('done')))[0].skillDraft).toEqual(

@@ -79,6 +79,9 @@ export interface ChatAnswerFrame {
   skillDraft?: SkillDraft | null;
   /** 스킬을 만들어 달라는 부탁에 답했는데 만든 초안이 없다(이슈 #540). 끝 프레임에만 true다. 옛 서버는 보내지 않는다. */
   nothingDrafted?: boolean;
+  /** 웹에서 찾아 달라는 부탁에 답했는데 찾지 못했거나(failed) 찾지 않았다(not_searched). 끝 프레임에만 실리고, 없으면 null이다. 옛 서버는
+   * 보내지 않는다. */
+  webNotice?: 'failed' | 'not_searched' | null;
 }
 
 /** 답변이 만든 스킬 초안(백엔드 SkillDraftView, 이슈 #540). 이력(MsgItem.skillDraft)과 모양이 같다. */

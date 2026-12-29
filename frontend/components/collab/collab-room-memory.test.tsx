@@ -229,6 +229,20 @@ describe('CollabRoom — 저장한 기억(이슈 #541)', () => {
     screen.getByText(/관리자가 승인하면 쓰입니다: '품의 확인'/);
   });
 
+  it('부탁받은 웹 검색을 하지 못했거나 하지 않은 답변에만 그렇게 알린다', () => {
+    open([], { webNotice: 'failed' });
+    screen.getByText('웹 검색을 하지 못했어요.');
+    cleanup();
+    open([], { webNotice: 'not_searched' });
+    screen.getByText('이 답변에서는 웹 검색을 하지 않았어요.');
+    cleanup();
+    open([]);
+    expect(screen.queryByText(/웹 검색을/)).toBeNull();
+    cleanup();
+    open([], { webNotice: 'later' as unknown as RoomMessage['webNotice'] });
+    expect(screen.queryByText(/웹 검색을/)).toBeNull();
+  });
+
   it('부탁받고 저장한 것이 없으면 그렇게 알린다. 저장한 기억이 있으면 그것만 보인다', () => {
     const nothing = '이 답변에서 저장한 기억은 없어요.';
     open([], { nothingSaved: true });

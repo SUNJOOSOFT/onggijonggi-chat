@@ -4,12 +4,13 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 /**
  * Class Name : AnswerTrace.java
- * Description : AI 답변이 무엇으로 만들어졌는지(이슈 #534). 답변 메시지의 msg.pyl_json에 남고, 화면에는 agent, nothingSaved, nothingDrafted만 나간다(MsgItem). 없는 값은
- *               칸을 뺀다. agent는 Agent.fromPylJson이 읽는다.
+ * Description : AI 답변이 무엇으로 만들어졌는지(이슈 #534). 답변 메시지의 msg.pyl_json에 남고, 화면에는 agent, nothingSaved, nothingDrafted, webNotice만 나간다(MsgItem).
+ *               없는 값은 칸을 뺀다. agent는 Agent.fromPylJson이 읽는다.
  *
  * @param agent        답한 전문가. `@AI`와 1:1은 null이다.
  * @param model        답을 요청한 모델(게이트웨이에 등록된 이름)
@@ -20,10 +21,12 @@ import tools.jackson.databind.ObjectMapper;
  * @param memoryMissed 저장된 기억을 제때 다 찾지 못했으면 true다(이슈 #541). 그 밖에는 칸을 뺀다.
  * @param nothingSaved 기억을 저장해 달라는 부탁이었는데 저장한 것이 없으면 true다(이슈 #541). 그 밖에는 칸을 뺀다. 화면이 답변 아래에 알린다.
  * @param nothingDrafted 스킬을 만들어 달라는 부탁이었는데 만든 초안이 없으면 true다(이슈 #540). 나머지는 nothingSaved와 같다.
+ * @param webNotice 웹에서 찾아 달라는 부탁이었는데 찾지 못했거나 찾지 않았으면 그 안내다(WebNotice). 그 밖에는 칸을 뺀다.
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
 record AnswerTrace(Agent agent, String model, String baseVersion, Map<String, Integer> instructions,
-		@JsonInclude(JsonInclude.Include.NON_EMPTY) Map<String, String> skills, Boolean memoryMissed, Boolean nothingSaved, Boolean nothingDrafted) {
+		@JsonInclude(JsonInclude.Include.NON_EMPTY) Map<String, String> skills, Boolean memoryMissed, Boolean nothingSaved, Boolean nothingDrafted,
+		WebNotice webNotice) {
 
 	private static final Logger log = LoggerFactory.getLogger(AnswerTrace.class);
 
@@ -36,7 +39,7 @@ record AnswerTrace(Agent agent, String model, String baseVersion, Map<String, In
 
 	/** 스킬을 불러오지 않은 답변. */
 	AnswerTrace(Agent agent, String model, String baseVersion, Map<String, Integer> instructions) {
-		this(agent, model, baseVersion, instructions, Map.of(), null, null, null);
+		this(agent, model, baseVersion, instructions, Map.of(), null, null, null, null);
 	}
 
 	/** 답변을 끝내는 길에서 부르므로 예외를 던지지 않는다. */
@@ -55,6 +58,18 @@ record AnswerTrace(Agent agent, String model, String baseVersion, Map<String, In
 
 	static boolean nothingDrafted(ObjectMapper objectMapper, String pylJson) {
 		return marked(objectMapper, pylJson, "nothingDrafted");
+	}
+
+	/** 적어 둔 웹 검색 안내. 없거나 모르는 값이면 null이다. */
+	static WebNotice webNotice(ObjectMapper objectMapper, String pylJson) {
+		if (pylJson == null) return null;
+		try {
+			JsonNode notice = objectMapper.readTree(pylJson).path("webNotice");
+			return notice.isMissingNode() ? null : objectMapper.treeToValue(notice, WebNotice.class);
+		} catch (RuntimeException unreadable) {
+			log.error("답변 추적 역직렬화 실패", unreadable);
+			return null;
+		}
 	}
 
 	private static boolean marked(ObjectMapper objectMapper, String pylJson, String field) {

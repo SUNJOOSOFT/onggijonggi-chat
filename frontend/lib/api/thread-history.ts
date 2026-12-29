@@ -5,6 +5,7 @@
  *********************************************************/
 
 import type {
+  ChatAnswerFrame,
   HandoffRef,
   MessageAttachment,
   SavedMemory,
@@ -81,6 +82,8 @@ export interface ThreadMessageItem {
   skillDraft?: SkillDraft | null;
   /** 스킬을 만들어 달라는 부탁에 답했는데 만든 초안이 없으면 true(이슈 #540). 옛 서버의 응답에는 칸이 없다. */
   nothingDrafted?: boolean;
+  /** 웹에서 찾아 달라는 부탁에 답했는데 찾지 못했거나 찾지 않았으면 그 안내. 옛 서버의 응답에는 칸이 없다. */
+  webNotice?: ChatAnswerFrame['webNotice'];
 }
 
 export async function fetchThreadMessages(

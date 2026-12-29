@@ -42,6 +42,7 @@ import tools.jackson.databind.ObjectMapper;
  * @param nothingSaved 기억을 저장해 달라는 부탁에 답했는데 저장한 것이 없으면 true(이슈 #541) — WS chat.answer의 같은 필드와 짝이다
  * @param skillDraft AI 답변이 만든 스킬 초안(이슈 #540). 없으면 null이다 — WS chat.answer의 같은 필드와 짝이다
  * @param nothingDrafted 스킬을 만들어 달라는 부탁에 답했는데 만든 초안이 없으면 true(이슈 #540) — WS chat.answer의 같은 필드와 짝이다
+ * @param webNotice 웹에서 찾아 달라는 부탁에 답했는데 찾지 못했거나 찾지 않았으면 그 안내. 없으면 null이다 — WS chat.answer의 같은 필드와 짝이다
  */
 public record MsgItem(
 		UUID id,
@@ -65,7 +66,8 @@ public record MsgItem(
 		List<MemoryView> memories,
 		boolean nothingSaved,
 		SkillDraftView skillDraft,
-		boolean nothingDrafted
+		boolean nothingDrafted,
+		WebNotice webNotice
 ) {
 
 	/**
@@ -100,7 +102,8 @@ public record MsgItem(
 				// 중지하는 사이에 저장이 끝났으면 적어 둔 값보다 실제로 있는 기억이 맞다.
 				msg.getAthKind() == AthKind.AGENT && memories.isEmpty() && AnswerTrace.nothingSaved(objectMapper, msg.getPylJson()),
 				skillDraft,
-				msg.getAthKind() == AthKind.AGENT && skillDraft == null && AnswerTrace.nothingDrafted(objectMapper, msg.getPylJson()));
+				msg.getAthKind() == AthKind.AGENT && skillDraft == null && AnswerTrace.nothingDrafted(objectMapper, msg.getPylJson()),
+				msg.getAthKind() == AthKind.AGENT ? AnswerTrace.webNotice(objectMapper, msg.getPylJson()) : null);
 	}
 
 }
