@@ -716,7 +716,8 @@ export function CollabRoom({ threadId }: { threadId: string }) {
             onCall={(mention) => inputRef.current?.insertMention(mention)}
             canCall={connection === 'open'}
           />
-          <main className="flex min-h-0 flex-1 flex-col">
+          {/* min-w-0이 없으면 줄을 바꾸지 않는 인용(reply-quote.tsx)의 글 길이만큼 칸이 넓어져 화면이 옆으로 넘친다. */}
+          <main className="flex min-h-0 min-w-0 flex-1 flex-col">
             {/* 접근 거부가 아닌 오류는 방을 닫을 이유가 아니라 위에 얹어 알린다. */}
             {state.error && !isForbidden(state.error) && (
               <div
