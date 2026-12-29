@@ -10,7 +10,8 @@ import org.springframework.ai.tool.annotation.ToolParam;
  * Class Name : ThreadDocumentTool.java
  * Description : AI 턴에 붙이는 방 문서 도구(검색·개정본 만들기). 턴마다 새로 만든다 — 검색할 방·사람과 출처·안내를 남길 턴이 턴마다 다르다.
  *               검색과 결과 처리(출처·안내·모델에 돌려줄 문장)는 ThreadMessageDispatcher가 search로 넘긴다.
- *               검색을 모델이 부를 때만 하므로, 문서가 필요 없는 질문(인사·현재 시각·첨부 요약)에는 출처가 붙지 않는다.
+ *               검색을 모델이 부를 때만 하므로, 문서가 필요 없는 질문(인사·현재 시각·첨부 요약)에는 출처가 붙지 않는다. 관련된 기억이 있는
+ *               턴은 이 도구와 별개로 서버가 먼저 찾아 출처가 붙을 수 있다(#541).
  *               개정본 만들기는 ThreadDocumentRevision이 한다 — 원본 docx 서식을 유지한 채 지정한 문장만 바꿔 방 문서로 등록한다.
  */
 public class ThreadDocumentTool {
