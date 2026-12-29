@@ -55,8 +55,6 @@ public class RoomSessionRegistry {
 
 	private static final Logger log = LoggerFactory.getLogger(RoomSessionRegistry.class);
 
-	private static final int WARMUP_BUFFER_SIZE = 1;
-
 	/** 방 하나의 대기열에 쌓일 수 있는 방송 수. 넘치면 그 방송이 예외를 받는다(이슈 #405). */
 	static final int MAX_PENDING = 1024;
 
@@ -110,14 +108,11 @@ public class RoomSessionRegistry {
 	/**
 	 * 연결을 방에 등록하고 그 방의 세대와 프레임 스트림, 그리고 그 연결에만 보낼 참여자
 	 * 스냅샷을 돌려준다. 그 사용자의 첫 연결이고 이미 있던 참여자가 하나라도 있으면 그들에게
-	 * 입장을 알린다 — 첫 연결이면 알릴 상대가 없어 아무것도 내지 않는다. 이 구분은 취향이 아니라
-	 * 필요다: sink의 warm-up 버퍼는 한 칸뿐이라, 빈 방에 프레임을 밀어 넣으면 그 자리가 채워져
-	 * 뒤이어 오는 첫 메시지가 밀려난다(이슈 #102).
+	 * 입장을 알린다 — 첫 연결이면 알릴 상대가 없어 아무것도 내지 않는다.
 	 *
-	 * 스냅샷은 방송이 아니라 이 연결의 값이라 sink를 거치지 않는다 — warm-up 버퍼를 건드리지
-	 * 않는다는 뜻이고, 그래서 방의 첫 입장자에게도 그대로 내려보낼 수 있다. 명단은 멤버십을
-	 * 바꾼 잠금 안에서 뜬다 — 밖에서 뜨면 그 사이에 들어온 사람이 명단에도 없고 입장 통보도
-	 * 못 받는 연결이 생긴다.
+	 * 스냅샷은 방송이 아니라 이 연결의 값이라 sink를 거치지 않는다 — 그래서 방의 첫 입장자에게도
+	 * 그대로 내려보낼 수 있다. 명단은 멤버십을 바꾼 잠금 안에서 뜬다 — 밖에서 뜨면 그 사이에 들어온
+	 * 사람이 명단에도 없고 입장 통보도 못 받는 연결이 생긴다.
 	 *
 	 * COLLAB 호출부는 그대로 이 3-인자 오버로드를 쓴다(presence 방송 유지).
 	 */
@@ -348,6 +343,10 @@ public class RoomSessionRegistry {
 	 * 아니라 이 connectionId로만 간다. left는 이 연결이 방에서 빠지는 순간 완료된다(이슈 #161) —
 	 * 커넥션이 살아 있어도 구독이 풀리면 frames를 그만 받아야 하는데, 방에 남은 사람이 있으면 frames
 	 * 자체는 끝나지 않는다.
+	 *
+	 * frames를 구독할 때는 받는 양(request)을 제한하지 않는다. 방은 프레임을 쌓아 두지 않아, 요청이 없는 동안 나간
+	 * 프레임은 그 구독자만 알림 없이 놓친다. 천천히 받으려면 {@link ThreadWebSocketHandler#receiveRoom}처럼 바로
+	 * 받아 자기 버퍼에 둔다.
 	 */
 	public record RoomMembership(UUID generation, PresenceSnapshotFrame snapshot, Flux<WsFrame> frames,
 			Mono<Void> kicked, Mono<Void> left) {
@@ -397,9 +396,12 @@ public class RoomSessionRegistry {
 
 		private boolean active = true;
 
+		/** 프레임을 쌓아 두지 않고 비우기 스레드가 그 자리에서 나른다. 쌓아 두는 sink(onBackpressureBuffer)는 막 구독하거나 끊는
+		 * 스레드도 밀린 것을 날라, 그 순간의 방송이 넘침으로 실패하거나 남은 프레임이 다음 구독자에게 간다(#102). 느린 연결은
+		 * 자기 버퍼에서 끊는다. 구독하는 쪽의 주의는 {@link RoomMembership}에 있다. */
 		private final Sinks.Many<WsFrame> frames = Sinks.many()
 				.multicast()
-				.onBackpressureBuffer(WARMUP_BUFFER_SIZE, false);
+				.directBestEffort();
 
 		/** 내보낼 것들의 방별 대기열(이슈 #405). 넣기는 아무 스레드나, 비우기는 한 번에 하나(wip)만 한다. */
 		private final Queue<Outgoing> outbox = new ConcurrentLinkedQueue<>();
@@ -572,8 +574,7 @@ public class RoomSessionRegistry {
 
 		/**
 		 * 입퇴장·입력 중 같은 부가 통보를 넣는다. 지금 듣고 있는 구독자가 없으면 보내지 않는데, 그 판정은
-		 * 내보내는 순간(비우기 스레드)에 한다 — 구독자가 없을 때 밀어 넣으면 warm-up 버퍼 한 칸을 차지해
-		 * 뒤따라오는 첫 메시지를 밀어낸다(이슈 #102). 실패해도 던지지 않고, 통보 상한(MAX_PENDING_NOTICES)을 넘으면 버린다 —
+		 * 내보내는 순간(비우기 스레드)에 한다. 실패해도 던지지 않고, 통보 상한(MAX_PENDING_NOTICES)을 넘으면 버린다 —
 		 * 부가 정보이고, 특히 퇴장 경로에서 예외가 나면 세션 종료가 망가진다. 버려도 다음 입퇴장·재연결 스냅샷이 맞춘다.
 		 */
 		synchronized void offerNotice(WsFrame frame) {
@@ -685,9 +686,8 @@ public class RoomSessionRegistry {
 			try {
 				if (item instanceof Broadcast broadcast) {
 					// 듣는 사람이 없으면 버린다 — 방송 실패가 아니다(이슈 #413). AI 턴은 연결과 떨어져 이어지므로, 탭을 닫는
-					// 순간(구독이 먼저 끊기고 방 퇴장은 조금 뒤)에 나간 조각이 실패로 알려지면 답변이 실패로 닫힌다. 넣어 두면
-					// warm-up 버퍼에 남아 다음 구독자에게 낡은 프레임이 간다(#102). 구독자가 다 빠지는 중이거나 끝난 sink의
-					// 실패도 같은 까닭으로 알리지 않는다 — 통로가 막힌 실패(넘침·동시 내보내기)와 예외만 알린다.
+					// 순간(구독이 먼저 끊기고 방 퇴장은 조금 뒤)에 나간 조각이 실패로 알려지면 답변이 실패로 닫힌다. 구독자가 다
+					// 빠지는 중이거나 끝난 sink의 실패도 같은 까닭으로 알리지 않는다 — 통로가 막힌 실패(넘침·동시 내보내기)와 예외만 알린다.
 					if (frames.currentSubscriberCount() == 0) {
 						return;
 					}
