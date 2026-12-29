@@ -41,6 +41,7 @@ import { placeFailedMessages } from '@/lib/chat/failed-placement';
 import { useLingeringActivity } from '@/lib/chat/use-lingering-activity';
 import type { RenderedMessage } from '@/lib/chat/rendered-message';
 import {
+  type RoomError,
   type RoomMessage,
   type TerminalStatus,
   isAnswerError,
@@ -69,6 +70,9 @@ const MALFORMED_REQUEST_CODE = 'MALFORMED_REQUEST';
 const OFFLINE_MESSAGE = '연결이 끊겨 있어 메시지를 보내지 못했습니다.';
 /** 권한을 잃은 방처럼 다시 연결돼도 보낼 수 없는 때. */
 const NOT_SENT_MESSAGE = '메시지를 보내지 못했습니다.';
+/** 다시 연결된 뒤 같은 버튼을 또 누르면 되는 때. */
+const PRESS_AGAIN_MESSAGE =
+  '연결이 끊겨 보내지 못했습니다. 다시 연결되면 눌러 주세요.';
 
 /** 이력을 읽을 수 없는 방. 404·403을 "잠깐 실패"와 가르려고 타입으로 구분한다. */
 class RoomInaccessibleError extends Error {}
@@ -88,14 +92,41 @@ function historyErrorMessage(): string {
   return friendlyMessageForCode(undefined);
 }
 
-/** 끝난 답변인지. 실패한 답변은 다시 물을 수 있어 뺀다. */
-function isAnswered(message: RoomMessage): boolean {
+/** 답하지 못하고 끝난 답변인지. 이런 답변의 질문을 같은 clientMsgId로 다시 보내면 서버가 새 답변만 만든다(이슈 #572). */
+function isUnanswered(message: RoomMessage): boolean {
   return (
-    message.from === null &&
-    !message.streaming &&
-    message.terminalStatus !== 'failed'
+    message.terminalStatus === 'failed' || message.terminalStatus === 'denied'
   );
 }
+
+/** 끝난 답변인지. 실패·거절된 답변은 다시 물을 수 있어 뺀다. */
+function isAnswered(message: RoomMessage): boolean {
+  return message.from === null && !message.streaming && !isUnanswered(message);
+}
+
+/**
+ * 답변 id → 그 답변의 질문(이슈 #572). 다시 물은 답변은 맨 아래에 놓여, 자리로만 찾으면 그 사이에 물은 다른 질문에 붙는다. 서버가
+ * 질문을 알리지 않은 답변(옛 서버)만 바로 앞의 질문으로 본다. 질문을 아직 불러오지 않은 답변은 넣지 않는다.
+ */
+function questionsByAnswer(messages: RoomMessage[]): Map<string, RoomMessage> {
+  const byId = new Map(messages.map((message) => [message.id, message]));
+  const questions = new Map<string, RoomMessage>();
+  let previous: RoomMessage | undefined;
+  for (const message of messages) {
+    if (message.from !== null) {
+      previous = message;
+      continue;
+    }
+    const question = message.askedMsgId
+      ? byId.get(message.askedMsgId)
+      : previous;
+    if (question !== undefined) questions.set(message.id, question);
+  }
+  return questions;
+}
+
+/** 다시 물을 때 싣는 값. 방에 있는 질문이거나 이 화면이 보낸 질문이다. */
+type Question = Pick<RoomMessage, 'clientMsgId' | 'content' | 'attachments'>;
 
 /** localStorage 복원 전엔 빈 스토어를 보고 매번 새 세션을 만들어버리므로, 복원이 끝날 때까지
  * 로딩 스피너만 보여주는 게이트. */
@@ -256,6 +287,14 @@ function ChatSession({
   const sentPlacesRef = useRef(
     new Map<string, { afterSeq?: number; attachments: MessageAttachment[] }>(),
   );
+  /** 보내지 못한 질문에 실었던 첨부. 쓸 수 없어 뺀 것은 넣지 않는다. */
+  const filesOf = useCallback(
+    ({ clientMsgId, attachmentIds }: UnsentMessage) =>
+      (sentPlacesRef.current.get(clientMsgId)?.attachments ?? []).filter(
+        (attachment) => attachmentIds.includes(attachment.id),
+      ),
+    [],
+  );
   /**
    * 처음 받은 이력의 마지막 seq(대화가 없으면 0). 자리를 모르는 질문(이력을 받기 전에 보낸 것, 자리를 남기기 전의 옛 "미전송")을
    * 그 뒤에 둔다 — 늘 맨 아래에 두면 그 뒤의 질문과 답변이 위로 쌓인다(이슈 #564).
@@ -298,17 +337,14 @@ function ChatSession({
         afterSeq: failed.afterSeq ?? historyEndRef.current,
         attachments: [],
       })),
-      ...unsentQuestions.map(({ clientMsgId, content, attachmentIds }) => {
-        const sent = sentPlacesRef.current.get(clientMsgId);
-        return {
-          id: clientMsgId,
-          content,
-          afterSeq: sent?.afterSeq ?? historyEndRef.current,
-          attachments: (sent?.attachments ?? []).filter((attachment) =>
-            attachmentIds.includes(attachment.id),
-          ),
-        };
-      }),
+      ...unsentQuestions.map((message) => ({
+        id: message.clientMsgId,
+        content: message.content,
+        afterSeq:
+          sentPlacesRef.current.get(message.clientMsgId)?.afterSeq ??
+          historyEndRef.current,
+        attachments: filesOf(message),
+      })),
     ].sort((left, right) => order.indexOf(left.id) - order.indexOf(right.id));
     return placeFailedMessages(roomMessages, failures).map(
       (entry): RenderedMessage =>
@@ -319,6 +355,7 @@ function ChatSession({
               content: entry.message.content,
               attachments: entry.message.attachments,
               createdAt: entry.message.createdAt,
+              streaming: entry.message.streaming,
               webNotice: entry.message.webNotice,
             }
           : {
@@ -329,67 +366,96 @@ function ChatSession({
               unsent: true,
             },
     );
-  }, [roomMessages, allFailedMessages, unsentQuestions]);
+  }, [roomMessages, allFailedMessages, unsentQuestions, filesOf]);
+
+  const questions = useMemo(
+    () => questionsByAnswer(roomMessages),
+    [roomMessages],
+  );
 
   /**
    * 보냈지만 아직 답변 말풍선이 생기지 않은 턴. 이것이 없으면 전송 직후부터 첫 조각이 도착할
    * 때까지 "생각 중" 표시가 비어 버린다 — 그 구간에는 흐르는 메시지가 아직 하나도 없다.
    *
-   * interrupted는 보낸 뒤 연결이 끊긴 적이 있다는 뜻이다(이슈 #563). 그런 턴의 답변은 turnId가 없는 이력으로 올 수
-   * 있고, 끊기는 순간 보낸 질문은 서버에 닿지 못했을 수도 있어 turnId만으로는 끝을 알 수 없다. 그래서 끊긴 사이의 이력을
-   * 받은 뒤 대화의 마지막을 보고 푼다. clientMsgId는 그 질문이 "미전송"으로 돌아왔거나, 다시 보내고 보니 이미 답을 받은
-   * 질문이었는지 가리는 데 쓴다(이슈 #564).
+   * interrupted는 보낸 뒤 연결이 끊겼거나, 끊긴 줄 모르고 연결이 바뀌어 닿았는지 이력으로 가린 적이 있다는 뜻이다(이슈 #563·#572).
+   * 그런 턴의 답변은 turnId가 없는 이력으로 올 수 있고, 끊기는 순간 보낸 질문은 서버에 닿지 못했을 수도 있어 turnId만으로는 끝을 알
+   * 수 없다. 그래서 끊긴 사이의 이력을 받은 뒤 대화의 마지막을 보고 푼다. clientMsgId는 그 질문이 "미전송"으로 돌아왔거나, 다시
+   * 보내고 보니 이미 답을 받은 질문이었는지 가리는 데 쓴다(이슈 #564).
    */
   const [pendingTurns, setPendingTurns] = useState<
     Array<{ turnId: string; clientMsgId: string; interrupted: boolean }>
   >([]);
 
   useEffect(() => {
-    if (room.connection === 'open') return;
+    if (room.connection === 'open' && room.caughtUp) return;
     setPendingTurns((previous) =>
       previous.map((turn) => ({ ...turn, interrupted: true })),
     );
-  }, [room.connection]);
+  }, [room.connection, room.caughtUp]);
 
-  useEffect(() => {
-    if (pendingTurns.length === 0) return;
+  // 답변이 끝난 순간부터 빠지게 그릴 때 가린다 — 한 번이라도 늦으면 끝난 답변 아래에 "생각 중"이 번쩍인다(이슈 #572).
+  const waitingTurns = useMemo(() => {
+    if (pendingTurns.length === 0) return pendingTurns;
     const settled = new Set(
       roomMessages
         .filter((message) => message.turnId !== null && !message.streaming)
         .map((message) => message.turnId as string),
     );
-    // 1:1은 질문마다 바로 뒤에 답변이 온다 — 마지막이 질문이 아니면 기다릴 답변이 없다. 흐르는 답변은 아래 isLoading이 본다.
+    // 질문의 답변은 그 뒤에 온다 — 마지막이 질문이 아니면 기다릴 답변이 없다. 흐르는 답변은 아래 isLoading이 본다. 다시 물은
+    // 질문의 새 답변은 만드는 동안 그려지지 않아 마지막이 앞의 실패한 답변이다(이슈 #572). 만드는 중인지는 pendingAnswers로 알고,
+    // 그 앞 번호에 남은 옛것으로는 기다리지 않는다.
     const last = roomMessages.at(-1);
     const nothingToWaitFor =
-      room.caughtUp && (last === undefined || last.from === null);
+      room.caughtUp &&
+      (last === undefined ||
+        (last.from === null &&
+          !Object.values(room.state.pendingAnswers).some(
+            (seq) => seq > last.seq,
+          )));
     const returned = (clientMsgId: string) =>
       unsentQuestions.some(
         (message) => message.clientMsgId === clientMsgId && !message.sending,
       );
-    const answered = (clientMsgId: string) => {
-      const asked = roomMessages.findLastIndex(
-        (message) => message.clientMsgId === clientMsgId,
+    const answered = (clientMsgId: string) =>
+      roomMessages.some(
+        (message) =>
+          isAnswered(message) &&
+          questions.get(message.id)?.clientMsgId === clientMsgId,
       );
-      const answer = asked === -1 ? undefined : roomMessages[asked + 1];
-      return answer !== undefined && isAnswered(answer);
-    };
+    return pendingTurns.filter(
+      (turn) =>
+        !settled.has(turn.turnId) &&
+        !(turn.interrupted && nothingToWaitFor) &&
+        !returned(turn.clientMsgId) &&
+        !answered(turn.clientMsgId),
+    );
+  }, [
+    pendingTurns,
+    roomMessages,
+    questions,
+    unsentQuestions,
+    room.caughtUp,
+    room.state.pendingAnswers,
+  ]);
+
+  // 한 번 풀린 턴은 지운다 — 남겨 두면 또 끊겼을 때 다시 기다리는 것으로 보인다.
+  useEffect(() => {
+    const done = new Set(
+      pendingTurns
+        .filter((turn) => !waitingTurns.includes(turn))
+        .map((turn) => turn.turnId),
+    );
+    if (done.size === 0) return;
     // 위에서 단 interrupted를 덮어쓰지 않게 이전 값에서 거른다 — 답변이 끝나자마자 끊기면 두 갱신이 함께 온다.
-    setPendingTurns((previous) => {
-      const next = previous.filter(
-        (turn) =>
-          !settled.has(turn.turnId) &&
-          !(turn.interrupted && nothingToWaitFor) &&
-          !returned(turn.clientMsgId) &&
-          !answered(turn.clientMsgId),
-      );
-      return next.length === previous.length ? previous : next;
-    });
-  }, [pendingTurns, roomMessages, unsentQuestions, room.caughtUp]);
+    setPendingTurns((previous) =>
+      previous.filter((turn) => !done.has(turn.turnId)),
+    );
+  }, [pendingTurns, waitingTurns]);
 
   // 진행 표시(도구·"생각 중")가 있어도 답변 중이다 — 방에 들어와 보니 진행 중인 턴이 있으면 이 화면은 보낸 적이 없어
   // pendingTurns가 비어 있다(이슈 #413 결정 9). 질문한 화면과 같게 "생각 중…"과 입력창 답변 중 모양을 보인다.
   const isLoading =
-    pendingTurns.length > 0 ||
+    waitingTurns.length > 0 ||
     roomMessages.some((message) => message.streaming) ||
     room.state.activity !== null;
 
@@ -405,7 +471,8 @@ function ChatSession({
 
   /**
    * 근거 인용은 AI 답변이 들고 오지만 패널은 그 답변을 부른 사람 메시지 아래에 붙는다 —
-   * 그래서 직전 사람 메시지의 id로 옮겨 단다(이슈 #163). 답변 자신에게도 달아 보안 등급 표시(이슈 #544)에 쓴다.
+   * 그래서 그 질문의 id로 옮겨 단다(이슈 #163). 답변 자신에게도 달아 보안 등급 표시(이슈 #544)에 쓴다. 다시 물은 질문에는 마지막
+   * 답변의 것만 단다 — 실패한 답변이 찾던 근거가 새 답변의 근거로 보이지 않게 한다(이슈 #572).
    *
    * "검색 중" 표시는 두지 않는다. 검색은 LLM 호출 전에 끝나 스트리밍이 시작되는 시점에는
    * 이미 결과가 정해져 있으므로, 켤 이유가 없는 표시다 — PR #231이 없애려던 것이 바로
@@ -419,15 +486,10 @@ function ChatSession({
    */
   const citationsByMessageId = useMemo(() => {
     const byId: Record<string, CitationsState> = {};
-    roomMessages.forEach((message, index) => {
-      if (message.from !== null) return;
-      let askedBy: string | undefined;
-      for (let cursor = index - 1; cursor >= 0; cursor -= 1) {
-        if (roomMessages[cursor].from !== null) {
-          askedBy = roomMessages[cursor].id;
-          break;
-        }
-      }
+    for (const message of roomMessages) {
+      if (message.from !== null) continue;
+      const askedBy = questions.get(message.id)?.id;
+      if (askedBy !== undefined) delete byId[askedBy];
       if (
         message.citations.length > 0 ||
         message.restrictedResultsOmitted ||
@@ -443,9 +505,9 @@ function ChatSession({
         if (askedBy !== undefined) byId[askedBy] = state;
         byId[message.id] = state;
       }
-    });
+    }
     return byId;
-  }, [roomMessages]);
+  }, [roomMessages, questions]);
 
   // 전송에 쓰이는 모델의 정본. prop으로 받은 selectedModelId는 쿠키에서 온 서버 렌더 값이라
   // 초기값으로만 쓴다 — 쿠키만 갱신하면 서버 컴포넌트가 다시 렌더링되지 않아 라벨과 전송값이
@@ -480,12 +542,9 @@ function ChatSession({
     }
   }, [id]);
 
-  // 직전에 보낸 발화의 {content, clientMsgId}(이슈 #233). 렌더된 메시지는 서버 msgId만
-  // 달고 에코가 아예 오지 않은 발화는 렌더되지도 않으므로, retryLatestTurn이 재시도인지
-  // 판단하려면 여기 따로 기억해 둬야 한다.
-  const lastSentRef = useRef<{ content: string; clientMsgId: string } | null>(
-    null,
-  );
+  // 이 화면이 보낸 턴(turnId) → 질문, 보낸 순서대로(이슈 #572). 오류는 어느 턴의 것인지만 알리고 그 답변보다 먼저 올 수 있어, "다시
+  // 시도"가 어느 질문을 다시 물을지는 이것으로 안다. 에코가 오지 않아 방에 없는 질문도 여기에는 있다.
+  const sentTurnsRef = useRef(new Map<string, Question>());
   // 새 대화의 첫 발화를 보냈지만 서버 에코를 아직 못 받아 로컬 세션을 만들지 않은 상태.
   const sessionPendingRef = useRef(false);
   // sendTurn이 실패 시점의 마지막 서버 메시지를 알려고 쓴다 — 의존성에 넣으면 메시지가 올 때마다 sendTurn이 바뀐다.
@@ -507,6 +566,10 @@ function ChatSession({
       mountedRef.current = false;
     };
   }, []);
+  const canSendLater = useCallback(
+    () => mountedRef.current && !closedRef.current,
+    [],
+  );
   const notifyNotSent = useCallback(
     () => toast.error(closedRef.current ? NOT_SENT_MESSAGE : OFFLINE_MESSAGE),
     [],
@@ -535,10 +598,13 @@ function ChatSession({
     [id, currentPlace],
   );
 
-  /** 서버로 나간 질문을 적는다 — 답변을 기다리고, 실패하면 같은 clientMsgId로 다시 보낸다. */
+  /** 서버로 나간 질문을 적는다 — 답변을 기다리고, 실패하면 같은 clientMsgId로 다시 묻는다. */
   const trackSent = useCallback(
-    (content: string, ids: { clientMsgId: string; turnId: string }) => {
-      lastSentRef.current = { content, clientMsgId: ids.clientMsgId };
+    (question: Question, ids: { clientMsgId: string; turnId: string }) => {
+      sentTurnsRef.current.set(ids.turnId, {
+        ...question,
+        clientMsgId: ids.clientMsgId,
+      });
       setPendingTurns((previous) => [
         ...previous,
         { ...ids, interrupted: false },
@@ -547,30 +613,81 @@ function ChatSession({
     [],
   );
 
-  const sendTurn = useCallback(
-    (
-      content: string,
-      reuseClientMsgId?: string,
-      attachments: MessageAttachment[] = [],
-    ) => {
+  /** 질문을 보낸다. clientMsgId가 없으면 새 질문이다. 끊겨 있어 못 보냈으면 false. */
+  const trySend = useCallback(
+    (question: Question) => {
       const ids = send(
-        content,
+        question.content,
         modelIdRef.current,
-        reuseClientMsgId,
-        attachments.map((attachment) => attachment.id),
+        question.clientMsgId ?? undefined,
+        question.attachments.map((attachment) => attachment.id),
       );
-      if (ids === null) {
-        leaveUnsent(content);
-        notifyNotSent();
-        return;
-      }
+      if (ids === null) return false;
       sentPlacesRef.current.set(ids.clientMsgId, {
         afterSeq: currentPlace(),
-        attachments,
+        attachments: question.attachments,
       });
-      trackSent(content, ids);
+      trackSent(question, ids);
+      return true;
     },
-    [send, trackSent, leaveUnsent, currentPlace, notifyNotSent],
+    [send, trackSent, currentPlace],
+  );
+
+  const sendTurn = useCallback(
+    (content: string, attachments: MessageAttachment[] = []) => {
+      if (trySend({ content, attachments })) return;
+      leaveUnsent(content);
+      notifyNotSent();
+    },
+    [trySend, leaveUnsent, notifyNotSent],
+  );
+
+  /**
+   * 답을 받지 못한 질문을 다시 묻는다(이슈 #572). 같은 clientMsgId로 보내 서버가 질문은 그대로 두고 답변만 새로 만든다. 못 보냈어도
+   * "미전송"으로 남기지 않는다 — 이미 있는 질문이 하나 더 생긴다. question이 없으면 아직 불러오지 않은 질문이다. 다시 누르면 될
+   * 때만 false다.
+   */
+  const askAgain = useCallback(
+    (question: Question | undefined) => {
+      if (!canSendLater()) {
+        toast.error(NOT_SENT_MESSAGE);
+        return true;
+      }
+      if (question === undefined) {
+        toast.error(
+          '질문이 이전 대화에 있습니다. 위로 올려 불러온 뒤 다시 눌러 주세요.',
+        );
+        return false;
+      }
+      // 이력에 id가 없는 옛 질문은 새 질문으로 보낸다. 첨부는 앞의 질문에 붙어 있어 새 id로 실으면 서버가 거절한다.
+      const asked = question.clientMsgId
+        ? question
+        : { ...question, attachments: [] };
+      if (asked.content.trim() === '' && asked.attachments.length === 0) {
+        toast.error('파일에 대해 물어볼 내용을 입력해 다시 보내 주세요.');
+        return true;
+      }
+      if (trySend(asked)) return true;
+      toast.error(PRESS_AGAIN_MESSAGE);
+      return false;
+    },
+    [canSendLater, trySend],
+  );
+
+  /** 답변 다시 생성. 버튼의 메모가 이 함수가 바뀐 것을 보지 않으므로 대화는 누를 때 읽는다. */
+  const handleRegenerate = useCallback(
+    (answerId: string) => {
+      const messages = roomMessagesRef.current;
+      const asked = questionsByAnswer(messages);
+      const question = asked.get(answerId);
+      const answered = messages.some(
+        (message) => isAnswered(message) && asked.get(message.id) === question,
+      );
+      // 이미 답을 받았거나 멈춘 질문은 같은 id로 보내면 저장된 것만 돌아온다 — 새 질문으로 묻는다.
+      if (question !== undefined && answered) sendTurn(question.content);
+      else askAgain(question);
+    },
+    [sendTurn, askAgain],
   );
 
   /**
@@ -579,61 +696,65 @@ function ChatSession({
    * 쪽에서 보냈거나 지웠으면 아무것도 하지 않는다.
    */
   const resendQuestion = useCallback(
-    ({ clientMsgId, content }: UnsentMessage) => {
-      const sent = resendUnsent(clientMsgId, modelIdRef.current);
+    (message: UnsentMessage) => {
+      const sent = resendUnsent(message.clientMsgId, modelIdRef.current);
       if (sent === 'offline') return false;
-      if (sent !== 'already') trackSent(content, sent);
+      if (sent !== 'already')
+        trackSent(
+          { content: message.content, attachments: filesOf(message) },
+          sent,
+        );
       return true;
     },
-    [resendUnsent, trackSent],
+    [resendUnsent, trackSent, filesOf],
   );
 
-  // 어느 메시지의 것인지 모르는 오류(답변 실패 등)에서만 불린다 — 서버가 받아들이지 않은 질문은 resendQuestion이 다시
-  // 보낸다(이슈 #561). 답변 실패는 질문의 에코 뒤에 오므로 latestUser는 방금 보낸 그 메시지다. 그 content가
-  // lastSentRef와 같으면 같은 clientMsgId로 재시도해 서버 idempotency(#233,
-  // DirectChatTurnService)가 중복 HUMAN 메시지를 만들지 않게 한다 — 다르면(예: 그 사이
-  // 다른 메시지를 보냄) 새 id로 보낸다. 서버 idempotency는 방어적 장치일 뿐이라 이
-  // 매칭이 항상 맞을 필요는 없다.
-  // 답변이 실패한 것이면(answerFailed) 방에 있는 질문에서 찾는다 — 그 뒤에 보내다 못 보낸 질문이 더 아래에 있을 수 있다(이슈 #564).
-  const retryLatestTurn = useCallback(
-    (answerFailed: boolean) => {
-      const latestUser = [...renderedMessages]
-        .reverse()
-        .find(
-          (message) =>
-            message.role === 'user' && !(answerFailed && message.unsent),
+  /**
+   * 오류가 가리키는 턴의 질문(이슈 #572). 턴을 모르면 undefined이고, 턴은 알지만 질문을 아직 불러오지 않았으면 question이 빈다.
+   * 1:1 답변 오류의 traceId는 그 턴의 turnId다.
+   */
+  const findFailedTurn = useCallback(
+    ({
+      traceId,
+      clientMsgId,
+    }: RoomError): { question?: Question } | undefined => {
+      const messages = roomMessagesRef.current;
+      // 서버가 받아들이지 않은 메시지의 오류다. 방에 이미 보이는 질문이면 다시 물을 수 있다.
+      if (clientMsgId) {
+        const question = messages.find(
+          (message) => message.clientMsgId === clientMsgId,
         );
-      if (!latestUser) {
-        // 에코가 한 번도 오지 않아 렌더된 메시지가 없다 — 옛 서버가 어느 메시지인지 밝히지 않고 첫 발화를 거절한 때 등이다.
-        // 보냈던 발화를 같은 clientMsgId로 다시 보낸다 — 서버 idempotency가 중복 생성을 막는다.
-        // 첨부만 보낸 발화는 첨부를 다시 실을 수 없어 다시 보내지 않는다.
-        const lastSent = lastSentRef.current;
-        if (lastSent && lastSent.content.trim() !== '') {
-          sessionPendingRef.current = true;
-          sendTurn(lastSent.content, lastSent.clientMsgId);
-        }
-        return;
+        return question && { question };
       }
-      const waiting = unsent.find(
-        (message) => message.clientMsgId === latestUser.id,
+      const sent = sentTurnsRef.current.get(traceId);
+      if (sent !== undefined) return { question: sent };
+      const answer = messages.find(
+        (message) => message.from === null && message.turnId === traceId,
       );
-      if (waiting !== undefined) {
-        if (!resendQuestion(waiting)) notifyNotSent();
-        return;
-      }
-      if (latestUser.content.trim() === '') {
-        // 첨부만 보낸 메시지다 — 첨부를 다시 실을 수 없어 본문 없이 보내면 서버가 거절한다.
-        toast.error('파일에 대해 물어볼 내용을 입력해 다시 보내 주세요.');
-        return;
-      }
-      const reuseClientMsgId =
-        lastSentRef.current?.content === latestUser.content
-          ? lastSentRef.current.clientMsgId
-          : undefined;
-      // 첨부는 다시 싣지 않는다 — 이미 저장된 그 질문에 붙어 있고, 새 id로 보내면 서버가 거절한다.
-      sendTurn(latestUser.content, reuseClientMsgId);
+      return answer && { question: questionsByAnswer(messages).get(answer.id) };
     },
-    [renderedMessages, unsent, resendQuestion, notifyNotSent, sendTurn],
+    [],
+  );
+
+  /**
+   * 어느 턴의 것인지 모르는 오류가 가리킬 마지막 질문. 답변이 실패한 것이면(answerFailed) 방에 있는 질문에서만 찾는다 — 그 뒤에 보내다
+   * 못 보낸 질문이 더 아래에 있을 수 있다(이슈 #564). 서버로 나간 적이 없는 질문은 서버가 알린 오류의 것이 아니므로 넘어간다.
+   */
+  const latestQuestion = useCallback(
+    (answerFailed: boolean): UnsentMessage | Question | undefined => {
+      for (const message of [...renderedMessages].reverse()) {
+        if (message.role !== 'user' || (answerFailed && message.unsent)) {
+          continue;
+        }
+        const question = message.unsent
+          ? unsent.find((entry) => entry.clientMsgId === message.id)
+          : roomMessages.find((entry) => entry.id === message.id);
+        if (question !== undefined) return question;
+      }
+      // 에코가 한 번도 오지 않아 보이는 질문이 없다 — 옛 서버가 어느 메시지인지 밝히지 않고 첫 발화를 거절한 때 등이다.
+      return [...sentTurnsRef.current.values()].at(-1);
+    },
+    [renderedMessages, unsent, roomMessages],
   );
 
   // 서버가 돌려준 오류는 방 상태에 쌓인다(room-state의 error). 토스트로 알리고 그 자리에서
@@ -650,39 +771,53 @@ function ChatSession({
     // 쓸 수 없는 첨부는 빼고 되돌아온다. 남는 글이 없으면 보낼 것이 없어 되돌아오지 않는다.
     const withoutFiles =
       refused !== undefined && error.code === INVALID_ATTACHMENT_CODE;
-    // 마지막 질문에 끝난 답변이 있으면 더 물을 것이 없다. 실패한 답변은 다시 물을 수 있다.
+    // 다시 보낼 질문을 모르면 버튼을 달지 않는다 — 보낸 뒤 나갔다 온 화면은 거절된 질문을 모르고, 방 구독이 실패한 오류 등은 질문의
+    // 것이 아니다. 읽을 수 없는 요청, 쓸 수 없는 첨부와 권한 없음은 다시 보내도 같다.
+    const retryable =
+      error.code !== MALFORMED_REQUEST_CODE &&
+      error.code !== INVALID_ATTACHMENT_CODE &&
+      !isForbidden(error);
+    const failedTurn = findFailedTurn(error);
+    // 턴을 모르면 마지막 질문의 것으로 본다. 그 질문에 끝난 답변이 있으면 더 물을 것이 없다.
     const last = roomMessagesRef.current.at(-1);
-    const answered = last !== undefined && isAnswered(last);
-    // 다시 보낼 질문을 모르면 버튼을 달지 않는다 — 보낸 뒤 나갔다 온 화면은 거절된 질문을 모르고, 읽을 수 없는 요청과 권한 없음은
-    // 다시 보내도 같고, 방 구독이 실패한 오류 등은 질문의 것이 아니다. 마지막으로 보인 질문을 보내면 답을 받은 것을 또 묻는다.
+    const answerFailed =
+      isAnswerError(error.code) || (last !== undefined && isUnanswered(last));
+    const latest =
+      !error.clientMsgId &&
+      (answerFailed || last === undefined || !isAnswered(last))
+        ? latestQuestion(answerFailed)
+        : undefined;
     const canRetry =
       refused !== undefined ||
-      (!error.clientMsgId &&
-        error.code !== MALFORMED_REQUEST_CODE &&
-        !isForbidden(error) &&
-        (isAnswerError(error.code) || !answered));
-    const retry =
-      refused === undefined
-        ? () =>
-            retryLatestTurn(
-              isAnswerError(error.code) || last?.terminalStatus === 'failed',
-            )
-        : (event: React.MouseEvent) => {
-            if (resendQuestion(refused)) return;
-            if (!mountedRef.current || closedRef.current) {
-              // 이 화면에서는 더 보낼 수 없다 — 나갔다 와도 남는 "미전송"으로 옮긴다.
-              discardUnsent(refused.clientMsgId);
-              // 첨부만 보낸 질문은 "미전송"에 남길 글이 없다 — 첨부는 거기 담기지 않는다.
-              if (refused.content.trim() !== '') leaveUnsent(refused.content);
-              toast.error(NOT_SENT_MESSAGE);
-              return;
-            }
-            // 알림을 닫지 않는다 — 다시 연결된 뒤 이 버튼으로 보낼 수 있다.
-            event.preventDefault();
-            toast.error(
-              '연결이 끊겨 보내지 못했습니다. 다시 연결되면 보내주세요.',
-            );
-          };
+      (retryable && (failedTurn !== undefined || latest !== undefined));
+    const retry = (event: React.MouseEvent) => {
+      // 거절 오류는 그 답변보다 먼저 온다. 다른 탭이 물은 턴은 답변이 와야 알 수 있어 누를 때 다시 찾는다.
+      const turn = findFailedTurn(error);
+      const target = refused ?? (turn === undefined ? latest : turn.question);
+      if (target === undefined || !('sending' in target)) {
+        // 알림을 닫지 않는다 — 다시 연결된 뒤 이 버튼으로 물을 수 있다.
+        if (!askAgain(target)) event.preventDefault();
+        return;
+      }
+      if (resendQuestion(target)) return;
+      if (canSendLater()) {
+        event.preventDefault();
+        toast.error(PRESS_AGAIN_MESSAGE);
+        return;
+      }
+      // 이 화면에서는 더 보낼 수 없다 — 나갔다 와도 남는 "미전송"으로 옮긴다. 이미 방에 있는 질문이면 옮기지 않는다(이슈 #572).
+      // 첨부만 보낸 질문은 "미전송"에 남길 글이 없다 — 첨부는 거기 담기지 않는다.
+      discardUnsent(target.clientMsgId);
+      if (
+        target.content.trim() !== '' &&
+        !roomMessagesRef.current.some(
+          (message) => message.clientMsgId === target.clientMsgId,
+        )
+      ) {
+        leaveUnsent(target.content);
+      }
+      toast.error(NOT_SENT_MESSAGE);
+    };
     // duration: Infinity — 기본 지속시간 후 토스트가 사라지면 "다시 시도" 버튼도 함께
     // 사라져 재시도할 방법이 없어진다. cancel(닫기)로 재시도 없이도 넘어갈 수 있게 한다.
     toast.error(error.message, {
@@ -700,10 +835,13 @@ function ChatSession({
   }, [
     room.state.error,
     unsent,
+    findFailedTurn,
+    latestQuestion,
+    askAgain,
     resendQuestion,
+    canSendLater,
     discardUnsent,
     leaveUnsent,
-    retryLatestTurn,
     dismissError,
   ]);
 
@@ -753,7 +891,7 @@ function ChatSession({
         // 거부됐을 때(권한·서버 설정) 서버에는 없는 방이 사이드바에 남는다.
         sessionPendingRef.current = true;
       }
-      sendTurn(content, undefined, attachments);
+      sendTurn(content, attachments);
     },
     [id, sendTurn],
   );
@@ -827,6 +965,7 @@ function ChatSession({
               onResendFailedMessage={handleResendFailedMessage}
               onDiscardFailedMessage={handleDiscardFailedMessage}
               onAppendTurn={sendTurn}
+              onRegenerate={handleRegenerate}
               historyFailed={room.historyFailed && !isInaccessible}
               historyPending={room.historyPending && !isNewDraft}
               activityLabel={

@@ -155,8 +155,9 @@ export interface Room {
   state: RoomState;
   connection: RoomConnection;
   /**
-   * 끊긴 사이의 이력까지 state에 들어왔는지(이슈 #563). 끊기거나 구독을 잃으면 false가 되고, 그 뒤 이력을 받아야 true로 돌아온다 —
-   * 그 전에는 화면의 마지막 메시지가 서버의 마지막 메시지인지 알 수 없다. 이력을 받지 못하면 다시 조회해 받을 때까지 false다.
+   * 끊긴 사이의 이력까지 state에 들어왔는지(이슈 #563). 끊기거나 구독을 잃거나, 끊긴 줄 모르고 바뀐 연결로 보낸 것이 닿았는지 가려야
+   * 하면(이슈 #572) false가 되고, 그 뒤 이력을 받아야 true로 돌아온다 — 그 전에는 화면의 마지막 메시지가 서버의 마지막 메시지인지 알
+   * 수 없다. 이력을 받지 못하면 다시 조회해 받을 때까지 false다.
    */
   caughtUp: boolean;
   /** 진입 때 이력 조회가 실패해 비어 있는 상태(이슈 #442). 빈 방 안내 대신 불러오지 못했다고 알린다. */
@@ -172,9 +173,9 @@ export interface Room {
    * @AI 멘션일 때 그 모델로 답한다.
    *
    * reuseClientMsgId를 주면 새로 만들지 않고 그 값을 그대로 쓴다(이슈 #233) — WS 전송 확인을
-   * 잃은 재시도가 서버 idempotency(DirectChatTurnService, DIRECT 전용)에 걸리려면 clientMsgId가
-   * 원래 시도와 같아야 한다. turnId는 재시도여도 항상 새로 만든다 — 재접속 응답은 이 새
-   * turnId로 이 화면에만 유니캐스트된다.
+   * 잃은 재시도와 답변이 실패한 질문을 다시 묻는 것(이슈 #572)이 서버 idempotency(DirectChatTurnService,
+   * DIRECT 전용)에 걸리려면 clientMsgId가 원래 시도와 같아야 한다. turnId는 재시도여도 항상 새로 만든다 —
+   * 재접속 응답은 이 새 turnId로 이 화면에만 유니캐스트된다.
    *
    * attachmentIds는 미리 올려 둔 첨부다(lib/api/attachments.ts). 비었으면 싣지 않는다.
    * handoffMsgId는 이어서 물을 앞 답변이다(이슈 #547).
@@ -281,6 +282,11 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
   const cutOffRef = useRef<Set<string>>(new Set());
   /** 에코나 이력으로 서버에 닿은 것을 확인한 내 메시지(이슈 #564). 에코를 아직 못 받았어도 잃은 것이 아니다. */
   const confirmedRef = useRef<Set<string>>(new Set());
+  /**
+   * 보냈지만 에코도 거절도 받지 못한 내 메시지. 끊긴 것은 cutOffRef로 옮긴다. 이미 방에 보이는 질문을 다시 물으면(이슈 #572) 질문은
+   * confirmedRef에 있어도 이번에 보낸 것이 닿았는지는 몰라 따로 든다.
+   */
+  const unheardRef = useRef<Set<string>>(new Set());
   const [unsent, setUnsentState] = useState<UnsentMessage[]>([]);
   /** 다시 그리기 전에 또 눌러도 두 번 보내지 않게, 최신 목록을 바로 본다. */
   const unsentRef = useRef(unsent);
@@ -380,6 +386,7 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
     pendingEchoesRef.current.clear();
     cutOffRef.current.clear();
     confirmedRef.current.clear();
+    unheardRef.current.clear();
     setClosed(false);
     setHistoryPending(true);
     setHistoryFailed(false);
@@ -547,8 +554,8 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
           // 한도에 걸려 있으면 그 안에 다시 조회해도 또 거절된다 — 풀리면 아래 subscribeRateLimit 콜백이 다시 조회한다(이슈 #442).
           if (getRateLimitSnapshot().readsLimited) return;
           if (failures >= CATCH_UP_RETRY_MS.length) {
-            // 더 조회하지 않는다. 닿았는지 모르는 것을 잃은 채로 두지 않는다 — 실은 닿았어도 서버가 기억하는 5분 안에 다시 보내면
-            // 한 번만 올라간다(이슈 #564).
+            // 더 조회하지 않는다. 닿았는지 모르는 것을 잃은 채로 두지 않는다 — 실은 닿았어도 다시 보내면 한 번만 올라간다. 협업방은
+            // 서버가 기억하는 5분 안에서만 그렇다(이슈 #564).
             if (!dropped) returnLost(true);
             return;
           }
@@ -587,12 +594,13 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
       return true;
     };
 
-    /** 보냈지만 에코도 이력도 거절도 받지 못해, 닿았는지 모르는 내 메시지. */
+    /** 닿았는지 이력으로 가려야 할 것. 못 보낸 메시지로 보이는 것은 그대로 다시 보낼 수 있어 뺀다. */
     const unheard = () =>
-      [...pendingEchoesRef.current.keys()].filter(
+      [...unheardRef.current].filter(
         (id) =>
-          !confirmedRef.current.has(id) &&
-          !unsentRef.current.some((entry) => entry.clientMsgId === id),
+          !unsentRef.current.some(
+            (entry) => entry.clientMsgId === id && !entry.shown,
+          ),
       );
 
     /**
@@ -606,7 +614,12 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
       swapTimer = setTimeout(() => {
         const waiting = unheard().filter((id) => sent.includes(id));
         if (waiting.length === 0) return;
-        for (const id of waiting) cutOffRef.current.add(id);
+        for (const id of waiting) {
+          cutOffRef.current.add(id);
+          unheardRef.current.delete(id);
+        }
+        // 이미 보이는 질문을 다시 물은 것은 잃었어도 되돌려 주지 않는다 — 끊긴 때처럼 알려야 화면이 답변을 그만 기다린다(이슈 #572).
+        setCaughtUp(false);
         catchUp();
       }, SWAP_ECHO_WAIT_MS);
     };
@@ -614,6 +627,7 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
     /** 서버가 잃었거나 받아들이지 않은 내 메시지를 되돌려 준다. */
     const giveBack = (sent: UnsentMessage, code: string) => {
       const { clientMsgId } = sent;
+      unheardRef.current.delete(clientMsgId);
       // 쓸 수 없는 첨부는 다시 보내도 늘 거절된다 — 빼고 돌려준다. 남는 글이 없으면 다시 보낼 것도 없다.
       const message =
         code === INVALID_ATTACHMENT_CODE
@@ -647,6 +661,7 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
           const mine = pendingEchoesRef.current.delete(clientMsgId);
           if (mine) {
             confirmedRef.current.add(clientMsgId);
+            unheardRef.current.delete(clientMsgId);
             setUnsent((current) => withoutUnsent(current, clientMsgId));
           }
           if (mine && !promoted) {
@@ -708,6 +723,7 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
           dropped = true;
           clearTimeout(swapTimer);
           cutOffRef.current = new Set(pendingEchoesRef.current.keys());
+          unheardRef.current.clear();
           setCaughtUp(false);
           // 끊긴 동안 끝·시작 알림을 놓칠 수 있어 진행 중·기다리는 중 표시를 지운다 — 다시 붙으면 서버가 지금 모습을
           // 보낸다(이슈 #397·#551).
@@ -859,6 +875,15 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
         handoffMsgId,
       });
       if (!sent) return null;
+      // 이미 방에 보이는 질문을 다시 물으면(이슈 #572) 질문은 서버에 닿아 있다. 다른 탭에서 보냈거나 새로고침해 이력으로만 아는
+      // 질문도 거절되거나 잃었을 때 못 보낸 것으로 또 그리지 않는다.
+      if (
+        stateRef.current.messages.some(
+          (entry) => !isNotice(entry) && entry.clientMsgId === ids.clientMsgId,
+        )
+      ) {
+        confirmedRef.current.add(ids.clientMsgId);
+      }
       // 받는 쪽은 이 메시지로 "입력 중"을 지운다. 다음 입력은 처음처럼 바로 알린다.
       typingSentRef.current = { active: false, at: 0 };
       myTurnIdsRef.current.add(ids.turnId);
@@ -875,6 +900,7 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
           handoffMsgId,
           sending: false,
         });
+        unheardRef.current.add(ids.clientMsgId);
       }
       // 다시 보낸 것이면 앞의 끊김은 이미 가렸다 — 이번 것은 또 끊겨야 가린다.
       cutOffRef.current.delete(ids.clientMsgId);
@@ -894,6 +920,7 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
     (clientMsgId: string) => {
       // 기억도 지운다 — 남기면 다음에 끊겼다 연결될 때 또 잃은 것으로 되돌아온다(이슈 #564).
       pendingEchoesRef.current.delete(clientMsgId);
+      unheardRef.current.delete(clientMsgId);
       setUnsent((current) => withoutUnsent(current, clientMsgId));
     },
     [setUnsent],

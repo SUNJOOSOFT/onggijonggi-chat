@@ -7,6 +7,7 @@ import com.onggijonggi.common.chat.persistence.MsgIdmKeyRepository;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
@@ -179,13 +180,12 @@ class MsgFileServiceTest {
 
 		assertThat(service.resolveForMessageBlocking(userId, List.of(sent.getId()), "client-1")).containsExactly(sent);
 
-		// 다른 질문에 붙은 파일이거나, 오래돼 앞의 저장을 이어 쓸 수 없으면 거절한다.
+		// 한참 뒤에 다시 물어도 같은 질문이다(이슈 #572).
+		ReflectionTestUtils.setField(stored, "createdAt", Instant.now().minus(Duration.ofDays(30)));
+		assertThat(service.resolveForMessageBlocking(userId, List.of(sent.getId()), "client-1")).containsExactly(sent);
+
+		// 다른 질문에 붙은 파일은 계속 거절한다.
 		sent.attachTo(UUID.randomUUID());
-		assertThatThrownBy(() -> service.resolveForMessageBlocking(userId, List.of(sent.getId()), "client-1"))
-				.isInstanceOf(MsgFileRejectedException.class);
-		sent.attachTo(stored.getHumanMsgId());
-		ReflectionTestUtils.setField(stored, "createdAt",
-				Instant.now().minus(DirectChatTurnService.IDEMPOTENCY_KEY_TTL).minusSeconds(1));
 		assertThatThrownBy(() -> service.resolveForMessageBlocking(userId, List.of(sent.getId()), "client-1"))
 				.isInstanceOf(MsgFileRejectedException.class);
 	}

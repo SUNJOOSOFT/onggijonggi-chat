@@ -16,19 +16,21 @@ import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.util.ReflectionTestUtils;
 
 /**
  * Class Name : DirectChatTurnServiceIntegrationTest.java
- * Description : DirectChatTurnService의 idempotency 키 만료·재사용을 실제 DB(H2)와 실제
- *               영속성 컨텍스트로 검증한다(이슈 #233, PR #239 리뷰). Mockito로 리포지토리를
- *               전부 mock한 DirectChatTurnServiceTest는 Hibernate의 flush 순서(모든 INSERT
- *               먼저, DELETE는 나중)를 재현할 수 없어, "만료된 키를 지우고 같은 트랜잭션에서
- *               새 키를 저장"하는 경로의 유니크 인덱스 충돌을 못 잡는다 — 실제로 리뷰어가
- *               지적하기 전까지 놓쳤다. CollabThreadCreationServiceTest와 같은 패턴이다.
+ * Description : 같은 id로 다시 온 1:1 질문을 이어 쓰거나 다시 묻는 것(이슈 #233·#572)을 실제 DB(H2)와 실제 영속성 컨텍스트로
+ *               검증한다. Mockito로 리포지토리를 전부 mock한 DirectChatTurnServiceTest는 Hibernate의 flush를 재현할 수 없어,
+ *               잠근 방의 번호 채번이나 키의 변경이 저장되지 않는 것을 잡지 못한다. 요청이 겹치는 경우와 trigger는
+ *               DirectChatTurnPostgresTest가 본다.
  */
 @SpringBootTest
 @ActiveProfiles("test")
@@ -53,34 +55,121 @@ class DirectChatTurnServiceIntegrationTest {
 	@Autowired
 	private MsgFileService msgFileService;
 
-	/**
-	* TTL(5분)을 넘긴 키로 재시도하면 옛 행을 즉시 지우고 새 요청으로 진행해야 한다.
-	* deleteImmediatelyByUserIdAndKey(즉시 실행되는 @Modifying 삭제) 없이 일반 delete()만
-	* 썼다면, 뒤이은 저장이 같은 트랜잭션의 flush 순서 때문에 (user_id, idm_key) 유니크
-	* 인덱스와 충돌해 이 재시도가 실패했다.
-	*/
+	@Autowired
+	private MsgPersistenceService msgPersistenceService;
+
+	/** 실패한 질문을 같은 id로 다시 보내면 질문은 한 줄 그대로고 답변만 새로 만든다. 파일도 그 질문에 남는다(이슈 #572). */
 	@Test
-	void retryingAfterTheKeyExpiresSucceedsWithoutAUniqueConstraintViolation() throws Exception {
+	void asksAFailedQuestionAgainWithoutStoringItTwice() {
 		UUID threadId = UUID.randomUUID();
-		UUID userId = appUserRepository.save(new AppUser("idempotency-" + UUID.randomUUID())).getId();
+		UUID userId = appUserRepository.save(new AppUser("ask-again-" + UUID.randomUUID())).getId();
 		String key = UUID.randomUUID().toString();
-
+		List<UUID> fileIds = List.of(msgFileRepository.save(new MsgFile(UUID.randomUUID(), userId, "규정.txt", "본문")).getId());
 		DirectChatTurnService.StoredTurn first = directChatTurnService
-				.prepareOrCreateWithPendingAgentBlocking(threadId, userId, "안녕", List.of(), "안녕", key);
+				.prepareOrCreateWithPendingAgentBlocking(threadId, userId, "요약해줘", fileIds, "요약해줘", key);
+		msgPersistenceService.failBlocking(first.agentMessageId(), MsgStatus.FAILED, null);
 
-		MsgIdmKey saved = msgIdmKeyRepository.findByUserIdAndKey(userId, key).orElseThrow();
-		var createdAt = MsgIdmKey.class.getDeclaredField("createdAt");
-		createdAt.setAccessible(true);
-		createdAt.set(saved, Instant.now().minus(Duration.ofMinutes(6)));
-		msgIdmKeyRepository.save(saved);
+		// 옛 화면은 다시 보낼 때 첨부를 싣지 않는다.
+		DirectChatTurnService.StoredTurn again = directChatTurnService
+				.prepareExistingWithPendingAgentBlocking(threadId, userId, "요약해줘", List.of(), key);
 
-		// 여기까지 예외 없이 도달하는 것 자체가 증거다 — 고쳐지기 전엔
-		// DataIntegrityViolationException으로 이 호출에서 테스트가 실패했다.
-		DirectChatTurnService.StoredTurn retried = directChatTurnService
-				.prepareExistingWithPendingAgentBlocking(threadId, userId, "안녕", List.of(), key);
+		assertThat(again.replay()).isFalse();
+		assertThat(again.humanMessageId()).isEqualTo(first.humanMessageId());
+		assertThat(again.humanSeq()).isEqualTo(first.humanSeq());
+		assertThat(again.humanCreatedAt()).isNotNull();
+		assertThat(again.files()).extracting(MsgFile::getFileName).containsExactly("규정.txt");
+		List<Msg> stored = msgRepository.findByThrIdOrderBySeqAsc(threadId);
+		assertThat(stored).extracting(Msg::getId)
+				.containsExactly(first.humanMessageId(), first.agentMessageId(), again.agentMessageId());
+		assertThat(stored).extracting(Msg::getStatus)
+				.containsExactly(MsgStatus.COMPLETE, MsgStatus.FAILED, MsgStatus.PENDING);
+		assertThat(stored.get(2).getRplMsgId()).isEqualTo(first.humanMessageId());
+		assertThat(msgFileService.byMessageBlocking(List.of(first.humanMessageId()))).containsOnlyKeys(first.humanMessageId());
 
-		assertThat(retried.replay()).isFalse();
-		assertThat(retried.humanMessageId()).isNotEqualTo(first.humanMessageId());
+		// 한 번 더 와도(앞 연결의 것이 늦게 닿음) 방금 만든 답변을 이어 본다.
+		DirectChatTurnService.StoredTurn late = directChatTurnService
+				.prepareExistingWithPendingAgentBlocking(threadId, userId, "요약해줘", List.of(), key);
+		assertThat(late.replay()).isTrue();
+		assertThat(late.agentMessageId()).isEqualTo(again.agentMessageId());
+		assertThat(late.agentSeq()).isEqualTo(again.agentSeq());
+	}
+
+	/** 다시 묻거나 고아를 복구하며 받은 번호가 방에 남는다 — 남지 않으면 다음 질문이 같은 번호를 받아 저장되지 않는다(이슈 #572). */
+	@ParameterizedTest
+	@ValueSource(booleans = {false, true})
+	void theNextQuestionGetsANewNumberAfterAskingAgain(boolean orphaned) {
+		UUID threadId = UUID.randomUUID();
+		UUID userId = appUserRepository.save(new AppUser("next-seq-" + UUID.randomUUID())).getId();
+		String key = UUID.randomUUID().toString();
+		DirectChatTurnService.StoredTurn first = directChatTurnService
+				.prepareOrCreateWithPendingAgentBlocking(threadId, userId, "질문", List.of(), "질문", key);
+		if (orphaned) {
+			directChatTurnService.recoverOrphanedTurnBlocking(threadId, userId, "질문", key, first.agentMessageId());
+		} else {
+			msgPersistenceService.failBlocking(first.agentMessageId(), MsgStatus.FAILED, null);
+			directChatTurnService.prepareExistingWithPendingAgentBlocking(threadId, userId, "질문", List.of(), key);
+		}
+
+		directChatTurnService.prepareExistingWithPendingAgentBlocking(threadId, userId, "다음 질문", List.of(),
+				UUID.randomUUID().toString());
+
+		assertThat(msgRepository.findByThrIdOrderBySeqAsc(threadId)).extracting(Msg::getSeq)
+				.containsExactly(0L, 1L, 2L, 3L, 4L);
+	}
+
+	/** 한참 뒤에 다시 와도 같은 질문이다(이슈 #572) — 답하지 못했으면 다시 묻고, 답했으면 저장된 답을 준다. 예전에는 5분이 지나면 질문을 또 저장했다. */
+	@Test
+	void aQuestionStaysTheSameQuestionHoweverLateItIsSentAgain() {
+		UUID threadId = UUID.randomUUID();
+		UUID userId = appUserRepository.save(new AppUser("late-retry-" + UUID.randomUUID())).getId();
+		String key = UUID.randomUUID().toString();
+		DirectChatTurnService.StoredTurn first = directChatTurnService
+				.prepareOrCreateWithPendingAgentBlocking(threadId, userId, "질문", List.of(), "질문", key);
+		MsgIdmKey stored = msgIdmKeyRepository.findByUserIdAndKey(userId, key).orElseThrow();
+		ReflectionTestUtils.setField(stored, "createdAt", Instant.now().minus(Duration.ofMinutes(6)));
+		msgIdmKeyRepository.save(stored);
+
+		DirectChatTurnService.StoredTurn recovered = directChatTurnService.recoverOrphanedTurnBlocking(threadId, userId,
+				"질문", key, first.agentMessageId());
+		msgPersistenceService.failBlocking(recovered.agentMessageId(), MsgStatus.FAILED, null);
+		DirectChatTurnService.StoredTurn again = directChatTurnService
+				.prepareOrCreateWithPendingAgentBlocking(threadId, userId, "질문", List.of(), "질문", key);
+		msgPersistenceService.completeBlocking(again.agentMessageId(), "답", null, null, null);
+		DirectChatTurnService.StoredTurn answered = directChatTurnService
+				.prepareExistingWithPendingAgentBlocking(threadId, userId, "질문", List.of(), key);
+
+		assertThat(List.of(recovered, again)).extracting(DirectChatTurnService.StoredTurn::replay).containsOnly(false);
+		assertThat(answered.replay()).isTrue();
+		assertThat(answered.agentStatus()).isEqualTo(MsgStatus.COMPLETE);
+		assertThat(answered.agentMessageId()).isEqualTo(again.agentMessageId());
+		assertThat(List.of(recovered, again, answered)).extracting(DirectChatTurnService.StoredTurn::humanMessageId)
+				.containsOnly(first.humanMessageId());
+	}
+
+	/** 답하지 못하고 끝난 것만 다시 묻는다. 만드는 중이거나 답했거나 사용자가 멈춘 것은 저장된 결과를 준다(이슈 #572). */
+	@ParameterizedTest
+	@EnumSource(MsgStatus.class)
+	void asksAgainOnlyWhenTheAnswerEndedWithoutOne(MsgStatus status) {
+		UUID threadId = UUID.randomUUID();
+		UUID userId = appUserRepository.save(new AppUser("by-status-" + UUID.randomUUID())).getId();
+		String key = UUID.randomUUID().toString();
+		DirectChatTurnService.StoredTurn first = directChatTurnService
+				.prepareOrCreateWithPendingAgentBlocking(threadId, userId, "질문", List.of(), "질문", key);
+		switch (status) {
+			case COMPLETE -> msgPersistenceService.completeBlocking(first.agentMessageId(), "답", null, null, null);
+			case CANCELLED -> msgPersistenceService.cancelBlocking(first.agentMessageId(), "쓰던 답", null, null);
+			case FAILED, DENIED -> msgPersistenceService.failBlocking(first.agentMessageId(), status, null);
+			case PENDING -> { }
+		}
+
+		DirectChatTurnService.StoredTurn again = directChatTurnService
+				.prepareExistingWithPendingAgentBlocking(threadId, userId, "질문", List.of(), key);
+
+		boolean askedAgain = status == MsgStatus.FAILED || status == MsgStatus.DENIED;
+		assertThat(again.replay()).isEqualTo(!askedAgain);
+		assertThat(again.agentStatus()).isEqualTo(askedAgain ? MsgStatus.PENDING : status);
+		assertThat(again.agentMessageId().equals(first.agentMessageId())).isEqualTo(!askedAgain);
+		assertThat(msgRepository.findByThrIdOrderBySeqAsc(threadId)).hasSize(askedAgain ? 3 : 2);
 	}
 
 	/** 파일을 붙인 질문의 에코를 놓치고 같은 id로 다시 보내면, 첨부를 거절하지 않고 앞의 저장을 이어 쓴다(이슈 #564). */
@@ -104,9 +193,9 @@ class DirectChatTurnServiceIntegrationTest {
 				.containsExactly(first.humanMessageId(), first.agentMessageId());
 	}
 
-	/** 답하지 못하고 끝난 질문을 새로 저장하면 첨부도 그 질문으로 옮긴다 — 뒤이은 질문의 문맥에서 파일이 빠지지 않는다(이슈 #564). */
+	/** 고아를 복구해도 질문은 그대로고 파일도 그 질문에 남는다(이슈 #572). */
 	@Test
-	void movesTheFilesToTheQuestionThatReplacesAnOrphanedOne() {
+	void recoversAnOrphanedAnswerUnderTheSameQuestion() {
 		UUID threadId = UUID.randomUUID();
 		UUID userId = appUserRepository.save(new AppUser("orphan-files-" + UUID.randomUUID())).getId();
 		String key = UUID.randomUUID().toString();
@@ -117,10 +206,15 @@ class DirectChatTurnServiceIntegrationTest {
 		DirectChatTurnService.StoredTurn fresh = directChatTurnService.recoverOrphanedTurnBlocking(threadId, userId,
 				"요약해줘", key, orphaned.agentMessageId());
 
-		assertThat(msgFileService.byMessageBlocking(List.of(orphaned.humanMessageId(), fresh.humanMessageId())))
-				.containsOnlyKeys(fresh.humanMessageId());
-		assertThat(msgRepository.findById(orphaned.agentMessageId())).get().extracting(Msg::getStatus)
-				.isEqualTo(MsgStatus.FAILED);
+		assertThat(fresh.replay()).isFalse();
+		assertThat(fresh.files()).extracting(MsgFile::getFileName).containsExactly("규정.txt");
+		assertThat(msgFileService.byMessageBlocking(List.of(orphaned.humanMessageId()))).containsOnlyKeys(orphaned.humanMessageId());
+		List<Msg> stored = msgRepository.findByThrIdOrderBySeqAsc(threadId);
+		assertThat(stored).extracting(Msg::getId)
+				.containsExactly(orphaned.humanMessageId(), orphaned.agentMessageId(), fresh.agentMessageId());
+		assertThat(stored).extracting(Msg::getStatus)
+				.containsExactly(MsgStatus.COMPLETE, MsgStatus.FAILED, MsgStatus.PENDING);
+		assertThat(stored.get(1).getCompletedAt()).isNotNull();
 	}
 
 }

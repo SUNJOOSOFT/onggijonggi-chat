@@ -40,7 +40,7 @@ const PurePreviewMessage = ({
   onResend,
   onDiscard,
   onAppendTurn,
-  regenerateContent,
+  onRegenerate,
 }: {
   chatId: string;
   message: RenderedMessage;
@@ -55,7 +55,7 @@ const PurePreviewMessage = ({
   onResend?: () => void;
   onDiscard?: () => void;
   onAppendTurn: (content: string) => void;
-  regenerateContent?: string;
+  onRegenerate?: () => void;
 }) => {
   const [mode, setMode] = useState<'view' | 'edit'>('view');
 
@@ -217,11 +217,7 @@ const PurePreviewMessage = ({
             message={message}
             isLoading={isLoading}
             isLastMessage={isLastMessage}
-            onRegenerate={() => {
-              if (regenerateContent !== undefined) {
-                onAppendTurn(regenerateContent);
-              }
-            }}
+            onRegenerate={() => onRegenerate?.()}
           />
         </div>
       </motion.div>

@@ -3,6 +3,8 @@ package com.onggijonggi.api.chat;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -68,7 +70,6 @@ class DirectChatTurnServiceTest {
 	void createsDirectThreadOwnerHumanMessageAndPendingAgentAndReservesAgentSequence() {
 		UUID threadId = UUID.randomUUID();
 		UUID userId = UUID.randomUUID();
-		when(msgIdmKeyRepository.findByUserIdAndKey(userId, "key-1")).thenReturn(Optional.empty());
 		when(thrRepository.findByIdForSeqUpdate(threadId)).thenReturn(Optional.empty());
 		when(thrRepository.save(any(Thr.class))).thenAnswer(invocation -> invocation.getArgument(0));
 		when(thrMbrRepository.save(any(ThrMbr.class))).thenAnswer(invocation -> invocation.getArgument(0));
@@ -134,6 +135,7 @@ class DirectChatTurnServiceTest {
 		MsgIdmKey existing = new MsgIdmKey(userId, "key-1", "안녕", threadId, humanMsgId, 0L, agentMsgId, 1L);
 		Msg agentMsg = Msg.pendingAgent(agentMsgId, threadId, 1L);
 		agentMsg.complete("답변");
+		when(thrRepository.findByIdForSeqUpdate(threadId)).thenReturn(Optional.of(Thr.direct(threadId, userId, "안녕")));
 		when(msgIdmKeyRepository.findByUserIdAndKey(userId, "key-1")).thenReturn(Optional.of(existing));
 		when(msgRepository.findById(agentMsgId)).thenReturn(Optional.of(agentMsg));
 
@@ -144,7 +146,6 @@ class DirectChatTurnServiceTest {
 		assertThat(turn.humanMessageId()).isEqualTo(humanMsgId);
 		assertThat(turn.agentMessageId()).isEqualTo(agentMsgId);
 		assertThat(turn.agentStatus()).isEqualTo(MsgStatus.COMPLETE);
-		verify(thrRepository, never()).findByIdForSeqUpdate(any());
 		verify(msgRepository, never()).save(any());
 	}
 
@@ -155,37 +156,12 @@ class DirectChatTurnServiceTest {
 		UUID userId = UUID.randomUUID();
 		MsgIdmKey existing = new MsgIdmKey(userId, "key-1", "안녕", threadId, UUID.randomUUID(), 0L,
 				UUID.randomUUID(), 1L);
+		when(msgIdmKeyRepository.existsByUserIdAndKey(userId, "key-1")).thenReturn(true);
 		when(msgIdmKeyRepository.findByUserIdAndKey(userId, "key-1")).thenReturn(Optional.of(existing));
 
 		assertThatThrownBy(
 				() -> service.prepareExistingWithPendingAgentBlocking(threadId, userId, "다른 내용", List.of(), "key-1"))
 				.isInstanceOf(IdempotencyKeyConflictException.class);
-	}
-
-	/**
-	 * TTL(5분)을 넘긴 키는 새 요청으로 취급하고, 옛 행을 지운다 — 지우지 않으면 뒤이은 저장이
-	 * (user_id, idm_key) 유니크 인덱스와 충돌해 TTL 만료 뒤 재시도가 매번 실패한다.
-	 */
-	@Test
-	void treatsAnExpiredKeyAsANewRequestAndDeletesTheStaleRow() throws Exception {
-		UUID threadId = UUID.randomUUID();
-		UUID userId = UUID.randomUUID();
-		MsgIdmKey expired = new MsgIdmKey(userId, "key-1", "안녕", threadId, UUID.randomUUID(), 0L,
-				UUID.randomUUID(), 1L);
-		var createdAt = MsgIdmKey.class.getDeclaredField("createdAt");
-		createdAt.setAccessible(true);
-		createdAt.set(expired, java.time.Instant.now().minus(java.time.Duration.ofMinutes(6)));
-		when(msgIdmKeyRepository.findByUserIdAndKey(userId, "key-1")).thenReturn(Optional.of(expired));
-		when(thrRepository.findByIdForSeqUpdate(threadId)).thenReturn(Optional.empty());
-
-		assertThatThrownBy(() -> service.prepareExistingWithPendingAgentBlocking(threadId, userId, "안녕", List.of(), "key-1"))
-				.isInstanceOfSatisfying(ResponseStatusException.class,
-						status -> assertThat(status.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND));
-		// notFound()는 findByIdForSeqUpdate가 empty를 반환했기 때문이다 — TTL 만료로 "새 요청"
-		// 취급돼 정상 이어쓰기 경로(thr 조회)를 탔다는 뜻이다. replay 분기였다면 이 조회 자체가
-		// 없었을 것이다(위 replaysStoredTurnForTheSameKeyAndContentWithoutSavingAgain 참고).
-		verify(thrRepository).findByIdForSeqUpdate(threadId);
-		verify(msgIdmKeyRepository).deleteImmediatelyByUserIdAndKey(userId, "key-1");
 	}
 
 	/**
@@ -200,33 +176,77 @@ class DirectChatTurnServiceTest {
 		UUID userId = UUID.randomUUID();
 		MsgIdmKey existing = new MsgIdmKey(userId, "key-1", "안녕", otherThreadId, UUID.randomUUID(), 0L,
 				UUID.randomUUID(), 1L);
+		when(msgIdmKeyRepository.existsByUserIdAndKey(userId, "key-1")).thenReturn(true);
 		when(msgIdmKeyRepository.findByUserIdAndKey(userId, "key-1")).thenReturn(Optional.of(existing));
 
 		assertThatThrownBy(() -> service.prepareExistingWithPendingAgentBlocking(threadId, userId, "안녕", List.of(), "key-1"))
 				.isInstanceOf(IdempotencyKeyConflictException.class);
 	}
 
-	/** 서버 재시작 등으로 고아가 된 PENDING 턴은 FAILED로 닫고 옛 키를 지운 뒤 새 발화로 진행한다. */
+	/**
+	* 고아 복구는 방을 잠그고, 그 답변을 조건부로 닫고, 그 뒤에 키와 답변을 읽는다(이슈 #572). 잠그기 전에 읽으면 동시에 온 둘이 답변을 하나씩
+	* 만들고, 닫기 전에 읽으면 옛 상태를 본다.
+	*/
 	@Test
-	void recoversAnOrphanedPendingTurnAsAFreshOne() {
+	void locksTheRoomAndClosesTheOrphanBeforeReadingTheStoredQuestion() {
 		UUID threadId = UUID.randomUUID();
 		UUID userId = UUID.randomUUID();
 		UUID orphanedAgentMsgId = UUID.randomUUID();
-		Msg orphaned = Msg.pendingAgent(orphanedAgentMsgId, threadId, 1L);
+		Msg human = Msg.human(UUID.randomUUID(), threadId, 0L, UUID.randomUUID(), "안녕", "key-1");
+		Msg orphaned = Msg.pendingAgent(orphanedAgentMsgId, threadId, 1L, human.getId());
+		orphaned.fail(MsgStatus.FAILED);
+		MsgIdmKey stored = new MsgIdmKey(userId, "key-1", "안녕", threadId, human.getId(), 0L, orphanedAgentMsgId, 1L);
 		Thr thread = Thr.direct(threadId, userId, "안녕");
-		when(msgRepository.findById(orphanedAgentMsgId)).thenReturn(Optional.of(orphaned));
+		thread.reserveSeqBlock(2);
 		when(thrRepository.findByIdForSeqUpdate(threadId)).thenReturn(Optional.of(thread));
+		when(msgIdmKeyRepository.findByUserIdAndKey(userId, "key-1")).thenReturn(Optional.of(stored));
+		when(msgRepository.findById(orphanedAgentMsgId)).thenReturn(Optional.of(orphaned));
+		when(msgRepository.findById(human.getId())).thenReturn(Optional.of(human));
 		when(thrMbrRepository.findByThrIdAndUserIdAndRoleAndStatus(threadId, userId, ThrMbrRole.OWNER,
 				ThrMbrStatus.ACTIVE)).thenReturn(Optional.of(new ThrMbr(threadId, userId, ThrMbrRole.OWNER, userId)));
 		when(msgRepository.save(any(Msg.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
-		DirectChatTurnService.StoredTurn fresh = service.recoverOrphanedTurnBlocking(threadId, userId, "다시 보냄",
+		DirectChatTurnService.StoredTurn fresh = service.recoverOrphanedTurnBlocking(threadId, userId, "안녕",
 				"key-1", orphanedAgentMsgId);
 
 		assertThat(fresh.replay()).isFalse();
-		assertThat(orphaned.getStatus()).isEqualTo(MsgStatus.FAILED);
-		verify(msgIdmKeyRepository).deleteImmediatelyByUserIdAndKey(userId, "key-1");
-		verify(msgIdmKeyRepository).save(any(MsgIdmKey.class));
+		assertThat(fresh.humanMessageId()).isEqualTo(human.getId());
+		assertThat(fresh.agentSeq()).isEqualTo(2L);
+		assertThat(stored.getAgentMsgId()).isEqualTo(fresh.agentMessageId());
+		var order = inOrder(thrRepository, msgRepository, msgIdmKeyRepository);
+		order.verify(thrRepository).findByIdForSeqUpdate(threadId);
+		order.verify(msgRepository).failIfPending(eq(orphanedAgentMsgId), any());
+		order.verify(msgIdmKeyRepository).findByUserIdAndKey(userId, "key-1");
+		order.verify(msgRepository).findById(orphanedAgentMsgId);
+	}
+
+	/**
+	* 첫 질문과 다시 보낸 것이 엇갈려, 잠글 때는 없던 방이 키를 볼 때는 있다(이슈 #572). 키를 불러오기 전에 방을 잠근다 — 잠그기 전에
+	* 불러온 키는 기다리는 동안 다른 요청이 새 답변을 가리키게 고쳐도 옛 답변을 가리킨다.
+	*/
+	@Test
+	void locksTheRoomThatAppearedAfterTheFirstLookBeforeReadingTheStoredQuestion() {
+		UUID threadId = UUID.randomUUID();
+		UUID userId = UUID.randomUUID();
+		UUID agentMsgId = UUID.randomUUID();
+		when(thrRepository.findByIdForSeqUpdate(threadId)).thenReturn(Optional.empty(),
+				Optional.of(Thr.direct(threadId, userId, "안녕")));
+		when(msgIdmKeyRepository.existsByUserIdAndKey(userId, "key-1")).thenReturn(true);
+		when(msgIdmKeyRepository.findByUserIdAndKey(userId, "key-1")).thenReturn(Optional.of(
+				new MsgIdmKey(userId, "key-1", "안녕", threadId, UUID.randomUUID(), 0L, agentMsgId, 1L)));
+		when(msgRepository.findById(agentMsgId)).thenReturn(Optional.of(Msg.pendingAgent(agentMsgId, threadId, 1L)));
+
+		DirectChatTurnService.StoredTurn turn = service.prepareOrCreateWithPendingAgentBlocking(threadId, userId, "안녕",
+				List.of(), "안녕", "key-1");
+
+		assertThat(turn.replay()).isTrue();
+		assertThat(turn.agentMessageId()).isEqualTo(agentMsgId);
+		var order = inOrder(thrRepository, msgRepository, msgIdmKeyRepository);
+		order.verify(thrRepository).findByIdForSeqUpdate(threadId);
+		order.verify(msgIdmKeyRepository).existsByUserIdAndKey(userId, "key-1");
+		order.verify(thrRepository).findByIdForSeqUpdate(threadId);
+		order.verify(msgIdmKeyRepository).findByUserIdAndKey(userId, "key-1");
+		order.verify(msgRepository).findById(agentMsgId);
 	}
 
 }
