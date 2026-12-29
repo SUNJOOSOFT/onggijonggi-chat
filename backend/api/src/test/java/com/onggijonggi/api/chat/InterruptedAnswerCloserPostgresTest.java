@@ -241,9 +241,10 @@ class InterruptedAnswerCloserPostgresTest {
 		assertThat(status(leftover)).isEqualTo("FAILED");
 	}
 
-	/** 끊긴 서버의 트랜잭션이 행을 잠근 채 남아 있어도 서버는 뜬다. */
+	/** 끊긴 서버의 트랜잭션이 행을 잠근 채 남아 있어도 서버는 뜨고, 잠기지 않은 답변은 닫힌다. */
 	@Test void givesUpWaitingForALockedAnswer() throws Exception {
 		UUID locked = agent(human("잠긴 질문"));
+		UUID free = agent(human("잠기지 않은 질문"));
 		InterruptedAnswerCloser closer = new InterruptedAnswerCloser(jdbc, nextStart, 1);
 		try (Connection oldServer = connect()) {
 			save(oldServer, locked);
@@ -252,6 +253,7 @@ class InterruptedAnswerCloserPostgresTest {
 		}
 		assertThat(closer.isRunning()).isTrue();
 		assertThat(status(locked)).isEqualTo("PENDING");
+		assertThat(status(free)).isEqualTo("FAILED");
 	}
 
 	private InterruptedAnswerCloser closer(Instant serverStartedAt) {

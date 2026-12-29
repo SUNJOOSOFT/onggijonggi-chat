@@ -71,9 +71,9 @@ class InterruptedAnswerCloserTest {
 
 	private void leaveAnswer() {
 		jdbc.execute("""
-				create table msg (ath_kind varchar(16), status varchar(16), created_at timestamp with time zone,
+				create table msg (id int primary key, ath_kind varchar(16), status varchar(16), created_at timestamp with time zone,
 				completed_at timestamp with time zone)""");
-		jdbc.update("insert into msg values ('AGENT', 'PENDING', timestamp with time zone '2026-01-01 00:00:00+00', null)");
+		jdbc.update("insert into msg values (1, 'AGENT', 'PENDING', timestamp with time zone '2026-01-01 00:00:00+00', null)");
 	}
 
 	private String status() {

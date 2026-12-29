@@ -3,6 +3,7 @@ package com.onggijonggi.api.chat;
 import java.lang.management.ManagementFactory;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.util.List;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -28,6 +29,12 @@ public class InterruptedAnswerCloser implements SmartLifecycle {
 	/** 끊긴 서버의 트랜잭션이 행을 잠근 채 남아 있으면 끝없이 기다린다. 그러면 서버가 뜨지 못하므로 여기까지만 기다린다. */
 	private static final int TIMEOUT_SECONDS = 30;
 
+	private static final String LEFTOVER = "ath_kind = 'AGENT' and status = 'PENDING' and created_at < ?";
+
+	/** 잠기지 않은 답변부터 닫는다. 한 문장으로 모두 닫으면, 잠긴 행 하나를 기다리다 그만둘 때 나머지도 닫히지 않는다. */
+	private static final List<String> LEFTOVERS = List.of(
+			"id in (select id from msg where " + LEFTOVER + " for update skip locked)", LEFTOVER);
+
 	private final JdbcTemplate jdbc;
 	private final Instant serverStartedAt;
 	private final int timeoutSeconds;
@@ -51,9 +58,11 @@ public class InterruptedAnswerCloser implements SmartLifecycle {
 	@Override
 	public void start() {
 		try {
-			int closed = closeInterrupted();
-			if (closed > 0) {
-				log.info("서버가 꺼져 끝나지 못한 답변을 실패로 닫았다 count={}", closed);
+			for (String leftover : LEFTOVERS) {
+				int closed = close(leftover);
+				if (closed > 0) {
+					log.info("서버가 꺼져 끝나지 못한 답변을 실패로 닫았다 count={}", closed);
+				}
 			}
 		} catch (RuntimeException e) {
 			// 닫지 못해도 서버는 뜬다. 남은 답변은 다음에 뜰 때 다시 닫는다.
@@ -63,10 +72,8 @@ public class InterruptedAnswerCloser implements SmartLifecycle {
 	}
 
 	/** 두 시각 모두 앱 시계다 — created_at과 다른 실패 저장의 completed_at(Msg)이 앱 시계로 적힌다. */
-	private int closeInterrupted() {
-		return jdbc.update("""
-				update msg set status = 'FAILED', completed_at = ?
-				where ath_kind = 'AGENT' and status = 'PENDING' and created_at < ?""",
+	private int close(String leftover) {
+		return jdbc.update("update msg set status = 'FAILED', completed_at = ? where " + leftover,
 				statement -> {
 					statement.setQueryTimeout(timeoutSeconds);
 					statement.setTimestamp(1, Timestamp.from(Instant.now()));
