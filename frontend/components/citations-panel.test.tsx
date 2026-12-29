@@ -374,6 +374,19 @@ describe('CitationsPanel', () => {
       expect(screen.getByText('7번째 문단 · 관련도 66%')).toBeTruthy();
     });
 
+    // 낱말로만 찾은 조각의 점수는 0~1이 아니다. 예전 답변에는 그 점수가 남아 있다.
+    it('관련도로 읽을 수 없는 점수는 보이지 않는다', () => {
+      render(
+        <CitationsPanel
+          state={{ status: 'success', citations: [doc({ score: 7.3 })] }}
+        />,
+      );
+      fireEvent.click(screen.getByRole('button'));
+
+      expect(screen.getByText('7번째 문단')).toBeTruthy();
+      expect(screen.queryByText(/관련도/)).toBeNull();
+    });
+
     it('위치가 없으면 관련도만 보인다', () => {
       render(
         <CitationsPanel

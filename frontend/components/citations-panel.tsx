@@ -372,9 +372,11 @@ function DocumentSourceItem({
   /** 왼쪽 줄의 색. 종류마다 다르다. */
   accent: string;
 }) {
+  // 예전 답변에는 낱말로 찾은 점수가 남아 있다. 그 점수는 1을 넘을 수 있어 관련도로 읽을 수 없다.
+  const hasRelevance = citation.score > 0 && citation.score <= 1;
   const meta = [
     formatLoc(citation.loc),
-    citation.score > 0 && `관련도 ${Math.round(citation.score * 100)}%`,
+    hasRelevance && `관련도 ${Math.round(citation.score * 100)}%`,
   ]
     .filter(Boolean)
     .join(' · ');
