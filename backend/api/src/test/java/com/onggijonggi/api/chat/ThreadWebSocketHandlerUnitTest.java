@@ -2075,6 +2075,40 @@ class ThreadWebSocketHandlerUnitTest {
 	}
 
 	/**
+	* 도구 실행 전 확인(이슈 #435)을 방에 실시간으로 보내면 연결마다 받는 사람이 요청자인지(mine)를 채운다 — 요청자는 true라
+	* 확인 창을 띄우고, 같은 방의 다른 참여자는 false라 띄우지 않는다. 서버 안에서만 드는 요청자 subject는 나가지 않는다.
+	*/
+	@Test
+	void aLiveToolConfirmationIsMarkedMineOnlyForTheRequester() {
+		UUID threadId = UUID.randomUUID();
+		RoomSessionRegistry registry = new RoomSessionRegistry(Duration.ofMillis(50));
+		ThreadMessageDispatcher dispatcher = new ThreadMessageDispatcher(registry, mock(LlmChatStreamService.class),
+				mock(MsgPersistenceService.class), noDocuments(), new ObjectMapper(), "test-model",
+				Duration.ofSeconds(120), 20, 20, Schedulers.parallel());
+		ToolConfirmationFrame confirmation = ToolConfirmationFrame.pending(threadId, UUID.randomUUID(), UUID.randomUUID(),
+				UUID.randomUUID(), "DOCUMENT_CREATE", "회의록", Instant.now(), Duration.ofSeconds(120), null, "requester");
+		String type = "\"type\":\"tool.confirmation\"";
+
+		java.util.concurrent.CompletableFuture<List<String>> other = java.util.concurrent.CompletableFuture.supplyAsync(
+				() -> connect(registry, dispatcher, "collab-member",
+						Flux.concat(Flux.just(WsTestExchange.subscribeFrame(threadId)), Flux.<String>never()), seen(type)));
+		List<String> requesterSent = connect(registry, dispatcher, "requester",
+				Flux.concat(Flux.just(WsTestExchange.subscribeFrame(threadId)),
+						Mono.delay(Duration.ofMillis(300))
+								.then(Mono.fromRunnable(() -> registry.notifyRoom(threadId, confirmation)))
+								.thenMany(Flux.<String>never())),
+				seen(type));
+		List<String> otherSent = other.join();
+
+		assertThat(requesterSent).filteredOn(frame -> frame.contains(type)).singleElement().asString()
+				.contains("\"mine\":true", "\"status\":\"PENDING\"", "\"target\":\"회의록\"")
+				.doesNotContain("requesterSubject", "\"requester\"");
+		assertThat(otherSent).filteredOn(frame -> frame.contains(type)).singleElement().asString()
+				.contains("\"mine\":false", "\"status\":\"PENDING\"")
+				.doesNotContain("requesterSubject", "\"requester\"");
+	}
+
+	/**
 	* 협업방 중지는 보낸 연결이 아니라 사람으로 찾는다 — 질문한 사람이 새 연결(새로고침·다른 탭)로 들어와도 자기 턴을 멈춘다
 	* (이슈 #413 결정 4). 남의 턴은 여전히 못 멈춘다(ThreadMessageDispatcherTest.ignoresACancelFromAnotherPerson).
 	*/

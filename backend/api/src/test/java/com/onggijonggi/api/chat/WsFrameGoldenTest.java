@@ -60,6 +60,7 @@ class WsFrameGoldenTest {
 	private static final java.time.Instant CREATED_AT = java.time.Instant.parse("2026-10-16T05:41:07Z");
 	private static final UUID APPROVAL_ID = UUID.fromString("66666666-6666-4666-8666-666666666666");
 	private static final UUID ORIGIN_MSG_ID = UUID.fromString("77777777-7777-4777-8777-777777777777");
+	private static final UUID CONFIRMATION_ID = UUID.fromString("88888888-8888-4888-8888-888888888888");
 
 	private final ObjectMapper objectMapper = new JsonMapper();
 
@@ -107,6 +108,10 @@ class WsFrameGoldenTest {
 				MSG_ID, 44L, ORIGIN_MSG_ID, null, CREATED_AT));
 		samples.put("chat.activity", new ChatActivityFrame(THREAD_ID, MSG_ID, TURN_ID, "WEB_SEARCH", "서울 날씨", true,
 				Agent.FIN, 45L));
+		// 이슈 #435 — 요청자 subject는 직렬화하지 않아 샘플에서 비운다.
+		samples.put("tool.confirmation", new ToolConfirmationFrame(THREAD_ID, MSG_ID, TURN_ID, CONFIRMATION_ID,
+				"DOCUMENT_CREATE", "회의록", ToolConfirmationFrame.Status.PENDING,
+				java.time.Instant.parse("2026-10-16T05:43:07Z"), 120_000L, Agent.FIN, true, null));
 		return samples;
 	}
 

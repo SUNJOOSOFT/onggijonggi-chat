@@ -3,7 +3,8 @@
 /********************************************************
  파일명 : collab-room-turn.test.tsx (components/collab)
  설 명 : 협업방 말풍선이 AI 답변의 끝 상태(중지·거부·실패)를 1:1과 같은 문구로 보이는지(이슈 #413 결정 11), 첫 글자가
- 나오기 전의 답변과 차례를 기다리는 요청이 전문가 이름과 함께 보이는지(이슈 #551)를 본다. 방 훅과 REST는 목으로 대체한다.
+ 나오기 전의 답변과 차례를 기다리는 요청이 전문가 이름과 함께 보이는지(이슈 #551), AI가 파일을 만들기 전에 묻는 확인창이
+ AI를 부른 사람의 화면에만 뜨는지(이슈 #435)를 본다. 방 훅과 REST는 목으로 대체한다.
  *********************************************************/
 
 import {
@@ -19,8 +20,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { fetchThreadParticipants } from '@/lib/api/collab';
 import { listThreadApprovals } from '@/lib/api/thread-approvals';
+import { decideToolConfirmation } from '@/lib/api/tool-confirmations';
 import {
   type RoomActivity,
+  type RoomConfirmation,
   type RoomMessage,
   type TerminalStatus,
   type WaitingAnswer,
@@ -43,6 +46,10 @@ vi.mock('@/lib/api/collab', () => ({
 vi.mock('@/lib/api/thread-approvals', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/api/thread-approvals')>()),
   listThreadApprovals: vi.fn(),
+}));
+vi.mock('@/lib/api/tool-confirmations', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/api/tool-confirmations')>()),
+  decideToolConfirmation: vi.fn(),
 }));
 vi.mock('@/components/sidebar-toggle', () => ({ SidebarToggle: () => null }));
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }));
@@ -118,6 +125,7 @@ beforeEach(() => {
   vi.mocked(toast.error).mockClear();
   vi.mocked(listThreadApprovals).mockResolvedValue([]);
   vi.mocked(fetchThreadParticipants).mockResolvedValue([]);
+  vi.mocked(decideToolConfirmation).mockReset();
 });
 
 afterEach(cleanup);
@@ -830,5 +838,43 @@ describe('CollabRoom — 보내지 못한 메시지(이슈 #557)', () => {
     resendUnsent.mockReturnValue('offline');
     fireEvent.click(within(row).getByRole('button', { name: '재전송' }));
     expect(toast.error).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('CollabRoom — AI 도구 실행 확인창(이슈 #435)', () => {
+  const waiting = (mine: boolean): RoomConfirmation => ({
+    confirmationId: 'confirm-1',
+    msgId: 'agent-msg-1',
+    kind: 'DOCUMENT_REVISE',
+    target: '규정.docx',
+    expiresInMs: 60_000,
+    mine,
+  });
+
+  it('AI를 부른 사람의 화면에는 창을 띄우고, 답을 이 방으로 보낸다', () => {
+    useRoom.mockReturnValue(room([], null, { confirmation: waiting(true) }));
+
+    render(<CollabRoom threadId="room-1" />);
+
+    expect(
+      within(screen.getByRole('alertdialog')).getByText(
+        '「규정.docx」의 개정본을 만들어 방 문서로 등록할까요?',
+      ),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '만들지 않기' }));
+    expect(decideToolConfirmation).toHaveBeenCalledWith(
+      'room-1',
+      'confirm-1',
+      false,
+    );
+  });
+
+  it('같은 방의 다른 사람 화면은 창으로 막지 않는다', () => {
+    useRoom.mockReturnValue(room([], null, { confirmation: waiting(false) }));
+
+    render(<CollabRoom threadId="room-1" />);
+
+    // 창은 화면 전체를 막아서, 다른 사람에게 뜨면 AI를 부른 사람이 답할 때까지 그 사람은 아무것도 못 한다.
+    expect(screen.queryByRole('alertdialog')).toBeNull();
   });
 });

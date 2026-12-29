@@ -21,6 +21,7 @@ import type {
   PresenceSnapshotFrame,
   RoomSubscribedFrame,
   SystemNoticeFrame,
+  ToolConfirmationFrame,
   WsErrorFrame,
   WsFrame,
 } from './frames';
@@ -40,6 +41,7 @@ export interface FrameHandlers {
   onRoomSubscribed?: (frame: RoomSubscribedFrame) => void;
   onApprovalChanged?: (frame: ApprovalChangedFrame) => void;
   onChatActivity?: (frame: ChatActivityFrame) => void;
+  onToolConfirmation?: (frame: ToolConfirmationFrame) => void;
 }
 
 export function routeFrame(frame: WsFrame, handlers: FrameHandlers): void {
@@ -85,6 +87,9 @@ export function routeFrame(frame: WsFrame, handlers: FrameHandlers): void {
       return;
     case 'chat.activity':
       handlers.onChatActivity?.(frame);
+      return;
+    case 'tool.confirmation':
+      handlers.onToolConfirmation?.(frame);
       return;
     default: {
       // frames.ts에 새 서브타입을 추가하고 여기 case를 안 채우면, frame이 never로 좁혀지지

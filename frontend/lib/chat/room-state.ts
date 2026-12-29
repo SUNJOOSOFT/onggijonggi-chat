@@ -288,6 +288,11 @@ export interface RoomState {
    */
   activity: RoomActivity | null;
   /**
+   * AI가 파일을 만들거나 등록하기 전에 기다리는 확인(이슈 #435). 한 턴에 하나씩만 기다린다. 기다림이 끝났다는
+   * 알림, 그 턴 답변의 종료, 종결 오류, 연결 끊김에서 지운다 — 다시 붙으면 서버가 아직 기다리는 확인을 다시 준다.
+   */
+  confirmation: RoomConfirmation | null;
+  /**
    * 앞 답변이 끝나기를 기다리는 AI 요청(이슈 #551). 온 순서대로 둔다. 활동과 달리 여러 개일 수 있어 따로 모으고,
    * 앞 답변이 실패해도 남는다. 시작·취소 신호와 연결 끊김에서 지운다.
    */
@@ -329,6 +334,18 @@ export interface RoomActivity {
   agent: ChatAnswerFrame['agent'];
 }
 
+/** 요청자의 확인을 기다리는 도구 실행 하나(이슈 #435). mine이 true인 화면만 확인 모달을 띄운다. */
+export interface RoomConfirmation {
+  confirmationId: string;
+  /** 그 턴의 AI 답변 msgId. */
+  msgId: string;
+  kind: string;
+  target: string | null;
+  /** 서버가 보낸 순간의 남은 시간(밀리초). 확인 모달이 받은 때부터 스스로 센다. */
+  expiresInMs: number;
+  mine: boolean;
+}
+
 /** 앞 답변이 끝나기를 기다리는 AI 요청 하나(이슈 #551). */
 export interface WaitingAnswer {
   turnId: string;
@@ -344,6 +361,7 @@ export const initialRoomState: RoomState = {
   lastSeq: null,
   pendingAnswers: {},
   activity: null,
+  confirmation: null,
   waiting: [],
   leftQueue: new Set(),
   asked: new Map(),
@@ -352,9 +370,21 @@ export const initialRoomState: RoomState = {
   hasMoreHistory: false,
 };
 
-/** 진행 중 표시를 지운다. */
+/**
+ * 진행 중 표시와 기다리는 확인을 지운다. 확인은 다시 붙을 때 서버가 아직 기다리는 것을 다시 준다(이슈 #435) — 끊긴
+ * 사이에 끝났으면 그 끝 알림을 못 받아 모달이 남으므로 함께 지운다.
+ */
 function clearActivity(state: RoomState): RoomState {
-  return state.activity === null ? state : { ...state, activity: null };
+  return state.activity === null && state.confirmation === null
+    ? state
+    : { ...state, activity: null, confirmation: null };
+}
+
+/** 그 턴의 기다리는 확인만 지운다 — 답변이 끝나면 더 확인할 것이 없다(이슈 #435). */
+function clearConfirmationOf(state: RoomState, msgId: string): RoomState {
+  return state.confirmation?.msgId === msgId
+    ? { ...state, confirmation: null }
+    : state;
 }
 
 /**
@@ -727,7 +757,10 @@ function settleStreamingAnswers(
       stoppedSecret: item.stoppedSecret ?? target.stoppedSecret,
       agent: item.agent ?? target.agent,
     };
-    next = clearActivityOf({ ...next, messages }, item.id);
+    next = clearConfirmationOf(
+      clearActivityOf({ ...next, messages }, item.id),
+      item.id,
+    );
   }
   return next;
 }
@@ -1226,6 +1259,27 @@ export function applyFrame(state: RoomState, frame: WsFrame): RoomState {
       };
     }
 
+    // 도구 실행 전 확인(이슈 #435). 기다리는 중이면 담고, 끝났다는 알림이면 그 확인만 지운다. 이미 끝난 답변의
+    // 늦은 기다림은 받지 않는다 — 서버가 턴이 끝나면 기다림을 풀므로 모달이 다시 뜰 까닭이 없다.
+    case 'tool.confirmation':
+      if (frame.status !== 'PENDING') {
+        return state.confirmation?.confirmationId === frame.confirmationId
+          ? { ...state, confirmation: null }
+          : state;
+      }
+      if (isFinishedAnswer(state, frame.msgId)) return state;
+      return {
+        ...state,
+        confirmation: {
+          confirmationId: frame.confirmationId,
+          msgId: frame.msgId,
+          kind: frame.kind,
+          target: frame.target,
+          expiresInMs: frame.expiresInMs,
+          mine: frame.mine === true,
+        },
+      };
+
     case 'chat.message':
       // 같은 메시지가 이력으로도 실시간으로도 올 수 있다 — msgId로 한 번만 남긴다(이슈 #190).
       if (messageIndexById(state, frame.msgId) !== null) return state;
@@ -1271,7 +1325,10 @@ export function applyFrame(state: RoomState, frame: WsFrame): RoomState {
           ? hasText
             ? clearThinkingOf(started, frame.msgId)
             : started
-          : clearActivityOf(started, frame.msgId);
+          : clearConfirmationOf(
+              clearActivityOf(started, frame.msgId),
+              frame.msgId,
+            );
       // 이전에는 "흐르는 중인 답변"을 뒤에서 찾았다. 이제 프레임이 자기 msgId를 들고 오므로
       // 그 값으로 직접 찾는다(이슈 #190) — 턴이 겹쳐도 어느 답변의 delta인지 분명하다.
       const index = messageIndexById(answered, frame.msgId);

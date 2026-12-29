@@ -393,6 +393,33 @@ export interface ChatActivityFrame {
   seq?: number | null;
 }
 
+/**
+ * AI가 파일을 만들거나 등록하는 도구를 실행하기 전에 요청자의 확인을 기다린다(PENDING)거나, 그 기다림이 끝났음을
+ * 알린다(이슈 #435). 방 전체에 오고, 확인 모달은 mine이 true인 화면만 띄운다. kind·target은 chat.activity와 같은
+ * 종류 코드·대상이다. 저장하지 않으며, 기다리는 동안 방에 들어오면 PENDING을 다시 받는다.
+ */
+export interface ToolConfirmationFrame {
+  type: 'tool.confirmation';
+  threadId: string;
+  msgId: string;
+  turnId: string | null;
+  confirmationId: string;
+  kind: string;
+  target: string | null;
+  /** 서버가 지금 보내는 값은 PENDING·CONFIRMED·REJECTED·EXPIRED·CANCELLED지만 좁히지 않는다. */
+  status: string;
+  /** 이 시각이 지나면 서버는 실행하지 않는다(ISO-8601). */
+  expiresAt: string;
+  /**
+   * 보내는 순간 서버가 잰 남은 시간(밀리초). 화면은 받은 때부터 이 값을 스스로 줄여 남은 초를 보인다 — expiresAt에서
+   * PC 시각을 빼면 PC 시계가 틀린 만큼 틀린다. 끝난 상태에서는 0이다.
+   */
+  expiresInMs: number;
+  agent: ChatAnswerFrame['agent'];
+  /** 받는 사람이 이 턴을 부른 사람인지. 서버가 연결마다 채운다. */
+  mine: boolean | null;
+}
+
 /** 서버 WsFrame과 대응하는 전체 유니온. 새 타입이 추가되면 여기 한 곳만 넓히면 되고,
  * frame-router.ts의 exhaustive switch가 미처리 케이스를 컴파일 타임에 잡아준다. */
 export type WsFrame =
@@ -409,7 +436,8 @@ export type WsFrame =
   | ChatTypingFrame
   | RoomSubscribedFrame
   | ApprovalChangedFrame
-  | ChatActivityFrame;
+  | ChatActivityFrame
+  | ToolConfirmationFrame;
 
 /** WsFrame 서브타입의 type 태그 리터럴만 뽑은 유니온. parse-frame.ts의 태그 검증에 쓴다. */
 export type WsFrameType = WsFrame['type'];

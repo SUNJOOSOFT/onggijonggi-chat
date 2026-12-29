@@ -63,6 +63,7 @@ import { generateUUID } from '@/lib/utils';
 import type { CitationsState } from './citations-panel';
 import { Messages } from './messages';
 import { MultimodalInput } from './multimodal-input';
+import { ToolConfirmationDialog } from './tool-confirmation-dialog';
 
 /** 서버가 읽을 수 없는 요청이라는 오류 코드. 빈 글을 보낸 때 등이라 그대로 다시 보내도 같다. */
 const MALFORMED_REQUEST_CODE = 'MALFORMED_REQUEST';
@@ -998,6 +999,12 @@ function ChatSession({
         </div>
         {!isInaccessible && <ThreadDocumentsPanel />}
       </div>
+      <ToolConfirmationDialog
+        threadId={id}
+        confirmation={
+          room.state.confirmation?.mine ? room.state.confirmation : null
+        }
+      />
     </ThreadDocumentsProvider>
   );
 }

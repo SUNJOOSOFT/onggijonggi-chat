@@ -283,7 +283,28 @@ const wsErrorFrameSchema = z.object({
   clientMsgId: z.string().nullish(),
 });
 
-/** type 필드로 판별하는 유니온. 알려진 14개 타입 중 하나와 정확히 일치하지 않으면(미지 타입
+/** 도구 실행 전 확인(이슈 #435). status는 모르는 값도 받는다 — PENDING이 아니면 화면은 확인을 닫는다. */
+const toolConfirmationFrameSchema = z.object({
+  type: z.literal('tool.confirmation'),
+  threadId: z.string(),
+  msgId: z.string(),
+  turnId: z.string().nullable(),
+  confirmationId: z.string(),
+  kind: z.string(),
+  target: z.string().nullable(),
+  status: z.string(),
+  expiresAt: z.string(),
+  expiresInMs: z.number(),
+  agent: z.union([
+    z.literal('sol'),
+    z.literal('fin'),
+    z.literal('law'),
+    z.null(),
+  ]),
+  mine: z.boolean().nullable(),
+});
+
+/** type 필드로 판별하는 유니온. 알려진 15개 타입 중 하나와 정확히 일치하지 않으면(미지 타입
  * 포함) 파싱이 실패한다 — parseFrame이 그 실패를 null로 흡수한다. frames.ts의 WsFrame 유니온에
  * 타입을 더하면 여기 스키마도 함께 더해야 한다 — 빠뜨리면 컴파일은 통과하고 그 프레임만
  * 조용히 버려진다. */
@@ -302,6 +323,7 @@ const wsFrameSchema = z.discriminatedUnion('type', [
   roomSubscribedFrameSchema,
   approvalChangedFrameSchema,
   chatActivityFrameSchema,
+  toolConfirmationFrameSchema,
 ]);
 
 /** 이미 JSON.parse된 값을 검증한다. 객체가 아니거나, type이 없거나, 알려지지 않은 type이거나,
