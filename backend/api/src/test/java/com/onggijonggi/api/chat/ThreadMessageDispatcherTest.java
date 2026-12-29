@@ -6162,6 +6162,17 @@ class ThreadMessageDispatcherTest {
 		assertThat(room.ended(1).citations()).singleElement().satisfies(citation -> assertThat(citation.score()).isZero());
 	}
 
+	/** 방 문서도 낱말로만 찾은 조각에는 관련도를 싣지 않고, 벡터로 찾은 조각의 유사도는 그대로 싣는다. */
+	@Test
+	void aRoomDocumentChunkFoundOnlyByWordsHasNoRelevance() {
+		ToolTurn turn = toolTurn(true, List.of("일비"), List.of(Mono.just(new SearchResult(SearchResult.Status.FOUND, null, "일비", false, List.of(
+				new SearchResult.Chunk("words", UUID.randomUUID(), "규정.pdf", 1, 0, "page=1", "낱말로 찾은 조각", null, 7.3),
+				new SearchResult.Chunk("both", UUID.randomUUID(), "규정.pdf", 1, 1, "page=2", "둘 다로 찾은 조각", 0.8, 5.1))))));
+
+		assertThat(turn.done().citations()).extracting(Citation::snippet, Citation::score)
+				.containsExactly(tuple("낱말로 찾은 조각", 0.0), tuple("둘 다로 찾은 조각", 0.8));
+	}
+
 	/** 검색이 실패하면 원인 없이 확인하지 못했다고, 못 찾으면 못 찾았다고만 모델에 알린다. */
 	@Test
 	void aFailedKnowledgeSearchIsToldToTheModel() {

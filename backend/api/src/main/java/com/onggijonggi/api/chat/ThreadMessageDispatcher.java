@@ -2059,18 +2059,19 @@ public class ThreadMessageDispatcher {
 		return webEnabled ? prompt + FOUND_WEB_RULE : prompt;
 	}
 
-	/** 화면·재접속 복구가 쓸 citations 형태로 좁힌다 — 점수는 통과한 채널 것(둘 다 있으면 벡터)을 쓴다. */
+	/**
+	* 화면·재접속 복구가 쓸 citations 형태로 좁힌다. 낱말로만 찾은 조각에는 유사도가 없다. 낱말 점수는 0~1이 아니라 관련도로 보일 수 없어
+	* 0으로 두고, 화면은 0이면 보이지 않는다.
+	*/
 	private Citation toCitation(SearchResult.Chunk chunk, DocumentGrade grade) {
-		Double score = chunk.vectorScore() != null ? chunk.vectorScore() : chunk.keywordScore();
 		return new Citation(chunk.documentId().toString(), chunk.fileName(), chunk.content(),
-				score == null ? 0.0 : score, chunk.chunkId(), chunk.loc(),
+				chunk.vectorScore() == null ? 0.0 : chunk.vectorScore(), chunk.chunkId(), chunk.loc(),
 				grade == null ? null : DocumentGrade.name(grade.settled()));
 	}
 
 	private static Citation toCitation(KnowledgeSearch.Found found) {
 		ChunkSearcher.Hit chunk = found.chunk();
 		KnowledgeScope.Target document = found.document();
-		// 낱말로만 찾은 조각에는 유사도가 없다. 낱말 점수는 0~1이 아니라 관련도로 보일 수 없어 0으로 두고, 화면은 0이면 보이지 않는다.
 		return Citation.knowledge(document.document(), document.title(), chunk.content(),
 				chunk.vectorScore() == null ? 0.0 : chunk.vectorScore(), chunk.chunkId(),
 				chunk.loc(), document.node(), document.versionSeq(), document.grade());
