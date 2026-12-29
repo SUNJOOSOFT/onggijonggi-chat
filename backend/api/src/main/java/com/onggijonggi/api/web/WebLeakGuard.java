@@ -24,7 +24,7 @@ import tools.jackson.databind.json.JsonMapper;
  *               막는 것은 네 가지다. ① 문서 근거 글귀가 OVERLAP_CHARS자 이상 이어서 검색어·주소에 들어 있다. ② 주민등록번호·전화번호·
  *               이메일 형태가 있다. ③ 고정 문서의 파일명(확장자 뺀 이름)이나 서류철의 이름이 들어 있다. ④ 문서 근거의 짧은 문장(MIN_SENTENCE_CHARS자 이상,
  *               OVERLAP_CHARS자 미만) 하나가 통째로 들어 있다 — 짧은 조항은 문장 전체가 ①의 길이에 못 미쳐, 그대로 옮겨도 통과했다
- *               (#468 화면 확인). 조항 제목("제2조(회원)")·근거 머리표("[파일 제2조]")는 떼고 본다.
+ *               (#468 화면 확인). 조항 제목("제2조(회원)")·근거 머리표("[파일 제2조]")·앞머리 번호는 떼고 본다.
  *               사용자가 직접 쓴 글은 사내 정보가 아니다 — 사용자 발화에도 있는 글귀·번호·이름은 막지 않는다(사용자가 방 문서 용어로
  *               웹 검색을 부탁한 경우를 오탐하지 않으려고).
  *               이 턴의 웹 검색 결과로 받은 주소는 개인정보 형태 검사에서 뺀다 — 밖에서 받은 주소라, 기사 번호·타임스탬프 같은 숫자가
@@ -48,6 +48,12 @@ public final class WebLeakGuard {
 	/** 문장 앞의 근거 머리표("[휴가규정.docx 제12조]")와 조항 제목("제2조(회원)", "제3조의2") — 문장 비교에서 뗀다. */
 	private static final Pattern LEADING_LABEL = Pattern.compile(
 			"^\\s*(?:\\[[^\\]]*]\\s*)*(?:제\\s*\\d+\\s*조(?:\\s*의\\s*\\d+)?\\s*(?:\\([^)]*\\))?)?");
+	/** 문장 앞머리의 번호 하나(항·호, 번호 매기기, 원 문자). 문장 비교에서 한 겹씩 뗀다. */
+	private static final Pattern LEADING_NUMBER = Pattern.compile("^[^\\p{L}\\p{N}]*(?:[\\u2160-\\u217F\\u2460-\\u24FF\\u2776-\\u2793\\u3200-\\u32BF]"
+			+ "|제?\\s*\\d+\\s*[편장절관조항호목](?:\\s*의\\s*\\d+)?\\s*(?:\\([^)]*\\))?|\\d{1,3}(?:[-.]\\d{1,3})+(?=\\s)"
+			+ "|(?:\\d{1,3}(?:[-.]\\d{1,3})*|\\p{L}|[ivxIVX]{2,4})\\s*[.)\\]>:](?!\\d))");
+	/** 앞머리 번호를 떼는 최대 겹 수("1) 가) …"). */
+	private static final int MAX_NUMBERS = 4;
 
 	private static final Pattern RESIDENT_ID = Pattern.compile("(?<!\\d)\\d{6}\\s*-?\\s*[1-4]\\d{6}(?!\\d)");
 	private static final Pattern PHONE = Pattern.compile(
@@ -92,9 +98,21 @@ public final class WebLeakGuard {
 		String squashed = squash(text);
 		if (squashed.length() >= OVERLAP_CHARS) evidence.add(squashed);
 		for (String sentence : SENTENCE_BREAK.split(text)) {
-			String body = squash(LEADING_LABEL.matcher(sentence).replaceFirst(""));
-			if (body.length() >= MIN_SENTENCE_CHARS && body.length() < OVERLAP_CHARS) sentences.add(body);
+			String body = LEADING_LABEL.matcher(sentence).replaceFirst("");
+			addSentence(body);
+			// 번호처럼 보여도 본문일 수 있어, 떼기 전의 글도 그대로 두고 뗀 글을 더한다.
+			for (int i = 0; i < MAX_NUMBERS; i++) {
+				Matcher number = LEADING_NUMBER.matcher(body);
+				if (!number.find()) break;
+				body = body.substring(number.end());
+				addSentence(body);
+			}
 		}
+	}
+
+	private void addSentence(String sentence) {
+		String squashed = squash(sentence);
+		if (squashed.length() >= MIN_SENTENCE_CHARS && squashed.length() < OVERLAP_CHARS) sentences.add(squashed);
 	}
 
 	/** 고정 문서의 파일명을 더한다. */
