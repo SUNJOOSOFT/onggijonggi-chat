@@ -6586,6 +6586,26 @@ class ThreadMessageDispatcherTest {
 		assertThat(web.call("{\"query\":\"임원 보수 일반 현황\"}")).isEqualTo("결과");
 	}
 
+	/** 미리 찾은 방 문서와 서류철의 글도, 모델이 찾은 것과 똑같이 웹 검색어로 나가지 않는다. */
+	@Test
+	void documentsFoundBeforehandDoNotLeaveThroughTheWeb() {
+		String folder = "임원 보수는 기본급의 두 배를 넘지 않으며 성과급은 이사회가 분기마다 따로 정한다";
+		String pinned = "해외 출장 숙박비는 도시 등급에 따라 하루 20만 원까지 쓰고 영수증을 열흘 안에 낸다";
+		KnowledgeScope.Target pay = knowledge("임원 보수 규정", null);
+		KnowledgeRoom room = new KnowledgeRoom(null, memories(recalled(memory("품의 기준은 500만 원이다", null))), List.of("규정.pdf"), pay);
+		when(room.knowledge.search(any(), any(), any(), any())).thenReturn(Mono.just(new KnowledgeSearch.Result(SearchResult.Status.FOUND, null,
+				List.of(new KnowledgeSearch.Found(new ChunkSearcher.Hit("k", pay.document().toString(), pay.version().toString(), pay.runSeq(), 1,
+						"page=4", folder, 0.9, null), pay)))));
+		when(room.documents.search(any(), any(), any(), any(), any())).thenReturn(Mono.just(new SearchResult(SearchResult.Status.FOUND, null, "q", false,
+				List.of(new SearchResult.Chunk("d", UUID.randomUUID(), "규정.pdf", 1, 0, "page=1", pinned, 0.9, null)))));
+
+		ToolCallback web = room.ask("@SOL 웹에서 찾아줘").toolExecutions().wrap(new ToolCallback[] { fakeTool("webSearch") })[0];
+
+		assertThat(web.call("{\"query\":\"" + folder + "\"}")).contains("웹으로 보내지 않았다");
+		assertThat(web.call("{\"query\":\"" + pinned + "\"}")).contains("웹으로 보내지 않았다");
+		assertThat(web.call("{\"query\":\"근로기준법 연차\"}")).isEqualTo("결과");
+	}
+
 	/** 저장하려다 비슷한 기억을 보여 주면, 답변에 넣은 기억과 똑같이 웹으로 나가지 않고 등급에 남는다. 근거로는 싣지 않는다. */
 	@Test
 	void similarMemoriesShownWhileSavingAreGuardedAndGraded() {
