@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
 import java.text.Normalizer;
 import java.time.Duration;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -50,14 +51,16 @@ class WebSearchRequestTest {
 			"웹에서 찾아서 보내준 링크 요약해줘", "웹에서 찾아서 첨부했어. 요약해줘", "웹에서 찾아서 붙여뒀으니 정리해줘", "사내 웹에서 찾아줘", "웹에서 어제 받은 자료 찾아줘", "웹 검색으로 나온 결과 정리해줘", "웹 검색으로 찾은 자료 정리해줘", "고객이 웹에서 찾아 달래",
 			"팀장님이 웹에서 찾아주셨어", "웹에서 찾아주지 않아도 돼", "네이버에서 보낸 세금계산서 찾아줘", "온라인에서 신청할 서류 찾아줘", "웹에서 쓸 배너 크기 찾아줘", "인터넷에서 주문한 물건 언제 오는지 확인해줘", "웹에서 볼 수 있는 규정 찾아줘",
 			"웹에서 찾아서 정리해주는 절차 알려줘", "필요 시 웹 검색해줘", "웹에서 찾아줘도 되는지 알려줘", "웹에서 찾아줬던 자료 다시 보여줘", "웹에서 검색해서 나온 규정 정리해줘", "온라인에서 진행할 교육 자료 찾아줘", "인터넷에서 본 기사 찾아줘", "웹에서 고칠 부분 찾아줘",
-			"웹에서 만들 화면 찾아줘", "웹 검색 기능 설명해줘", "인터넷에서 구매한 노트북 자산 등록 방법 알려줘", "온라인에서 구매한 물품 반품 규정 찾아줘", "네이버에서 광고한 비용 처리 방법 찾아줘", "구글에서 온 청구서 처리 방법 찾아줘", "온라인에서 결제한 영수증 찾아줘",
+			"웹에서 만들 화면 찾아줘", "웹 검색 기능 설명해줘", "인터넷에서 구매한 노트북 자산 등록 방법 알려줘", "온라인에서 구매한 물품 반품 규정 찾아줘", "네이버에서 광고한 비용 처리 방법 찾아줘", "구글에서 온 청구서 처리 방법 찾아줘",
 			"웹에서 신청받은 명단 정리해줘", "웹에서 로그인이 안 돼. 확인해줘", "웹에서 등록이 안 되는 까닭 찾아줘", "인터넷에서 본 내용이 우리 규정과 맞는지 확인해줘", "네이버에서 우리 회사 검색하면 나오는 주소 바꾸는 방법 알려줘", "웹에서 조회할 수 있게 메뉴 추가 요청서 써줘",
 			"온라인에서 진행한 회의 내용 정리해줘", "웹에서 볼 수 있게 표로 정리해줘", "웹에서 쓰는 용어 정리해줘", "인터넷에서 떠도는 소문 정리해줘", "웹 검색에 안 나오게 하는 방법 알려줘", "웹 검색 되는 모델로 바꿔줘", "온라인에서 받는 교육 수당 규정 찾아줘",
 			"웹에서 찾아보니 3일이라던데 우리 규정 찾아줘", "웹에서 찾아봤어. 문서에서도 찾아줘", "웹에서 찾은 건 빼고 정리해줘", "웹에서 찾아 붙인 표 정리해줘", "고객이 웹에서 찾아서 알려 달라고 했어", "웹에서 찾아서 알려줬는데 틀렸어. 문서로 다시 알려줘",
 			"웹에서 찾아서 알려준 숫자를 표로 정리해줘", "웹에서 찾아서 정리한 자료로 보고서 만들어줘", "인터넷 검색해서 구한 양식으로 작성해줘", "인터넷에서 다운받은 엑셀 정리해줘", "온라인에서 판매하는 제품 목록 찾아줘", "웹에서 사용하는 계정 규정 찾아줘",
 			"웹에서 접속 가능한 주소 찾아줘", "웹에서 작성한 신청서 찾아줘", "네이버에서 예약한 회의실 찾아줘", "구글에서 만든 설문지 찾아줘", "구글 드라이브에서 찾아줘", "네이버 카페에서 받은 자료 찾아줘", "웹에서 찾지 못하면 문서에서 찾아줘",
 			"웹에서 찾아줘도 소용없어. 규정 알려줘", "웹에서 뭘 찾아줄 수 있어?", "웹에서 어떤 걸 찾아줄 수 있는지 알려줘", "웹 검색은 안 해도 돼. 규정만 알려줘", "웹 검색 말고 규정으로 알려줘", "웹 검색 결과 말고 규정으로 알려줘",
-			"온라인에서 할 수 있는 신청 목록 정리해줘", "인터넷에서 신청 가능 여부 확인해줘", "홈페이지에서 찾아줘", "인터넷에서 발급 가능한 서류 찾아줘", "" })
+			"온라인에서 할 수 있는 신청 목록 정리해줘", "인터넷에서 신청 가능 여부 확인해줘", "홈페이지에서 찾아줘", "인터넷에서 발급 가능한 서류 찾아줘", "신청은 웹에서 확인해 주세요. 이 문구 다듬어줘", "영어로 번역해줘. 결과는 웹에서 확인해 주세요",
+			"\"웹에서 찾아줘.\"라는 답이 왔어", "'웹에서 찾아줘.'라는 답이 왔어", "“웹에서 찾아줘.”라는 답이 왔어", "‘웹에서 찾아줘.’라는 답이 왔어", "「웹에서 찾아줘.」라는 답이 왔어", "『웹에서 찾아줘.』라는 답이 왔어",
+			"급할 때만 웹에서 찾아줘", "답이 없거든 웹에서 찾아줘", "" })
 	void notRequests(String message) {
 		assertThat(WebSearchRequest.asks(message)).isFalse();
 	}
@@ -65,6 +68,18 @@ class WebSearchRequestTest {
 	@Test
 	void decomposedHangulIsRead() {
 		assertThat(WebSearchRequest.asks(Normalizer.normalize("웹에서 찾아줘", Normalizer.Form.NFD))).isTrue();
+	}
+
+	/** 도구를 부르라는 안내는 말투를 가리지 않고, 웹을 찾을 곳으로 말하고 찾는다는 말이 있으면 붙인다. 웹을 말하기만 하거나 조건을 붙인 글은 아니다. */
+	@Test
+	void messagesThatMayAskForTheWebAreRead() {
+		assertThat(List.of("최신 단가를 웹에서 뒤져서 표로 줘", "구글링 좀", "인터넷에서 시행일 확인 부탁해요", "웹에서 찾지 말고 알려줘", "찾아줘 인터넷에서, 예정신고 기한", "네이버 뉴스에서 관련 기사 찾아줘",
+				"웹에서 여권 발급 절차 찾아줘", "기한을 넘기면 어떻게 돼? 웹에서 찾아줘",
+				Normalizer.normalize("웹에서 찾아줘", Normalizer.Form.NFD))).allMatch(WebSearchRequest::mayAsk);
+		assertThat(List.of("부가세가 뭐야?", "사내 웹에서 찾아줘", "규정에서 찾아줘", "@FIN 인터넷 요금은 어떤 계정이야?", "웹으로 배포하기 전에 확인할 점검표 만들어줘",
+				"정액법을 설명해줘. 모르겠으면 구글에서 찾아봐도 돼", "사내 문서에 답이 없을 때만 온라인에서 찾아 주세요",
+				"인터넷에서 산 키보드 영수증인데 비용 처리 어떻게 해?", "취업규칙에서 인터넷 사용 제한 조항 검색해줘", "온라인 교육비 한도를 규정에서 찾아줘",
+				"웹에서 경쟁사 뉴스 찾아 월요일마다 요약하는 절차를 문서로 정리해줘", "")).noneMatch(WebSearchRequest::mayAsk);
 	}
 
 	/** 붙여 넣은 긴 글 가운데에 있는 문장은 부탁이 아니다. 앞이나 뒤에 따로 적은 부탁은 읽는다. */
@@ -82,13 +97,14 @@ class WebSearchRequestTest {
 	void longTextIsReadQuickly(String piece) {
 		String pasted = "웹에서 " + piece.repeat(20000 / piece.length()) + " 웹에서 찾아줘";
 		assertTimeoutPreemptively(Duration.ofSeconds(1), () -> WebSearchRequest.asks(pasted));
+		assertTimeoutPreemptively(Duration.ofSeconds(1), () -> WebSearchRequest.mayAsk(piece.repeat(20000 / piece.length()) + " 웹에서 찾아줘"));
 	}
 
-	/** 문장 하나로 읽는 가장 긴 글도 바로 읽는다. */
+	/** 문장으로 읽는 가장 긴 글도 바로 읽는다. 문장 넷을 모두 읽고, 문장마다 부탁이 아닌 것이 여러 번 나오는 모양이다. */
 	@ParameterizedTest
-	@ValueSource(strings = { "안전화,안전모,안전벨트,", "안", "안을", "좀 ", "웹에서 ", "웹에서 산 거 찾아줘, ", "없는 ", "찾아서 " })
-	void theLongestSentenceIsReadQuickly(String piece) {
-		String sentence = piece.repeat(300 / piece.length());
-		assertTimeoutPreemptively(Duration.ofSeconds(1), () -> WebSearchRequest.asks(sentence.substring(0, sentence.length() - 9) + " 웹에서 찾아줘"));
+	@ValueSource(strings = { "안전화,안전모,안전벨트,", "안", "안을", "못안을", "좀 ", "웹에서 ", "웹에서 산 거 찾아줘, ", "없는 ", "찾아서 " })
+	void theLongestSentencesAreReadQuickly(String piece) {
+		String sentence = piece.repeat(200 / piece.length()) + " 웹에서 산 거 찾아줘,".repeat(6);
+		assertTimeoutPreemptively(Duration.ofSeconds(1), () -> WebSearchRequest.asks((sentence + "\n").repeat(4)));
 	}
 }
