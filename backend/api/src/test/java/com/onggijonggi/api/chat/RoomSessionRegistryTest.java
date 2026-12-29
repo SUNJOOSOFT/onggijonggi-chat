@@ -256,7 +256,7 @@ class RoomSessionRegistryTest {
 
 		Disposable firstSubscription = registry.join(roomId, UUID.randomUUID(), firstUser)
 				.frames().subscribe(first::add);
-		// 첫 입장은 알릴 상대가 없어 아무것도 내지 않는다 — 빈 방의 warm-up 버퍼를 쓰지 않는다.
+		// 첫 입장은 알릴 상대가 없어 아무것도 내지 않는다.
 		assertThat(first).isEmpty();
 
 		UUID secondConnectionId = UUID.randomUUID();
@@ -842,7 +842,7 @@ class RoomSessionRegistryTest {
 	}
 
 	/**
-	* 내보내기가 실패하면(여기서는 요청하지 않는 구독자 때문에 sink 버퍼가 넘침) registry가 그 방·세대를 실패 알림으로 보낸다 —
+	* 내보내기가 실패하면(여기서는 하나만 요청한 구독자가 다음 프레임을 받을 수 없음) registry가 그 방·세대를 실패 알림으로 보낸다 —
 	* dispatcher가 그 방 AI 작업을 실패로 닫는 신호다(이슈 #405). 실패를 그 방의 다음 방송에 예외로 떠넘기지 않으므로 다음
 	* 방송은 그대로 들어간다. 실패한 뒤에도 left는 나간다. 듣는 사람이 없어 버린 것은 실패가 아니다(이슈 #413, 아래 테스트).
 	*/
@@ -856,15 +856,16 @@ class RoomSessionRegistryTest {
 		RoomSessionRegistry.RoomMembership membership = registry.join(roomId, connectionId, user);
 		AtomicBoolean left = new AtomicBoolean();
 		membership.left().subscribe(null, null, () -> left.set(true));
-		// 구독은 했지만 하나도 요청하지 않는 느린 구독자 — sink 버퍼(한 칸)를 넘기면 FAIL_OVERFLOW다.
+		// 하나만 요청하는 느린 구독자 — 두 번째 방송은 받을 사람이 없어 FAIL_OVERFLOW다.
 		BaseSubscriber<WsFrame> stalled = new BaseSubscriber<>() {
 			@Override
 			protected void hookOnSubscribe(Subscription subscription) {
+				subscription.request(1);
 			}
 		};
 		membership.frames().subscribe(stalled);
 
-		assertThat(registry.broadcastIfCurrent(roomId, membership.generation(), message(roomId, "buffered"))).isTrue();
+		assertThat(registry.broadcastIfCurrent(roomId, membership.generation(), message(roomId, "delivered"))).isTrue();
 		assertThat(registry.broadcastIfCurrent(roomId, membership.generation(), message(roomId, "overflow"))).isTrue();
 
 		eventually(() -> assertThat(failures).containsExactly(List.of(roomId, membership.generation())));
@@ -936,7 +937,7 @@ class RoomSessionRegistryTest {
 
 	/**
 	* 부가 통보를 보낼지는 내보내는 순간에 정한다(이슈 #102·#405) — 넣을 때는 듣는 사람이 있었어도 내보내기 전에
-	* 다 빠졌으면 버린다. 버리지 않으면 warm-up 버퍼에 남아, 다음에 붙은 사람이 그 통보를 첫 프레임으로 받는다.
+	* 다 빠졌으면 버린다. 다음에 붙은 사람이 그 통보를 첫 프레임으로 받으면 안 된다.
 	*/
 	@Test
 	void aNoticeIsDroppedWhenTheLastListenerLeftBeforeItWasSent() throws Exception {
@@ -1011,7 +1012,7 @@ class RoomSessionRegistryTest {
 
 	/**
 	* AI 턴은 연결과 떨어져 돌아(이슈 #413) 방 항목만 있고 듣는 사람이 없는 순간(탭을 닫을 때 구독이 먼저 끊기고 방 퇴장은
-	* 조금 뒤)에도 방송한다. 그 방송은 실패가 아니다 — 알리면 답변이 실패로 닫힌다. warm-up 버퍼에도 남기지 않는다(#102):
+	* 조금 뒤)에도 방송한다. 그 방송은 실패가 아니다 — 알리면 답변이 실패로 닫힌다. 남겨 두지도 않는다(#102):
 	* 다음 구독자가 낡은 조각을 받으면 안 된다.
 	*/
 	@Test

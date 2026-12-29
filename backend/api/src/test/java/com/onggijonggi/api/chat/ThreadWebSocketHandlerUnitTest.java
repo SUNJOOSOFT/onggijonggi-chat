@@ -1872,7 +1872,7 @@ class ThreadWebSocketHandlerUnitTest {
 		assertThat(overflowed).isTrue();
 	}
 
-	/** 방에 먼저 와 듣고 있는 사람. 아무도 듣지 않는 방은 sink가 첫 프레임을 남겨 두어 빠진 것이 드러나지 않는다. */
+	/** 방에 먼저 와 듣고 있는 사람. */
 	private static Runnable someoneAlreadyIn(RoomSessionRegistry registry, UUID threadId, ThrKind kind) {
 		UUID connectionId = UUID.randomUUID();
 		PresenceParticipant someone = new PresenceParticipant("already-in", "먼저 온 사람");
