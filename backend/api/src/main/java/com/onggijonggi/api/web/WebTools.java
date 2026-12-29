@@ -33,6 +33,14 @@ public class WebTools {
 
 	public static final String FETCH_NAME = "webFetch";
 
+	/** 검색 실패 사유 뒤에 붙인다. 사유만 주면 모델이 도구를 다시 부르거나 웹에서 찾은 것처럼 답할 수 있어 할 일을 알린다. */
+	static final String SEARCH_FAILED = " 이번 답변에서는 웹 검색을 다시 부르지 않는다. 지금은 웹에서 찾을 수 없었다고 사용자에게 짧게 알리고, 웹에서 찾은 것처럼 말하지 않는다. "
+			+ "웹 없이도 답할 수 있는 부분은 답한다. 오류 코드 같은 내부 용어는 쓰지 않는다.";
+
+	/** 앞의 검색은 됐고 이번 것만 실패했을 때. SEARCH_FAILED를 주면 이미 찾은 것까지 찾지 못했다고 답한다. */
+	static final String LATER_SEARCH_FAILED = " 이번 답변에서는 웹 검색을 다시 부르지 않는다. 앞에서 받은 검색 결과로 답하고, 거기 없는 것은 찾지 못했다고 알린다. "
+			+ "오류 코드 같은 내부 용어는 쓰지 않는다.";
+
 	static final String ALLOWED_URLS = "webAllowedUrls";
 	static final String SOURCES = "webSources";
 	private static final Pattern URL = Pattern.compile("https?://[^\\s<>\"'`(){}\\[\\]]+");
@@ -77,13 +85,15 @@ public class WebTools {
 			+ "검색어에 사내 문서 내용이나 개인정보를 넣지 않는다.")
 	public String webSearch(@ToolParam(description = "검색어") String query, ToolContext toolContext) {
 		if (query == null || query.isBlank()) return "검색어가 비어 있다.";
+		sources(toolContext).triedSearch();
 		List<WebSearchProvider.Result> results;
 		try {
 			results = search.search(query.strip(), properties.search().maxResults());
 		} catch (WebToolException failure) {
 			log.warn("웹 검색 실패: {}", failure.getMessage(), failure.getCause());
-			return "웹 검색을 할 수 없다: " + failure.getMessage();
+			return "웹 검색을 할 수 없다: " + failure.getMessage() + "." + (sources(toolContext).hasSearched() ? LATER_SEARCH_FAILED : SEARCH_FAILED);
 		}
+		sources(toolContext).searched();
 		if (results.isEmpty()) return "검색 결과가 없다.";
 		record(() -> sources(toolContext).addSearch(query.strip(), results));
 		Set<String> allowed = allowed(toolContext);

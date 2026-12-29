@@ -99,6 +99,11 @@ const chatAnswerFrameSchema = z.object({
     .nullable()
     .optional(),
   nothingDrafted: z.boolean().optional(),
+  // 모르는 값이면 안내만 버린다 — 답변까지 버리지 않는다.
+  webNotice: z
+    .union([z.literal('failed'), z.literal('not_searched'), z.null()])
+    .optional()
+    .catch(null),
 });
 
 const chatMessageFrameSchema = z.object({

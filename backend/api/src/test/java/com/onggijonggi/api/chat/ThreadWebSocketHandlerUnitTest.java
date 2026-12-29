@@ -494,6 +494,7 @@ class ThreadWebSocketHandlerUnitTest {
 		com.onggijonggi.common.chat.domain.Msg agentMsg = com.onggijonggi.common.chat.domain.Msg
 				.pendingAgent(agentMsgId, threadId, 1L);
 		agentMsg.complete("이전에 이미 완료된 답변");
+		org.springframework.test.util.ReflectionTestUtils.setField(agentMsg, "pylJson", "{\"webNotice\":\"not_searched\"}");
 		when(directChatTurnService.findAgentMessage(agentMsgId)).thenReturn(Optional.of(agentMsg));
 		WebSocketSession session = mock(WebSocketSession.class);
 		HandshakeInfo handshakeInfo = mock(HandshakeInfo.class);
@@ -527,7 +528,8 @@ class ThreadWebSocketHandlerUnitTest {
 		assertThat(sent).anyMatch(frame -> frame.contains("\"type\":\"chat.answer\"")
 				&& frame.contains("\"status\":\"done\"") && frame.contains("이전에 이미 완료된 답변")
 				&& frame.contains("\"msgId\":\"" + agentMsgId + "\"")
-				&& frame.contains("\"askedMsgId\":\"" + humanMsgId + "\""));
+				&& frame.contains("\"askedMsgId\":\"" + humanMsgId + "\"")
+				&& frame.contains("\"webNotice\":\"not_searched\""));
 		assertThat(sent).anyMatch(frame -> frame.contains("\"type\":\"chat.message\"")
 				&& frame.contains("\"msgId\":\"" + humanMsgId + "\""));
 		verify(llm, never()).streamChat(any());

@@ -25,6 +25,7 @@ import { MessageEditor } from './message-editor';
 import { TerminalStatusNote } from './terminal-status-note';
 import { Button } from './ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from './ui/tooltip';
+import { WebNoticeNote } from './web-notice-note';
 
 /** user/assistant 메시지를 아바타·본문·근거 인용 패널·액션 버튼과 함께 렌더링한다.
  * mode가 'edit'이면 본문 대신 MessageEditor를 보여준다. */
@@ -39,7 +40,7 @@ const PurePreviewMessage = ({
   onResend,
   onDiscard,
   onAppendTurn,
-  regenerateContent,
+  onRegenerate,
 }: {
   chatId: string;
   message: RenderedMessage;
@@ -54,7 +55,7 @@ const PurePreviewMessage = ({
   onResend?: () => void;
   onDiscard?: () => void;
   onAppendTurn: (content: string) => void;
-  regenerateContent?: string;
+  onRegenerate?: () => void;
 }) => {
   const [mode, setMode] = useState<'view' | 'edit'>('view');
 
@@ -138,6 +139,7 @@ const PurePreviewMessage = ({
               {/* 중단 — 본문이 있으면 그 아래에 덧붙고, 본문이 없으면 이 안내가 영역의 유일한 내용이 된다(이슈 #162, §3.2).
                * 거부·실패는 본문 없이 끝나 항상 이 안내로만 보인다(실패는 이슈 #413 결정 8). */}
               {!isUser && <TerminalStatusNote status={terminalStatus} />}
+              {!isUser && <WebNoticeNote notice={message.webNotice} />}
 
               {!isUser && (
                 <AnswerGradeNote citations={citations?.citations ?? []} />
@@ -215,11 +217,7 @@ const PurePreviewMessage = ({
             message={message}
             isLoading={isLoading}
             isLastMessage={isLastMessage}
-            onRegenerate={() => {
-              if (regenerateContent !== undefined) {
-                onAppendTurn(regenerateContent);
-              }
-            }}
+            onRegenerate={() => onRegenerate?.()}
           />
         </div>
       </motion.div>
@@ -233,6 +231,8 @@ export const PreviewMessage = memo(
     if (prevProps.isLoading !== nextProps.isLoading) return false;
     if (prevProps.isLastMessage !== nextProps.isLastMessage) return false;
     if (prevProps.message.content !== nextProps.message.content) return false;
+    if (prevProps.message.webNotice !== nextProps.message.webNotice)
+      return false;
     if (!equal(prevProps.citations, nextProps.citations)) return false;
     if (prevProps.terminalStatus !== nextProps.terminalStatus) return false;
     if (prevProps.failed !== nextProps.failed) return false;
