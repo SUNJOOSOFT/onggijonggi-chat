@@ -8,7 +8,7 @@
 
  승격을 "내가 보낸 발화의 에코"로 한정하는 것이 핵심이다. 서버는 bootstrap이 성공한 그
  커넥션만 자동 구독시키므로, 남의 발화 에코로 승격하면 구독되지 않은 방을 구독된 것으로 착각해
- 재연결 뒤 복구 대상에서 빠진다.
+ 재연결 뒤 복구 대상에서 빠진다. 에코를 놓쳤으면 이력으로 방이 있는 것을 확인하고 구독을 직접 건다(이슈 #573).
  *********************************************************/
 
 import { notifyRateLimited, resetRateLimitForTest } from '@/lib/api/rate-limit';
@@ -27,6 +27,7 @@ const mocks = vi.hoisted(() => ({
   subscribeRoom: vi.fn(),
   listenRoom: vi.fn(),
   promote: vi.fn(),
+  subscribe: vi.fn(),
 }));
 
 vi.mock('@/lib/api/ws-rooms', () => ({
@@ -54,7 +55,9 @@ function captureAnd(extra: Record<string, unknown>) {
 }
 
 mocks.subscribeRoom.mockImplementation(captureAnd({}));
-mocks.listenRoom.mockImplementation(captureAnd({ promote: mocks.promote }));
+mocks.listenRoom.mockImplementation(
+  captureAnd({ promote: mocks.promote, subscribe: mocks.subscribe }),
+);
 
 /** 서버가 돌려주는 발화 에코. clientMsgId가 누구 것인지가 승격 판단의 전부다. */
 function echo(clientMsgId: string | null, msgId: string): WsFrame {
@@ -1734,6 +1737,11 @@ describe('useRoom — 보낸 직후 연결이 끊긴 메시지(이슈 #564)', ()
     completedAt: '2026-09-10T01:00:00Z',
     attachments: [],
   });
+  /** 이력에 id를 싣지 않는 옛 서버가 주는 행. */
+  const withoutId = ({
+    clientMsgId: _omitted,
+    ...item
+  }: ThreadMessageItem): ThreadMessageItem => item;
   /** 서버에 저장된 이력. 커서를 주면 그 뒤를 모두, 안 주면 (beforeSeq 앞의) 최근 한 페이지만 답한다. */
   let stored: ThreadMessageItem[] = [];
   let failing = false;
@@ -1776,7 +1784,11 @@ describe('useRoom — 보낸 직후 연결이 끊긴 메시지(이슈 #564)', ()
   async function enter({ draft = false } = {}) {
     const send = vi.fn((_frame: unknown) => true);
     (draft ? mocks.listenRoom : mocks.subscribeRoom).mockImplementationOnce(
-      captureAnd(draft ? { send, promote: mocks.promote } : { send }),
+      captureAnd(
+        draft
+          ? { send, promote: mocks.promote, subscribe: mocks.subscribe }
+          : { send },
+      ),
     );
     const { result, rerender, unmount } = renderHook(
       ({ threadId }) =>
@@ -2296,11 +2308,19 @@ describe('useRoom — 보낸 직후 연결이 끊긴 메시지(이슈 #564)', ()
       result.current.resendUnsent(lost);
     });
     say('닿았는지 모르는 말');
-    const { clientMsgId: _omitted, ...old } = row('닿았는지 모르는 말', 2);
-    stored.push(old);
+    stored.push(withoutId(row('닿았는지 모르는 말', 2)));
     await reconnect();
     expect(unsentTexts()).toEqual(['서버가 잃은 말']);
     expect(result.current.unsent[0].sending).toBe(false);
+  });
+
+  it('id를 싣지 않은 이력을 받은 적이 있어도, 그 뒤에 잃은 메시지는 되돌려 준다', async () => {
+    const { say, unsentTexts } = await enter();
+    stored.push(withoutId(row('다른 말', 2)));
+    await reconnect();
+    say('잃은 말');
+    await reconnect();
+    expect(unsentTexts()).toEqual(['잃은 말']);
   });
 
   it('이미 보이는 질문을 다시 물은 것은, 끊겨도 잃은 메시지로 보이지 않고 거절돼도 이미 보인다고 알린다', async () => {
@@ -2337,16 +2357,193 @@ describe('useRoom — 보낸 직후 연결이 끊긴 메시지(이슈 #564)', ()
     expect(unsentTexts()).toEqual(['첫 질문']);
   });
 
-  it('새 1:1의 첫 메시지가 에코보다 이력에 먼저 보여도, 에코가 오면 승격한다', async () => {
-    stored = [];
-    const answerEntry = hold();
-    const { say } = await enter({ draft: true });
-    const first = say('첫 질문');
-    stored = [row('첫 질문', 1, first)];
-    await answerEntry();
-    expect(mocks.promote).not.toHaveBeenCalled();
+  describe('에코를 놓친 새 1:1(이슈 #573)', () => {
+    const pendingAnswer: ThreadMessageItem = {
+      ...row('답변', 2),
+      athKind: 'AGENT',
+      status: 'PENDING',
+      content: '',
+      authorSubject: null,
+    };
+    const doneAnswer: ThreadMessageItem = {
+      ...pendingAnswer,
+      status: 'COMPLETE',
+      content: '답',
+    };
+    const shown = (result: { current: ReturnType<typeof useRoom> }) =>
+      result.current.state.messages.map((message) => message.id);
 
-    await receive(echo(first, '첫 질문'));
-    expect(mocks.promote).toHaveBeenCalledTimes(1);
+    /** 구독을 한 번 건 다음에, 만드는 중인 답변(2) 앞에서부터 이력을 한 번 더 조회했다. */
+    const expectSubscribedBeforeSecondRead = () => {
+      expect(mocks.subscribe).toHaveBeenCalledTimes(1);
+      expect(fetchHistory).toHaveBeenCalledTimes(2);
+      expect(fetchHistory).toHaveBeenLastCalledWith(THREAD, 1);
+      expect(mocks.subscribe.mock.invocationCallOrder[0]).toBeLessThan(
+        fetchHistory.mock.invocationCallOrder[1],
+      );
+    };
+
+    /** 첫 질문을 보낸 새 1:1. 서버에는 닿아 답변을 만드는 중이지만 에코는 아직 오지 않았다. */
+    async function askFirst() {
+      stored = [];
+      const room = await enter({ draft: true });
+      const first = room.say('첫 질문');
+      stored = [row('첫 질문', 1, first), pendingAnswer];
+      fetchHistory.mockClear();
+      return { ...room, first };
+    }
+
+    it('다시 연결해 받은 이력에 내 질문이 있으면 구독하고, 답변 앞에서부터 이력을 한 번 더 받아 그사이 끝난 답도 보인다', async () => {
+      const { result } = await askFirst();
+      const answerFirst = hold();
+      const answerSecond = hold();
+      await reconnect();
+      expect(mocks.subscribe).not.toHaveBeenCalled();
+      await answerFirst();
+      expectSubscribedBeforeSecondRead();
+      expect(shown(result)).toEqual(['첫 질문']);
+      // 그 이력을 받기 전에는 아직 다 따라잡지 못한 화면이다.
+      expect(result.current.caughtUp).toBe(false);
+
+      // 앞의 이력을 읽은 뒤 구독이 걸리기 전에 끝난 답변이다 — 끝났다는 프레임은 이 화면에 오지 않는다.
+      stored = [stored[0], doneAnswer];
+      await answerSecond();
+      expect(shown(result)).toEqual(['첫 질문', '답변']);
+      expect(result.current.caughtUp).toBe(true);
+      expect(fetchHistory).toHaveBeenCalledTimes(2);
+    });
+
+    it('이력이 비어 있으면 구독하지 않는다 — 서버에 방이 없으면 거절된다', async () => {
+      const { unsentTexts } = await askFirst();
+      stored = [];
+      await reconnect();
+      expect(mocks.subscribe).not.toHaveBeenCalled();
+      expect(fetchHistory).toHaveBeenCalledTimes(1);
+      expect(unsentTexts()).toEqual(['첫 질문']);
+    });
+
+    it('이력에 다른 화면에서 보낸 말만 있어도 구독하고, 닿지 못한 내 질문은 되돌려 준다', async () => {
+      const { unsentTexts } = await askFirst();
+      stored = [row('다른 화면에서 보낸 말', 1, '남의-clientMsgId')];
+      await reconnect();
+      expectSubscribedBeforeSecondRead();
+      expect(unsentTexts()).toEqual(['첫 질문']);
+    });
+
+    it('첫 질문을 보내고 나갔다 돌아와 보낸 기억이 없는 화면도 구독하고, 그사이 끝난 답이 보인다', async () => {
+      const { unmount } = await askFirst();
+      unmount();
+      const answerFirst = hold();
+      const answerSecond = hold();
+      const { result } = await enter({ draft: true });
+      expect(mocks.subscribe).not.toHaveBeenCalled();
+      await answerFirst();
+      expectSubscribedBeforeSecondRead();
+      expect(shown(result)).toEqual(['첫 질문']);
+
+      stored = [stored[0], doneAnswer];
+      await answerSecond();
+      expect(shown(result)).toEqual(['첫 질문', '답변']);
+    });
+
+    it('미전송으로 돌아온 첫 질문을 지웠는데 실은 저장됐으면, 이력에 보일 때 구독한다', async () => {
+      const { result, first, unsentTexts } = await askFirst();
+      const saved = stored;
+      stored = [];
+      await reconnect();
+      expect(unsentTexts()).toEqual(['첫 질문']);
+      act(() => result.current.discardUnsent(first));
+
+      stored = saved;
+      fetchHistory.mockClear();
+      await reconnect();
+      expectSubscribedBeforeSecondRead();
+      expect(shown(result)).toEqual(['첫 질문']);
+      expect(unsentTexts()).toEqual([]);
+    });
+
+    it('이력에 id를 싣지 않는 옛 서버면, 구독한 뒤 받은 이력이 비어도 앞의 이력에 있던 질문을 되돌려 주지 않는다', async () => {
+      const { result, unsentTexts } = await askFirst();
+      stored = [stored[0], doneAnswer].map(withoutId);
+      const answerFirst = hold();
+      const answerSecond = hold();
+      await reconnect();
+      await answerFirst();
+      expect(mocks.subscribe).toHaveBeenCalledTimes(1);
+      // 한 번 더 받는 사이에 또 끊겼다 연결돼도 같다.
+      await reconnect();
+      await answerSecond();
+      expect(fetchHistory).toHaveBeenCalledTimes(3);
+      expect(shown(result)).toEqual(['첫 질문', '답변']);
+      expect(unsentTexts()).toEqual([]);
+    });
+
+    it('한 번만 구독한다 — 또 끊겼다 연결되거나 뒤늦게 에코가 와도 다시 걸지 않는다', async () => {
+      const { first, say } = await askFirst();
+      await reconnect();
+      expect(fetchHistory).toHaveBeenCalledTimes(2);
+
+      // 다시 거는 것은 허브가 한다(ws-rooms.ts). 이력도 재연결마다 한 번이면 된다.
+      await reconnect();
+      expect(fetchHistory).toHaveBeenCalledTimes(3);
+      await receive(echo(first, '첫 질문'));
+      await receive(echo(say('둘째 질문'), '둘째 질문'));
+      expect(mocks.subscribe).toHaveBeenCalledTimes(1);
+      expect(mocks.promote).not.toHaveBeenCalled();
+    });
+
+    it('에코를 받아 승격했으면, 다시 연결해 받은 이력에 내 질문이 있어도 구독을 걸지 않고 이력도 한 번만 받는다', async () => {
+      const { first } = await askFirst();
+      await receive(echo(first, '첫 질문'));
+      expect(mocks.promote).toHaveBeenCalledTimes(1);
+      await reconnect();
+      expect(mocks.subscribe).not.toHaveBeenCalled();
+      expect(fetchHistory).toHaveBeenCalledTimes(1);
+    });
+
+    it('첫 이력이 에코보다 먼저 내 질문을 보여도 구독하고, 이어지는 따라잡기로 이력을 한 번 더 받는다', async () => {
+      stored = [];
+      const answerEntry = hold();
+      const { result, say } = await enter({ draft: true });
+      const first = say('첫 질문');
+      stored = [row('첫 질문', 1, first), pendingAnswer];
+      await answerEntry();
+      expectSubscribedBeforeSecondRead();
+
+      await receive(echo(first, '첫 질문'));
+      expect(mocks.subscribe).toHaveBeenCalledTimes(1);
+      expect(mocks.promote).not.toHaveBeenCalled();
+      expect(shown(result)).toEqual(['첫 질문']);
+    });
+
+    it('이력을 받는 사이 또 끊겼으면 다시 연결될 때 이력을 받는다', async () => {
+      const { result } = await askFirst();
+      const answer = hold();
+      await reconnect();
+      await setOpen(false);
+      await answer();
+      // 허브가 기억했다가 다시 연결될 때 건다(ws-rooms.ts). 끊긴 채 이력을 더 받아도 그 뒤의 것이 또 빠진다.
+      expect(mocks.subscribe).toHaveBeenCalledTimes(1);
+      expect(fetchHistory).toHaveBeenCalledTimes(1);
+
+      stored = [stored[0], doneAnswer];
+      await setOpen(true);
+      expect(fetchHistory).toHaveBeenCalledTimes(2);
+      expect(shown(result)).toEqual(['첫 질문', '답변']);
+      expect(result.current.caughtUp).toBe(true);
+    });
+
+    it('연결을 갈아 끼우며 에코를 놓쳤어도, 확인하려고 받은 이력에 내 질문이 있으면 구독한다', async () => {
+      vi.useFakeTimers();
+      const { result } = await askFirst();
+      // 끊겼다는 알림 없이 열렸다고만 온다(토큰 갱신).
+      await setOpen(true);
+      expect(mocks.subscribe).not.toHaveBeenCalled();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_000);
+      });
+      expectSubscribedBeforeSecondRead();
+      expect(shown(result)).toEqual(['첫 질문']);
+    });
   });
 });

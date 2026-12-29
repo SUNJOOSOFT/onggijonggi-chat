@@ -55,6 +55,11 @@ export interface RoomListenSubscription {
    * 장부에서만 "재연결 대상·NOT_SUBSCRIBED 자동 재구독 대상"으로 승격한다.
    */
   promote: () => void;
+  /**
+   * 에코를 놓쳤지만 이력으로 서버에 이 방이 있는 것을 확인한 뒤 부른다(이슈 #573). 다시 연결된 커넥션은 서버가 구독시킨 적이
+   * 없으므로, 승격하면서 room.subscribe를 보낸다. 끊겨 있으면 다시 연결될 때 걸린다. 이미 승격됐으면 아무것도 하지 않는다.
+   */
+  subscribe: () => void;
   /** 이 화면의 구독을 푼다. 승격 전이었으면 로컬 장부에서만 지운다(서버에 구독한 적이 없다). */
   close: () => void;
 }
@@ -202,6 +207,12 @@ export function createRoomHub(
       promote: () => {
         const current = rooms.get(threadId);
         if (current !== undefined) current.active = true;
+      },
+      subscribe: () => {
+        const current = rooms.get(threadId);
+        if (closed || current === undefined || current.active) return;
+        current.active = true;
+        sendFrame({ type: 'room.subscribe', threadId });
       },
       close: () => {
         if (closed) return;
