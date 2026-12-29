@@ -30,11 +30,11 @@ import org.springframework.web.reactive.socket.WebSocketHandler;
 import org.springframework.web.reactive.socket.WebSocketMessage;
 import org.springframework.web.reactive.socket.WebSocketSession;
 import org.springframework.web.server.ResponseStatusException;
-import reactor.core.publisher.BufferOverflowStrategy;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.Sinks;
 import reactor.core.scheduler.Schedulers;
+import reactor.util.concurrent.Queues;
 import tools.jackson.databind.ObjectMapper;
 
 /**
@@ -852,6 +852,7 @@ public class ThreadWebSocketHandler implements WebSocketHandler {
 	/**
 	* 방에 등록하고 그 방의 프레임을 이 커넥션 outbound에 끼워 넣는다. 참여자 스냅샷(#26)은 방송이
 	* 아니라 이 구독의 값이라 방 버퍼 밖에서 맨 앞에 붙인다 — 클라이언트는 이것을 구독 완료로 읽는다.
+	* 그래서 방 프레임은 이것을 내보내기 전에 이미 받고 있어야 한다({@link #receiveRoom}).
 	* presenceEnabled가 false면(DIRECT, 이슈 #162) presence 자체가 없는 방이라 스냅샷을 붙이지
 	* 않는다 — 붙이면 클라이언트가 참가자 0명짜리 presence 상태를 만들어야 하는 의미 없는 부담이 된다.
 	* 대신 구독 완료만 알리는 {@link RoomSubscribedFrame}을 붙인다(이슈 #382).
@@ -874,17 +875,17 @@ public class ThreadWebSocketHandler implements WebSocketHandler {
 		// 공유하므로 받는 쪽에서 거른다. 한 사람에게만 가는 오류(이슈 #557)도 여기서 거르고, 같은 까닭으로 답변 프레임의
 		// "내가 요청한 턴인지"(mine)도 여기서 채운다(이슈 #413).
 		String subject = connection.actor().subject();
-		Flux<WsFrame> roomFrames = bufferForRoom(membership.frames()
+		Mono<Void> ended = Mono.firstWithSignal(membership.left(), membership.kicked());
+		Flux<WsFrame> roomFrames = receiveRoom(membership.frames()
 				.filter(frame -> !(frame instanceof ChatTypingFrame typing && typing.subject().equals(subject))
 						&& !(frame instanceof ErrorFrame error && !error.isFor(subject)))
 				.map(frame -> frame instanceof ChatAnswerFrame answer ? answer.forRecipient(subject)
 						: frame instanceof ChatMessageFrame message ? message.forRecipient(subject) : frame),
-				overflow)
-				.takeUntilOther(Mono.firstWithSignal(membership.left(), membership.kicked()));
+				ended, overflow);
 		connection.attach(roomFrames.startWith(
 				presenceEnabled ? membership.snapshot() : new RoomSubscribedFrame(threadId)));
-		// 진행 중인 답의 지금 모습(지금까지 내용·실행 중 도구·생각 중)을 이 연결에만 보낸다(이슈 #413). 방 프레임을 건
-		// 뒤에 읽어야 그 사이 조각을 잃지 않는다 — 겹치는 범위는 화면이 위치로 버린다.
+		// 진행 중인 답의 지금 모습(지금까지 내용·실행 중 도구·생각 중)을 이 연결에만 보낸다(이슈 #413). 방 프레임을 받기
+		// 시작한 뒤에 읽어야 그 사이 조각을 잃지 않는다 — 겹치는 범위는 화면이 위치로 버린다.
 		threadMessageDispatcher.snapshotFor(threadId, subject).forEach(connection::send);
 
 		membership.kicked()
@@ -908,7 +909,7 @@ public class ThreadWebSocketHandler implements WebSocketHandler {
 
 	/**
 	 * 서버가 이 방 구독만 푼다(참여자 제거·버퍼 넘침). 방에서 빼고, 그 연결의 left 신호가 실제로 온 뒤에
-	 * 사유를 그 방 threadId로 알린다. 버퍼 넘침이면 이 연결의 방 버퍼(bufferForRoom)에 아직 나가지 않은 프레임이
+	 * 사유를 그 방 threadId로 알린다. 버퍼 넘침이면 이 연결의 방 버퍼(receiveRoom)에 아직 나가지 않은 프레임이
 	 * 남아 있고, 방 프레임은 left가 와야 끊긴다 — left는 방 대기열로 나가므로(이슈 #405) 사유를 먼저 보내면 끊기기
 	 * 전 방 프레임이 사유 뒤에 도착할 수 있다. 강퇴는 kicked가 이미 프레임을 끊어 순서 차이가 없지만 같은 길로
 	 * 보낸다. 순서는 "남은 방 프레임 → 해지(프레임 끊김) → 사유"다.
@@ -1008,9 +1009,26 @@ public class ThreadWebSocketHandler implements WebSocketHandler {
 		}
 	}
 
-	static Flux<WsFrame> bufferForRoom(Flux<WsFrame> frames, Sinks.One<Void> overflow) {
-		return frames.onBackpressureBuffer(ROOM_BUFFER_SIZE,
-				ignored -> overflow.tryEmitEmpty(), BufferOverflowStrategy.DROP_LATEST);
+	/**
+	* 방 프레임을 부르는 즉시 받기 시작해 쌓아 두고, 돌려준 스트림이 구독되면 온 순서대로 내보낸다. outbound가 구독할 때
+	* 받기 시작하면 그 앞에 붙인 구독 완료를 내보내는 동안 방에 나간 프레임이 버려진다 — 화면은 구독됐다고 알고 있어 찾으러
+	* 오지도 않는다.
+	*
+	* 구독이 끝나면(ended) 쌓인 것을 버리고 바로 끊는다. 받는 쪽에도 걸어야 outbound에 붙지 못한 채 닫힌 연결의 버퍼가
+	* 방에 남지 않는다. 넘치면 overflow로 알린다.
+	*/
+	static Flux<WsFrame> receiveRoom(Flux<WsFrame> frames, Mono<Void> ended, Sinks.One<Void> overflow) {
+		Sinks.Many<WsFrame> buffer = Sinks.many().unicast()
+				.onBackpressureBuffer(Queues.<WsFrame>get(ROOM_BUFFER_SIZE).get());
+		frames.takeUntilOther(ended).subscribe(frame -> {
+			Sinks.EmitResult result = buffer.tryEmitNext(frame);
+			// 끝난 구독이 아닌데 넣지 못했으면 이 연결은 프레임을 잃었다 — 구독을 풀어 다시 걸게 한다.
+			if (result.isFailure() && result != Sinks.EmitResult.FAIL_CANCELLED
+					&& result != Sinks.EmitResult.FAIL_TERMINATED) {
+				overflow.tryEmitEmpty();
+			}
+		}, buffer::tryEmitError, buffer::tryEmitComplete);
+		return buffer.asFlux().takeUntilOther(ended);
 	}
 
 	static String textPayload(WebSocketMessage message) {

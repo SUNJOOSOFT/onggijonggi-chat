@@ -19,6 +19,7 @@ import org.junit.jupiter.api.Test;
 import org.reactivestreams.Subscription;
 import reactor.core.Disposable;
 import reactor.core.publisher.BaseSubscriber;
+import reactor.core.publisher.Mono;
 import reactor.core.publisher.Sinks;
 
 import static com.onggijonggi.api.chat.Eventually.awaitIdle;
@@ -200,10 +201,10 @@ class RoomSessionRegistryTest {
 				registry.join(roomId, slowConnectionId, anyone());
 		RoomSessionRegistry.RoomMembership fastMembership =
 				registry.join(roomId, fastConnectionId, anyone());
-		ThreadWebSocketHandler.bufferForRoom(
-				slowMembership.frames(), slowOverflow).subscribe(slowSubscriber);
-		Disposable fastSubscription = ThreadWebSocketHandler.bufferForRoom(
-				fastMembership.frames(), fastOverflow)
+		ThreadWebSocketHandler.receiveRoom(
+				slowMembership.frames(), Mono.never(), slowOverflow).subscribe(slowSubscriber);
+		Disposable fastSubscription = ThreadWebSocketHandler.receiveRoom(
+				fastMembership.frames(), Mono.never(), fastOverflow)
 				.subscribe(fastFrames::add);
 
 		for (int i = 0; i < 257; i++) {
