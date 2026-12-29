@@ -118,5 +118,6 @@
     "waiting" : true
   },
   "nothingDrafted" : false,
-  "webNotice" : null
+  "webNotice" : null,
+  "stoppedSecret" : false
 }

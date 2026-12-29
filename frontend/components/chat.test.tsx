@@ -72,7 +72,12 @@ vi.mock('./messages', () => ({
     onResendFailedMessage,
     onDiscardFailedMessage,
   }: {
-    messages: Array<{ id: string; content: string; webNotice?: string }>;
+    messages: Array<{
+      id: string;
+      content: string;
+      webNotice?: string;
+      stoppedSecret?: boolean;
+    }>;
     citationsByMessageId: Record<string, { citations?: unknown[] }>;
     failedMessageIds: string[];
     onResendFailedMessage: (id: string) => void;
@@ -85,6 +90,7 @@ vi.mock('./messages', () => ({
           {citationsByMessageId[message.id] &&
             ` 근거 ${citationsByMessageId[message.id].citations?.length}건`}
           {message.webNotice && ` 웹 ${message.webNotice}`}
+          {message.stoppedSecret && ' 기밀'}
           {failedMessageIds.includes(message.id) && (
             <button
               type="button"
@@ -289,6 +295,24 @@ it('부탁받은 웹 검색을 하지 않았다는 값을 그 답변에 넘긴�
   ];
   render(<Chat {...props} />);
   expect(screen.getByText('답변 웹 not_searched')).toBeTruthy();
+});
+
+it('멈춘 답변에 저장된 등급이 기밀이라는 값을 그 답변에 넘긴다', () => {
+  mocks.messages = [
+    { id: 'q', from: 'owner', content: '질문', attachments: [] },
+    {
+      id: 'a',
+      from: null,
+      content: '쓰던 답',
+      attachments: [],
+      citations: [],
+      groundingNotice: null,
+      terminalStatus: 'cancelled',
+      stoppedSecret: true,
+    },
+  ];
+  render(<Chat {...props} />);
+  expect(screen.getByText('쓰던 답 기밀')).toBeTruthy();
 });
 
 describe('이력을 못 읽었을 때의 토스트(이슈 #442)', () => {

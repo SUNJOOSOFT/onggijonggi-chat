@@ -262,6 +262,7 @@ export function answerFrame(
     skillDraft: null,
     nothingDrafted: false,
     webNotice: null,
+    stoppedSecret: false,
   };
 }
 

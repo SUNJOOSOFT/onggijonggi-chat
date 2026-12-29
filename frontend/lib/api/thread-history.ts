@@ -85,6 +85,8 @@ export interface ThreadMessageItem {
   nothingDrafted?: boolean;
   /** 웹에서 찾아 달라는 부탁에 답했는데 찾지 못했거나 찾지 않았으면 그 안내. 옛 서버의 응답에는 칸이 없다. */
   webNotice?: ChatAnswerFrame['webNotice'];
+  /** 멈춘 AGENT 답변에 저장된 등급이 기밀이면 true(이슈 #544). 옛 서버의 응답에는 칸이 없다. */
+  stoppedSecret?: boolean;
 }
 
 export async function fetchThreadMessages(

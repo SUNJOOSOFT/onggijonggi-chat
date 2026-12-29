@@ -157,6 +157,9 @@ public class ThreadMessageDispatcher {
 	/** 조직 스킬 목록(이슈 #540)을 기다리는 상한. 넘기면 내장 스킬만으로 답한다. */
 	private static final Duration ORGANIZATION_SKILLS_TIMEOUT = Duration.ofSeconds(3);
 
+	/** 멈춘 답변이 본 문서의 등급을 기다리는 상한(이슈 #544). 넘기면 판정 전(기밀)으로 적는다. 화면은 이 뒤에야 멈추므로 짧게 둔다. */
+	static final Duration STOP_GRADE_TIMEOUT = Duration.ofSeconds(1);
+
 	/**
 	* 웹이 켜진 배포의 UNAVAILABLE 지시에 붙는 규칙 — 요청받고도 도구를 부르지 않거나, 부르지 않고 웹에서 찾은 것처럼
 	* 말하는 경우가 실제로 있었다(이슈 #368). 지시는 모델 재량을 좁힐 뿐 강제하지 못한다.
@@ -1021,23 +1024,44 @@ public class ThreadMessageDispatcher {
 	/**
 	* 실행 중인 턴을 사람의 결정으로 멈춘다(중지·권한 회수) — 받은 내용을 CANCELLED로 저장하고 cancelled 프레임에 실어
 	* 보낸 뒤 다음 턴으로 넘긴다. 예전에 협업방은 done을 보내 화면이 "중지됨"을 몰랐다(이슈 #413 결정 11).
+	*
+	* 등급을 모르는 문서를 봤으면 저장할 등급을 먼저 정한다(이슈 #544) — 프레임이 저장한 것과 다른 값을 실으면 새로고침했을 때 기밀 표시가
+	* 달라진다. 권한 회수는 잠금을 잡은 채, 중지는 그 연결의 다음 프레임을 세워 둔 채 부르므로 여기서 DB를 기다리지 않는다.
 	*/
 	private void stopActive(RoomAiState state, ActiveTurn activeTurn) {
 		activeTurn.subscription.dispose();
-		persistAgentCancellation(activeTurn);
-		broadcastQuietly(state.threadId, activeTurn.end(endFrame(activeTurn, ChatAnswerStatus.CANCELLED,
-				activeTurn.content.toString(), List.of())));
+		SeenGrade seen = activeTurn.seen();
+		if (!seen.waiting()) {
+			finishStopped(state, activeTurn, seen);
+			return;
+		}
+		Mono.fromCallable(() -> resolved(seen)).subscribeOn(Schedulers.boundedElastic())
+				.timeout(STOP_GRADE_TIMEOUT, deadlineScheduler).publishOn(Schedulers.boundedElastic())
+				.onErrorResume(e -> {
+					log.warn("멈춘 답변의 등급 조회 실패 — 판정 전으로 적는다 threadId={} traceId={}", state.threadId, activeTurn.turn.traceId(), e);
+					return Mono.just(seen);
+				})
+				.subscribe(settled -> finishStopped(state, activeTurn, settled));
+	}
+
+	/** 멈춘 답변을 저장하고 끝 프레임을 낸 뒤 다음 턴으로 넘긴다. 저장과 프레임이 같은 내용과 등급을 쓴다. */
+	private void finishStopped(RoomAiState state, ActiveTurn activeTurn, SeenGrade seen) {
+		String content = activeTurn.content.toString();
+		String gradeJson = seen.toJson(json);
+		persistAgentCancellation(activeTurn, content, gradeJson);
+		broadcastQuietly(state.threadId, activeTurn.end(endFrame(activeTurn, ChatAnswerStatus.CANCELLED, content, List.of(),
+				SeenGrade.secret(json, gradeJson))));
 		advance(state, activeTurn);
 	}
 
 	/** 끝 프레임(완료·중지·실패) — delta는 비우고 최종 전체 내용을 content에 싣는다(이슈 #413 결정 12). 실패는 빈 내용이다. */
 	private ChatAnswerFrame endFrame(ActiveTurn activeTurn, ChatAnswerStatus status, String content,
-			List<Citation> citations) {
+			List<Citation> citations, boolean stoppedSecret) {
 		return new ChatAnswerFrame(activeTurn.turn.threadId(), activeTurn.msgId, activeTurn.turn.turnId(),
 				modelIdFor(activeTurn.turn), activeTurn.seq, "", citations, false, status, activeTurn.groundingNotice,
 				activeTurn.turn.agent(), null, content, null, activeTurn.turn.fromSubject(),
 				activeTurn.turn.askedMsgId(), activeTurn.startedAt, activeTurn.savedMemories(), activeTurn.nothingSaved(),
-				activeTurn.madeDraft(), activeTurn.nothingDrafted(), webNotice(activeTurn));
+				activeTurn.madeDraft(), activeTurn.nothingDrafted(), webNotice(activeTurn), stoppedSecret);
 	}
 
 	/**
@@ -2237,7 +2261,7 @@ public class ThreadMessageDispatcher {
 		SeenGrade seen = activeTurn.seen();
 		try {
 			roomSessionRegistry.broadcastToRoom(activeTurn.turn.threadId(),
-					activeTurn.end(endFrame(activeTurn, ChatAnswerStatus.DONE, content, citations)));
+					activeTurn.end(endFrame(activeTurn, ChatAnswerStatus.DONE, content, citations, false)));
 		} catch (RuntimeException ignored) {
 			persistAgentCompletion(activeTurn, content, citations, seen);
 			closeRoom(state, Closing.FAILURE);
@@ -2276,7 +2300,7 @@ public class ThreadMessageDispatcher {
 			// 어느 답이 실패했는지는 msgId를 단 failed 끝 프레임으로 알린다(받은 내용은 버려 content가 빈다). 오류 프레임은
 			// 배너 문구용이다 — 거기엔 msgId가 없어 화면이 다른 답을 실패로 오인할 수 있었다(이슈 #413).
 			roomSessionRegistry.broadcastToRoom(activeTurn.turn.threadId(),
-					activeTurn.end(endFrame(activeTurn, ChatAnswerStatus.FAILED, "", List.of())));
+					activeTurn.end(endFrame(activeTurn, ChatAnswerStatus.FAILED, "", List.of(), false)));
 			roomSessionRegistry.broadcastToRoom(activeTurn.turn.threadId(),
 					new ErrorFrame(activeTurn.turn.threadId(), code, message, activeTurn.turn.traceId()));
 		} catch (RuntimeException ignored) {
@@ -2404,8 +2428,9 @@ public class ThreadMessageDispatcher {
 		if (closing == Closing.DELETED) {
 			// 저장할 행은 없지만, 아직 붙어 있는 연결의 말풍선이 "생성 중"에 남지 않게 중지를 한 번 알린다.
 			if (activeTurn != null && activeTurn.claimTerminal()) {
+				// 저장하지 않으므로 등급을 다시 읽지 않고 그때까지 아는 것으로 정한다.
 				broadcastQuietly(state.threadId, endFrame(activeTurn, ChatAnswerStatus.CANCELLED,
-						activeTurn.content.toString(), List.of()));
+						activeTurn.content.toString(), List.of(), activeTurn.seen().effective() == Grade.SECRET));
 			}
 			announceWaitingCancelled(state, pendingTurns, inFlightTurns);
 			return List.of();
@@ -2414,7 +2439,7 @@ public class ThreadMessageDispatcher {
 		if (activeTurn != null && activeTurn.claimTerminal()) {
 			persistences.add(persistAgentFailure(activeTurn, MsgStatus.FAILED));
 			// 붙어 있는 화면의 말풍선이 "생성 중"에 남지 않게 실패를 한 번 알린다 — 통로가 고장이면 이것도 못 갈 수 있다.
-			broadcastQuietly(state.threadId, endFrame(activeTurn, ChatAnswerStatus.FAILED, "", List.of()));
+			broadcastQuietly(state.threadId, endFrame(activeTurn, ChatAnswerStatus.FAILED, "", List.of(), false));
 		}
 		unsentMessages.forEach(unsent -> announceUnsent(unsent.command()));
 		announceWaitingCancelled(state, pendingTurns, inFlightTurns);
@@ -2657,16 +2682,14 @@ public class ThreadMessageDispatcher {
 				.onErrorComplete());
 	}
 
-	/** 중단된 턴을 그때까지 생성된 내용과 함께 CANCELLED로 닫는다. 내용과 등급은 구독을 끊은 뒤 읽는다. */
-	private void persistAgentCancellation(ActiveTurn activeTurn) {
+	/** 중단된 턴을 그때까지 생성된 내용과 함께 CANCELLED로 닫는다. 내용과 등급은 구독을 끊은 뒤에 읽은 것이다. */
+	private void persistAgentCancellation(ActiveTurn activeTurn, String partialContent, String gradeJson) {
 		if (!activeTurn.terminalPersisted.compareAndSet(false, true)) {
 			return;
 		}
-		String partialContent = activeTurn.content.toString();
 		String traceJson = traceJson(activeTurn);
-		SeenGrade seen = activeTurn.seen();
 		activeTurn.pendingMsgId
-				.flatMap(msgId -> Mono.fromRunnable(() -> msgPersistenceService.cancelBlocking(msgId, partialContent, traceJson, gradeJson(seen)))
+				.flatMap(msgId -> Mono.fromRunnable(() -> msgPersistenceService.cancelBlocking(msgId, partialContent, traceJson, gradeJson))
 						.subscribeOn(Schedulers.boundedElastic())
 						.doOnError(e -> log.error("agent 메시지 취소 저장 실패 msgId={}", msgId, e)))
 				.onErrorComplete()

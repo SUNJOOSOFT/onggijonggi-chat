@@ -2,6 +2,7 @@ package com.onggijonggi.api.chat;
 
 import com.onggijonggi.common.chat.domain.AthKind;
 import com.onggijonggi.common.chat.domain.Msg;
+import com.onggijonggi.common.chat.domain.MsgStatus;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
@@ -43,6 +44,7 @@ import tools.jackson.databind.ObjectMapper;
  * @param skillDraft AI 답변이 만든 스킬 초안(이슈 #540). 없으면 null이다 — WS chat.answer의 같은 필드와 짝이다
  * @param nothingDrafted 스킬을 만들어 달라는 부탁에 답했는데 만든 초안이 없으면 true(이슈 #540) — WS chat.answer의 같은 필드와 짝이다
  * @param webNotice 웹에서 찾아 달라는 부탁에 답했는데 찾지 못했거나 찾지 않았으면 그 안내. 없으면 null이다 — WS chat.answer의 같은 필드와 짝이다
+ * @param stoppedSecret 멈춘 답변에 저장된 등급이 기밀이면 true(이슈 #544). 그 밖의 메시지는 false다 — WS chat.answer의 같은 필드와 짝이다
  */
 public record MsgItem(
 		UUID id,
@@ -67,7 +69,8 @@ public record MsgItem(
 		boolean nothingSaved,
 		SkillDraftView skillDraft,
 		boolean nothingDrafted,
-		WebNotice webNotice
+		WebNotice webNotice,
+		boolean stoppedSecret
 ) {
 
 	/**
@@ -103,7 +106,8 @@ public record MsgItem(
 				msg.getAthKind() == AthKind.AGENT && memories.isEmpty() && AnswerTrace.nothingSaved(objectMapper, msg.getPylJson()),
 				skillDraft,
 				msg.getAthKind() == AthKind.AGENT && skillDraft == null && AnswerTrace.nothingDrafted(objectMapper, msg.getPylJson()),
-				msg.getAthKind() == AthKind.AGENT ? AnswerTrace.webNotice(objectMapper, msg.getPylJson()) : null);
+				msg.getAthKind() == AthKind.AGENT ? AnswerTrace.webNotice(objectMapper, msg.getPylJson()) : null,
+				msg.getStatus() == MsgStatus.CANCELLED && SeenGrade.secret(objectMapper, msg.getGrdJson()));
 	}
 
 }

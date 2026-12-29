@@ -37,13 +37,14 @@ class ChatAnswerFrameTest {
 		MemoryView memory = new MemoryView(UUID.randomUUID(), "fin", "재무팀", "기준은 500만 원이다", "CONFIRMED", false, true);
 		ChatAnswerFrame frame = new ChatAnswerFrame(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), "m", 1L, "", List.of(), false,
 				ChatAnswerStatus.DONE, null, null, null, "답", null, "requester", null, null, List.of(memory), false,
-				new SkillDraftView(UUID.randomUUID(), "acme", "품의 확인", true), true, WebNotice.FAILED);
+				new SkillDraftView(UUID.randomUUID(), "acme", "품의 확인", true), true, WebNotice.FAILED, true);
 
 		assertThat(frame.forRecipient("requester").memories()).containsExactly(memory);
 		assertThat(frame.forRecipient("someone-else").memories()).containsExactly(memory.notCancellable());
 		assertThat(frame.forRecipient("someone-else").skillDraft()).as("초안은 모두에게 같다").isEqualTo(frame.skillDraft());
 		assertThat(frame.forRecipient("someone-else").nothingDrafted()).isTrue();
 		assertThat(frame.forRecipient("someone-else").webNotice()).isEqualTo(WebNotice.FAILED);
+		assertThat(frame.forRecipient("someone-else").stoppedSecret()).isTrue();
 	}
 
 	@Test

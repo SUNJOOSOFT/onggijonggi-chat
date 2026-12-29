@@ -6,6 +6,7 @@ import static com.onggijonggi.common.document.Grade.SECRET;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.onggijonggi.api.chat.SeenGrade.SkillRead;
+import com.onggijonggi.common.chat.domain.Msg;
 import com.onggijonggi.common.document.DocumentGrade;
 import com.onggijonggi.common.document.Grade;
 import com.onggijonggi.common.document.KnowledgeGrade;
@@ -196,6 +197,33 @@ class SeenGradeTest {
 			assertThat(read.effective()).as(broken).isEqualTo(SECRET);
 			assertThat(SeenGrade.fromJson(json, read.toJson(json)).effective()).isEqualTo(SECRET);
 		}
+	}
+
+	/** 이력은 멈춘 답변에 저장한 등급이 기밀인지만 준다. 저장한 등급을 다시 풀지 않고, 읽을 수 없으면 기밀이다. 등급을 남기기 전의 답변과 끝까지 답한 답변에는 없다. */
+	@Test
+	void theHistorySaysOnlyWhetherAStoppedAnswerIsSecret() {
+		assertThat(stoppedSecret(seen(NORMAL, A, SECRET).toJson(json))).isTrue();
+		assertThat(stoppedSecret(seen(NORMAL, A, INTERNAL, B, null).toJson(json))).as("판정 전").isTrue();
+		assertThat(stoppedSecret(seen(SECRET, A, NORMAL).toJson(json))).as("앞 답변에서 이어받음").isTrue();
+		assertThat(stoppedSecret("{\"grade\":\"later\"}")).as("깨진 값").isTrue();
+		assertThat(stoppedSecret(seen(NORMAL, A, INTERNAL).toJson(json))).isFalse();
+		assertThat(stoppedSecret(SeenGrade.NONE.toJson(json))).isFalse();
+		assertThat(stoppedSecret(null)).as("등급을 남기기 전의 답변").isFalse();
+
+		Msg finished = Msg.pendingAgent(UUID.randomUUID(), UUID.randomUUID(), 1);
+		finished.complete("답", null, null, seen(NORMAL, A, SECRET).toJson(json));
+		assertThat(item(finished).stoppedSecret()).as("끝까지 답함").isFalse();
+	}
+
+	private boolean stoppedSecret(String gradeJson) {
+		Msg stopped = Msg.pendingAgent(UUID.randomUUID(), UUID.randomUUID(), 1);
+		stopped.cancel("쓰던 답", null, gradeJson);
+		assertThat(json.writeValueAsString(item(stopped))).doesNotContain(A.toString()).doesNotContain("docs");
+		return item(stopped).stoppedSecret();
+	}
+
+	private MsgItem item(Msg msg) {
+		return MsgItem.from(msg, null, null, List.of(), null, null, false, null, List.of(), null, json);
 	}
 
 	private static SeenGrade seen(Grade floor, Object... documentsAndGrades) {

@@ -30,4 +30,6 @@ export interface RenderedMessage {
   streaming?: boolean;
   /** 부탁받은 웹 검색을 하지 못했거나 하지 않은 AI 답변의 안내(RoomMessage.webNotice). */
   webNotice?: ChatAnswerFrame['webNotice'];
+  /** 멈춘 AI 답변에 저장된 등급이 기밀이다(RoomMessage.stoppedSecret). */
+  stoppedSecret?: boolean;
 }

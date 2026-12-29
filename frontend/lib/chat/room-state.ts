@@ -139,6 +139,8 @@ export interface RoomMessage {
   nothingDrafted?: boolean;
   /** 웹에서 찾아 달라고 부탁받았는데 이 답변이 찾지 못했거나 찾지 않았다. nothingSaved와 같은 까닭으로 알린다. */
   webNotice?: ChatAnswerFrame['webNotice'];
+  /** 멈춘 이 답변에 저장된 등급이 기밀이다(이슈 #544). 근거가 오지 않으므로 화면은 이 값으로 등급을 알린다. */
+  stoppedSecret?: boolean;
   /**
    * 서버가 저장한 생성 시각(ISO-8601, 이슈 #417). 이력은 늘 가지고 있고, 실시간 프레임은 1:1·옛 서버에서는 싣지 않아 null일 수
    * 있다. 한 번 얻은 시각은 null로 되돌리지 않고, 이력으로 다시 받으면 저장값으로 맞춘다.
@@ -722,6 +724,7 @@ function settleStreamingAnswers(
       skillDraft: item.skillDraft ?? target.skillDraft,
       nothingDrafted: item.nothingDrafted ?? target.nothingDrafted,
       webNotice: item.webNotice ?? target.webNotice,
+      stoppedSecret: item.stoppedSecret ?? target.stoppedSecret,
       agent: item.agent ?? target.agent,
     };
     next = clearActivityOf({ ...next, messages }, item.id);
@@ -817,6 +820,7 @@ function toRoomMessage(item: ThreadMessageItem): RoomMessage {
     skillDraft: item.skillDraft,
     nothingDrafted: item.nothingDrafted,
     webNotice: item.webNotice,
+    stoppedSecret: item.stoppedSecret,
     createdAt: item.createdAt ?? null,
   };
 }
@@ -967,6 +971,7 @@ function extendAnswer(
     | 'skillDraft'
     | 'nothingDrafted'
     | 'webNotice'
+    | 'stoppedSecret'
   >,
 ): RoomState {
   const messages = [...state.messages];
@@ -988,6 +993,7 @@ function extendAnswer(
       skillDraft: target.skillDraft ?? frame.skillDraft,
       nothingDrafted: target.nothingDrafted || frame.nothingDrafted,
       webNotice: target.webNotice ?? frame.webNotice,
+      stoppedSecret: target.stoppedSecret || frame.stoppedSecret,
     };
     return { ...state, messages };
   }
@@ -1029,6 +1035,7 @@ function extendAnswer(
     skillDraft: frame.skillDraft ?? target.skillDraft,
     nothingDrafted: target.nothingDrafted || frame.nothingDrafted,
     webNotice: frame.webNotice ?? target.webNotice,
+    stoppedSecret: target.stoppedSecret || frame.stoppedSecret,
   };
   return { ...state, messages };
 }
