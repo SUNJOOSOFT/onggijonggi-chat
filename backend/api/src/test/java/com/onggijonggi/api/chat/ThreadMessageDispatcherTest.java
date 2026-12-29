@@ -7,6 +7,7 @@ import com.onggijonggi.api.rag.SearchResult;
 import com.onggijonggi.api.rag.ThreadDocumentSearch;
 import com.onggijonggi.api.web.WebSources;
 import com.onggijonggi.api.web.WebSourcesFixture;
+import com.onggijonggi.api.web.WebTools;
 import com.onggijonggi.common.chat.domain.Msg;
 import com.onggijonggi.common.chat.domain.MsgFile;
 import com.onggijonggi.common.chat.domain.MsgStatus;
@@ -5059,6 +5060,89 @@ class ThreadMessageDispatcherTest {
 		verify(making.persistence, timeout(1000)).completeBlocking(any(), eq("답"), any(), argThat((String trace) -> !trace.contains("nothingDrafted")), any());
 	}
 
+	/**
+	 * 웹에서 찾아 달라는 부탁에 답했는데 찾지 못했거나 찾지 않았으면 끝 프레임과 저장된 기록이 함께 알린다. 모델이 찾았다고 말해도 그렇다. 부탁하지
+	 * 않은 답변에는 찾지 않았어도, 검색이 실패했어도 붙지 않는다. 답변마다 따로 정하고, 1:1도 같다.
+	 */
+	@Test
+	void anAnswerAskedToSearchTheWebSaysWhenItDidNot() {
+		SkillsRoom silent = new SkillsRoom((KnowledgeSkillService) null, null, request -> Flux.just("웹 검색 결과에 따르면"));
+		silent.ask("@FIN 웹에서 찾아서 알려줘");
+		silent.ask("@FIN 부가세가 뭐야?");
+		silent.dispatcher.dispatch(directCommand(silent.room, "웹 검색해줘", UUID.randomUUID(), reservedTurn()));
+		eventually(() -> assertThat(ended(silent)).extracting(ChatAnswerFrame::webNotice)
+				.containsExactly(WebNotice.NOT_SEARCHED, null, WebNotice.NOT_SEARCHED));
+		verify(silent.persistence, timeout(1000).times(2)).completeBlocking(any(), eq("웹 검색 결과에 따르면"), any(),
+				contains("\"webNotice\":\"not_searched\""), any());
+
+		SkillsRoom failing = new SkillsRoom((KnowledgeSkillService) null, null, request -> {
+			WebSourcesFixture.failed(request.webSources());
+			return Flux.just("답");
+		});
+		failing.ask("@FIN 웹에서 찾아서 알려줘");
+		failing.ask("@FIN 부가세가 뭐야?");
+		assertThat(ended(failing)).extracting(ChatAnswerFrame::webNotice).containsExactly(WebNotice.FAILED, null);
+		verify(failing.persistence, timeout(1000)).completeBlocking(any(), eq("답"), any(), contains("\"webNotice\":\"failed\""), any());
+		verify(failing.persistence, timeout(1000)).completeBlocking(any(), eq("답"), any(), argThat((String trace) -> !trace.contains("webNotice")), any());
+
+		AtomicInteger calls = new AtomicInteger();
+		SkillsRoom one = new SkillsRoom((KnowledgeSkillService) null, null, request -> {
+			if (calls.getAndIncrement() == 0) WebSourcesFixture.searched(request.webSources());
+			return Flux.just("답");
+		});
+		one.dispatcher.dispatch(command(one.room, "@FIN @LAW 웹에서 찾아서 알려줘"));
+		eventually(() -> assertThat(ended(one)).extracting(ChatAnswerFrame::webNotice).containsExactly(null, WebNotice.NOT_SEARCHED));
+	}
+
+	/** 사내 정보가 나갈 수 있어 막은 검색은 도구 실행 기록에만 남는다. 부르지 않은 것이 아니라 하지 못한 것이다. */
+	@Test
+	void aBlockedSearchIsToldAsFailed() {
+		SkillsRoom room = new SkillsRoom((KnowledgeSkillService) null, null, request -> {
+			@SuppressWarnings("unchecked")
+			List<ToolExecution> executions = (List<ToolExecution>) ReflectionTestUtils.getField(request.toolExecutions(), "executions");
+			executions.add(new ToolExecution(WebTools.SEARCH_NAME, null, 10, "WebLeakBlocked", Duration.ZERO));
+			return Flux.just("답");
+		});
+
+		room.ask("@FIN 웹에서 찾아서 알려줘");
+
+		assertThat(ended(room)).extracting(ChatAnswerFrame::webNotice).containsExactly(WebNotice.FAILED);
+		verify(room.persistence, timeout(1000)).completeBlocking(any(), eq("답"), any(), contains("\"webNotice\":\"failed\""), any());
+	}
+
+	/** 중지하거나 실패한 답변도 웹 검색 안내가 끝 프레임과 이력에서 같다. */
+	@Test
+	void stoppedAndFailedAnswersKeepTheWebNotice() {
+		SkillsRoom failed = new SkillsRoom((KnowledgeSkillService) null, null, request -> {
+			WebSourcesFixture.failed(request.webSources());
+			return Flux.error(new IllegalStateException("gateway failure"));
+		});
+		failed.dispatcher.dispatch(command(failed.room, "@FIN 웹에서 찾아줘"));
+		eventually(() -> assertThat(ended(failed)).extracting(ChatAnswerFrame::status, ChatAnswerFrame::webNotice)
+				.containsExactly(tuple(ChatAnswerStatus.FAILED, WebNotice.FAILED)));
+		verify(failed.persistence, timeout(1000)).failBlocking(any(), any(), contains("\"webNotice\":\"failed\""));
+
+		SkillsRoom stopped = new SkillsRoom((KnowledgeSkillService) null, null, request -> Flux.concat(Flux.just("찾는"), Flux.never()));
+		UUID turnId = UUID.randomUUID();
+		stopped.dispatcher.dispatch(command(stopped.room, "@FIN 웹에서 찾아줘", turnId));
+		eventually(() -> assertThat(stopped.requests).hasSize(1));
+		stopped.dispatcher.cancel(stopped.room.threadId, turnId, stopped.room.participant.subject());
+		eventually(() -> assertThat(ended(stopped)).extracting(ChatAnswerFrame::status, ChatAnswerFrame::webNotice)
+				.containsExactly(tuple(ChatAnswerStatus.CANCELLED, WebNotice.NOT_SEARCHED)));
+		verify(stopped.persistence, timeout(1000)).cancelBlocking(any(), any(), contains("\"webNotice\":\"not_searched\""), any());
+	}
+
+	/** 웹 도구가 없는 배포에서는 부탁받아도 붙지 않는다. 모델이 스스로 할 수 없다고 말한다. */
+	@Test
+	void withoutTheWebToolsNoAnswerCarriesTheWebNotice() {
+		SkillsRoom room = new SkillsRoom((KnowledgeSkillService) null, null, request -> Flux.just("답"));
+		ReflectionTestUtils.setField(room.dispatcher, "webEnabled", false);
+
+		room.ask("@FIN 웹에서 찾아서 알려줘");
+
+		assertThat(ended(room)).extracting(ChatAnswerFrame::webNotice).containsOnlyNulls();
+	}
+
 	/** 중지하거나 실패한 답변도 만든 초안이 없다는 값이 끝 프레임과 이력에서 같다. */
 	@Test
 	void stoppedAndFailedAnswersKeepThatNoSkillWasDrafted() {
@@ -5086,7 +5170,7 @@ class ThreadMessageDispatcherTest {
 		Msg reviewed = numbered(2, agent(Agent.LAW, "2026-12-21T05:06:00Z", "만들었습니다"));
 		Msg claimed = numbered(3, agent(Agent.FIN, "2026-12-21T05:07:00Z", "만들었습니다"));
 		ReflectionTestUtils.setField(claimed, "pylJson",
-				new AnswerTrace(Agent.FIN, null, null, null, Map.of(), null, true, true).toPylJson(new ObjectMapper()));
+				new AnswerTrace(Agent.FIN, null, null, null, Map.of(), null, true, true, null).toPylJson(new ObjectMapper()));
 		List<Msg> window = List.of(made, reviewed, claimed);
 		KnowledgeSkillService drafts = mock(KnowledgeSkillService.class);
 		when(drafts.draftsByAnswer(List.of(made.getId(), reviewed.getId(), claimed.getId()))).thenReturn(Map.of(
@@ -5332,7 +5416,7 @@ class ThreadMessageDispatcherTest {
 		Msg saved = numbered(1, agent(Agent.FIN, "2026-12-21T05:05:00Z", "승인 요청을 남겼습니다"));
 		Msg cancelled = numbered(2, agent(Agent.LAW, "2026-12-21T05:06:00Z", "저장했습니다"));
 		Msg claimed = numbered(3, agent(Agent.FIN, "2026-12-21T05:07:00Z", "저장했습니다"));
-		ReflectionTestUtils.setField(claimed, "pylJson", new AnswerTrace(Agent.FIN, null, null, null, Map.of(), null, true, null).toPylJson(new ObjectMapper()));
+		ReflectionTestUtils.setField(claimed, "pylJson", new AnswerTrace(Agent.FIN, null, null, null, Map.of(), null, true, null, null).toPylJson(new ObjectMapper()));
 		Msg plain = numbered(4, agent(Agent.FIN, "2026-12-21T05:08:00Z", "그냥 답"));
 		ThreadMemoryService memories = memories(MemoryRecall.NONE);
 		when(memories.byAnswer(List.of(saved.getId(), cancelled.getId(), claimed.getId(), plain.getId()), null)).thenReturn(Map.of(

@@ -582,7 +582,9 @@ public class ThreadWebSocketHandler implements WebSocketHandler {
 					.map(msg -> (WsFrame) new ChatAnswerFrame(threadId, stored.agentMessageId(), inbound.turnId(),
 							threadMessageDispatcher.resolveModelId(inbound.model()), stored.agentSeq(), "",
 							msg.map(m -> Citation.fromSrcJson(objectMapper, m.getSrcJson())).orElse(List.of()), false,
-							ChatAnswerStatus.DONE, null, null, null, msg.map(Msg::getContent).orElse(""), true, null));
+							ChatAnswerStatus.DONE, null, null, null, msg.map(Msg::getContent).orElse(""), true, null, null, null,
+							List.of(), false, null, false,
+							msg.map(m -> AnswerTrace.webNotice(objectMapper, m.getPylJson())).orElse(null)));
 			case CANCELLED -> Mono.<WsFrame>just(new ChatAnswerFrame(threadId, stored.agentMessageId(),
 					inbound.turnId(), threadMessageDispatcher.resolveModelId(inbound.model()), stored.agentSeq(), "",
 					List.of(), false, ChatAnswerStatus.CANCELLED, null, null));

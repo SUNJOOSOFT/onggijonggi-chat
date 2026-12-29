@@ -67,7 +67,7 @@ vi.mock('./messages', () => ({
     onResendFailedMessage,
     onDiscardFailedMessage,
   }: {
-    messages: Array<{ id: string; content: string }>;
+    messages: Array<{ id: string; content: string; webNotice?: string }>;
     citationsByMessageId: Record<string, { citations?: unknown[] }>;
     failedMessageIds: string[];
     onResendFailedMessage: (id: string) => void;
@@ -79,6 +79,7 @@ vi.mock('./messages', () => ({
           {message.content}
           {citationsByMessageId[message.id] &&
             ` 근거 ${citationsByMessageId[message.id].citations?.length}건`}
+          {message.webNotice && ` 웹 ${message.webNotice}`}
           {failedMessageIds.includes(message.id) && (
             <button
               type="button"
@@ -223,6 +224,23 @@ it('근거를 부른 질문(패널)과 답변 자신(보안 등급, 이슈 #544)
   mocks.messages = mocks.messages.slice(1);
   render(<Chat {...props} />);
   expect(screen.getByText('답변 근거 1건')).toBeTruthy();
+});
+
+it('부탁받은 웹 검색을 하지 않았다는 값을 그 답변에 넘긴다', () => {
+  mocks.messages = [
+    { id: 'q', from: 'owner', content: '질문', attachments: [] },
+    {
+      id: 'a',
+      from: null,
+      content: '답변',
+      attachments: [],
+      citations: [],
+      groundingNotice: null,
+      webNotice: 'not_searched',
+    },
+  ];
+  render(<Chat {...props} />);
+  expect(screen.getByText('답변 웹 not_searched')).toBeTruthy();
 });
 
 describe('이력을 못 읽었을 때의 토스트(이슈 #442)', () => {

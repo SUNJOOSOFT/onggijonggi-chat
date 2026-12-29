@@ -63,6 +63,8 @@ import java.util.UUID;
  *               값으로 바로잡는다. 끝 프레임에만 실린다.
  *               skillDraft는 이 답변이 만든 스킬 초안(이슈 #540)이고 memories와 같은 프레임에만 실린다. 없으면 null이다.
  *               nothingDrafted는 스킬을 만들어 달라는 부탁에 답했는데 만든 초안이 없다는 표시이고 nothingSaved와 같은 규칙이다.
+ *               webNotice는 웹에서 찾아 달라는 부탁에 답했는데 찾지 못했거나 찾지 않았다는 안내다(WebNotice). 끝 프레임에만 실리고, 알릴 것이
+ *               없으면 null이다.
  */
 public record ChatAnswerFrame(
 		UUID threadId,
@@ -85,7 +87,19 @@ public record ChatAnswerFrame(
 		List<MemoryView> memories,
 		boolean nothingSaved,
 		SkillDraftView skillDraft,
-		boolean nothingDrafted) implements WsFrame {
+		boolean nothingDrafted,
+		WebNotice webNotice) implements WsFrame {
+
+	/** 웹 검색 안내를 싣지 않는 프레임. */
+	public ChatAnswerFrame(UUID threadId, UUID msgId, UUID turnId, String model, long seq, String delta,
+			List<Citation> citations, boolean restrictedResultsOmitted, ChatAnswerStatus status,
+			GroundingNotice groundingNotice, Agent agent, Integer offset, String content, Boolean mine,
+			String requesterSubject, UUID askedMsgId, Instant createdAt, List<MemoryView> memories, boolean nothingSaved,
+			SkillDraftView skillDraft, boolean nothingDrafted) {
+		this(threadId, msgId, turnId, model, seq, delta, citations, restrictedResultsOmitted, status, groundingNotice,
+				agent, offset, content, mine, requesterSubject, askedMsgId, createdAt, memories, nothingSaved, skillDraft,
+				nothingDrafted, null);
+	}
 
 	/** 스킬 초안의 값을 싣지 않는 프레임. */
 	public ChatAnswerFrame(UUID threadId, UUID msgId, UUID turnId, String model, long seq, String delta,
@@ -130,6 +144,6 @@ public record ChatAnswerFrame(
 		boolean requester = requesterSubject.equals(subject);
 		return new ChatAnswerFrame(threadId, msgId, turnId, model, seq, delta, citations, restrictedResultsOmitted,
 				status, groundingNotice, agent, offset, content, requester, requesterSubject, askedMsgId, createdAt,
-				requester ? memories : memories.stream().map(MemoryView::notCancellable).toList(), nothingSaved, skillDraft, nothingDrafted);
+				requester ? memories : memories.stream().map(MemoryView::notCancellable).toList(), nothingSaved, skillDraft, nothingDrafted, webNotice);
 	}
 }
