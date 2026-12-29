@@ -134,9 +134,10 @@ public class CutoverValidationService {
 			}
 		}
 		// 재시도할 수 있는 멱등 키와 PENDING 초대의 행위자도 현재 Tenant를 벗어나면 절체를 멈춘다. 키 보존 기간은 생성 서비스의 값을 그대로 쓴다.
-		// 1:1 질문의 키(msg_idm_key)는 방 소유자만 만들고, 소유자는 위에서 모두 담았다.
+		// 1:1 질문의 키(msg_idm_key)는 기한이 없어 모두 본다(이슈 #572).
 		actors.addAll(jdbc.query("""
 				select thr_id, user_id from thr_idm_key where created_at >= ?
+				union all select thr_id, user_id from msg_idm_key
 				union all select thr_id, created_by_user_id from thr_inv where status = 'PENDING'
 				""", (rows, index) -> new Actor(rows.getObject(1, UUID.class), rows.getObject(2, UUID.class)),
 				Timestamp.from(Instant.now().minus(CollabThreadCreationService.IDEMPOTENCY_KEY_TTL))));
