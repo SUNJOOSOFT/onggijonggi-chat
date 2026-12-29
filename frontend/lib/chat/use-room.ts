@@ -144,7 +144,7 @@ export interface UseRoomOptions {
    * 새 1:1 draft는 false로 둔다(이슈 #162, §2.1). 아직 존재하지 않는 방이라 구독을 걸 수 없고,
    * 첫 chat.message가 방 생성을 겸한다. 서버가 그때 이 커넥션을 자동 구독시키므로, 자기
    * clientMsgId가 실린 에코를 본 뒤에 로컬 장부만 승격하면 된다(두 번째 room.subscribe를
-   * 보내지 않는다).
+   * 보내지 않는다). 에코를 놓쳤으면 이력으로 방이 있는 것을 확인하고 구독을 건다(이슈 #573).
    */
   startPromoted?: boolean;
   /** 이력 조회가 실패했을 때. 404·403처럼 "방을 못 연다"로 읽을지는 호출부가 정한다. */
@@ -311,7 +311,7 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
 
   /**
    * 받은 이력에 있는 내 메시지는 서버에 닿은 것이다 — 못 보낸 것으로 그리지 않는다(이슈 #564). 에코를 기다리던 기억은 지우지
-   * 않는다 — 새 1:1은 이력에 먼저 보인 뒤에 에코가 와야 승격된다.
+   * 않는다 — 뒤늦게 온 에코나 거절이 내 것인지 그 기억으로 안다.
    */
   const confirmSaved = useCallback(
     (items: ThreadMessageItem[]) => {
@@ -393,6 +393,9 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
     let gapFrom: number | null = null;
     // 마지막으로 보낸 따라잡기의 번호. 그 앞에 보낸 것의 결과는 버린다.
     let latestCatchUp = 0;
+    // 내 메시지를 잃었는지 아직 가리지 않은 이력에 id가 없는 것(옛 서버)이 있었는지. 이어서 받은 것이 비어 있어도 앞의 이력에
+    // 있던 메시지를 잃은 것으로 보지 않게 따로 든다(이슈 #573).
+    let idsMissing = false;
     // 마지막 조회(첫 이력 포함)가 실패한 채인지.
     let catchUpFailed = false;
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
@@ -441,6 +444,8 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
         // 중간이 비어 보인다(이슈 #568).
         if (historyRead) return;
         confirmSaved(items);
+        // 구독한 뒤의 이력은 이어지는 최초 연결 따라잡기가 받는다.
+        subscribeSaved(items);
         // 빈 이력에는 커서로 삼을 번호가 없어, 이어지는 따라잡기도 최근 이력 한 페이지를 받는다.
         historyRead = items.length > 0;
         // 따라잡기는 이 이력의 끝부터다 — 이력보다 먼저 온 실시간 메시지로 앞서간 lastSeqRef를 쓰면 그 사이가 빠진다. 아직
@@ -501,6 +506,9 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
           // 뒤에 보낸 것이 같은 구간을 다시 받는다. 요청한 때가 다른 두 페이지는 서로 이어지지 않아 함께 쓸 수도 없다.
           if (id !== latestCatchUp) return;
           confirmSaved(items);
+          if (items.some((item) => item.clientMsgId === undefined))
+            idsMissing = true;
+          const subscribed = subscribeSaved(items);
           setState((current) =>
             paging === undefined
               ? applyHistory(current, items)
@@ -519,11 +527,18 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
               return;
             }
           }
+          // 이 이력을 읽은 뒤 구독이 걸리기 전에 온 것은 받지 못했다 — 그사이 끝난 답변까지 한 번 더 받는다. 끊겨 있으면 다시
+          // 연결될 때 받는다(이슈 #573).
+          if (subscribed && !dropped) {
+            catchUp();
+            return;
+          }
           gapFrom = null;
           // 끊긴 채 받았으면 다시 연결될 때까지의 대화가 아직 빠져 있다(이슈 #563).
           if (dropped) return;
           setCaughtUp(true);
-          returnLost(items.every((item) => item.clientMsgId !== undefined));
+          returnLost(!idsMissing);
+          idsMissing = false;
         })
         .catch((error) => {
           console.error('[room] 끊긴 동안의 대화를 따라잡지 못했습니다', error);
@@ -557,6 +572,20 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
     // 하다가 자기 발화의 에코를 보고 승격한다. 이 마운트에서만 의미가 있어 지역 변수로 둔다.
     let promoted = startPromoted;
     promotedRef.current = promoted;
+
+    /**
+     * 새 1:1에 받은 이력이 있으면 서버에 방이 있고 내가 읽을 수 있는 것이다. 그런데 아직 승격 전이면 에코를 놓쳤거나, 첫 질문을
+     * 보내고 나갔다 뒤로 가기로 돌아온 화면이다. 서버가 이 연결에 답변을 보내지 않으므로 구독을 건다(이슈 #573). 이력이 비어
+     * 있으면 걸지 않는다 — 방이 없으면 FORBIDDEN으로 답한다. 이번에 걸었는지를 돌려준다.
+     */
+    const subscribeSaved = (items: ThreadMessageItem[]) => {
+      if (promoted || items.length === 0) return false;
+      promoted = true;
+      promotedRef.current = true;
+      const current = subscriptionRef.current;
+      if (current !== null && 'subscribe' in current) current.subscribe();
+      return true;
+    };
 
     /** 보냈지만 에코도 이력도 거절도 받지 못해, 닿았는지 모르는 내 메시지. */
     const unheard = () =>
@@ -833,7 +862,7 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
       // 받는 쪽은 이 메시지로 "입력 중"을 지운다. 다음 입력은 처음처럼 바로 알린다.
       typingSentRef.current = { active: false, at: 0 };
       myTurnIdsRef.current.add(ids.turnId);
-      // bootstrap 승격은 "내가 보낸 발화의 에코"만 근거로 삼는다(이슈 #162, §2.1) — 남의
+      // 에코로 하는 bootstrap 승격은 "내가 보낸 발화의 에코"만 근거로 삼는다(이슈 #162, §2.1) — 남의
       // 발화 에코로 승격하면 서버가 이 커넥션을 구독시켰다는 보장이 없다. 이미 승격된
       // 방에서도 담아 두지만 onFrame이 곧바로 지우므로 쌓이지 않는다.
       // 빈 글은 서버가 읽을 수 없는 요청이라 거절한다 — 되돌려 줄 것이 없다.

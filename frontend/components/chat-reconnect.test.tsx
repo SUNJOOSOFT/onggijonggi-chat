@@ -6,7 +6,7 @@
  방 상태가 프레임·이력으로 바뀌는 순서가 핵심이라 useRoom은 실제 것을 쓰고, 커넥션(ws-rooms)과
  이력 조회는 흉내 낸다. 입력창·메시지 목록은 "답변 중인지"와 보이는 메시지만 드러내는 단순한 것으로 바꿔 둔다.
  서버가 받아들이지 않은 질문을 오류 알림의 "다시 시도"로 다시 보내는 것(이슈 #561)과, 보낸 직후 끊겨 서버에 닿지 못한
- 질문을 "미전송"으로 보이는 것(이슈 #564)도 여기서 본다.
+ 질문을 "미전송"으로 보이는 것(이슈 #564), 첫 에코를 놓친 새 대화가 답변을 이어 받는 것(이슈 #573)도 여기서 본다.
  *********************************************************/
 
 import type { ThreadMessageItem } from '@/lib/api/thread-history';
@@ -35,6 +35,7 @@ const mocks = vi.hoisted(() => ({
   listener: null as null | RoomListener,
   sent: [] as ClientFrame[],
   online: true,
+  subscribe: vi.fn(),
   fetchThreadMessages: vi.fn(),
 }));
 
@@ -55,6 +56,7 @@ vi.mock('@/lib/api/ws-rooms', () => {
         closed = true;
       },
       promote: vi.fn(),
+      subscribe: mocks.subscribe,
       send: (frame: ClientFrame) => {
         if (!mocks.online || closed) return false;
         mocks.sent.push(frame);
@@ -324,6 +326,7 @@ beforeEach(() => {
   mocks.listener = null;
   mocks.sent = [];
   mocks.online = true;
+  mocks.subscribe.mockReset();
   mocks.fetchThreadMessages.mockReset();
   vi.mocked(toast.error).mockClear();
   useChatSessionsStore.setState({ sessions: [] });
@@ -386,6 +389,59 @@ describe('답변을 기다리는 동안 연결이 끊긴 1:1 화면(이슈 #563)
     await setOpen(true);
     expect(shown()).toBe('질문 답변');
     expect(waiting()).toBe(false);
+  });
+
+  describe('첫 에코를 놓친 새 대화(이슈 #573)', () => {
+    /** 새 대화의 첫 질문을 보내고, 방에 보이기 전에 끊긴 화면. 서버는 질문을 받아 답변을 만들고 있다. */
+    async function loseFirstEcho() {
+      await enter([], true);
+      fireEvent.click(screen.getByText('전송'));
+      const { clientMsgId } = lastSent();
+      const saved = [
+        { ...question, clientMsgId },
+        { ...answerRow('답변', 4, 'PENDING'), clientMsgId: null },
+      ];
+      serverHas(saved);
+      await setOpen(false);
+      return saved;
+    }
+
+    it.each([
+      ['다시 연결된 화면', false],
+      ['나갔다 뒤로 가기로 돌아온 화면', true],
+    ])(
+      '이어서 오는 답변이 보이고 입력창이 풀린다 — %s',
+      async (_name, returned) => {
+        await loseFirstEcho();
+        const turnId = lastTurnId();
+        // 서버는 구독한 연결에만 흐르는 답변을 보낸다.
+        mocks.subscribe.mockImplementation(() =>
+          queueMicrotask(() => {
+            mocks.listener?.onFrame(answer(turnId, 'streaming', '답'));
+          }),
+        );
+        if (returned) {
+          cleanup();
+          renderChat(true);
+        }
+        await setOpen(true);
+        expect(bubbles()).toEqual(['질문', '답']);
+        expect(waiting()).toBe(true);
+        receive(answer(turnId, 'done', ''));
+        expect(bubbles()).toEqual(['질문', '답']);
+        expect(waiting()).toBe(false);
+      },
+    );
+
+    it('구독이 걸리기 전에 끝난 답변도 이력으로 받아 입력창이 풀린다', async () => {
+      const [asked] = await loseFirstEcho();
+      mocks.subscribe.mockImplementation(() =>
+        serverHas([asked, { ...answerRow('답변', 4), clientMsgId: null }]),
+      );
+      await setOpen(true);
+      expect(bubbles()).toEqual(['질문', '답변']);
+      expect(waiting()).toBe(false);
+    });
   });
 
   it('보낸 질문이 방에 보이기 전에 끊겼어도 서버가 받아 아직 만들고 있으면 끝날 때까지 답변 중이다', async () => {

@@ -64,7 +64,7 @@ function hub() {
     };
   });
   return {
-    subscribeRoom: createRoomHub(openConnection, IDLE_CLOSE_MS).subscribeRoom,
+    ...createRoomHub(openConnection, IDLE_CLOSE_MS),
     openConnection,
     connections,
   };
@@ -224,5 +224,48 @@ describe('createRoomHub', () => {
 
     expect(h.openConnection).toHaveBeenCalledTimes(2);
     expect(h.connections[1].options.rooms?.()).toEqual([ROOM_A, ROOM_B]);
+  });
+
+  it('듣기만 하던 방은 구독을 걸 때 room.subscribe를 한 번만 보내고, 다음 재연결 때 다시 구독된다(이슈 #573)', () => {
+    const h = hub();
+    const room = h.listenRoom(ROOM_A, listener());
+    const connection = h.connections[0];
+    connection.open();
+    // 서버가 아직 모르는 방일 수 있다 — 걸기 전에는 보내지도, 다시 걸지도 않는다.
+    expect(connection.sent).toEqual([]);
+    expect(connection.options.rooms?.()).toEqual([]);
+
+    room.subscribe();
+    room.subscribe();
+    room.promote();
+    expect(connection.sent).toEqual([subscribe(ROOM_A)]);
+    expect(connection.options.rooms?.()).toEqual([ROOM_A]);
+
+    room.close();
+    room.subscribe();
+    expect(connection.sent).toEqual([subscribe(ROOM_A), unsubscribe(ROOM_A)]);
+  });
+
+  it('에코로 승격한 방은 서버가 이미 구독시켰으므로, 구독을 또 걸지 않는다(이슈 #573)', () => {
+    const h = hub();
+    const room = h.listenRoom(ROOM_A, listener());
+    h.connections[0].open();
+    room.promote();
+    room.subscribe();
+    expect(h.connections[0].sent).toEqual([]);
+  });
+
+  it('끊겨 있을 때 구독을 걸면, 다시 연결될 때 구독된다(이슈 #573)', () => {
+    const h = hub();
+    const room = h.listenRoom(ROOM_A, listener());
+    const connection = h.connections[0];
+    connection.open();
+    connection.isOpen = false;
+    connection.options.onOpenChange?.(false);
+
+    room.subscribe();
+    expect(connection.sent).toEqual([]);
+    // 소켓이 열리는 순간 이 목록이 구독된다(ws-connection.ts).
+    expect(connection.options.rooms?.()).toEqual([ROOM_A]);
   });
 });
