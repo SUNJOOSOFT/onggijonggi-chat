@@ -137,6 +137,8 @@ export interface RoomMessage {
   skillDraft?: SkillDraft | null;
   /** 스킬을 만들어 달라고 부탁받았는데 이 답변에서 만든 초안이 없다(이슈 #540). nothingSaved와 같은 까닭으로 알린다. */
   nothingDrafted?: boolean;
+  /** 웹에서 찾아 달라고 부탁받았는데 이 답변이 찾지 못했거나 찾지 않았다. nothingSaved와 같은 까닭으로 알린다. */
+  webNotice?: ChatAnswerFrame['webNotice'];
   /**
    * 서버가 저장한 생성 시각(ISO-8601, 이슈 #417). 이력은 늘 가지고 있고, 실시간 프레임은 1:1·옛 서버에서는 싣지 않아 null일 수
    * 있다. 한 번 얻은 시각은 null로 되돌리지 않고, 이력으로 다시 받으면 저장값으로 맞춘다.
@@ -719,6 +721,7 @@ function settleStreamingAnswers(
       nothingSaved: item.nothingSaved ?? target.nothingSaved,
       skillDraft: item.skillDraft ?? target.skillDraft,
       nothingDrafted: item.nothingDrafted ?? target.nothingDrafted,
+      webNotice: item.webNotice ?? target.webNotice,
       agent: item.agent ?? target.agent,
     };
     next = clearActivityOf({ ...next, messages }, item.id);
@@ -813,6 +816,7 @@ function toRoomMessage(item: ThreadMessageItem): RoomMessage {
     nothingSaved: item.nothingSaved,
     skillDraft: item.skillDraft,
     nothingDrafted: item.nothingDrafted,
+    webNotice: item.webNotice,
     createdAt: item.createdAt ?? null,
   };
 }
@@ -962,6 +966,7 @@ function extendAnswer(
     | 'nothingSaved'
     | 'skillDraft'
     | 'nothingDrafted'
+    | 'webNotice'
   >,
 ): RoomState {
   const messages = [...state.messages];
@@ -982,6 +987,7 @@ function extendAnswer(
       nothingSaved: target.nothingSaved || frame.nothingSaved,
       skillDraft: target.skillDraft ?? frame.skillDraft,
       nothingDrafted: target.nothingDrafted || frame.nothingDrafted,
+      webNotice: target.webNotice ?? frame.webNotice,
     };
     return { ...state, messages };
   }
@@ -1022,6 +1028,7 @@ function extendAnswer(
     nothingSaved: target.nothingSaved || frame.nothingSaved,
     skillDraft: frame.skillDraft ?? target.skillDraft,
     nothingDrafted: target.nothingDrafted || frame.nothingDrafted,
+    webNotice: frame.webNotice ?? target.webNotice,
   };
   return { ...state, messages };
 }

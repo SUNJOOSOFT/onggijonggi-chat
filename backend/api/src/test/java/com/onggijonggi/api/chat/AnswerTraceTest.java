@@ -38,10 +38,10 @@ class AnswerTraceTest {
 		Map<String, String> skills = new LinkedHashMap<>();
 		skills.put("meeting-minutes", "abc");
 		skills.put("budget-check", "def");
-		String trace = new AnswerTrace(Agent.FIN, "m-1", null, null, skills, null, null, null).toPylJson(json);
+		String trace = new AnswerTrace(Agent.FIN, "m-1", null, null, skills, null, null, null, null).toPylJson(json);
 
 		assertThat(trace).isEqualTo("{\"agent\":\"fin\",\"model\":\"m-1\",\"skills\":{\"meeting-minutes\":\"abc\",\"budget-check\":\"def\"}}");
-		assertThat(new AnswerTrace(null, "m-1", null, null, Map.of(), null, null, null).toPylJson(json)).isEqualTo("{\"model\":\"m-1\"}");
+		assertThat(new AnswerTrace(null, "m-1", null, null, Map.of(), null, null, null, null).toPylJson(json)).isEqualTo("{\"model\":\"m-1\"}");
 
 		Msg answer = Msg.pendingAgent(UUID.randomUUID(), UUID.randomUUID(), 1);
 		answer.complete("답", null, trace, null);
@@ -52,13 +52,32 @@ class AnswerTraceTest {
 	/** 기억을 빠뜨린 답변에만 칸이 있다(이슈 #541). */
 	@Test
 	void missedMemoriesAreMarked() {
-		assertThat(new AnswerTrace(null, "m-1", null, null, Map.of(), true, null, null).toPylJson(json)).isEqualTo("{\"model\":\"m-1\",\"memoryMissed\":true}");
+		assertThat(new AnswerTrace(null, "m-1", null, null, Map.of(), true, null, null, null).toPylJson(json)).isEqualTo("{\"model\":\"m-1\",\"memoryMissed\":true}");
+	}
+
+	/** 부탁받은 웹 검색을 하지 못했거나 하지 않은 답변에만 칸이 있고, 이력이 그 값을 화면에 준다. 옛 답변과 모르는 값에는 붙지 않는다. */
+	@Test
+	void anAnswerThatDidNotSearchTheWebIsMarkedAndShownInTheHistory() {
+		String trace = new AnswerTrace(null, "m-1", null, null, Map.of(), null, null, null, WebNotice.NOT_SEARCHED).toPylJson(json);
+		assertThat(trace).isEqualTo("{\"model\":\"m-1\",\"webNotice\":\"not_searched\"}");
+
+		assertThat(webNoticeInHistory(trace)).isEqualTo(WebNotice.NOT_SEARCHED);
+		assertThat(webNoticeInHistory("{\"model\":\"m-1\",\"webNotice\":\"failed\"}")).isEqualTo(WebNotice.FAILED);
+		assertThat(webNoticeInHistory("{\"model\":\"m-1\"}")).isNull();
+		assertThat(webNoticeInHistory(null)).isNull();
+		assertThat(webNoticeInHistory("{\"webNotice\":\"later\"}")).isNull();
+	}
+
+	private WebNotice webNoticeInHistory(String trace) {
+		Msg answer = Msg.pendingAgent(UUID.randomUUID(), UUID.randomUUID(), 1);
+		answer.complete("웹에서 찾았습니다", null, trace, null);
+		return MsgItem.from(answer, null, null, List.of(), null, null, false, null, List.of(), null, json).webNotice();
 	}
 
 	/** 부탁받고 저장하지 못한 답변에만 칸이 있고, 이력이 그 값을 화면에 준다(이슈 #541). 사람 메시지와 저장한 답변에는 주지 않는다. */
 	@Test
 	void anAnswerThatSavedNothingIsMarkedAndShownInTheHistory() {
-		String trace = new AnswerTrace(null, "m-1", null, null, Map.of(), null, true, null).toPylJson(json);
+		String trace = new AnswerTrace(null, "m-1", null, null, Map.of(), null, true, null, null).toPylJson(json);
 		assertThat(trace).isEqualTo("{\"model\":\"m-1\",\"nothingSaved\":true}");
 
 		Msg answer = Msg.pendingAgent(UUID.randomUUID(), UUID.randomUUID(), 1);
@@ -67,7 +86,7 @@ class AnswerTraceTest {
 		assertThat(MsgItem.from(answer, null, null, List.of(), null, null, false, null, List.of(), null, json).nothingSaved()).isTrue();
 		assertThat(MsgItem.from(answer, null, null, List.of(), null, null, false, null, List.of(saved), null, json).nothingSaved()).isFalse();
 
-		answer.complete("만들었습니다", null, new AnswerTrace(null, "m-1", null, null, Map.of(), null, null, true).toPylJson(json), null);
+		answer.complete("만들었습니다", null, new AnswerTrace(null, "m-1", null, null, Map.of(), null, null, true, null).toPylJson(json), null);
 		SkillDraftView draft = new SkillDraftView(UUID.randomUUID(), "acme", "품의 확인", true);
 		assertThat(MsgItem.from(answer, null, null, List.of(), null, null, false, null, List.of(), null, json).nothingDrafted()).isTrue();
 		assertThat(MsgItem.from(answer, null, null, List.of(), null, null, false, null, List.of(), draft, json).nothingDrafted()).isFalse();

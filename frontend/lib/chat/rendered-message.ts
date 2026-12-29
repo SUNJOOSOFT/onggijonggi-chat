@@ -11,7 +11,10 @@
  필요한 것"이다. 사람과 AI를 RoomMessage는 보낸 사람 유무로, 이쪽은 role로 가른다.
  *********************************************************/
 
-import type { MessageAttachment } from '@/lib/transport/frames';
+import type {
+  ChatAnswerFrame,
+  MessageAttachment,
+} from '@/lib/transport/frames';
 
 export interface RenderedMessage {
   id: string;
@@ -25,4 +28,6 @@ export interface RenderedMessage {
   unsent?: boolean;
   /** 아직 흐르는 중인 AI 답변이다. */
   streaming?: boolean;
+  /** 부탁받은 웹 검색을 하지 못했거나 하지 않은 AI 답변의 안내(RoomMessage.webNotice). */
+  webNotice?: ChatAnswerFrame['webNotice'];
 }
