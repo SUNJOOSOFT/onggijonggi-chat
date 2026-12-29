@@ -1159,7 +1159,7 @@ export function applyFrame(state: RoomState, frame: WsFrame): RoomState {
     case 'pong':
       return state;
 
-    // DIRECT 구독 완료(#382)는 선제 갱신이 쓰는 신호라 방 상태와 무관하다. 허브가 화면에 넘기지 않는다.
+    // DIRECT 구독 완료(#382)는 방 상태와 무관하다. 허브가 프레임으로 넘기지 않고 onSubscribed로만 알린다.
     case 'room.subscribed':
       return state;
 

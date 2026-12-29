@@ -14,6 +14,7 @@
 import { notifyRateLimited, resetRateLimitForTest } from '@/lib/api/rate-limit';
 import type { HistoryPaging } from '@/lib/api/config';
 import type { ThreadMessageItem } from '@/lib/api/thread-history';
+import type { SocketLike, WsConnectionOptions } from '@/lib/api/ws-connection';
 import type { RoomListener } from '@/lib/api/ws-rooms';
 import type { ChatMessageFrame, WsFrame } from '@/lib/transport/frames';
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
@@ -76,6 +77,9 @@ function echo(clientMsgId: string | null, msgId: string): WsFrame {
 }
 
 const emptyHistory = () => Promise.resolve([]);
+
+/** 구독이 걸렸다는 서버의 답이 왔다. */
+const subscribed = () => act(async () => latestListener().onSubscribed?.());
 
 afterEach(() => {
   cleanup();
@@ -1717,6 +1721,329 @@ describe('useRoom — 다시 연결한 뒤의 이력 조회가 실패한 방(이
     await wait(2_000);
     expect(pending()).toBe(false);
   });
+
+  describe('이력을 읽은 뒤 이 방 구독이 걸리기 전에 나간 대화', () => {
+    const notSubscribed: WsFrame = {
+      type: 'error',
+      threadId: THREAD,
+      code: 'NOT_SUBSCRIBED',
+      message: 'm',
+      traceId: 't',
+    };
+
+    /** 첫 말만 있는 방에 실제 허브(ws-rooms.ts)로 붙은 화면. 구독의 답을 서버가 보내는 프레임 그대로 받는다. */
+    async function enterThroughHub(answer: WsFrame) {
+      const { createRoomHub } =
+        await vi.importActual<typeof import('@/lib/api/ws-rooms')>(
+          '@/lib/api/ws-rooms',
+        );
+      let connection: WsConnectionOptions | undefined;
+      const hub = createRoomHub((options) => {
+        connection = options;
+        return { send: () => true, close: () => undefined };
+      });
+      mocks.subscribeRoom.mockImplementationOnce(hub.subscribeRoom);
+      stored = [row('첫 말', 10)];
+      const { result } = renderHook(() => useRoom(THREAD, { fetchHistory }));
+      const open = (value: boolean) =>
+        act(async () => connection?.onOpenChange?.(value));
+      const frame = (value: WsFrame) =>
+        act(async () => connection?.onMessage(JSON.stringify(value)));
+      return { result, open, frame, answerSubscribe: () => frame(answer) };
+    }
+
+    const answers: [string, WsFrame][] = [
+      [
+        '협업방',
+        { type: 'presence.snapshot', threadId: THREAD, participants: [] },
+      ],
+      ['1:1', { type: 'room.subscribed', threadId: THREAD }],
+    ];
+    const situations = ['처음 연결', '다시 연결', '구독이 풀림'] as const;
+    it.each(
+      answers.flatMap(([kind, answer]) =>
+        situations.map((situation) => ({ kind, answer, situation })),
+      ),
+    )(
+      '$kind, $situation: 구독이 걸렸다는 답을 받으면 마저 받아, 뒤에 온 말과 함께 한 번씩 순서대로 보인다',
+      async ({ answer, situation }) => {
+        const { result, open, frame, answerSubscribe } =
+          await enterThroughHub(answer);
+        await open(true);
+        if (situation !== '처음 연결') await answerSubscribe();
+        if (situation === '다시 연결') {
+          await open(false);
+          await open(true);
+        }
+        if (situation === '구독이 풀림') await frame(notSubscribed);
+
+        // 여기까지 이력을 읽었지만 아직 구독 전이라, 이 말은 실시간으로 오지 않는다.
+        stored.push(row('빠진 말', 11));
+        const reading = hold();
+        await answerSubscribe();
+        stored.push(row('뒤의 말', 12));
+        await frame(said('뒤의 말', 12));
+        await reading.answer();
+
+        expect(result.current.state.messages.map(({ id }) => id)).toEqual([
+          '첫 말',
+          '빠진 말',
+          '뒤의 말',
+        ]);
+        expect(result.current.caughtUp).toBe(true);
+      },
+    );
+
+    it('빠진 것이 없으면 화면은 그대로다', async () => {
+      const { result } = await enter();
+      const before = result.current.state.messages;
+      const reading = hold();
+      await subscribed();
+      expect(result.current.caughtUp).toBe(true);
+      await reading.answer();
+
+      expect(fetchHistory).toHaveBeenCalledTimes(1);
+      expect(result.current.state.messages).toBe(before);
+      expect(result.current.caughtUp).toBe(true);
+    });
+
+    describe('소켓만 가짜인 실제 연결로 붙은 화면', () => {
+      const OTHER = 'other-room';
+      const joined = (threadId: string) => ({
+        type: 'presence.snapshot',
+        threadId,
+        participants: [],
+      });
+
+      /** 심장박동에만 스스로 답하는 소켓. 나머지 프레임은 시험이 보낸다. */
+      class FakeSocket implements SocketLike {
+        readonly sent: string[] = [];
+        closed = false;
+        private readonly listeners: [
+          string,
+          (event: { data?: unknown; code?: number }) => void,
+        ][] = [];
+        addEventListener(
+          type: string,
+          listener: (event: { data?: unknown; code?: number }) => void,
+        ) {
+          this.listeners.push([type, listener]);
+        }
+        emit(type: string, event: { data?: unknown; code?: number } = {}) {
+          for (const [name, listener] of this.listeners) {
+            if (name === type) listener(event);
+          }
+        }
+        send(data: string) {
+          this.sent.push(data);
+          if (data.includes('"ping"')) {
+            this.emit('message', { data: '{"type":"pong"}' });
+          }
+        }
+        close() {
+          this.closed = true;
+          this.emit('close', { code: 1000 });
+        }
+        open = () => act(async () => this.emit('open'));
+        receive = (frame: object) =>
+          act(async () =>
+            this.emit('message', { data: JSON.stringify(frame) }),
+          );
+        /** 이 방을 구독해 달라고 보낸 횟수. */
+        asked = (threadId: string) =>
+          this.sent.filter(
+            (data) =>
+              data === JSON.stringify({ type: 'room.subscribe', threadId }),
+          ).length;
+      }
+
+      /** 다른 방 하나를 열어 연결된 화면. */
+      async function connect() {
+        const { createRoomHub } =
+          await vi.importActual<typeof import('@/lib/api/ws-rooms')>(
+            '@/lib/api/ws-rooms',
+          );
+        const { openWsConnection } = await vi.importActual<
+          typeof import('@/lib/api/ws-connection')
+        >('@/lib/api/ws-connection');
+        const sockets: FakeSocket[] = [];
+        /** 5분 뒤 만료되는 토큰. 만료가 가까워지면 연결이 스스로 새 토큰으로 갈아 끼운다. */
+        const session = async () => {
+          const iat = Math.floor(Date.now() / 1000);
+          return {
+            accessToken: `h.${btoa(JSON.stringify({ iat, exp: iat + 300 }))}.s`,
+          } as never;
+        };
+        const hub = createRoomHub((options) =>
+          openWsConnection(options, {
+            createSocket: () => {
+              const socket = new FakeSocket();
+              sockets.push(socket);
+              return socket;
+            },
+            getSession: session,
+            forceRefreshSession: session,
+            signIn: vi.fn() as never,
+            sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+          }),
+        );
+        async function openRoom(
+          threadId: string,
+          options: Parameters<typeof useRoom>[1],
+        ) {
+          mocks.subscribeRoom.mockImplementationOnce(hub.subscribeRoom);
+          const room = renderHook(() => useRoom(threadId, options));
+          await wait(0);
+          return room;
+        }
+        /** 아직 서버에 없는 새 1:1. */
+        async function openDraft() {
+          mocks.listenRoom.mockImplementationOnce(hub.listenRoom);
+          const room = renderHook(() =>
+            useRoom(THREAD, { fetchHistory, startPromoted: false }),
+          );
+          await wait(0);
+          return room;
+        }
+
+        vi.spyOn(console, 'info').mockImplementation(() => undefined);
+        await openRoom(OTHER, { fetchHistory: emptyHistory });
+        await sockets[0].open();
+        await sockets[0].receive(joined(OTHER));
+        /** 토큰을 갱신할 때가 되어 새 소켓이 열렸다. 옛 소켓도 아직 듣고 있다. */
+        const startSwap = async () => {
+          await wait(271_000);
+          expect(sockets).toHaveLength(2);
+          await sockets[1].open();
+        };
+        return { sockets, openRoom, openDraft, startSwap };
+      }
+      const texts = (room: {
+        result: { current: ReturnType<typeof useRoom> };
+      }) =>
+        room.result.current.state.messages.map((message) =>
+          'content' in message ? message.content : null,
+        );
+
+      it('연결을 갈아 끼우는 사이 연 방은 옛 연결이 닫히며 다시 구독한다. 그 구독이 걸리기 전에 나간 말도 보인다', async () => {
+        const { sockets, openRoom, startSwap } = await connect();
+        stored = [row('첫 말', 10)];
+        await startSwap();
+        const room = await openRoom(THREAD, { fetchHistory });
+        await sockets[0].receive(joined(THREAD));
+
+        await sockets[1].receive(joined(OTHER));
+        await wait(0);
+        expect(sockets[0].closed).toBe(true);
+        expect(sockets[1].asked(THREAD)).toBe(1);
+        stored.push(row('빠진 말', 11));
+        await sockets[1].receive(joined(THREAD));
+        stored.push(row('뒤의 말', 12));
+        await sockets[1].receive(said('뒤의 말', 12));
+
+        expect(texts(room)).toEqual(['첫 말', '빠진 말', '뒤의 말']);
+        expect(room.result.current.caughtUp).toBe(true);
+      });
+
+      it('연결을 갈아 끼우는 사이 새 1:1에서 처음 물은 답이, 다시 구독하기 전에 끝나도 다 보인다', async () => {
+        const { sockets, openDraft, startSwap } = await connect();
+        stored = [];
+        await startSwap();
+        const room = await openDraft();
+        let clientMsgId: string | null = null;
+        act(() => {
+          clientMsgId = room.result.current.send('질문')?.clientMsgId ?? null;
+        });
+        const answer = row('답변', 2, {
+          athKind: 'AGENT',
+          authorSubject: null,
+          status: 'PENDING',
+          content: '',
+        });
+        stored = [row('질문', 1, { clientMsgId }), answer];
+        await sockets[0].receive({ type: 'room.subscribed', threadId: THREAD });
+        await sockets[0].receive({ ...said('질문', 1), clientMsgId });
+        await sockets[0].receive(streaming('답변', 2));
+        expect(texts(room)).toEqual(['질문', '쓰다 만']);
+
+        await sockets[1].receive(joined(OTHER));
+        await wait(0);
+        expect(sockets[0].closed).toBe(true);
+        expect(sockets[1].asked(THREAD)).toBe(1);
+        stored = [stored[0], { ...answer, status: 'COMPLETE', content: '답' }];
+        await sockets[1].receive({ type: 'room.subscribed', threadId: THREAD });
+
+        expect(texts(room)).toEqual(['질문', '답']);
+        expect(room.result.current.state.messages.at(-1)).toMatchObject({
+          streaming: false,
+        });
+      });
+
+      it('옛 연결로 오던 말이 그 연결이 닫히며 버려져도 보인다', async () => {
+        const { sockets, openRoom, startSwap } = await connect();
+        stored = [row('첫 말', 10)];
+        const room = await openRoom(THREAD, { fetchHistory });
+        await sockets[0].receive(joined(THREAD));
+        await startSwap();
+        // 서버는 옛 연결로 보냈지만, 새 연결의 답이 먼저 닿아 옛 연결이 닫혔다.
+        stored.push(row('빠진 말', 11));
+        await sockets[1].receive(joined(OTHER));
+        await sockets[1].receive(joined(THREAD));
+        await wait(0);
+        expect(sockets[0].closed).toBe(true);
+        stored.push(row('뒤의 말', 12));
+        await sockets[1].receive(said('뒤의 말', 12));
+
+        expect(texts(room)).toEqual(['첫 말', '빠진 말', '뒤의 말']);
+      });
+
+      it('구독의 답이 오기 전에 나갔다 다시 들어오면, 앞 구독의 답이 아니라 지금 구독의 답이 온 뒤까지 받는다', async () => {
+        const { sockets, openRoom } = await connect();
+        stored = [row('첫 말', 10)];
+        (await openRoom(THREAD, { fetchHistory })).unmount();
+        const room = await openRoom(THREAD, { fetchHistory });
+        expect(sockets[0].asked(THREAD)).toBe(2);
+        await sockets[0].receive(joined(THREAD));
+        stored.push(row('빠진 말', 11));
+        await sockets[0].receive(joined(THREAD));
+        stored.push(row('뒤의 말', 12));
+        await sockets[0].receive(said('뒤의 말', 12));
+
+        expect(texts(room)).toEqual(['첫 말', '빠진 말', '뒤의 말']);
+      });
+    });
+
+    it('첫 이력을 받기 전에 구독이 걸렸으면 더 받지 않는다 — 이어지는 최초 따라잡기가 구독 뒤에 읽는다', async () => {
+      stored = talk(10, 10);
+      const { entry, spans } = enterWaiting();
+      fetchHistory.mockClear();
+      await setOpen(true);
+      stored.push(...talk(11, 11));
+      await subscribed();
+      expect(fetchHistory).not.toHaveBeenCalled();
+      stored.push(...talk(12, 12));
+      await receive(said('12', 12));
+      await entry.answer();
+
+      expect(fetchHistory).toHaveBeenCalledTimes(1);
+      expect(spans()).toEqual([[10, 12]]);
+    });
+
+    it('첫 이력이 늦는 사이 다시 연결해 따라잡았으면 바로 마저 받는다 — 첫 이력을 기다리면 뒤에 온 말이 커서를 빈 곳 너머로 옮긴다', async () => {
+      stored = talk(10, 10);
+      const { entry, spans } = enterWaiting();
+      await setOpen(true);
+      await subscribed();
+      await reconnect();
+      stored.push(...talk(11, 11));
+      await subscribed();
+      stored.push(...talk(12, 12));
+      await receive(said('12', 12));
+      await entry.answer();
+
+      expect(spans()).toEqual([[10, 12]]);
+    });
+  });
 });
 
 describe('useRoom — 보낸 직후 연결이 끊긴 메시지(이슈 #564)', () => {
@@ -2386,6 +2713,19 @@ describe('useRoom — 보낸 직후 연결이 끊긴 메시지(이슈 #564)', ()
     expect(result.current.unsent[0].sending).toBe(false);
   });
 
+  it('이력에 id를 싣지 않는 옛 서버면, 구독이 걸린 뒤 또 받은 이력이 비어도 앞의 이력에 있던 말을 되돌려 주지 않는다', async () => {
+    const { result, say, unsentTexts } = await enter();
+    const saved = say('닿은 말');
+    stored.push(withoutId(row('닿은 말', 2, saved)));
+    await reconnect();
+    fetchHistory.mockClear();
+    await subscribed();
+
+    expect(fetchHistory).toHaveBeenCalledTimes(1);
+    expect(result.current.state.messages).toHaveLength(2);
+    expect(unsentTexts()).toEqual([]);
+  });
+
   it('id를 싣지 않은 이력을 받은 적이 있어도, 그 뒤에 잃은 메시지는 되돌려 준다', async () => {
     const { say, unsentTexts } = await enter();
     stored.push(withoutId(row('다른 말', 2)));
@@ -2505,6 +2845,31 @@ describe('useRoom — 보낸 직후 연결이 끊긴 메시지(이슈 #564)', ()
       expect(shown(result)).toEqual(['첫 질문', '답변']);
       expect(result.current.caughtUp).toBe(true);
       expect(fetchHistory).toHaveBeenCalledTimes(2);
+    });
+
+    it('연결을 갈아 끼우며 에코를 놓쳐 새로 구독을 걸었으면, 그 구독이 걸리기 직전에 끝난 답도 보인다', async () => {
+      vi.useFakeTimers();
+      const { result } = await askFirst();
+      // 서버는 첫 질문을 받은 옛 연결을 구독시켰다. 갈아 끼운 연결은 화면이 이력을 보고 건다.
+      await subscribed();
+      await setOpen(true);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_000);
+      });
+      expectSubscribedBeforeSecondRead();
+      stored = [stored[0], doneAnswer];
+      await subscribed();
+      expect(fetchHistory).toHaveBeenCalledTimes(3);
+      expect(shown(result)).toEqual(['첫 질문', '답변']);
+    });
+
+    it('첫 질문을 받은 서버가 스스로 구독시켜 온 답으로는, 이력을 받거나 구독을 또 걸지 않는다', async () => {
+      const { first } = await askFirst();
+      await subscribed();
+      await receive(echo(first, '첫 질문'));
+      expect(mocks.promote).toHaveBeenCalledTimes(1);
+      expect(mocks.subscribe).not.toHaveBeenCalled();
+      expect(fetchHistory).not.toHaveBeenCalled();
     });
 
     it('이력이 비어 있으면 구독하지 않는다 — 서버에 방이 없으면 거절된다', async () => {

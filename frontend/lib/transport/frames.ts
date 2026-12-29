@@ -365,8 +365,8 @@ export interface ChatTypingFrame {
 
 /**
  * presence가 없는 방(DIRECT)의 구독이 걸렸다는 답(이슈 #382). COLLAB 방의 presence.snapshot과 같은
- * 자리에 오고, 방 상태에 접을 것은 없다 — 선제 갱신이 새 소켓의 구독 완료를 아는 데만 쓴다
- * (ws-connection.ts).
+ * 자리에 오고, 방 상태에 접을 것은 없다 — 선제 갱신이 새 소켓의 구독 완료를 알고(ws-connection.ts), 화면이
+ * 구독 전에 빠진 대화를 마저 받는 데(use-room.ts) 쓴다.
  */
 export interface RoomSubscribedFrame {
   type: 'room.subscribed';

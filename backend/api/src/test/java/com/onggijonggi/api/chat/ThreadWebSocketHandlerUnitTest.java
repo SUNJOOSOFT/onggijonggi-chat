@@ -1852,6 +1852,79 @@ class ThreadWebSocketHandlerUnitTest {
 		leave.run();
 	}
 
+	/**
+	* 방에 등록된 뒤 방 프레임을 받기 직전에 들어온 사람도 본다. 그 입장 통보는 아직 듣지 않는 이 연결에 오지 않으므로 명단에 있어야
+	* 한다. 뒤에 들어온 쪽은 자기 명단에 앞사람이 있어 빠지지 않는다.
+	*/
+	@Test
+	void showsWhoeverJoinedJustBeforeRoomFramesAreReceived() {
+		UUID threadId = UUID.randomUUID();
+		PresenceParticipant other = new PresenceParticipant("other", "함께 들어온 사람");
+		AtomicReference<PresenceSnapshotFrame> othersSnapshot = new AtomicReference<>();
+		RoomSessionRegistry registry = beforeNewcomerReceives(room -> {
+			othersSnapshot.set(room.join(threadId, UUID.randomUUID(), other).snapshot());
+			Eventually.awaitIdle(room, threadId);
+		});
+
+		List<String> sent = subscribeWhile(registry, dispatcherOf(registry), threadId, ThrKind.COLLAB,
+				publisher -> Flux.from(publisher).map(WebSocketMessage::getPayloadAsText));
+
+		assertThat(othersSnapshot.get().participants()).extracting(PresenceParticipant::subject)
+				.containsExactly("newcomer", "other");
+		assertThat(sent.get(0)).contains("\"type\":\"presence.snapshot\"", "\"newcomer\"", "\"other\"");
+		assertThat(sent.subList(1, sent.size())).noneMatch(frame -> frame.contains("\"type\":\"presence."));
+	}
+
+	/** 같은 틈에 퇴장이 확정된 사람은 명단에 없다. 퇴장 통보를 받지 못했으므로, 명단에 있으면 나간 사람이 계속 남는다. */
+	@Test
+	void leavesOutWhoeverWentJustBeforeRoomFramesAreReceived() {
+		UUID threadId = UUID.randomUUID();
+		UUID leavingConnection = UUID.randomUUID();
+		PresenceParticipant leaving = new PresenceParticipant("leaving", "나가는 사람");
+		CountDownLatch left = new CountDownLatch(1);
+		RoomSessionRegistry registry = beforeNewcomerReceives(room -> {
+			room.leave(threadId, leavingConnection, leaving);
+			awaitLatch(left);
+		});
+		registry.join(threadId, leavingConnection, leaving);
+		reactor.core.Disposable watching = registry.join(threadId, UUID.randomUUID(),
+				new PresenceParticipant("watching", "지켜보는 사람")).frames()
+				.filter(PresenceLeaveFrame.class::isInstance).subscribe(ignored -> left.countDown());
+
+		List<String> sent = subscribeWhile(registry, dispatcherOf(registry), threadId, ThrKind.COLLAB,
+				publisher -> Flux.from(publisher).map(WebSocketMessage::getPayloadAsText));
+
+		assertThat(sent.get(0)).contains("\"type\":\"presence.snapshot\"", "\"newcomer\"", "\"watching\"")
+				.doesNotContain("\"leaving\"");
+		watching.dispose();
+	}
+
+	/** newcomer가 방에 등록된 뒤 그 방의 프레임을 받기 직전에 meanwhile이 일어나는 registry. */
+	private static RoomSessionRegistry beforeNewcomerReceives(Consumer<RoomSessionRegistry> meanwhile) {
+		return new RoomSessionRegistry(Duration.ofMillis(50)) {
+			@Override
+			public RoomMembership join(UUID threadId, UUID connectionId, PresenceParticipant participant,
+					boolean presenceEnabled) {
+				RoomMembership joined = super.join(threadId, connectionId, participant, presenceEnabled);
+				if (!participant.subject().equals("newcomer")) {
+					return joined;
+				}
+				return new RoomMembership(joined.generation(), joined.snapshot(), Flux.defer(() -> {
+					meanwhile.accept(this);
+					return joined.frames();
+				}), joined.kicked(), joined.left());
+			}
+		};
+	}
+
+	private static void awaitLatch(CountDownLatch latch) {
+		try {
+			assertThat(latch.await(5, TimeUnit.SECONDS)).isTrue();
+		} catch (InterruptedException interrupted) {
+			Thread.currentThread().interrupt();
+		}
+	}
+
 	/** 내보내는 쪽에 붙지 못한 채 닫힌 연결도 방에서 빠진다. 남으면 그 버퍼에 방의 말이 계속 쌓인다. */
 	@Test
 	void stopsReceivingTheRoomWhenTheSubscriptionEndsBeforeOutboundAttaches() {

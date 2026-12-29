@@ -11,7 +11,8 @@
    - 프레임 demux. threadId로 그 방 화면에만 넘긴다. threadId가 없는 프레임(커넥션 전역 오류)은 모든
      방 화면에 넘긴다. pong은 연결 계층의 일이라 화면에 넘기지 않는다.
    - 서버가 구독을 잃었다고 알리면(NOT_SUBSCRIBED) 그 방을 곧바로 다시 건다. 놓친 대화를 따라잡는
-     것은 같은 프레임을 받은 화면이 한다 — 커서(lastSeq)를 든 쪽이 화면이다.
+     것은 같은 프레임을 받은 화면이 한다 — 커서(lastSeq)를 든 쪽이 화면이다. 구독이 걸린 때도 화면에
+     알린다(onSubscribed) — 구독을 보낸 뒤 걸리기 전까지 나간 대화는 이 커넥션으로 오지 않는다.
 
  열린 방이 하나도 없으면 IDLE_CLOSE_MS 뒤 커넥션을 닫는다. 방 A에서 B로 옮기는 동안(해지 직후 구독)은
  닫지 않고, 채팅과 무관한 화면이나 로그아웃 뒤까지 소켓을 붙들고 있지도 않는다.
@@ -32,6 +33,8 @@ export interface RoomListener {
   onFrame: (frame: WsFrame) => void;
   /** 커넥션이 열리고 끊길 때마다 불린다. 구독하는 순간 이미 열려 있으면 곧바로 true로 한 번 불린다. */
   onOpenChange?: (open: boolean) => void;
+  /** 이 방 구독이 걸렸다는 서버의 답이 올 때마다 불린다. 이미 걸린 방에 붙은 화면은 답이 없어 불리지 않는다. */
+  onSubscribed?: () => void;
 }
 
 export interface RoomSubscription {
@@ -86,13 +89,8 @@ export function createRoomHub(
   const route = (data: string) => {
     // 해석되지 않는 프레임은 parse-frame.ts가 null로 흘려보낸다 — 화면을 멈출 이유가 아니다.
     const frame = parseFrameFromText(data);
-    // pong과 room.subscribed는 커넥션 계층(ws-connection.ts)의 신호라 화면에 넘기지 않는다.
-    if (
-      frame === null ||
-      frame.type === 'pong' ||
-      frame.type === 'room.subscribed'
-    )
-      return;
+    // pong은 커넥션 계층(ws-connection.ts)의 신호라 화면에 넘기지 않는다.
+    if (frame === null || frame.type === 'pong') return;
     const { threadId } = frame;
     const entry = threadId === null ? undefined : rooms.get(threadId);
     if (
@@ -107,7 +105,16 @@ export function createRoomHub(
       threadId === null
         ? [...rooms.values()].flatMap((entry) => [...entry.listeners])
         : [...(entry?.listeners ?? [])];
-    for (const listener of targets) listener.onFrame(frame);
+    for (const listener of targets) {
+      // room.subscribed는 방 상태에 접을 것이 없어 구독이 걸렸다고만 알린다.
+      if (frame.type !== 'room.subscribed') listener.onFrame(frame);
+      if (
+        frame.type === 'room.subscribed' ||
+        frame.type === 'presence.snapshot'
+      ) {
+        listener.onSubscribed?.();
+      }
+    }
   };
 
   const ensureConnection = () => {

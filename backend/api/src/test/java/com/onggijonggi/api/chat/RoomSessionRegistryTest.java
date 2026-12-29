@@ -596,6 +596,24 @@ class RoomSessionRegistryTest {
 		assertThat(second.snapshot().participants()).containsExactly(firstUser, secondUser);
 	}
 
+	/** 먼저 들어온 사람도 다시 뜬 명단에서는 뒤에 온 사람을 본다. 퇴장 유예 중인 사람은 돌아와도 입장 통보가 없으므로 빠지면 안 된다. */
+	@Test
+	void aRetakenSnapshotHoldsLaterJoinersAndThoseWithAPendingDeparture() {
+		RoomSessionRegistry slowToAnnounceLeaves = new RoomSessionRegistry(Duration.ofMinutes(1));
+		UUID roomId = UUID.randomUUID();
+		UUID flappingConnectionId = UUID.randomUUID();
+		PresenceParticipant firstUser = participant("first");
+		PresenceParticipant flapping = participant("flapping");
+		assertThat(slowToAnnounceLeaves.snapshotOf(roomId)).isEmpty();
+
+		slowToAnnounceLeaves.join(roomId, UUID.randomUUID(), firstUser);
+		slowToAnnounceLeaves.join(roomId, flappingConnectionId, flapping);
+		slowToAnnounceLeaves.leave(roomId, flappingConnectionId, flapping);
+
+		assertThat(slowToAnnounceLeaves.snapshotOf(roomId).orElseThrow().participants())
+				.containsExactly(firstUser, flapping);
+	}
+
 	@Test
 	void snapshotCountsATwoTabUserOnce() {
 		UUID roomId = UUID.randomUUID();
