@@ -111,8 +111,8 @@ public class RoomSessionRegistry {
 	 * 입장을 알린다 — 첫 연결이면 알릴 상대가 없어 아무것도 내지 않는다.
 	 *
 	 * 스냅샷은 방송이 아니라 이 연결의 값이라 sink를 거치지 않는다 — 그래서 방의 첫 입장자에게도
-	 * 그대로 내려보낼 수 있다. 명단은 멤버십을 바꾼 잠금 안에서 뜬다 — 밖에서 뜨면 그 사이에 들어온
-	 * 사람이 명단에도 없고 입장 통보도 못 받는 연결이 생긴다.
+	 * 그대로 내려보낼 수 있다. 다만 등록한 순간의 명단이라, 방 프레임을 받기 시작하기 전에 들어온
+	 * 사람은 빠지고 나간 사람은 남는다(통보도 받지 못한다) — 받기 시작한 뒤에 {@link #snapshotOf}로 다시 뜬다.
 	 *
 	 * COLLAB 호출부는 그대로 이 3-인자 오버로드를 쓴다(presence 방송 유지).
 	 */
@@ -148,6 +148,22 @@ public class RoomSessionRegistry {
 		return new RoomMembership(room.generation(),
 				new PresenceSnapshotFrame(threadId, List.copyOf(participants)), room.frames(), kicked.asMono(),
 				left.asMono());
+	}
+
+	/**
+	 * 지금 방에 있는 사람의 명단을 다시 뜬다. 방 프레임을 받기 시작한 뒤에 부르면 빠지는 사람이 없다 — 그 앞의 드나듦은 명단에,
+	 * 뒤의 것은 통보로 온다(둘 다로 올 수도 있어 화면이 subject로 한 번만 센다). 방이 이미 없어졌으면 빈 값이다.
+	 *
+	 * 멤버십을 바꾸는 잠금 안에서 뜬다. {@link #leave}는 연결을 뺀 뒤 퇴장 유예를 걸어, 밖에서 뜨면 그 사이에 유예 중인 사람이
+	 * 빠지고 유예 안에 돌아와도 입장 통보가 없어 계속 안 보인다.
+	 */
+	public Optional<PresenceSnapshotFrame> snapshotOf(UUID threadId) {
+		PresenceSnapshotFrame[] snapshot = new PresenceSnapshotFrame[1];
+		rooms.computeIfPresent(threadId, (ignored, current) -> {
+			snapshot[0] = new PresenceSnapshotFrame(threadId, current.participants());
+			return current;
+		});
+		return Optional.ofNullable(snapshot[0]);
 	}
 
 	/**
@@ -337,8 +353,9 @@ public class RoomSessionRegistry {
 	}
 
 	/**
-	 * 이 연결이 방에 대해 아는 전부. snapshot은 연결이 붙는 순간의 명단이고, frames는 그 뒤로
-	 * 방에서 일어나는 일이다 — 둘을 이어 붙여 내보내는 것은 {@link ThreadWebSocketHandler}가 한다.
+	 * 이 연결이 방에 대해 아는 전부. snapshot은 연결이 붙는 순간의 명단이고, frames는 구독한 뒤로
+	 * 방에서 일어나는 일이다 — 그 사이가 비지 않게 명단을 다시 떠({@link #snapshotOf}) 이어 붙이는 것은
+	 * {@link ThreadWebSocketHandler}가 한다.
 	 * kicked는 이 연결 하나에만 오는 강제 해지 신호다(evict, 이슈 #135) — frames와 달리 방 전체가
 	 * 아니라 이 connectionId로만 간다. left는 이 연결이 방에서 빠지는 순간 완료된다(이슈 #161) —
 	 * 커넥션이 살아 있어도 구독이 풀리면 frames를 그만 받아야 하는데, 방에 남은 사람이 있으면 frames
