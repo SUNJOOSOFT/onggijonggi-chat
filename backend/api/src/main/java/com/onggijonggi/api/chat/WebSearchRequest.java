@@ -16,6 +16,12 @@ final class WebSearchRequest {
 
 	private static final String WEB = "(?<![가-힣A-Za-z])(?<!(?:사내|내부|회사)\\s?)(?:웹|인터넷|온라인|구글|네이버)";
 
+	/**
+	 * 이보다 긴 문장은 부탁으로 보지 않는다. 띄어쓰기나 마침표 없이 붙여 넣은 표·목록이다. 아래 식은 글이 길면 몇 초씩 걸리거나 스택이
+	 * 넘치는데, 답변을 끝내는 길에서 부르므로 그러면 그 방의 AI가 멈춘다.
+	 */
+	private static final int LONGEST_SENTENCE = 300;
+
 	private static final String SOFTLY = "(?:(?:좀|한\\s*번|먼저|다시|꼭|직접|빨리|얼른)\\s*)*";
 
 	/** 부탁이 여기서 끝난다. 뒤에 다른 말이 이어지면("찾아줘 버튼", "찾아줘라고 쓰면") 부탁이 아닐 수 있다. */
@@ -45,7 +51,7 @@ final class WebSearchRequest {
 	/** "찾고 정리해줘", "찾은 다음 알려줘"를 "찾아서"로 읽는다. */
 	private static final Pattern AND_THEN = Pattern.compile("(찾)(?:고|은\\s*(?:다음|뒤|후)에?)(?=[\\s,])|(검색|조사|확인|조회|구글링)\\s*(?:하고|한\\s*(?:다음|뒤|후)에?)(?=[\\s,])");
 
-	private static final Pattern QUOTED = Pattern.compile("\"[^\"\\n]*\"|'[^'\\n]*'|“[^”]*”|‘[^’]*’|「[^」]*」|『[^』]*』");
+	private static final Pattern QUOTED = Pattern.compile("\"[^\"\\n]*\"|'[^'\\n]*'|“[^“”]*”|‘[^‘’]*’|「[^「」]*」|『[^『』]*』");
 
 	/** 글이나 화면의 문구를 다듬어 달라는 메시지는 그 글 안에 "웹에서 찾아 주세요"가 들어 있을 수 있다. */
 	private static final Pattern ABOUT_WORDING = Pattern.compile("다듬|교정|윤문|맞춤법|오타|번역|문구|안내문|답장|버튼|프롬프트");
@@ -78,7 +84,7 @@ final class WebSearchRequest {
 				.split("(?<=[!?\\n])|(?<=\\.)(?!\\d)")).map(String::strip).filter(sentence -> !sentence.isEmpty()).toList();
 		// 긴 글을 붙여 넣은 메시지에서는 부탁이 앞이나 뒤에 있다. 가운데는 붙여 넣은 글이다.
 		return Stream.concat(sentences.stream().limit(2), sentences.stream().skip(Math.max(2, sentences.size() - 2)))
-				.anyMatch(WebSearchRequest::asksIn);
+				.filter(sentence -> sentence.length() <= LONGEST_SENTENCE).anyMatch(WebSearchRequest::asksIn);
 	}
 
 	private static boolean asksIn(String sentence) {

@@ -1,8 +1,10 @@
 package com.onggijonggi.api.chat;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
 import java.text.Normalizer;
+import java.time.Duration;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -73,10 +75,20 @@ class WebSearchRequestTest {
 		assertThat(WebSearchRequest.asks(pasted + "\n비슷한 사례를 웹에서 찾아줘")).isTrue();
 	}
 
-	/** 긴 글을 붙여 넣어도 오래 걸리지 않는다. */
-	@Test
-	void longTextIsReadQuickly() {
-		String pasted = "웹에서 찾아서 ".repeat(3000);
-		org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofSeconds(2), () -> WebSearchRequest.asks(pasted));
+	/** 답변을 끝내는 길에서 부르므로, 무엇을 붙여 넣어도 오래 걸리거나 스택이 넘치면 안 된다. */
+	@ParameterizedTest
+	@ValueSource(strings = { "웹에서 찾아서 ", "안전화,안전모,안전벨트,안내판,안전조끼,보안경,안전장갑,방진마스크,안전난간,소화기,", "안", "안을", "좀 ", "웹에서 좀 ", "없으면 웹에서 산 거 찾아줘, ", "“", "'", "찾고 ",
+			"을은계약기간안에필요한서류를제출하여야하며기한안에제출하지않은경우갑은계약을해지할수있다", " ", "\n", "." })
+	void longTextIsReadQuickly(String piece) {
+		String pasted = "웹에서 " + piece.repeat(20000 / piece.length()) + " 웹에서 찾아줘";
+		assertTimeoutPreemptively(Duration.ofSeconds(1), () -> WebSearchRequest.asks(pasted));
+	}
+
+	/** 문장 하나로 읽는 가장 긴 글도 바로 읽는다. */
+	@ParameterizedTest
+	@ValueSource(strings = { "안전화,안전모,안전벨트,", "안", "안을", "좀 ", "웹에서 ", "웹에서 산 거 찾아줘, ", "없는 ", "찾아서 " })
+	void theLongestSentenceIsReadQuickly(String piece) {
+		String sentence = piece.repeat(300 / piece.length());
+		assertTimeoutPreemptively(Duration.ofSeconds(1), () -> WebSearchRequest.asks(sentence.substring(0, sentence.length() - 9) + " 웹에서 찾아줘"));
 	}
 }
