@@ -616,10 +616,15 @@ public class ThreadWebSocketHandler implements WebSocketHandler {
 							stored.humanMessageId(), null, List.of(), false, null, false,
 							msg.map(m -> AnswerTrace.webNotice(objectMapper, m.getPylJson())).orElse(null)),
 							connection, actor, inbound, files, stored));
-			case CANCELLED -> Mono.just(answerAfterEcho(new ChatAnswerFrame(threadId, stored.agentMessageId(),
-					inbound.turnId(), threadMessageDispatcher.resolveModelId(inbound.model()), stored.agentSeq(), "",
-					List.of(), false, ChatAnswerStatus.CANCELLED, null, null, null, null, null, null,
-					stored.humanMessageId(), null), connection, actor, inbound, files, stored));
+			case CANCELLED -> Mono
+					.fromCallable(() -> directChatTurnService.findAgentMessage(stored.agentMessageId()))
+					.subscribeOn(Schedulers.boundedElastic())
+					.map(msg -> answerAfterEcho(new ChatAnswerFrame(threadId, stored.agentMessageId(), inbound.turnId(),
+							threadMessageDispatcher.resolveModelId(inbound.model()), stored.agentSeq(), "", List.of(), false,
+							ChatAnswerStatus.CANCELLED, null, null, null, null, null, null, stored.humanMessageId(), null,
+							List.of(), false, null, false, null,
+							msg.map(m -> SeenGrade.secret(objectMapper, m.getGrdJson())).orElse(false)),
+							connection, actor, inbound, files, stored));
 			case FAILED, DENIED -> reprepare(threadId, connection, actor, inbound, files, traceId,
 					prepareDirectTurn(threadId, connection.userId(), inbound.content(), fileIdsOf(files),
 							inbound.clientMsgId()),

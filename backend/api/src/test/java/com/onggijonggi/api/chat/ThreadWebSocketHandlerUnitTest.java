@@ -12,6 +12,7 @@ import java.security.Principal;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -496,6 +497,29 @@ class ThreadWebSocketHandlerUnitTest {
 			assertEchoThenAnswer("done", threadId, agentMsgId, running, new ThreadMessageDispatcher.LiveAnswer("끝난 답",
 					new ChatAnswerFrame(threadId, agentMsgId, UUID.randomUUID(), "test-model", 2L, "", List.of(), false,
 							ChatAnswerStatus.DONE, null, null)), subscribed);
+		}
+	}
+
+	/** 이미 멈춘 1:1 답변을 다시 돌려줄 때도 저장한 등급이 기밀인지 싣는다. 본 문서의 id는 싣지 않는다. */
+	@Test
+	void theStoppedAnswerItReturnsSaysWhetherItsStoredGradeIsSecret() {
+		UUID document = UUID.randomUUID();
+		String normal = "{\"grade\":\"NORMAL\",\"docs\":{\"" + document + "\":\"NORMAL\"}}";
+		String secret = "{\"grade\":\"SECRET\",\"docs\":{\"" + document + "\":\"SECRET\"}}";
+		for (String grade : Arrays.asList(null, normal, secret)) {
+			UUID threadId = UUID.randomUUID();
+			UUID agentMsgId = UUID.randomUUID();
+			Msg stopped = Msg.pendingAgent(agentMsgId, threadId, 2L);
+			stopped.cancel("쓰던 답", null, grade);
+			DirectChatTurnService turns = alreadyStored(replay(threadId, agentMsgId, MsgStatus.CANCELLED));
+			when(turns.findAgentMessage(agentMsgId)).thenReturn(Optional.of(stopped));
+
+			List<String> sent = askDirect(threadId, UUID.randomUUID(), UUID.randomUUID(), turns, mock(ThreadMessageDispatcher.class), true,
+					ignored -> {});
+
+			assertThat(sent).filteredOn(frame -> frame.contains("\"type\":\"chat.answer\"")).as("%s", grade).singleElement().asString()
+					.contains("\"status\":\"cancelled\"", "\"citations\":[]", "\"stoppedSecret\":" + secret.equals(grade))
+					.doesNotContain(document.toString());
 		}
 	}
 

@@ -104,6 +104,8 @@ const chatAnswerFrameSchema = z.object({
     .union([z.literal('failed'), z.literal('not_searched'), z.null()])
     .optional()
     .catch(null),
+  // 이슈 #544 — 옛 서버는 보내지 않는다.
+  stoppedSecret: z.boolean().optional(),
 });
 
 const chatMessageFrameSchema = z.object({

@@ -3300,8 +3300,8 @@ class ThreadMessageDispatcherTest {
 		verify(msgPersistenceService, timeout(1000)).cancelBlocking(second.agentMsgId(), "", null, null);
 		eventually(() -> assertThat(room.frames).filteredOn(frame -> frame instanceof ChatAnswerFrame answerFrame
 						&& answerFrame.msgId().equals(second.agentMsgId()))
-				.extracting(frame -> ((ChatAnswerFrame) frame).status())
-				.containsExactly(ChatAnswerStatus.CANCELLED));
+				.extracting(frame -> ((ChatAnswerFrame) frame).status(), frame -> ((ChatAnswerFrame) frame).stoppedSecret())
+				.containsExactly(tuple(ChatAnswerStatus.CANCELLED, false)));
 		awaitIdle(room.registry, room.threadId);
 		assertThat(room.frames).filteredOn(ChatQueuedFrame.class::isInstance)
 				.noneMatch(frame -> ((ChatQueuedFrame) frame).status() == ChatQueuedStatus.CANCELLED);
@@ -6038,6 +6038,168 @@ class ThreadMessageDispatcherTest {
 		}
 	}
 
+	/** 멈춘 답변은 저장한 등급이 기밀인지만 화면에 알린다. 중지했든 권한이 회수됐든 같고, 이력도 같은 값을 준다. 근거는 싣지 않는다(이슈 #402). */
+	@Test
+	void aStoppedAnswerSaysWhetherItsStoredGradeIsSecret() {
+		for (Grade grade : java.util.Arrays.asList(Grade.SECRET, null, Grade.INTERNAL, Grade.NORMAL)) {
+			for (boolean revoked : List.of(false, true)) {
+				GradedRoom graded = new GradedRoom();
+				UUID document = graded.document(grade);
+				UUID turnId = UUID.randomUUID();
+				graded.agents.send("@SOL 예산 알려줘", turnId);
+				graded.agents.awaitTurns(1);
+				graded.search(0, chunk("a", document));
+				graded.agents.replies.get(0).tryEmitNext("부분");
+				if (revoked) graded.agents.dispatcher.cancelCollabTurnsFrom(graded.agents.room.participant.subject());
+				else graded.stop(turnId);
+
+				boolean secret = grade == null || grade == Grade.SECRET;
+				assertThat(graded.stopped()).as("%s, 권한 회수=%s", grade, revoked).satisfies(stopped -> {
+					assertThat(stopped.content()).isEqualTo("부분");
+					assertThat(stopped.citations()).isEmpty();
+					assertThat(stopped.stoppedSecret()).isEqualTo(secret);
+				});
+				String stored = graded.storedWhenStopped("부분");
+				assertThat(stored).isEqualTo(graded(document, grade));
+				assertThat(stoppedInHistory(stored).stoppedSecret()).as("%s, 이력", grade).isEqualTo(secret);
+			}
+		}
+	}
+
+	/** 답하는 사이 판정이 끝났거나 방 문서가 아닌 첨부는 저장할 때 등급이 정해진다. 화면에도 그 등급으로 알린다. */
+	@Test
+	void aStoppedAnswerIsMarkedByTheGradeItStoresNotTheOneItKnew() {
+		GradedRoom judged = new GradedRoom();
+		UUID pending = judged.document(null);
+		UUID turnId = UUID.randomUUID();
+		judged.agents.send("@SOL 예산 알려줘", turnId);
+		judged.agents.awaitTurns(1);
+		judged.search(0, chunk("a", pending));
+		judged.now.put(pending, Grade.NORMAL);
+		judged.stop(turnId);
+		assertThat(judged.stopped().stoppedSecret()).isFalse();
+		assertThat(judged.storedWhenStopped("")).isEqualTo(graded(pending, Grade.NORMAL));
+
+		GradedRoom attached = new GradedRoom();
+		attached.agents.dispatcher.dispatch(new ChatMessageCommand(attached.agents.room.threadId, ThrKind.COLLAB, attached.agents.room.userId,
+				attached.agents.room.participant.subject(), attached.agents.room.participant.displayName(), "@SOL 요약해줘",
+				List.of(file(UUID.randomUUID())), null, null, null, turnId, attached.agents.room.connectionId, "trace", null));
+		attached.agents.awaitTurns(1);
+		attached.stop(turnId);
+		assertThat(attached.stopped().stoppedSecret()).as("채팅에만 올린 첨부").isFalse();
+		assertThat(attached.storedWhenStopped("")).isEqualTo(NO_DOCS);
+	}
+
+	/**
+	* 등급을 읽는 DB가 늦어도 멈춘 사람을 붙잡지 않는다. 상한을 넘기면 판정 전으로 저장하고 화면에도 그렇게 알린다. 다음 턴은 어느 쪽이든 끝
+	* 프레임 뒤에 시작한다. 그사이 또 멈춰도 끝은 한 번이다.
+	*/
+	@Test
+	void stoppingDoesNotWaitForTheGradesOfWhatItSaw() {
+		for (boolean late : List.of(false, true)) {
+			GradedRoom graded = new GradedRoom();
+			UUID pending = graded.document(null);
+			UUID turnId = UUID.randomUUID();
+			graded.agents.send("@SOL 예산 알려줘", turnId);
+			graded.agents.awaitTurns(1);
+			graded.agents.send("@FIN 다음 질문", UUID.randomUUID());
+			eventually(() -> assertThat(graded.agents.queued()).hasSize(1));
+			graded.search(0, chunk("a", pending));
+			graded.now.put(pending, Grade.NORMAL);
+			CountDownLatch reading = new CountDownLatch(1);
+			graded.reading = reading;
+			try {
+				graded.stop(turnId);
+				graded.stop(turnId);
+				assertThat(progressOf(graded.agents.room.allFrames)).containsExactly("THINKING:start", "queued:QUEUED");
+
+				if (late) graded.agents.clock.advanceTimeBy(ThreadMessageDispatcher.STOP_GRADE_TIMEOUT);
+				else reading.countDown();
+				assertThat(graded.stopped().stoppedSecret()).as("늦음=%s", late).isEqualTo(late);
+				graded.agents.awaitTurns(2);
+			} finally {
+				reading.countDown();
+			}
+			assertThat(graded.storedWhenStopped("")).isEqualTo(graded(pending, late ? null : Grade.NORMAL));
+			eventually(() -> assertThat(progressOf(graded.agents.room.allFrames))
+					.containsExactly("THINKING:start", "queued:QUEUED", "answer:CANCELLED", "THINKING:start"));
+		}
+	}
+
+	/** 등급을 읽지 못해도 답변은 멈춘다. 판정 전으로 저장하고 화면에도 그렇게 알린다. */
+	@Test
+	void anAnswerStopsEvenWhenTheGradesOfWhatItSawCannotBeRead() {
+		GradedRoom graded = new GradedRoom();
+		UUID pending = graded.document(null);
+		UUID turnId = UUID.randomUUID();
+		graded.agents.send("@SOL 예산 알려줘", turnId);
+		graded.agents.awaitTurns(1);
+		graded.agents.send("@FIN 다음 질문", UUID.randomUUID());
+		eventually(() -> assertThat(graded.agents.queued()).hasSize(1));
+		graded.search(0, chunk("a", pending));
+		graded.now.put(pending, Grade.NORMAL);
+		graded.broken = true;
+		graded.stop(turnId);
+
+		assertThat(graded.stopped().stoppedSecret()).isTrue();
+		assertThat(graded.storedWhenStopped("")).isEqualTo(graded(pending, null));
+		graded.agents.awaitTurns(2);
+	}
+
+	/** 앞 답변에서 이어받은 기밀도 센다. 첫 글자 전에 멈춰도, 1:1이어도 같다. */
+	@Test
+	void aStoppedAnswerIsMarkedByWhatItInherited() {
+		Msg earlier = answered("앞 답", graded(UUID.randomUUID(), Grade.SECRET));
+		for (ThrKind kind : List.of(ThrKind.COLLAB, ThrKind.DIRECT)) for (String text : List.of("", "부분")) {
+			GradedRoom graded = new GradedRoom();
+			graded.window(earlier);
+			when(graded.agents.persistence.recentCompleteContextBlocking(any(), anyInt())).thenReturn(List.of(earlier));
+			UUID turnId = UUID.randomUUID();
+			graded.agents.dispatcher.dispatch(kind == ThrKind.DIRECT ? directCommand(graded.agents.room, "요약해줘", turnId, reservedTurn())
+					: command(graded.agents.room, "@SOL 요약해줘", turnId));
+			graded.agents.awaitTurns(1);
+			if (!text.isEmpty()) graded.agents.replies.get(0).tryEmitNext(text);
+			graded.stop(turnId);
+
+			assertThat(graded.stopped().content()).isEqualTo(text);
+			assertThat(graded.stopped().stoppedSecret()).as("%s '%s'", kind, text).isTrue();
+			assertThat(stoppedInHistory(graded.storedWhenStopped(text)).stoppedSecret()).isTrue();
+		}
+	}
+
+	/** 방이 지워지면 저장하지 않으므로 그때까지 아는 등급으로 알린다. */
+	@Test
+	void theAnswerOfADeletedRoomIsMarkedByWhatItKnew() {
+		GradedRoom graded = new GradedRoom();
+		UUID secret = graded.document(Grade.SECRET);
+		graded.send("@SOL 예산 알려줘");
+		graded.search(0, chunk("a", secret));
+		graded.agents.dispatcher.discard(graded.agents.room.threadId);
+
+		assertThat(graded.stopped().stoppedSecret()).isTrue();
+	}
+
+	/** 끝까지 답한 답변은 근거의 등급으로 표시하므로 싣지 않는다. 실패한 답변은 글도 근거도 등급도 남기지 않는다. */
+	@Test
+	void onlyAStoppedAnswerIsMarked() {
+		for (boolean fails : List.of(false, true)) {
+			GradedRoom graded = new GradedRoom();
+			UUID secret = graded.document(Grade.SECRET);
+			graded.send("@SOL 예산 알려줘");
+			graded.search(0, chunk("a", secret));
+			if (fails) graded.agents.replies.get(0).tryEmitError(new IllegalStateException("gateway failure"));
+			else graded.agents.reply(0, "답");
+
+			eventually(() -> assertThat(graded.agents.ended()).hasSize(1));
+			assertThat(graded.agents.ended().get(0)).satisfies(end -> {
+				assertThat(end.status()).isEqualTo(fails ? ChatAnswerStatus.FAILED : ChatAnswerStatus.DONE);
+				assertThat(end.content()).isEqualTo(fails ? "" : "답");
+				assertThat(end.citations()).hasSize(fails ? 0 : 1);
+				assertThat(end.stoppedSecret()).isFalse();
+			});
+		}
+	}
+
 	/** 답변이 끝난 뒤 늦게 끝난 도구가 본 것은 저장이 밀려 있어도 그 답변에 섞이지 않는다. 첫 답의 자리 만들기를 막으면 모델 시작까지 밀릴 수
 	 * 있어 둘째 답에서 본다. */
 	@Test
@@ -6087,6 +6249,9 @@ class ThreadMessageDispatcherTest {
 
 		private volatile boolean broken;
 
+		/** 등급 조회는 이것이 풀릴 때까지 끝나지 않는다. */
+		private volatile CountDownLatch reading = new CountDownLatch(0);
+
 		private final ThreadDocumentSearch documents = mock(ThreadDocumentSearch.class);
 
 		private final ThreadDocumentCreation creation = mock(ThreadDocumentCreation.class);
@@ -6112,6 +6277,11 @@ class ThreadMessageDispatcherTest {
 				@Override
 				Map<UUID, Row> find(java.util.Collection<UUID> ids) {
 					if (broken) throw new IllegalStateException("db down");
+					try {
+						reading.await(5, TimeUnit.SECONDS);
+					} catch (InterruptedException stopped) {
+						throw new IllegalStateException(stopped);
+					}
 					return ids.stream().filter(now::containsKey).collect(Collectors.toMap(id -> id,
 							id -> new Row(new DocumentGrade(now.get(id), null, null), null, null, null)));
 				}
@@ -6145,6 +6315,22 @@ class ThreadMessageDispatcherTest {
 		String stored(String content) {
 			ArgumentCaptor<String> grade = ArgumentCaptor.forClass(String.class);
 			verify(agents.persistence, timeout(2000)).completeBlocking(any(), eq(content), any(), any(), grade.capture());
+			return grade.getValue();
+		}
+
+		void stop(UUID turnId) {
+			agents.dispatcher.cancel(agents.room.threadId, turnId, agents.room.participant.subject());
+		}
+
+		/** 멈춘 답변의 끝 프레임. */
+		ChatAnswerFrame stopped() {
+			eventually(() -> assertThat(agents.ended()).extracting(ChatAnswerFrame::status).containsExactly(ChatAnswerStatus.CANCELLED));
+			return agents.ended().get(0);
+		}
+
+		String storedWhenStopped(String content) {
+			ArgumentCaptor<String> grade = ArgumentCaptor.forClass(String.class);
+			verify(agents.persistence, timeout(2000)).cancelBlocking(any(), eq(content), any(), grade.capture());
 			return grade.getValue();
 		}
 	}
@@ -6951,6 +7137,13 @@ class ThreadMessageDispatcherTest {
 
 	private static MsgFile file(UUID id) {
 		return new MsgFile(id, UUID.randomUUID(), "규정.txt", "연차는 사흘 전에 신청한다.");
+	}
+
+	/** 이 등급을 남기고 멈춘 답변을 이력으로 다시 읽은 것. */
+	private static MsgItem stoppedInHistory(String gradeJson) {
+		Msg msg = Msg.pendingAgent(UUID.randomUUID(), UUID.randomUUID(), 1);
+		msg.cancel("부분", null, gradeJson);
+		return MsgItem.from(msg, null, null, List.of(), null, null, false, null, List.of(), null, new ObjectMapper());
 	}
 
 	private static Msg answered(String content, String gradeJson) {

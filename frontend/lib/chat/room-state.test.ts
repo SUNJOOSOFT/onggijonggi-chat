@@ -2398,6 +2398,61 @@ describe('skillDraft — 답변이 만든 스킬 초안(이슈 #540)', () => {
   });
 });
 
+describe('stoppedSecret — 멈춘 답변에 저장된 등급이 기밀(이슈 #544)', () => {
+  const stopped = (stoppedSecret?: boolean): WsFrame => ({
+    ...(answer('', 'cancelled') as ChatAnswerFrame),
+    ...(stoppedSecret === undefined ? {} : { stoppedSecret }),
+  });
+  const history = (content: string, stoppedSecret?: boolean) => ({
+    id: 'agent-msg-1',
+    seq: 1000,
+    athKind: 'AGENT' as const,
+    status: 'CANCELLED' as const,
+    content,
+    authorSubject: null,
+    authorDisplayName: null,
+    createdAt: '2026-12-29T01:00:00Z',
+    completedAt: '2026-12-29T01:00:00Z',
+    attachments: [],
+    ...(stoppedSecret === undefined ? {} : { stoppedSecret }),
+  });
+
+  it('멈춘 직후와 새로고침한 뒤가 같다. 첫 글자 전에 멈춰도 같다', () => {
+    for (const content of ['쓰던 답', '']) {
+      for (const secret of [true, false]) {
+        const before = content === '' ? [] : [answer(content, 'streaming')];
+        const live = chats(fold([...before, stopped(secret)]));
+        const reloaded = chats(
+          applyHistory(initialRoomState, [history(content, secret)]),
+        );
+        for (const [message] of [live, reloaded]) {
+          expect(message).toMatchObject({
+            content,
+            terminalStatus: 'cancelled',
+            citations: [],
+            stoppedSecret: secret,
+          });
+        }
+      }
+    }
+  });
+
+  it('끝 프레임을 놓쳤으면 이력으로 채우고, 늦게 온 끝 프레임이 지우지 않는다', () => {
+    const item = history('쓰던 답', true);
+    const missedEnd = applyHistory(fold([answer('쓰던', 'streaming')]), [item]);
+    expect(chats(missedEnd)[0].stoppedSecret).toBe(true);
+    expect(chats(applyFrame(missedEnd, stopped()))[0].stoppedSecret).toBe(true);
+    const old = applyHistory(initialRoomState, [history('쓰던 답')]);
+    expect(chats(applyFrame(old, stopped(true)))[0].stoppedSecret).toBe(true);
+  });
+
+  it('값을 싣지 않는 옛 서버에서는 표시할 것이 없다', () => {
+    expect(chats(fold([stopped()]))[0].stoppedSecret).toBeFalsy();
+    const opened = applyHistory(initialRoomState, [history('쓰던 답')]);
+    expect(chats(opened)[0].stoppedSecret).toBeFalsy();
+  });
+});
+
 describe('memories — 답변이 저장한 기억(이슈 #541)', () => {
   const saved = {
     id: 'mem-1',

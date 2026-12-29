@@ -65,6 +65,9 @@ import java.util.UUID;
  *               nothingDrafted는 스킬을 만들어 달라는 부탁에 답했는데 만든 초안이 없다는 표시이고 nothingSaved와 같은 규칙이다.
  *               webNotice는 웹에서 찾아 달라는 부탁에 답했는데 찾지 못했거나 찾지 않았다는 안내다(WebNotice). 끝 프레임에만 실리고, 알릴 것이
  *               없으면 null이다.
+ *
+ *               stoppedSecret은 멈춘 답변에 저장된 등급이 기밀이라는 표시다(이슈 #544). 멈춘 답변은 근거를 싣지 않아 화면이 등급을 알 수 없어 이 값 하나만
+ *               알린다. 멈춘 끝 프레임에만 실리고, 이력(MsgItem)의 같은 값과 짝이다. 끝까지 답한 답변은 근거의 등급으로 표시하므로 싣지 않는다.
  */
 public record ChatAnswerFrame(
 		UUID threadId,
@@ -88,7 +91,19 @@ public record ChatAnswerFrame(
 		boolean nothingSaved,
 		SkillDraftView skillDraft,
 		boolean nothingDrafted,
-		WebNotice webNotice) implements WsFrame {
+		WebNotice webNotice,
+		boolean stoppedSecret) implements WsFrame {
+
+	/** 멈춘 답변의 등급을 싣지 않는 프레임. */
+	public ChatAnswerFrame(UUID threadId, UUID msgId, UUID turnId, String model, long seq, String delta,
+			List<Citation> citations, boolean restrictedResultsOmitted, ChatAnswerStatus status,
+			GroundingNotice groundingNotice, Agent agent, Integer offset, String content, Boolean mine,
+			String requesterSubject, UUID askedMsgId, Instant createdAt, List<MemoryView> memories, boolean nothingSaved,
+			SkillDraftView skillDraft, boolean nothingDrafted, WebNotice webNotice) {
+		this(threadId, msgId, turnId, model, seq, delta, citations, restrictedResultsOmitted, status, groundingNotice,
+				agent, offset, content, mine, requesterSubject, askedMsgId, createdAt, memories, nothingSaved, skillDraft,
+				nothingDrafted, webNotice, false);
+	}
 
 	/** 웹 검색 안내를 싣지 않는 프레임. */
 	public ChatAnswerFrame(UUID threadId, UUID msgId, UUID turnId, String model, long seq, String delta,
@@ -144,6 +159,7 @@ public record ChatAnswerFrame(
 		boolean requester = requesterSubject.equals(subject);
 		return new ChatAnswerFrame(threadId, msgId, turnId, model, seq, delta, citations, restrictedResultsOmitted,
 				status, groundingNotice, agent, offset, content, requester, requesterSubject, askedMsgId, createdAt,
-				requester ? memories : memories.stream().map(MemoryView::notCancellable).toList(), nothingSaved, skillDraft, nothingDrafted, webNotice);
+				requester ? memories : memories.stream().map(MemoryView::notCancellable).toList(), nothingSaved, skillDraft, nothingDrafted, webNotice,
+				stoppedSecret);
 	}
 }

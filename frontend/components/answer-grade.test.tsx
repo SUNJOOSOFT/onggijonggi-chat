@@ -64,6 +64,28 @@ describe('AnswerGradeNote', () => {
     );
     expect(screen.getByText('사내용 근거 포함')).toBeTruthy();
   });
+
+  it('멈춘 답변은 근거 없이 저장된 등급으로 같은 모양과 이름을 보인다', () => {
+    const { container } = render(
+      <AnswerGradeNote citations={[cited('a', 'SECRET')]} />,
+    );
+    const finished = container.innerHTML;
+    cleanup();
+    const stopped = render(<AnswerGradeNote citations={[]} stoppedSecret />);
+    expect(stopped.container.innerHTML).toBe(finished);
+    cleanup();
+    render(
+      <GradesContext.Provider
+        value={{
+          documents: [],
+          gradeNames: { NORMAL: '공개', INTERNAL: '사내용', SECRET: '극비' },
+        }}
+      >
+        <AnswerGradeNote citations={[]} stoppedSecret />
+      </GradesContext.Provider>,
+    );
+    expect(screen.getByText('극비 근거 포함')).toBeTruthy();
+  });
 });
 
 it('근거 목록은 대외비·기밀·판정 전에만 칩을 붙인다', () => {
@@ -154,4 +176,36 @@ it('1:1은 근거 패널을 내 발화에, 등급 표시를 AI 답변에 붙인�
   show('assistant');
   expect(screen.getByText('기밀 근거 포함')).toBeTruthy();
   expect(screen.queryByText(/근거 검색됨/)).toBeNull();
+});
+
+it('1:1의 멈춘 답변은 본문이 있든 없든 표시만 보이고 근거 목록은 보이지 않는다', () => {
+  const stopped = (content: string, stoppedSecret?: boolean) => (
+    <TooltipProvider>
+      <PreviewMessage
+        chatId="c1"
+        message={{
+          id: 'a1',
+          role: 'assistant',
+          content,
+          attachments: [],
+          stoppedSecret,
+        }}
+        isLoading={false}
+        isLastMessage={false}
+        terminalStatus="cancelled"
+        onAppendTurn={() => undefined}
+      />
+    </TooltipProvider>
+  );
+  for (const content of ['쓰던 답', '']) {
+    render(stopped(content, true));
+    expect(screen.getByText('기밀 근거 포함')).toBeTruthy();
+    expect(screen.getByText('응답이 중단되었습니다.')).toBeTruthy();
+    expect(screen.queryByText(/근거 검색됨/)).toBeNull();
+    cleanup();
+  }
+  const view = render(stopped('쓰던 답'));
+  expect(screen.queryByText('기밀 근거 포함')).toBeNull();
+  view.rerender(stopped('쓰던 답', true));
+  expect(screen.getByText('기밀 근거 포함')).toBeTruthy();
 });

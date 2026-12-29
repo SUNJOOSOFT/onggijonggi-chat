@@ -299,7 +299,10 @@ function MessageRow({
                 <Markdown>{message.content}</Markdown>
               </CollapsibleAnswer>
             )}
-            <AnswerGradeNote citations={message.citations} />
+            <AnswerGradeNote
+              citations={message.citations}
+              stoppedSecret={message.stoppedSecret}
+            />
             {(message.citations.length > 0 ||
               message.restrictedResultsOmitted ||
               message.groundingNotice !== null) && (

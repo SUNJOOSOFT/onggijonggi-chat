@@ -142,7 +142,10 @@ const PurePreviewMessage = ({
               {!isUser && <WebNoticeNote notice={message.webNotice} />}
 
               {!isUser && (
-                <AnswerGradeNote citations={citations?.citations ?? []} />
+                <AnswerGradeNote
+                  citations={citations?.citations ?? []}
+                  stoppedSecret={message.stoppedSecret}
+                />
               )}
             </div>
           )}
@@ -232,6 +235,8 @@ export const PreviewMessage = memo(
     if (prevProps.isLastMessage !== nextProps.isLastMessage) return false;
     if (prevProps.message.content !== nextProps.message.content) return false;
     if (prevProps.message.webNotice !== nextProps.message.webNotice)
+      return false;
+    if (prevProps.message.stoppedSecret !== nextProps.message.stoppedSecret)
       return false;
     if (!equal(prevProps.citations, nextProps.citations)) return false;
     if (prevProps.terminalStatus !== nextProps.terminalStatus) return false;

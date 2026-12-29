@@ -243,6 +243,19 @@ describe('CollabRoom — 저장한 기억(이슈 #541)', () => {
     expect(screen.queryByText(/웹 검색을/)).toBeNull();
   });
 
+  it('멈춘 답변에 저장된 등급이 기밀이면 근거 목록 없이 표시만 보인다(이슈 #544)', () => {
+    const stopped = { citations: [], terminalStatus: 'cancelled' as const };
+    for (const content of ['쓰던 답', '']) {
+      open([], { ...stopped, content, stoppedSecret: true });
+      screen.getByText('기밀 근거 포함');
+      screen.getByText('응답이 중단되었습니다.');
+      expect(screen.queryByText(/근거 검색됨/)).toBeNull();
+      cleanup();
+    }
+    open([], { ...stopped, stoppedSecret: false });
+    expect(screen.queryByText('기밀 근거 포함')).toBeNull();
+  });
+
   it('부탁받고 저장한 것이 없으면 그렇게 알린다. 저장한 기억이 있으면 그것만 보인다', () => {
     const nothing = '이 답변에서 저장한 기억은 없어요.';
     open([], { nothingSaved: true });

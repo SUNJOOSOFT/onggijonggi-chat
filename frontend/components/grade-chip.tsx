@@ -114,10 +114,16 @@ export function CitationGrade({ citation }: { citation: Citation }) {
   );
 }
 
-/** 대외비 이상인 방 문서나 서류철, 기억을 근거로 쓴 답변 아래의 표시. 근거 목록을 펼치지 않아도 보인다. */
-export function AnswerGradeNote({ citations }: { citations: Citation[] }) {
+/**
+ * 대외비 이상인 방 문서나 서류철, 기억을 근거로 쓴 답변 아래의 표시. 근거 목록을 펼치지 않아도 보인다.
+ * stoppedSecret은 멈춘 답변에 저장된 등급이 기밀이라는 값이다 — 멈춘 답변은 근거가 없어 이것으로 정한다.
+ */
+export function AnswerGradeNote({
+  citations,
+  stoppedSecret,
+}: { citations: Citation[]; stoppedSecret?: boolean }) {
   const { documents, gradeNames } = useContext(GradesContext);
-  const grade = topGrade(citations, documents);
+  const grade = stoppedSecret ? 'SECRET' : topGrade(citations, documents);
   if (grade === null) return null;
   return (
     <p
