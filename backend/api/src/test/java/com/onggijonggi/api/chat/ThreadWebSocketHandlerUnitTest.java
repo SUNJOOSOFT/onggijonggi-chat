@@ -46,6 +46,7 @@ import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.Sinks;
 import reactor.core.scheduler.Schedulers;
+import reactor.test.StepVerifier;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -1562,6 +1563,50 @@ class ThreadWebSocketHandlerUnitTest {
 		assertThat(sent.get(0)).contains(subscribedNoticeOf(kind));
 		assertThat(echoes(sent)).singleElement().asString().contains("읽는 동안 나간 말");
 		leave.run();
+	}
+
+	/** 내보내는 쪽에 붙지 못한 채 닫힌 연결도 방에서 빠진다. 남으면 그 버퍼에 방의 말이 계속 쌓인다. */
+	@Test
+	void stopsReceivingTheRoomWhenTheSubscriptionEndsBeforeOutboundAttaches() {
+		Sinks.Many<WsFrame> room = Sinks.many().multicast().directBestEffort();
+		Sinks.One<Void> left = Sinks.one();
+		ThreadWebSocketHandler.receiveRoom(room.asFlux(), left.asMono(), Sinks.one());
+		assertThat(room.currentSubscriberCount()).isOne();
+
+		left.tryEmitEmpty();
+
+		assertThat(room.currentSubscriberCount()).isZero();
+	}
+
+	/** 구독이 끝나면(강퇴·해지) 이미 쌓인 방의 말도 더 내보내지 않는다. */
+	@Test
+	void dropsWaitingRoomFramesWhenTheSubscriptionEnds() {
+		UUID threadId = UUID.randomUUID();
+		Sinks.Many<WsFrame> room = Sinks.many().multicast().directBestEffort();
+		Sinks.One<Void> kicked = Sinks.one();
+
+		StepVerifier.create(ThreadWebSocketHandler.receiveRoom(room.asFlux(), kicked.asMono(), Sinks.one()), 1)
+				.then(() -> List.of("첫째", "둘째", "셋째").forEach(content -> room.tryEmitNext(roomMessage(threadId, content))))
+				.expectNextCount(1)
+				.then(kicked::tryEmitEmpty)
+				.thenRequest(10)
+				.verifyComplete();
+	}
+
+	/** 내보내는 쪽이 붙기 전에 버퍼가 차도 알린다. 모르면 화면은 빠진 말이 있는 줄 모른다. */
+	@Test
+	void tellsAboutOverflowEvenBeforeOutboundAttaches() {
+		Sinks.Many<WsFrame> room = Sinks.many().multicast().directBestEffort();
+		AtomicBoolean overflowed = new AtomicBoolean();
+		Sinks.One<Void> overflow = Sinks.one();
+		overflow.asMono().doOnSuccess(ignored -> overflowed.set(true)).subscribe();
+		ThreadWebSocketHandler.receiveRoom(room.asFlux(), Mono.never(), overflow);
+
+		for (int i = 0; i < 256; i++) room.tryEmitNext(roomMessage(UUID.randomUUID(), "말"));
+		assertThat(overflowed).isFalse();
+		room.tryEmitNext(roomMessage(UUID.randomUUID(), "넘친 말"));
+
+		assertThat(overflowed).isTrue();
 	}
 
 	/** 방에 먼저 와 듣고 있는 사람. 아무도 듣지 않는 방은 sink가 첫 프레임을 남겨 두어 빠진 것이 드러나지 않는다. */
