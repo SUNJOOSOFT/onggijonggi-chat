@@ -1,14 +1,17 @@
 package com.onggijonggi.api.chat;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.onggijonggi.common.chat.domain.Msg;
 import com.onggijonggi.common.chat.domain.MsgFile;
 import com.onggijonggi.common.chat.domain.MsgIdmKey;
 import com.onggijonggi.common.chat.domain.MsgStatus;
+import com.onggijonggi.common.chat.domain.Thr;
 import com.onggijonggi.common.chat.persistence.MsgFileRepository;
 import com.onggijonggi.common.chat.persistence.MsgIdmKeyRepository;
 import com.onggijonggi.common.chat.persistence.MsgRepository;
+import com.onggijonggi.common.chat.persistence.ThrRepository;
 import com.onggijonggi.common.user.AppUser;
 import com.onggijonggi.common.user.AppUserRepository;
 import java.time.Duration;
@@ -48,6 +51,9 @@ class DirectChatTurnServiceIntegrationTest {
 
 	@Autowired
 	private MsgRepository msgRepository;
+
+	@Autowired
+	private ThrRepository thrRepository;
 
 	@Autowired
 	private MsgFileRepository msgFileRepository;
@@ -215,6 +221,73 @@ class DirectChatTurnServiceIntegrationTest {
 		assertThat(stored).extracting(Msg::getStatus)
 				.containsExactly(MsgStatus.COMPLETE, MsgStatus.FAILED, MsgStatus.PENDING);
 		assertThat(stored.get(1).getCompletedAt()).isNotNull();
+	}
+
+	/**
+	* 잠긴 1:1에는 질문도 키도 남지 않는다(이슈 #573). 실패한 질문을 다시 묻거나 고아를 복구하는 것도 새 답변을 남기므로 같다. 이미 저장된
+	* 결과는 잠긴 뒤에도 돌려준다.
+	*/
+	@Test
+	void savesNothingInALockedRoomButStillReturnsWhatIsStored() {
+		UUID threadId = UUID.randomUUID();
+		UUID userId = appUserRepository.save(new AppUser("locked-" + UUID.randomUUID())).getId();
+		DirectChatTurnService.StoredTurn answered = directChatTurnService
+				.prepareOrCreateWithPendingAgentBlocking(threadId, userId, "질문", List.of(), "질문", "답한 것");
+		msgPersistenceService.completeBlocking(answered.agentMessageId(), "답", null, null, null);
+		DirectChatTurnService.StoredTurn failed = directChatTurnService
+				.prepareExistingWithPendingAgentBlocking(threadId, userId, "질문", List.of(), "실패한 것");
+		msgPersistenceService.failBlocking(failed.agentMessageId(), MsgStatus.FAILED, null);
+		DirectChatTurnService.StoredTurn orphaned = directChatTurnService
+				.prepareExistingWithPendingAgentBlocking(threadId, userId, "질문", List.of(), "고아");
+		Thr thread = thrRepository.findById(threadId).orElseThrow();
+		thread.lock();
+		thrRepository.save(thread);
+
+		assertThatThrownBy(() -> directChatTurnService.prepareExistingWithPendingAgentBlocking(threadId, userId, "질문",
+				List.of(), "새 질문")).isInstanceOf(ThreadLockedException.class);
+		assertThatThrownBy(() -> directChatTurnService.prepareOrCreateWithPendingAgentBlocking(threadId, userId, "질문",
+				List.of(), "질문", "새 질문")).isInstanceOf(ThreadLockedException.class);
+		assertThatThrownBy(() -> directChatTurnService.prepareExistingWithPendingAgentBlocking(threadId, userId, "질문",
+				List.of(), "실패한 것")).isInstanceOf(ThreadLockedException.class);
+		assertThatThrownBy(() -> directChatTurnService.recoverOrphanedTurnBlocking(threadId, userId, "질문", "고아",
+				orphaned.agentMessageId())).isInstanceOf(ThreadLockedException.class);
+
+		assertThat(msgIdmKeyRepository.existsByUserIdAndKey(userId, "새 질문")).isFalse();
+		assertThat(msgRepository.findByThrIdOrderBySeqAsc(threadId)).extracting(Msg::getStatus).containsExactly(
+				MsgStatus.COMPLETE, MsgStatus.COMPLETE, MsgStatus.COMPLETE, MsgStatus.FAILED, MsgStatus.COMPLETE,
+				MsgStatus.PENDING);
+		assertThat(thrRepository.findById(threadId).orElseThrow().getNextSeq()).isEqualTo(6L);
+
+		DirectChatTurnService.StoredTurn again = directChatTurnService.prepareExistingWithPendingAgentBlocking(threadId,
+				userId, "질문", List.of(), "답한 것");
+		assertThat(again.replay()).isTrue();
+		assertThat(again.agentStatus()).isEqualTo(MsgStatus.COMPLETE);
+		assertThat(again.agentMessageId()).isEqualTo(answered.agentMessageId());
+	}
+
+	/** dispatcher에 넘기지 못한 답변은 아직 PENDING일 때만 실패로 닫고, 같은 id로 다시 보내면 같은 질문을 다시 묻는다(이슈 #573). */
+	@Test
+	void closesAnAnswerThatWasNotHandedOverOnlyWhileItIsPending() {
+		UUID threadId = UUID.randomUUID();
+		UUID userId = appUserRepository.save(new AppUser("undispatched-" + UUID.randomUUID())).getId();
+		DirectChatTurnService.StoredTurn undispatched = directChatTurnService
+				.prepareOrCreateWithPendingAgentBlocking(threadId, userId, "질문", List.of(), "질문", "못 넘긴 것");
+		DirectChatTurnService.StoredTurn answered = directChatTurnService
+				.prepareExistingWithPendingAgentBlocking(threadId, userId, "질문", List.of(), "답한 것");
+		msgPersistenceService.completeBlocking(answered.agentMessageId(), "답", null, null, null);
+
+		directChatTurnService.failIfPendingBlocking(undispatched.agentMessageId());
+		directChatTurnService.failIfPendingBlocking(answered.agentMessageId());
+
+		assertThat(msgRepository.findById(undispatched.agentMessageId()).orElseThrow()).satisfies(msg -> {
+			assertThat(msg.getStatus()).isEqualTo(MsgStatus.FAILED);
+			assertThat(msg.getCompletedAt()).isNotNull();
+		});
+		assertThat(msgRepository.findById(answered.agentMessageId()).orElseThrow().getStatus()).isEqualTo(MsgStatus.COMPLETE);
+		DirectChatTurnService.StoredTurn again = directChatTurnService.prepareExistingWithPendingAgentBlocking(threadId,
+				userId, "질문", List.of(), "못 넘긴 것");
+		assertThat(again.replay()).isFalse();
+		assertThat(again.humanMessageId()).isEqualTo(undispatched.humanMessageId());
 	}
 
 }

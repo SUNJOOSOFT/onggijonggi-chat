@@ -17,16 +17,19 @@ import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.ArgumentCaptor;
+import org.mockito.stubbing.Answer;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.reactivestreams.Subscription;
 import org.springframework.boot.test.system.CapturedOutput;
@@ -56,8 +59,11 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.after;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -265,13 +271,13 @@ class ThreadWebSocketHandlerUnitTest {
 		return membership;
 	}
 
+	/** isOpenForWriting은 정하지 않는다 — 1:1이 저장한 뒤에 방의 잠금을 DB에서 다시 보면 이 mock을 쓰는 테스트가 실패한다(이슈 #573). */
 	private static ThreadMembershipService admittingDirectOwner() {
 		ThreadMembershipService membership = mock(ThreadMembershipService.class);
 		when(membership.isActiveParticipant(any(), any())).thenReturn(Mono.just(true));
 		when(membership.isActiveDirectOwner(any(), any())).thenReturn(Mono.just(true));
 		when(membership.canUseDirect(any(), any(), any())).thenReturn(Mono.just(true));
 		when(membership.kindOf(any())).thenReturn(Mono.just(Optional.of(ThrKind.DIRECT)));
-		when(membership.isOpenForWriting(any())).thenReturn(Mono.just(true));
 		return membership;
 	}
 
@@ -537,6 +543,183 @@ class ThreadWebSocketHandlerUnitTest {
 				frames -> seen("\"type\":\"pong\"").test(frames) && room.get().idle(threadId))
 				.stream().filter(frame -> !frame.contains("\"type\":\"room.subscribed\"")
 						&& !frame.contains("\"type\":\"pong\"")).toList();
+	}
+
+	/**
+	* 질문을 저장하는 사이 연결이 끊겨도 저장이 끝나면 dispatcher에 넘긴다(이슈 #573). 넘기지 않으면 답변이 PENDING에 머문다.
+	*/
+	@Test
+	void handsOverAQuestionWhoseConnectionDropsWhileItIsBeingSaved() {
+		assertHandedOverAfterDropping(true, (threadId, saving) -> {
+			DirectChatTurnService turns = mock(DirectChatTurnService.class);
+			when(turns.prepareExistingWithPendingAgentBlocking(any(), any(), any(), anyList(), any())).thenAnswer(saving);
+			return turns;
+		});
+	}
+
+	/** 첫 질문이 방을 만드는 새 대화도 같다(이슈 #573). 구독할 연결은 없지만 질문은 넘긴다. */
+	@Test
+	void handsOverTheFirstQuestionWhoseConnectionDropsWhileItIsBeingSaved() {
+		assertHandedOverAfterDropping(false, (threadId, saving) -> {
+			DirectChatTurnService turns = mock(DirectChatTurnService.class);
+			when(turns.prepareOrCreateWithPendingAgentBlocking(any(), any(), any(), anyList(), any(), any()))
+					.thenAnswer(saving);
+			return turns;
+		});
+	}
+
+	/** 고아로 보이던 답변이 그 사이 실패해 다시 묻는 저장도 같다(이슈 #573). */
+	@Test
+	void handsOverAFailedQuestionAskedAgainWhoseConnectionDropsWhileItIsBeingSaved() {
+		assertHandedOverAfterDropping(true, (threadId, saving) -> {
+			UUID agentMsgId = UUID.randomUUID();
+			DirectChatTurnService turns = mock(DirectChatTurnService.class);
+			when(turns.prepareExistingWithPendingAgentBlocking(any(), any(), any(), anyList(), any()))
+					.thenReturn(replay(threadId, agentMsgId, MsgStatus.PENDING)).thenAnswer(saving);
+			when(turns.findAgentMessage(agentMsgId)).thenReturn(Optional.of(ended(agentMsgId, threadId, MsgStatus.FAILED)));
+			return turns;
+		});
+	}
+
+	/** 고아를 복구해 다시 묻는 저장도 같다(이슈 #573). */
+	@Test
+	void handsOverARecoveredQuestionWhoseConnectionDropsWhileItIsBeingSaved() {
+		assertHandedOverAfterDropping(true, (threadId, saving) -> {
+			UUID agentMsgId = UUID.randomUUID();
+			DirectChatTurnService turns = pendingReplay(threadId, agentMsgId);
+			when(turns.findAgentMessage(agentMsgId)).thenReturn(Optional.of(Msg.pendingAgent(agentMsgId, threadId, 2L)));
+			when(turns.recoverOrphanedTurnBlocking(any(), any(), any(), any(), any())).thenAnswer(saving);
+			return turns;
+		});
+	}
+
+	private static void assertHandedOverAfterDropping(boolean subscribed,
+			BiFunction<UUID, Answer<DirectChatTurnService.StoredTurn>, DirectChatTurnService> turnsSaving) {
+		UUID threadId = UUID.randomUUID();
+		DirectChatTurnService.StoredTurn stored = freshTurn(threadId);
+		ThreadMessageDispatcher dispatcher = mock(ThreadMessageDispatcher.class);
+
+		dropWhileSaving(threadId, subscribed, stored, dispatcher, turnsSaving);
+
+		ArgumentCaptor<ChatMessageCommand> dispatched = ArgumentCaptor.forClass(ChatMessageCommand.class);
+		verify(dispatcher, timeout(2000)).dispatch(dispatched.capture());
+		assertThat(dispatched.getValue().reservedTurn().agentMsgId()).isEqualTo(stored.agentMessageId());
+	}
+
+	/** 새로 저장한 것이 없으면 끊긴 연결은 그대로 끝난다(이슈 #573). 답변이 메모리에 없는 PENDING이어도 고아로 보고 복구하지 않는다. */
+	@Test
+	void justFinishesWhenTheConnectionDroppedAndNothingNewWasSaved() {
+		for (boolean subscribed : List.of(true, false)) {
+			UUID threadId = UUID.randomUUID();
+			ThreadMessageDispatcher dispatcher = mock(ThreadMessageDispatcher.class);
+
+			DirectChatTurnService turns = dropWhileSaving(threadId, subscribed,
+					replay(threadId, UUID.randomUUID(), MsgStatus.PENDING), dispatcher, (ignored, saving) -> {
+						DirectChatTurnService slow = mock(DirectChatTurnService.class);
+						when(slow.prepareExistingWithPendingAgentBlocking(any(), any(), any(), anyList(), any()))
+								.thenAnswer(saving);
+						when(slow.prepareOrCreateWithPendingAgentBlocking(any(), any(), any(), anyList(), any(), any()))
+								.thenAnswer(saving);
+						return slow;
+					});
+
+			// 고아인지 다시 보는 1초가 지나도록 본다.
+			verify(turns, after(1500).never()).recoverOrphanedTurnBlocking(any(), any(), any(), any(), any());
+			verify(dispatcher, never()).dispatch(any());
+		}
+	}
+
+	/** 1:1 질문을 보내고, 저장하는 사이 연결을 끊은 뒤에 저장을 끝낸다. 저장은 연결이 끊겨도 멈추지 않는 DB처럼 인터럽트를 받지 않는다. */
+	private static DirectChatTurnService dropWhileSaving(UUID threadId, boolean subscribed,
+			DirectChatTurnService.StoredTurn stored, ThreadMessageDispatcher dispatcher,
+			BiFunction<UUID, Answer<DirectChatTurnService.StoredTurn>, DirectChatTurnService> turnsSaving) {
+		AtomicBoolean saving = new AtomicBoolean();
+		Semaphore committed = new Semaphore(0);
+		AtomicReference<RoomSessionRegistry> room = new AtomicReference<>();
+		DirectChatTurnService turns = turnsSaving.apply(threadId, invocation -> {
+			saving.set(true);
+			committed.acquireUninterruptibly();
+			return stored;
+		});
+		String question = WsTestExchange.chatMessageFrame(threadId, "질문");
+		runFrames(admittingDirectOwner(), ignored -> {}, mock(MsgFileService.class), mock(MsgAskService.class),
+				mock(MsgHandoffService.class), turns, registry -> {
+					room.set(registry);
+					return dispatcher;
+				}, Flux.concat(subscribed ? Flux.just(WsTestExchange.subscribeFrame(threadId), question)
+						: Flux.just(question), Flux.never()), ignored -> saving.get());
+		assertThat(saving).isTrue();
+		assertThat(room.get().hasRoom(threadId)).isFalse();
+		verify(dispatcher, never()).dispatch(any());
+
+		committed.release();
+		return turns;
+	}
+
+	/**
+	* 저장한 질문을 넘기다 예외가 나면 그 답변을 닫고 어느 메시지인지 알린다(이슈 #573). 닫지 못해도 알린다. 이미 있는 방이든 새 대화든 같다.
+	*/
+	@Test
+	void closesTheAnswerAndNamesTheQuestionWhenItCannotBeHandedOver() {
+		for (boolean subscribed : List.of(true, false)) {
+			for (boolean closable : List.of(true, false)) {
+				UUID threadId = UUID.randomUUID();
+				UUID clientMsgId = UUID.randomUUID();
+				DirectChatTurnService.StoredTurn stored = freshTurn(threadId);
+				DirectChatTurnService turns = alreadyStored(stored);
+				if (!closable) {
+					doThrow(databaseDown()).when(turns).failIfPendingBlocking(any());
+				}
+				ThreadMessageDispatcher dispatcher = mock(ThreadMessageDispatcher.class);
+				when(dispatcher.dispatch(any())).thenThrow(new IllegalStateException("queue failure"));
+
+				List<String> sent = askDirect(threadId, clientMsgId, UUID.randomUUID(), turns, dispatcher, subscribed,
+						ignored -> {});
+
+				assertThat(sent).as("구독=%s, 닫힘=%s", subscribed, closable).singleElement().asString().contains(
+						"\"type\":\"error\"", "\"code\":\"INTERNAL_ERROR\"", "\"clientMsgId\":\"" + clientMsgId + "\"");
+				verify(turns, times(1)).failIfPendingBlocking(stored.agentMessageId());
+			}
+		}
+	}
+
+	/** 대기열이 가득 차 거절되면 dispatcher가 스스로 닫는다 — 여기서 또 닫지 않는다(이슈 #573). */
+	@Test
+	void doesNotCloseTheAnswerTheDispatcherAlreadyRefused() {
+		UUID threadId = UUID.randomUUID();
+		UUID clientMsgId = UUID.randomUUID();
+		DirectChatTurnService turns = alreadyStored(freshTurn(threadId));
+		ThreadMessageDispatcher dispatcher = mock(ThreadMessageDispatcher.class);
+		when(dispatcher.dispatch(any())).thenReturn(Optional.of(new ErrorFrame(threadId, "RATE_LIMITED",
+				"이 방의 메시지 대기열이 가득 찼습니다.", "trace", clientMsgId.toString())));
+
+		List<String> sent = askDirect(threadId, clientMsgId, UUID.randomUUID(), turns, dispatcher, true, ignored -> {});
+
+		assertThat(sent).singleElement().asString().contains("\"code\":\"RATE_LIMITED\"",
+				"\"clientMsgId\":\"" + clientMsgId + "\"");
+		verify(turns, never()).failIfPendingBlocking(any());
+	}
+
+	/** 잠긴 1:1이면 저장이 거절되고, 어느 메시지인지와 함께 알린다(이슈 #573). 새 연결이 구독 없이 보냈어도 같다. */
+	@Test
+	void namesTheQuestionRefusedByALockedDirectRoom() {
+		for (boolean subscribed : List.of(true, false)) {
+			UUID threadId = UUID.randomUUID();
+			UUID clientMsgId = UUID.randomUUID();
+			DirectChatTurnService turns = mock(DirectChatTurnService.class);
+			when(turns.prepareExistingWithPendingAgentBlocking(any(), any(), any(), anyList(), any()))
+					.thenThrow(new ThreadLockedException());
+			when(turns.prepareOrCreateWithPendingAgentBlocking(any(), any(), any(), anyList(), any(), any()))
+					.thenThrow(new ThreadLockedException());
+			ThreadMessageDispatcher dispatcher = mock(ThreadMessageDispatcher.class);
+
+			List<String> sent = askDirect(threadId, clientMsgId, UUID.randomUUID(), turns, dispatcher, subscribed,
+					ignored -> {});
+
+			assertThat(sent).as("구독=%s", subscribed).singleElement().asString().contains("\"code\":\"THREAD_LOCKED\"",
+					"\"clientMsgId\":\"" + clientMsgId + "\"");
+			verify(dispatcher, never()).dispatch(any());
+		}
 	}
 
 	/** 같은 id로 이미 저장된 1:1 질문. 구독한 방의 발화든 새 연결의 첫 발화든 이 결과를 받는다. */

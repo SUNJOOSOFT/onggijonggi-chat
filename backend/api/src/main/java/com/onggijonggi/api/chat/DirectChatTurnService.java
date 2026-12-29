@@ -10,6 +10,7 @@ import com.onggijonggi.common.chat.domain.ThrKind;
 import com.onggijonggi.common.chat.domain.ThrMbr;
 import com.onggijonggi.common.chat.domain.ThrMbrRole;
 import com.onggijonggi.common.chat.domain.ThrMbrStatus;
+import com.onggijonggi.common.chat.domain.ThrStatus;
 import com.onggijonggi.common.chat.persistence.MsgIdmKeyRepository;
 import com.onggijonggi.common.chat.persistence.MsgRepository;
 import com.onggijonggi.common.chat.persistence.ThrMbrRepository;
@@ -178,12 +179,20 @@ public class DirectChatTurnService {
 		return persistTurn(thread, activeOwner(thread, userId), content, fileIds, userId, idempotencyKey);
 	}
 
+	/**
+	* 이 방에 새로 저장할 수 있는 소유자인지 본다. LOCKED·ARCHIVED인지도 저장하는 트랜잭션 안에서 본다(이슈 #573) — 저장한 뒤에 보면
+	* 그 방에 답변 없는 질문이 남고, 확인하다 DB 오류가 나면 저장한 질문을 dispatcher에 넘기지 못한다.
+	*/
 	private ThrMbr activeOwner(Thr thread, UUID userId) {
 		if (thread.getKind() != ThrKind.DIRECT || !userId.equals(thread.getDrcOwnUserId())) {
 			throw notFound();
 		}
-		return thrMbrRepository.findByThrIdAndUserIdAndRoleAndStatus(thread.getId(), userId,
+		ThrMbr owner = thrMbrRepository.findByThrIdAndUserIdAndRoleAndStatus(thread.getId(), userId,
 				ThrMbrRole.OWNER, ThrMbrStatus.ACTIVE).orElseThrow(DirectChatTurnService::notFound);
+		if (thread.getStatus() != ThrStatus.ACTIVE) {
+			throw new ThreadLockedException();
+		}
+		return owner;
 	}
 
 	private StoredTurn persistTurn(Thr thread, ThrMbr owner, String content, List<UUID> fileIds, UUID userId,
@@ -200,6 +209,12 @@ public class DirectChatTurnService {
 				agentMsgId, agentSeq));
 		return new StoredTurn(humanMsgId, humanSeq, agentMsgId, thread.getId(), agentSeq, false, MsgStatus.PENDING,
 				human.getCreatedAt(), agent.getCreatedAt(), null);
+	}
+
+	/** dispatcher에 넘기지 못한 답변을 닫는다(이슈 #573). 그 사이 끝났거나 다른 요청이 먼저 닫았으면 그대로 둔다. */
+	@Transactional
+	public void failIfPendingBlocking(UUID agentMsgId) {
+		msgRepository.failIfPending(agentMsgId, Instant.now());
 	}
 
 	private static ResponseStatusException notFound() {

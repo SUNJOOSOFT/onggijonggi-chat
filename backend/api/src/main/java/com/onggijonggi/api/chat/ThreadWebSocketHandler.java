@@ -425,7 +425,7 @@ public class ThreadWebSocketHandler implements WebSocketHandler {
 			if (inbound.clientMsgId() == null || inbound.turnId() == null) {
 				return Mono.just(malformed(threadId, traceId));
 			}
-			return bootstrapDirect(threadId, connection, actor, inbound, files, traceId);
+			return detached(bootstrapDirect(threadId, connection, actor, inbound, files, traceId));
 		}
 		long authorizationEpoch = collabAuthorizationRevoker.epoch(actor.subject());
 
@@ -450,14 +450,16 @@ public class ThreadWebSocketHandler implements WebSocketHandler {
 						}
 						return threadMembershipService.canUseDirect(threadId, connection.userId(), actor.subject())
 								.flatMap(owner -> owner
-										? prepareDirectTurn(threadId, connection.userId(), inbound.content(),
+										? detached(prepareDirectTurn(threadId, connection.userId(), inbound.content(),
 												fileIdsOf(files), inbound.clientMsgId())
 								.flatMap(stored -> stored.replay()
 										? handleDirectReplay(threadId, connection, actor, inbound, files, traceId, stored)
 										: dispatchDirect(threadId, connection, actor, inbound, files, traceId, stored))
 								.onErrorResume(IdempotencyKeyConflictException.class,
 										error -> Mono.just(idempotencyConflict(threadId, traceId)))
-								.onErrorResume(error -> reportDirectReserveFailure(threadId, inbound, traceId, error))
+								.onErrorResume(ThreadLockedException.class,
+										error -> Mono.just(threadLocked(threadId, traceId, inbound.clientMsgId())))
+								.onErrorResume(error -> reportDirectReserveFailure(threadId, inbound, traceId, error)))
 										: Mono.just(new ErrorFrame(threadId, "FORBIDDEN",
 												"이 방에 메시지를 보낼 권한이 없습니다.", traceId, inbound.clientMsgId())));
 					}
@@ -479,6 +481,20 @@ public class ThreadWebSocketHandler implements WebSocketHandler {
 					return Mono.just(new ErrorFrame(threadId, "INTERNAL_ERROR",
 							"메시지를 처리하지 못했습니다.", traceId, inbound.clientMsgId()));
 				});
+	}
+
+	/**
+	* 1:1 질문을 저장해 dispatcher에 넘기는 일을 연결과 떼어 놓는다(이슈 #573). 연결이 끊기면 인바운드 처리가 취소되는데, 저장한 뒤
+	* 넘기기 전에 취소되면 답변이 PENDING에 머문다. 저장된 결과를 돌려줄 차례면 연결이 닫힌 뒤에는 하지 않는다(answerDirectReplay).
+	*
+	* 저장이 커밋된 뒤 넘길 때까지 DB를 읽지 않는다 — 사이가 벌어지면 다시 온 같은 질문이 살아 있는 답변을 고아로 본다(recheckOrphan).
+	*/
+	private static Mono<WsFrame> detached(Mono<WsFrame> work) {
+		return Mono.defer(() -> {
+			Mono<WsFrame> running = work.cache();
+			running.subscribe();
+			return running;
+		});
 	}
 
 	/** 이어받겠다고 한 앞 전문가 답변(이슈 #547)을 확인한다. 어긋나면 비운다 — 참조 없는 일반 멘션으로 보낸다. */
@@ -525,9 +541,14 @@ public class ThreadWebSocketHandler implements WebSocketHandler {
 		return new ErrorFrame(threadId, "IDEMPOTENCY_KEY_CONFLICT", "이미 다른 내용으로 쓰인 요청 id입니다.", traceId);
 	}
 
+	private static ErrorFrame threadLocked(UUID threadId, String traceId, String clientMsgId) {
+		return new ErrorFrame(threadId, "THREAD_LOCKED", "잠기거나 보관된 방에는 메시지를 보낼 수 없습니다.", traceId,
+				clientMsgId);
+	}
+
 	/**
 	* replay 응답(이슈 #233) — AGENT 턴의 현재 상태에 따른 답을 질문의 에코와 함께 이 커넥션에만
-	* 돌려준다(answerAfterEcho). rejectIfLocked·dispatcher 큐에는 들어가지 않는다 — 새 발화가 아니라 기존 결과를
+	* 돌려준다(answerAfterEcho). 잠금 확인·dispatcher 큐를 거치지 않는다 — 새 발화가 아니라 기존 결과를
 	* 돌려주는 것뿐이라 FIFO·레이트리밋(#74)을 소모하지 않는다.
 	*
 	* 그 턴이 아직 살아있으면(진행 중이거나 FIFO 대기 중이거나 워커가 아직 안 꺼낸 —
@@ -560,6 +581,10 @@ public class ThreadWebSocketHandler implements WebSocketHandler {
 	private Mono<WsFrame> answerDirectReplay(UUID threadId, Connection connection, PresenceParticipant actor,
 			InboundChatMessage inbound, List<MsgFile> files, String traceId,
 			DirectChatTurnService.StoredTurn stored, boolean rechecked, int reprepares) {
+		if (connection.isClosed()) {
+			// 돌려줄 곳이 없다. 고아로 보여도 복구하지 않는다 — 저장이 늦은 답변을 고아로 잘못 볼 수 있다.
+			return Mono.empty();
+		}
 		// 지금까지 내용은 delta가 아니라 content에 싣는다(이슈 #413 결정 12) — delta에 실으면 이어 오는 조각과 겹쳐
 		// 글자가 두 번 보였다(이슈 #413). 화면은 content로 앞부분을 맞추고 조각은 위치(offset)로 이어 붙인다.
 		// 이미 끝 프레임을 냈지만 다음 턴으로 넘어가기 전이면 그 끝 프레임으로 답한다 — 흐르는 중으로 답하면 끝 프레임이
@@ -657,9 +682,9 @@ public class ThreadWebSocketHandler implements WebSocketHandler {
 			InboundChatMessage inbound, List<MsgFile> requested, String traceId,
 			DirectChatTurnService.StoredTurn stored) {
 		List<MsgFile> files = stored.files() == null ? requested : stored.files();
-		return rejectIfLocked(new ChatMessageCommand(threadId, ThrKind.DIRECT, connection.userId(), actor.subject(),
+		return dispatch(new ChatMessageCommand(threadId, ThrKind.DIRECT, connection.userId(), actor.subject(),
 				actor.displayName(), inbound.content(), files, inbound.model(), inbound.timeZone(),
-				inbound.clientMsgId(), inbound.turnId(), connection.id(), traceId, toReservedTurn(stored)), traceId);
+				inbound.clientMsgId(), inbound.turnId(), connection.id(), traceId, toReservedTurn(stored)), traceId, -1);
 	}
 
 	/**
@@ -702,6 +727,8 @@ public class ThreadWebSocketHandler implements WebSocketHandler {
 				.flatMap(stored -> completeBootstrap(threadId, connection, actor, inbound, files, traceId, stored))
 				.onErrorResume(IdempotencyKeyConflictException.class,
 						error -> Mono.just(idempotencyConflict(threadId, traceId)))
+				.onErrorResume(ThreadLockedException.class,
+						error -> Mono.just(threadLocked(threadId, traceId, inbound.clientMsgId())))
 				.onErrorResume(ResponseStatusException.class, error -> {
 					int status = error.getStatusCode().value();
 					if (status == HttpStatus.NOT_FOUND.value())
@@ -721,14 +748,17 @@ public class ThreadWebSocketHandler implements WebSocketHandler {
 				});
 	}
 
-	/** bootstrap 트랜잭션 성공 뒤 자동 구독하고 같은 발화를 dispatch로 흘려보낸다(이슈 #162). */
+	/**
+	* bootstrap 트랜잭션 성공 뒤 자동 구독하고 같은 발화를 dispatch로 흘려보낸다(이슈 #162). 그 사이 연결이 닫혔거나 구독하지 못해도
+	* 저장한 질문은 넘긴다(이슈 #573).
+	*/
 	private Mono<WsFrame> completeBootstrap(UUID threadId, Connection connection, PresenceParticipant actor,
 			InboundChatMessage inbound, List<MsgFile> files, String traceId,
 			DirectChatTurnService.StoredTurn stored) {
-		subscribe(connection, threadId, false);
-		if (roomSessionRegistry.generationFor(threadId, connection.id()).isEmpty()) {
-			// subscribe() 도중 커넥션이 이미 닫혀 leaveRoom으로 빠졌다 — 보낼 곳이 없다.
-			return Mono.empty();
+		try {
+			subscribe(connection, threadId, false);
+		} catch (RuntimeException error) {
+			log.error("DIRECT 자동 구독 실패 threadId={} traceId={}", threadId, traceId, error);
 		}
 		if (stored.replay()) {
 			return handleDirectReplay(threadId, connection, actor, inbound, files, traceId, stored);
@@ -931,17 +961,14 @@ public class ThreadWebSocketHandler implements WebSocketHandler {
 	* 재확인한다(#131) — 잠긴 뒤에도 기존 대화는 계속 읽히지만 새 메시지는 막는다. 연결은 닫지
 	* 않는다 — 형식이 틀린 프레임을 에러 프레임만 돌려주고 넘어가는 것과 같은 처리다. 이미 걸린
 	* 구독으로 방송이 계속 가는 것(받기)은 이슈 #135가 다룬다.
+	*
+	* 협업방만 여기서 본다. 1:1은 질문을 먼저 저장하므로 저장하는 트랜잭션 안에서 본다(DirectChatTurnService, 이슈 #573).
 	*/
-	private Mono<WsFrame> rejectIfLocked(ChatMessageCommand command, String traceId) {
-		return rejectIfLocked(command, traceId, -1);
-	}
-
 	private Mono<WsFrame> rejectIfLocked(ChatMessageCommand command, String traceId, long authorizationEpoch) {
 		return threadMembershipService.isOpenForWriting(command.threadId())
 				.flatMap(open -> open
 						? dispatch(command, traceId, authorizationEpoch)
-						: Mono.just(new ErrorFrame(command.threadId(), "THREAD_LOCKED",
-								"잠기거나 보관된 방에는 메시지를 보낼 수 없습니다.", traceId, command.clientMsgId())));
+						: Mono.just(threadLocked(command.threadId(), traceId, command.clientMsgId())));
 	}
 
 	/**
@@ -949,6 +976,9 @@ public class ThreadWebSocketHandler implements WebSocketHandler {
 	* onErrorResume으로 감싸는 것과 같은 이유로, 여기서도 에러를 그대로 흘려보내지 않는다.
 	* 흘려보내면 이 Mono가 합쳐지는 인바운드 처리 전체가 에러로 끝나 연결이 비정상 종료된다 —
 	* "형식 오류는 연결을 유지한다"는 위 설계 의도와 반대가 된다.
+	*
+	* 1:1은 질문과 답변 자리가 이미 저장돼 있어, 넘기다 예외가 나면 그 답변을 닫고 나서 알린다(이슈 #573). 대기열이 가득 차 돌려받은
+	* 오류는 dispatcher가 스스로 닫은 것이라 여기서 닫지 않는다.
 	*/
 	private Mono<WsFrame> dispatch(ChatMessageCommand command, String traceId, long authorizationEpoch) {
 		try {
@@ -966,9 +996,19 @@ public class ThreadWebSocketHandler implements WebSocketHandler {
 		} catch (RuntimeException error) {
 			log.error("WebSocket room broadcast failed threadId={} traceId={}",
 					command.threadId(), traceId, error);
-			return Mono.just(new ErrorFrame(command.threadId(), "INTERNAL_ERROR",
-					"메시지를 방송하지 못했습니다.", traceId, command.clientMsgId()));
+			WsFrame failed = new ErrorFrame(command.threadId(), "INTERNAL_ERROR",
+					"메시지를 방송하지 못했습니다.", traceId, command.clientMsgId());
+			return command.reservedTurn() == null ? Mono.just(failed)
+					: closeUndispatched(command.reservedTurn().agentMsgId()).thenReturn(failed);
 		}
+	}
+
+	/** 닫지 못해도 로그만 남긴다 — 같은 id로 다시 보내면 고아로 보고 복구한다(recheckOrphan). */
+	private Mono<Void> closeUndispatched(UUID agentMsgId) {
+		return Mono.<Void>fromRunnable(() -> directChatTurnService.failIfPendingBlocking(agentMsgId))
+				.subscribeOn(Schedulers.boundedElastic())
+				.doOnError(error -> log.error("넘기지 못한 1:1 답변을 닫지 못했다 msgId={}", agentMsgId, error))
+				.onErrorComplete();
 	}
 
 	/** 커넥션 자체를 세우지 못한 실패라 threadId가 없다(커넥션 전역). */
