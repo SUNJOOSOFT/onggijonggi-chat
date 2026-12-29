@@ -20,6 +20,8 @@ import java.util.regex.Pattern;
  *               (쿼리는 링크가 열리도록 남긴다), 제목·요약·검색어의 제어 문자를 빼고 글자 단위로 자른다. 방향 바꾸기
  *               문자처럼 보이는 모양만 바꾸는 글자는 화면이 뺀다(lib/chat/visible-text.ts) — 진행 표시(#397)와 같은 분담이다.
  *               도구는 boundedElastic에서 돌고 모음은 턴 끝에 다른 스레드가 읽어 메서드를 동기화한다.
+ *               검색이 됐는지도 남긴다 — 0건은 출처로 알 수 없고, 실패는 예외가 아니라 글로 돌아가 도구 실행 기록(ToolExecution)에는
+ *               성공으로 보인다.
  */
 public class WebSources {
 
@@ -43,6 +45,35 @@ public class WebSources {
 	private final Map<String, Source> sources = new LinkedHashMap<>();
 	/** 이 턴의 웹 검색 결과 주소(WebTools.key). 웹 읽기 허락 목록에 넣는 값과 같다 — 웹 가드가 개인정보 형태 검사에서 뺄 주소다(#468 리뷰). */
 	private final Set<String> searchedUrls = ConcurrentHashMap.newKeySet();
+
+	private boolean triedSearch;
+	private boolean searched;
+	private boolean read;
+
+	/** 웹 검색을 시작한다. */
+	synchronized void triedSearch() {
+		triedSearch = true;
+	}
+
+	/** 웹 검색이 됐다(0건이어도). */
+	synchronized void searched() {
+		searched = true;
+	}
+
+	/** 이 턴에 웹 검색을 시도했는가. */
+	public synchronized boolean hasTriedSearch() {
+		return triedSearch;
+	}
+
+	/** 이 턴에 한 번이라도 웹 검색이 됐는가. */
+	public synchronized boolean hasSearched() {
+		return searched;
+	}
+
+	/** 이 턴에 웹 페이지를 하나라도 읽었는가. */
+	public synchronized boolean hasRead() {
+		return read;
+	}
 
 	/** 웹 검색 결과로 받은 주소(WebTools.key로 맞춘 값)를 남긴다. 출처 기록과 따로 둔다 — 출처 상한·정리와 상관없이 모두 남긴다. */
 	void addSearchedUrl(String key) {
@@ -72,6 +103,7 @@ public class WebSources {
 	 * 다른 검색 결과로 이미 있으면 그 항목도 이 항목에 합친다 — 같은 주소가 두 번 남지 않게.
 	 */
 	synchronized void addPage(String requestedKey, String finalUrl, String title) {
+		read = true;
 		String url = shown(finalUrl);
 		if (url == null) return;
 		String pageTitle = clean(title, MAX_TITLE);

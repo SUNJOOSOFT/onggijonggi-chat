@@ -7,6 +7,7 @@ import java.net.http.HttpClient;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.boot.context.properties.bind.Bindable;
@@ -84,7 +85,22 @@ class WebToolsTest {
 		}, fetcher);
 
 		assertThat(failing.webSearch("q", new ToolContext(failing.context(List.of(), new WebSources()))))
-				.isEqualTo("웹 검색을 할 수 없다: DuckDuckGo가 자동 요청으로 보고 막았다");
+				.isEqualTo("웹 검색을 할 수 없다: DuckDuckGo가 자동 요청으로 보고 막았다." + WebTools.SEARCH_FAILED);
+	}
+
+	/** 앞의 검색이 됐으면 이미 받은 결과로 답하라고 한다. 찾을 수 없었다고 하면 받은 것까지 없던 일이 된다. */
+	@Test
+	void aLaterSearchFailureKeepsTheEarlierResults() {
+		AtomicInteger calls = new AtomicInteger();
+		WebTools flaky = new WebTools(PROPERTIES, (query, limit) -> {
+			if (calls.getAndIncrement() > 0) throw new WebToolException("DuckDuckGo가 자동 요청으로 보고 막았다");
+			return List.of(new WebSearchProvider.Result("제목", "https://a.com/", "요약"));
+		}, fetcher);
+		ToolContext context = new ToolContext(flaky.context(List.of(), new WebSources()));
+
+		assertThat(flaky.webSearch("처음", context)).contains("https://a.com/");
+		assertThat(flaky.webSearch("다음", context))
+				.isEqualTo("웹 검색을 할 수 없다: DuckDuckGo가 자동 요청으로 보고 막았다." + WebTools.LATER_SEARCH_FAILED);
 	}
 
 	@Test
@@ -161,6 +177,33 @@ class WebToolsTest {
 		empty.webFetch("https://a.com/", context);
 
 		assertThat(sources.sources()).isEmpty();
+	}
+
+	/** 0건은 검색이 된 것이고, 실패와 거절된 읽기는 아니다. 도구는 어느 쪽이든 글을 돌려준다. */
+	@Test
+	void remembersWhetherASearchOrAReadWorked() {
+		WebTools empty = new WebTools(PROPERTIES, (query, limit) -> List.of(), fetcher);
+		WebTools failing = new WebTools(PROPERTIES, (query, limit) -> {
+			throw new WebToolException("막힘");
+		}, fetcher);
+		WebSources sources = new WebSources();
+		ToolContext context = new ToolContext(empty.context(List.of("https://a.com/ 읽어줘"), sources));
+
+		failing.webSearch(" ", context);
+		failing.webFetch("https://not-allowed.example/", context);
+		assertThat(sources.hasTriedSearch()).isFalse();
+
+		failing.webSearch("실패한 검색", context);
+		assertThat(sources.hasTriedSearch()).isTrue();
+		assertThat(sources.hasSearched()).isFalse();
+		assertThat(sources.hasRead()).isFalse();
+
+		empty.webSearch("결과 없는 검색", context);
+		assertThat(sources.hasSearched()).isTrue();
+		assertThat(sources.hasRead()).isFalse();
+
+		empty.webFetch("https://a.com/", context);
+		assertThat(sources.hasRead()).isTrue();
 	}
 
 	@Test

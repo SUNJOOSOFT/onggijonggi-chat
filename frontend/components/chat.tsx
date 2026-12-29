@@ -356,6 +356,7 @@ function ChatSession({
               attachments: entry.message.attachments,
               createdAt: entry.message.createdAt,
               streaming: entry.message.streaming,
+              webNotice: entry.message.webNotice,
             }
           : {
               id: entry.failed.id,

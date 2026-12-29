@@ -23,12 +23,15 @@ const message = (role: RenderedMessage['role']): RenderedMessage =>
     attachments: [],
   }) as unknown as RenderedMessage;
 
-const render1 = (role: RenderedMessage['role']) =>
+const render1 = (
+  role: RenderedMessage['role'],
+  change: Partial<RenderedMessage> = {},
+) =>
   render(
     <TooltipProvider>
       <PreviewMessage
         chatId="c1"
-        message={message(role)}
+        message={{ ...message(role), ...change }}
         isLoading={false}
         isLastMessage={false}
         onAppendTurn={() => undefined}
@@ -161,5 +164,34 @@ describe('PreviewMessage 수정 버튼', () => {
     render1('assistant');
 
     expect(screen.queryByRole('button', { name: '메시지 수정' })).toBeNull();
+  });
+});
+
+describe('웹 검색 안내', () => {
+  it('부탁받은 웹 검색을 하지 못했거나 하지 않은 답변 아래에만 보인다', () => {
+    render1('assistant', { webNotice: 'not_searched' });
+    screen.getByText('이 답변에서는 웹 검색을 하지 않았어요.');
+    cleanup();
+    render1('assistant', { webNotice: 'failed' });
+    screen.getByText('웹 검색을 하지 못했어요.');
+    cleanup();
+    render1('assistant');
+    expect(screen.queryByText(/웹 검색을/)).toBeNull();
+  });
+
+  it('본문이 그대로인 채 끝 프레임이 안내만 실어 와도 다시 그린다', () => {
+    const view = render1('assistant');
+    view.rerender(
+      <TooltipProvider>
+        <PreviewMessage
+          chatId="c1"
+          message={{ ...message('assistant'), webNotice: 'failed' }}
+          isLoading={false}
+          isLastMessage={false}
+          onAppendTurn={() => undefined}
+        />
+      </TooltipProvider>,
+    );
+    screen.getByText('웹 검색을 하지 못했어요.');
   });
 });

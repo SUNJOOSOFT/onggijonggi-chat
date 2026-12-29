@@ -1,3 +1,4 @@
+import type { ChatAnswerFrame } from '@/lib/transport/frames';
 import { describe, expect, it } from 'vitest';
 import { parseFrame, parseFrameFromText } from './parse-frame';
 
@@ -181,6 +182,30 @@ describe('parseFrame', () => {
     expect(
       parseFrame({ ...base, groundingNotice: 'something_else' }),
     ).toBeNull();
+  });
+
+  it('webNotice는 아는 값만 지키고, 모르는 값이 와도 답변은 받는다', () => {
+    const base = {
+      type: 'chat.answer',
+      threadId: 's1',
+      msgId: 'msg-1',
+      turnId: null,
+      model: 'm',
+      seq: 1,
+      delta: '',
+      citations: [],
+      restrictedResultsOmitted: false,
+      status: 'done',
+      groundingNotice: null,
+      agent: null,
+    };
+    const webNotice = (value: unknown) =>
+      (parseFrame({ ...base, webNotice: value }) as ChatAnswerFrame).webNotice;
+    expect(webNotice('failed')).toBe('failed');
+    expect(webNotice('not_searched')).toBe('not_searched');
+    expect(webNotice(null)).toBeNull();
+    expect(webNotice('later')).toBeNull();
+    expect(parseFrame(base)).toEqual(base);
   });
 
   it('chat.answer의 status:"done"을 파싱한다', () => {
