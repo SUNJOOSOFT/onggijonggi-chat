@@ -874,7 +874,8 @@ public class ThreadWebSocketHandler implements WebSocketHandler {
 	/**
 	* 방에 등록하고 그 방의 프레임을 이 커넥션 outbound에 끼워 넣는다. 참여자 스냅샷(#26)은 방송이
 	* 아니라 이 구독의 값이라 방 버퍼 밖에서 맨 앞에 붙인다 — 클라이언트는 이것을 구독 완료로 읽는다.
-	* 그래서 방 프레임은 이것을 내보내기 전에 이미 받고 있어야 한다({@link #receiveRoom}).
+	* 그래서 방 프레임은 이것을 내보내기 전에 이미 받고 있어야 한다({@link #receiveRoom}). 명단은 받기 시작한 뒤에 다시 뜬다 —
+	* 등록할 때의 명단에는 등록하고 받기 시작하기 전에 들어온 사람이 빠지고 나간 사람이 남는다. 그 통보도 받지 못한다.
 	* presenceEnabled가 false면(DIRECT, 이슈 #162) presence 자체가 없는 방이라 스냅샷을 붙이지
 	* 않는다 — 붙이면 클라이언트가 참가자 0명짜리 presence 상태를 만들어야 하는 의미 없는 부담이 된다.
 	* 대신 구독 완료만 알리는 {@link RoomSubscribedFrame}을 붙인다(이슈 #382).
@@ -904,8 +905,9 @@ public class ThreadWebSocketHandler implements WebSocketHandler {
 				.map(frame -> frame instanceof ChatAnswerFrame answer ? answer.forRecipient(subject)
 						: frame instanceof ChatMessageFrame message ? message.forRecipient(subject) : frame),
 				ended, overflow);
-		connection.attach(roomFrames.startWith(
-				presenceEnabled ? membership.snapshot() : new RoomSubscribedFrame(threadId)));
+		connection.attach(roomFrames.startWith(presenceEnabled
+				? roomSessionRegistry.snapshotOf(threadId).orElse(membership.snapshot())
+				: new RoomSubscribedFrame(threadId)));
 		// 진행 중인 답의 지금 모습(지금까지 내용·실행 중 도구·생각 중)을 이 연결에만 보낸다(이슈 #413). 방 프레임을 받기
 		// 시작한 뒤에 읽어야 그 사이 조각을 잃지 않는다 — 겹치는 범위는 화면이 위치로 버린다.
 		threadMessageDispatcher.snapshotFor(threadId, subject).forEach(connection::send);

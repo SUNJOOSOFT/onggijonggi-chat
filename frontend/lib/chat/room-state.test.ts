@@ -203,6 +203,13 @@ describe('applyFrame - presence.snapshot', () => {
     expect(state.participants).toEqual([person('minho'), person('jiwoo')]);
   });
 
+  it('명단에 이미 있는 사람의 join이 뒤이어 와도 한 번만 두고, 흐름에 줄을 남기지 않는다', () => {
+    // 서버는 입장 통보를 받기 시작한 뒤에 명단을 뜨므로, 그 사이에 들어온 사람은 명단과 join 둘 다로 온다.
+    const state = fold([snapshot('sujin', 'minho'), join('minho')]);
+    expect(state.participants).toEqual([person('sujin'), person('minho')]);
+    expect(state.messages).toEqual([]);
+  });
+
   it('명단 뒤에 도착한 입퇴장을 이어서 반영한다', () => {
     const state = fold([
       snapshot('sujin', 'minho'),

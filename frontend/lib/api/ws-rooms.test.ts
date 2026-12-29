@@ -71,7 +71,7 @@ function hub() {
 }
 
 function listener() {
-  return { onFrame: vi.fn(), onOpenChange: vi.fn() };
+  return { onFrame: vi.fn(), onOpenChange: vi.fn(), onSubscribed: vi.fn() };
 }
 
 afterEach(() => {
@@ -125,6 +125,36 @@ describe('createRoomHub', () => {
     connection.receive('not json');
     expect(a.onFrame).toHaveBeenCalledTimes(2);
     expect(b.onFrame).toHaveBeenCalledOnce();
+  });
+
+  it('구독이 걸렸다는 답(협업방은 명단, 1:1은 room.subscribed)을 그 방 화면에 알리고, 거부는 알리지 않는다', () => {
+    const h = hub();
+    const collab = listener();
+    const secondCollab = listener();
+    const direct = listener();
+    h.subscribeRoom(ROOM_A, collab);
+    h.subscribeRoom(ROOM_A, secondCollab);
+    h.listenRoom(ROOM_B, direct).subscribe();
+    const connection = h.connections[0];
+    connection.open();
+
+    connection.receive(snapshot(ROOM_A));
+    expect(collab.onSubscribed).toHaveBeenCalledOnce();
+    expect(secondCollab.onSubscribed).toHaveBeenCalledOnce();
+    expect(collab.onFrame).toHaveBeenCalledOnce();
+    expect(direct.onSubscribed).not.toHaveBeenCalled();
+
+    connection.receive(
+      JSON.stringify({ type: 'room.subscribed', threadId: ROOM_B }),
+    );
+    expect(direct.onSubscribed).toHaveBeenCalledOnce();
+    // 방 상태에 접을 것이 없는 프레임이다.
+    expect(direct.onFrame).not.toHaveBeenCalled();
+
+    connection.receive(error(ROOM_A, 'FORBIDDEN'));
+    connection.receive(error(ROOM_B, 'NOT_SUBSCRIBED'));
+    expect(collab.onSubscribed).toHaveBeenCalledOnce();
+    expect(direct.onSubscribed).toHaveBeenCalledOnce();
   });
 
   it('서버가 구독을 잃었다고 알리면 그 방을 다시 걸고, 화면에도 그 프레임을 넘긴다', () => {

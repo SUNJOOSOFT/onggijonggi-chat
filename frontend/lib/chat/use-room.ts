@@ -361,6 +361,8 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
         ),
         ...lost,
       ]);
+      // 한 번 끊긴 것은 한 번만 가린다. 이어서 또 받는 이력은 이번 것의 뒤부터라, 이번에 있던 것도 거기에는 없다.
+      cutOffRef.current.clear();
     },
     [setUnsent],
   );
@@ -745,6 +747,19 @@ export function useRoom(threadId: string, options: UseRoomOptions): Room {
         }
         dropped = false;
         catchUp();
+      },
+      /**
+       * 구독을 보내며 받은 이력은 구독이 걸리기 전에 읽은 것일 수 있다 — 그사이 나간 말은 이력에도 실시간에도 없어, 걸린 뒤에
+       * 한 번 더 받는다. 미루지 않고 이 자리에서 받는다 — 뒤이어 온 실시간 말이 커서를 빈 곳 너머로 옮긴다.
+       *
+       * 토큰을 갱신하며 연결을 갈아 끼울 때 온 답도 가리지 않는다. 옛 연결은 갈아 끼우는 사이 연 방이나 걸리는 중이던 구독을
+       * 기다려 주지 않고 닫혀, 화면은 빠진 것이 있는지 알 수 없다.
+       *
+       * 아직 아무것도 따라잡지 않았으면 이어지는 최초 따라잡기가 구독 뒤에 읽는다. 승격 전 1:1 초안은 서버가 첫 발화를 받으며
+       * 구독시킨 것이라 빠진 것이 없다.
+       */
+      onSubscribed: () => {
+        if (promoted && latestCatchUp > 0) catchUp();
       },
     };
 
