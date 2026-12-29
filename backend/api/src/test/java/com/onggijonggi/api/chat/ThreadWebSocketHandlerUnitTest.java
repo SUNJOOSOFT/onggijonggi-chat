@@ -22,7 +22,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.ArgumentCaptor;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.reactivestreams.Subscription;
@@ -43,6 +46,7 @@ import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.Sinks;
 import reactor.core.scheduler.Schedulers;
+import reactor.test.StepVerifier;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -1580,6 +1584,173 @@ class ThreadWebSocketHandlerUnitTest {
 
 	private static java.util.function.Predicate<List<String>> seen(String marker) {
 		return frames -> frames.stream().anyMatch(frame -> frame.contains(marker));
+	}
+
+	/**
+	* 구독 완료를 내보내는 동안 방에 나간 프레임도 받는다. 화면은 구독 완료를 읽은 뒤의 프레임은 다 온다고 보므로, 여기서
+	* 빠지면 다시 받을 길이 없다. 협업방(참여자 스냅샷)과 1:1(room.subscribed)은 같은 길을 지난다.
+	*/
+	@ParameterizedTest
+	@EnumSource(ThrKind.class)
+	void aFrameSentWhileTheSubscribedNoticeGoesOutIsNotLost(ThrKind kind) {
+		UUID threadId = UUID.randomUUID();
+		RoomSessionRegistry registry = new RoomSessionRegistry(Duration.ofMillis(50));
+		Runnable leave = someoneAlreadyIn(registry, threadId, kind);
+		AtomicBoolean noticeGoingOut = new AtomicBoolean();
+
+		List<String> sent = subscribeWhile(registry, dispatcherOf(registry), threadId, kind, publisher -> Flux.from(publisher)
+				.map(WebSocketMessage::getPayloadAsText)
+				.doOnNext(ignored -> {
+					// 첫 프레임(구독 완료)을 쓰는 중에 방송이 나가는 경우다. 다 나간 것을 보고 이어 간다.
+					if (noticeGoingOut.compareAndSet(false, true)) {
+						registry.broadcastToRoom(threadId, roomMessage(threadId, "구독 완료와 겹친 말"));
+						Eventually.awaitIdle(registry, threadId);
+						registry.broadcastToRoom(threadId, roomMessage(threadId, "그다음 말"));
+					}
+				}));
+
+		assertThat(sent.get(0)).contains(subscribedNoticeOf(kind));
+		assertThat(echoes(sent)).satisfiesExactly(frame -> assertThat(frame).contains("구독 완료와 겹친 말"),
+				frame -> assertThat(frame).contains("그다음 말"));
+		leave.run();
+	}
+
+	/**
+	* 진행 중인 답의 지금 모습은 방 프레임을 받기 시작한 뒤에 읽는다 — 읽은 뒤에 나간 조각이 빠지면 답 가운데가 빈다. 내보내는 쪽이
+	* 아직 붙지 못했어도 같고, 그사이 쌓인 프레임보다 구독 완료가 먼저 나간다.
+	*/
+	@ParameterizedTest
+	@EnumSource(ThrKind.class)
+	void readsTheRunningAnswerOnlyAfterRoomFramesAreBeingReceived(ThrKind kind) {
+		UUID threadId = UUID.randomUUID();
+		RoomSessionRegistry registry = new RoomSessionRegistry(Duration.ofMillis(50));
+		Runnable leave = someoneAlreadyIn(registry, threadId, kind);
+		CountDownLatch read = new CountDownLatch(1);
+		ThreadMessageDispatcher dispatcher = mock(ThreadMessageDispatcher.class);
+		when(dispatcher.snapshotFor(eq(threadId), any())).thenAnswer(invocation -> {
+			registry.broadcastToRoom(threadId, roomMessage(threadId, "읽는 동안 나간 말"));
+			Eventually.awaitIdle(registry, threadId);
+			read.countDown();
+			return List.of();
+		});
+
+		List<String> sent = subscribeWhile(registry, dispatcher, threadId, kind, publisher -> Mono.fromCallable(
+						() -> read.await(5, TimeUnit.SECONDS))
+				.subscribeOn(Schedulers.boundedElastic())
+				.thenMany(publisher)
+				.map(WebSocketMessage::getPayloadAsText));
+
+		assertThat(sent.get(0)).contains(subscribedNoticeOf(kind));
+		assertThat(echoes(sent)).singleElement().asString().contains("읽는 동안 나간 말");
+		leave.run();
+	}
+
+	/** 내보내는 쪽에 붙지 못한 채 닫힌 연결도 방에서 빠진다. 남으면 그 버퍼에 방의 말이 계속 쌓인다. */
+	@Test
+	void stopsReceivingTheRoomWhenTheSubscriptionEndsBeforeOutboundAttaches() {
+		Sinks.Many<WsFrame> room = Sinks.many().multicast().directBestEffort();
+		Sinks.One<Void> left = Sinks.one();
+		ThreadWebSocketHandler.receiveRoom(room.asFlux(), left.asMono(), Sinks.one());
+		assertThat(room.currentSubscriberCount()).isOne();
+
+		left.tryEmitEmpty();
+
+		assertThat(room.currentSubscriberCount()).isZero();
+	}
+
+	/** 구독이 끝나면(강퇴·해지) 이미 쌓인 방의 말도 더 내보내지 않는다. */
+	@Test
+	void dropsWaitingRoomFramesWhenTheSubscriptionEnds() {
+		UUID threadId = UUID.randomUUID();
+		Sinks.Many<WsFrame> room = Sinks.many().multicast().directBestEffort();
+		Sinks.One<Void> kicked = Sinks.one();
+
+		StepVerifier.create(ThreadWebSocketHandler.receiveRoom(room.asFlux(), kicked.asMono(), Sinks.one()), 1)
+				.then(() -> List.of("첫째", "둘째", "셋째").forEach(content -> room.tryEmitNext(roomMessage(threadId, content))))
+				.expectNextCount(1)
+				.then(kicked::tryEmitEmpty)
+				.thenRequest(10)
+				.verifyComplete();
+	}
+
+	/** 내보내는 쪽이 붙기 전에 버퍼가 차도 알린다. 모르면 화면은 빠진 말이 있는 줄 모른다. */
+	@Test
+	void tellsAboutOverflowEvenBeforeOutboundAttaches() {
+		Sinks.Many<WsFrame> room = Sinks.many().multicast().directBestEffort();
+		AtomicBoolean overflowed = new AtomicBoolean();
+		Sinks.One<Void> overflow = Sinks.one();
+		overflow.asMono().doOnSuccess(ignored -> overflowed.set(true)).subscribe();
+		ThreadWebSocketHandler.receiveRoom(room.asFlux(), Mono.never(), overflow);
+
+		for (int i = 0; i < 256; i++) room.tryEmitNext(roomMessage(UUID.randomUUID(), "말"));
+		assertThat(overflowed).isFalse();
+		room.tryEmitNext(roomMessage(UUID.randomUUID(), "넘친 말"));
+
+		assertThat(overflowed).isTrue();
+	}
+
+	/** 방에 먼저 와 듣고 있는 사람. 아무도 듣지 않는 방은 sink가 첫 프레임을 남겨 두어 빠진 것이 드러나지 않는다. */
+	private static Runnable someoneAlreadyIn(RoomSessionRegistry registry, UUID threadId, ThrKind kind) {
+		UUID connectionId = UUID.randomUUID();
+		PresenceParticipant someone = new PresenceParticipant("already-in", "먼저 온 사람");
+		reactor.core.Disposable listening = registry.join(threadId, connectionId, someone, kind == ThrKind.COLLAB)
+				.frames().subscribe();
+		return () -> {
+			listening.dispose();
+			registry.leave(threadId, connectionId, someone);
+		};
+	}
+
+	/** 방 하나를 구독하고, writing이 내보낸 프레임이 잠잠해질 때까지 모은다. */
+	private static List<String> subscribeWhile(RoomSessionRegistry registry, ThreadMessageDispatcher dispatcher,
+			UUID threadId, ThrKind kind,
+			Function<org.reactivestreams.Publisher<WebSocketMessage>, Flux<String>> writing) {
+		var provisioning = mock(com.onggijonggi.api.auth.UserIdentityService.class);
+		when(provisioning.resolveOrProvision("newcomer")).thenReturn(Mono.just(UUID.randomUUID()));
+		ThreadMembershipService membership = admittingMembership();
+		when(membership.kindOf(any())).thenReturn(Mono.just(Optional.of(kind)));
+		HandshakeInfo handshakeInfo = mock(HandshakeInfo.class);
+		when(handshakeInfo.getPrincipal()).thenReturn(Mono.just((Principal) () -> "newcomer"));
+		WebSocketSession session = mock(WebSocketSession.class);
+		when(session.getHandshakeInfo()).thenReturn(handshakeInfo);
+		stubTextMessages(session);
+		when(session.receive()).thenReturn(Flux.just(inboundText(WsTestExchange.subscribeFrame(threadId)))
+				.concatWith(Flux.never()));
+		List<String> sent = new CopyOnWriteArrayList<>();
+		when(session.send(any())).thenAnswer(invocation -> writing.apply(invocation.getArgument(0))
+				.doOnNext(sent::add).then());
+		when(session.close(any(CloseStatus.class))).thenReturn(Mono.empty());
+
+		var handling = new ThreadWebSocketHandler(new JsonMapper(), registry, dispatcher,
+				new CollabAuthorizationRevoker(registry, dispatcher), provisioning, membership,
+				mock(DirectChatTurnService.class), noRanks(), mock(MsgFileService.class), mock(MsgAskService.class),
+				mock(MsgHandoffService.class), Clock.systemUTC(), WINDOW_SECONDS, MESSAGES_PER_WINDOW)
+				.handle(session).subscribe();
+		try {
+			Eventually.eventually(() -> assertThat(sent).isNotEmpty());
+			Eventually.awaitIdle(registry, threadId);
+			// 뒤이은 표시가 도착하면 그 앞에 나간 것은 다 온 것이다 — 빠진 것을 시간으로 기다려 확인하지 않는다.
+			registry.broadcastToRoom(threadId, new ErrorFrame(threadId, "MARK", "끝", "trace"));
+			Eventually.eventually(() -> assertThat(sent).anyMatch(frame -> frame.contains("\"MARK\"")));
+			return List.copyOf(sent);
+		} finally {
+			handling.dispose();
+		}
+	}
+
+	private static String subscribedNoticeOf(ThrKind kind) {
+		return kind == ThrKind.COLLAB ? "\"type\":\"presence.snapshot\"" : "\"type\":\"room.subscribed\"";
+	}
+
+	private static ChatMessageFrame roomMessage(UUID threadId, String content) {
+		return new ChatMessageFrame(threadId, UUID.randomUUID(), null, null, 0L, "already-in", "먼저 온 사람", content,
+				List.of());
+	}
+
+	private static ThreadMessageDispatcher dispatcherOf(RoomSessionRegistry registry) {
+		return new ThreadMessageDispatcher(registry, mock(LlmChatStreamService.class), mock(MsgPersistenceService.class),
+				noOpDocumentSearch(), new ObjectMapper(), "test-model", Duration.ofSeconds(120), 20, 20,
+				Schedulers.parallel());
 	}
 
 	/**
