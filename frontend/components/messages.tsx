@@ -32,6 +32,8 @@ interface MessagesProps {
   /** 전송 실패한 메시지를 보내지 않고 지운다. */
   onDiscardFailedMessage: (messageId: string) => void;
   onAppendTurn: (content: string) => void;
+  /** "답변 다시 생성"을 누른 답변의 id. 어느 질문을 어떻게 다시 물을지는 대화 전체를 아는 쪽이 정한다(이슈 #572). */
+  onRegenerate: (answerId: string) => void;
   /** AI가 지금 실행 중인 도구의 문구(이슈 #397). 없으면 null. */
   activityLabel?: string | null;
   /** 진입 이력 조회가 실패해 화면이 비어 있는 상태(이슈 #442). 환영 문구 대신 불러오지 못했다고 알린다. */
@@ -65,7 +67,7 @@ function DividerBefore({
   return label === null ? null : <DateDivider label={label} />;
 }
 
-/** 마지막 메시지가 user이고 아직 로딩 중이면 ThinkingMessage로 대기 상태를 보여준다. */
+/** 아직 로딩 중이고 마지막 메시지가 흐르는 답변이 아니면 ThinkingMessage로 대기 상태를 보여준다. */
 function PureMessages({
   chatId,
   isLoading,
@@ -76,6 +78,7 @@ function PureMessages({
   onResendFailedMessage,
   onDiscardFailedMessage,
   onAppendTurn,
+  onRegenerate,
   activityLabel = null,
   historyFailed = false,
   historyPending = false,
@@ -102,6 +105,10 @@ function PureMessages({
     }
     prevIsLoadingRef.current = isLoading;
   }, [isLoading]);
+
+  const last = messages.at(-1);
+  // 다시 물은 질문(이슈 #572)은 새 답변이 오기 전까지 마지막 줄이 이미 끝난 답변이다 — 앞의 실패한 답변이나, 그 뒤에 물은 질문의 답변.
+  const awaitingAnswer = isLoading && last !== undefined && !last.streaming;
 
   return (
     <div
@@ -150,40 +157,29 @@ function PureMessages({
           <PreviewMessage
             chatId={chatId}
             message={message}
-            isLoading={isLoading && messages.length - 1 === index}
-            isLastMessage={messages.length - 1 === index}
+            // 끝난 답변은 아래에서 새 답변을 기다려도 흐르는 중으로 그리지 않는다 — 접어 둔 답변이 펼쳐지고 버튼이 사라진다.
+            isLoading={
+              isLoading &&
+              message === last &&
+              (message.role === 'user' || message.streaming === true)
+            }
+            isLastMessage={message === last && !awaitingAnswer}
             citations={citationsByMessageId[message.id]}
             terminalStatus={terminalStatusByMessageId[message.id]}
             failed={failedMessageIds.includes(message.id)}
             onResend={() => onResendFailedMessage(message.id)}
             onDiscard={() => onDiscardFailedMessage(message.id)}
             onAppendTurn={onAppendTurn}
-            regenerateContent={
-              message.role === 'assistant'
-                ? messages
-                    .slice(0, index)
-                    .reverse()
-                    .find(
-                      (candidate) =>
-                        candidate.role === 'user' && !candidate.unsent,
-                    )?.content
-                : undefined
-            }
+            onRegenerate={() => onRegenerate(message.id)}
           />
         </Fragment>
       ))}
 
       {/* 답변이 아직 없으면 "생각 중" 자리에, 흐르는 답변이 있으면 그 아래에 도구 실행 중 문구를 보인다(이슈 #397). */}
-      {isLoading &&
-        messages.length > 0 &&
-        messages[messages.length - 1].role === 'user' && (
-          <ThinkingMessage label={activityLabel} />
-        )}
-      {activityLabel &&
-        messages.length > 0 &&
-        messages[messages.length - 1].role === 'assistant' && (
-          <ActivityLine label={activityLabel} className="px-7" />
-        )}
+      {awaitingAnswer && <ThinkingMessage label={activityLabel} />}
+      {activityLabel && last?.streaming && (
+        <ActivityLine label={activityLabel} className="px-7" />
+      )}
 
       <ScrollToBottomButton
         visible={away}

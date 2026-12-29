@@ -7,7 +7,7 @@
  그 타입을 받는 것만으로 화면이 특정 SDK에 묶여 있었다.
 
  방 상태의 RoomMessage(room-state.ts)와 따로 두는 이유는 역할이 달라서다 — 그쪽은 프레임을
- 접어 둔 도메인 상태(seq·streaming·turnId·citations까지 든다)이고, 이쪽은 "한 줄을 그리는 데
+ 접어 둔 도메인 상태(seq·turnId·citations까지 든다)이고, 이쪽은 "한 줄을 그리는 데
  필요한 것"이다. 사람과 AI를 RoomMessage는 보낸 사람 유무로, 이쪽은 role로 가른다.
  *********************************************************/
 
@@ -21,6 +21,8 @@ export interface RenderedMessage {
   attachments: MessageAttachment[];
   /** 서버가 저장한 생성 시각(ISO-8601). 모르면(전송 실패한 로컬 메시지 등) null·생략(이슈 #417). */
   createdAt?: string | null;
-  /** 서버가 받지 못해 방에는 없는 질문이다(이슈 #564). 답변을 다시 만들 때 그 답변의 질문으로 세지 않는다. */
+  /** 서버가 받지 못해 방에는 없는 질문이다(이슈 #564). 실패한 답변을 다시 물을 때 그 답변의 질문으로 세지 않는다. */
   unsent?: boolean;
+  /** 아직 흐르는 중인 AI 답변이다. */
+  streaming?: boolean;
 }
