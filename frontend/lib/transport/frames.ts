@@ -66,7 +66,8 @@ export interface ChatAnswerFrame {
   /** 받는 사람이 이 턴을 요청한 사람인지(이슈 #413). 돌아온 요청자에게 중지 버튼을 띄운다. 모르면 null이다. */
   mine?: boolean | null;
   /** 이 답변이 응한 사람 메시지의 id(이슈 #486). 화면이 그 메시지에 "AI 질의됨" 칩을 단다. 멘션을 붙여 보낸 메시지와
-   * 나중에 그대로 물은 메시지가 같다. 옛 서버나 응한 메시지를 모르는 답변은 null·생략이다. */
+   * 나중에 그대로 물은 메시지가 같다. 1:1 화면은 이 값으로 답변의 질문을 찾는다(이슈 #572). 옛 서버나 응한 메시지를 모르는
+   * 답변은 null·생략이다. */
   askedMsgId?: string | null;
   /** 이 답변 메시지의 생성 시각(ISO-8601, 이슈 #417). 같은 턴의 프레임은 모두 같은 값을 달고, 이력(MsgItem.createdAt)과 같은
    * 시각이다. 1:1·재전송 메아리처럼 서버가 모르는 프레임과 옛 서버는 보내지 않는다. */
@@ -79,6 +80,9 @@ export interface ChatAnswerFrame {
   skillDraft?: SkillDraft | null;
   /** 스킬을 만들어 달라는 부탁에 답했는데 만든 초안이 없다(이슈 #540). 끝 프레임에만 true다. 옛 서버는 보내지 않는다. */
   nothingDrafted?: boolean;
+  /** 웹에서 찾아 달라는 부탁에 답했는데 찾지 못했거나(failed) 찾지 않았다(not_searched). 끝 프레임에만 실리고, 없으면 null이다. 옛 서버는
+   * 보내지 않는다. */
+  webNotice?: 'failed' | 'not_searched' | null;
 }
 
 /** 답변이 만든 스킬 초안(백엔드 SkillDraftView, 이슈 #540). 이력(MsgItem.skillDraft)과 모양이 같다. */
@@ -329,8 +333,8 @@ export interface ChatQueuedFrame {
   /** 부른 역할 에이전트. `@AI`거나 1:1이면 null이다(이슈 #551). 옛 서버는 보내지 않는다. */
   agent?: ChatAnswerFrame['agent'];
   /**
-   * 이 턴이 답할 메시지의 id. 1:1이거나, 서버가 처리하기 전에 방이 닫힌 `@AI` 메시지면 null이다(이슈 #551·#556). 옛
-   * 서버는 보내지 않는다.
+   * 이 턴이 답할 메시지의 id. 서버가 처리하기 전에 방이 닫힌 `@AI` 메시지면 null이다(이슈 #551·#556). 옛 서버는 보내지
+   * 않는다.
    */
   askedMsgId?: string | null;
 }

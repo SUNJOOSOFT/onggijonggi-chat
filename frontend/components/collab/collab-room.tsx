@@ -53,6 +53,7 @@ import { OlderHistoryBar } from '@/components/older-history-bar';
 import { SidebarToggle } from '@/components/sidebar-toggle';
 import { ThemeToggle } from '@/components/theme-toggle';
 import { TerminalStatusNote } from '@/components/terminal-status-note';
+import { WebNoticeNote } from '@/components/web-notice-note';
 import {
   ScrollToBottomButton,
   useNewCountWhileAway,
@@ -332,6 +333,7 @@ function MessageRow({
                 이 답변에서 만든 스킬 초안은 없어요.
               </p>
             )}
+            <WebNoticeNote notice={message.webNotice} />
           </>
         ) : (
           <>

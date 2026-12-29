@@ -588,7 +588,9 @@ public class ThreadWebSocketHandler implements WebSocketHandler {
 							threadMessageDispatcher.resolveModelId(inbound.model()), stored.agentSeq(), "",
 							msg.map(m -> Citation.fromSrcJson(objectMapper, m.getSrcJson())).orElse(List.of()), false,
 							ChatAnswerStatus.DONE, null, null, null, msg.map(Msg::getContent).orElse(""), true, null,
-							stored.humanMessageId(), null), connection, actor, inbound, files, stored));
+							stored.humanMessageId(), null, List.of(), false, null, false,
+							msg.map(m -> AnswerTrace.webNotice(objectMapper, m.getPylJson())).orElse(null)),
+							connection, actor, inbound, files, stored));
 			case CANCELLED -> Mono.just(answerAfterEcho(new ChatAnswerFrame(threadId, stored.agentMessageId(),
 					inbound.turnId(), threadMessageDispatcher.resolveModelId(inbound.model()), stored.agentSeq(), "",
 					List.of(), false, ChatAnswerStatus.CANCELLED, null, null, null, null, null, null,
@@ -621,8 +623,7 @@ public class ThreadWebSocketHandler implements WebSocketHandler {
 				.flatMap(stored -> stored.replay()
 						? answerDirectReplay(threadId, connection, actor, inbound, files, traceId, stored,
 								false, reprepares + 1)
-						: dispatchDirect(threadId, connection, actor, inbound, files, traceId, stored))
-				.onErrorResume(error -> reportDirectReserveFailure(threadId, inbound, traceId, error));
+						: dispatchDirect(threadId, connection, actor, inbound, files, traceId, stored));
 	}
 
 	/**

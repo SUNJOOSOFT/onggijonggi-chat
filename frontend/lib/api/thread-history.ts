@@ -5,6 +5,7 @@
  *********************************************************/
 
 import type {
+  ChatAnswerFrame,
   HandoffRef,
   MessageAttachment,
   SavedMemory,
@@ -40,7 +41,8 @@ export interface ThreadMessageItem {
   attachments: MessageAttachment[];
   /** 협업방에서 내가 AI 멘션 없이 올렸고 아직 AI에 묻지 않아 지금 그대로 물을 수 있으면 true(이슈 #486). 서버가 요청한 사람 몫으로 채운다. */
   askable?: boolean;
-  /** AI 답변이 "나중에 그대로 물어서" 생긴 것이면 그때 물은 사람 메시지의 id(이슈 #486). 아니면 null이고, 옛 응답은 생략된다. */
+  /** AI 답변이 응한 사람 메시지의 id(이슈 #486). WS chat.answer의 같은 필드와 짝이다. 응한 메시지를 모르는 답변과 사람 메시지는
+   * null이고, 옛 응답은 생략된다. */
   askedMsgId?: string | null;
   /** HUMAN 메시지가 이어서 묻는 앞 답변(이슈 #547). WS chat.message의 같은 필드와 짝이다. 없으면 null이고, 옛 서버의 응답에는 칸이 없다. */
   handoff?: HandoffRef | null;
@@ -81,6 +83,8 @@ export interface ThreadMessageItem {
   skillDraft?: SkillDraft | null;
   /** 스킬을 만들어 달라는 부탁에 답했는데 만든 초안이 없으면 true(이슈 #540). 옛 서버의 응답에는 칸이 없다. */
   nothingDrafted?: boolean;
+  /** 웹에서 찾아 달라는 부탁에 답했는데 찾지 못했거나 찾지 않았으면 그 안내. 옛 서버의 응답에는 칸이 없다. */
+  webNotice?: ChatAnswerFrame['webNotice'];
 }
 
 export async function fetchThreadMessages(

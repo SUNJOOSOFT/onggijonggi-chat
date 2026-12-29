@@ -117,5 +117,6 @@
     "label" : "품의 확인",
     "waiting" : true
   },
-  "nothingDrafted" : false
+  "nothingDrafted" : false,
+  "webNotice" : null
 }

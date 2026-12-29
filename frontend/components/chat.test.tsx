@@ -26,7 +26,12 @@ vi.mock('@/lib/chat/use-room', () => ({
   useRoom: (_id: string, options: typeof mocks.roomOptions) => {
     mocks.roomOptions = options;
     return {
-      state: { messages: mocks.messages, error: null, notices: [] },
+      state: {
+        messages: mocks.messages,
+        error: null,
+        notices: [],
+        pendingAnswers: {},
+      },
       connection: 'open',
       caughtUp: true,
       send: mocks.send,
@@ -67,7 +72,7 @@ vi.mock('./messages', () => ({
     onResendFailedMessage,
     onDiscardFailedMessage,
   }: {
-    messages: Array<{ id: string; content: string }>;
+    messages: Array<{ id: string; content: string; webNotice?: string }>;
     citationsByMessageId: Record<string, { citations?: unknown[] }>;
     failedMessageIds: string[];
     onResendFailedMessage: (id: string) => void;
@@ -79,6 +84,7 @@ vi.mock('./messages', () => ({
           {message.content}
           {citationsByMessageId[message.id] &&
             ` 근거 ${citationsByMessageId[message.id].citations?.length}건`}
+          {message.webNotice && ` 웹 ${message.webNotice}`}
           {failedMessageIds.includes(message.id) && (
             <button
               type="button"
@@ -223,6 +229,66 @@ it('근거를 부른 질문(패널)과 답변 자신(보안 등급, 이슈 #544)
   mocks.messages = mocks.messages.slice(1);
   render(<Chat {...props} />);
   expect(screen.getByText('답변 근거 1건')).toBeTruthy();
+});
+
+it('다시 물은 질문의 근거는 사이에 물은 질문이 아니라 제 질문에, 마지막 답변의 것만 건다(이슈 #572)', () => {
+  const question = (id: string) => ({
+    id,
+    from: 'owner',
+    content: id,
+    attachments: [],
+  });
+  const answer = (id: string, askedMsgId: string, found: number) => ({
+    id,
+    from: null,
+    askedMsgId,
+    content: id,
+    attachments: [],
+    citations: Array.from({ length: found }, (_, index) => ({
+      docId: `${id}-${index}`,
+      title: '규정',
+      snippet: '',
+      score: 1,
+    })),
+    groundingNotice: null,
+  });
+  // 실패한 답변도 실패하기 전에 찾은 근거를 들고 있을 수 있다.
+  const failed = { ...answer('실패', '앞 질문', 3), terminalStatus: 'failed' };
+  mocks.messages = [
+    question('앞 질문'),
+    failed,
+    question('뒤 질문'),
+    answer('뒤 답변', '뒤 질문', 2),
+    answer('다시 받은 답변', '앞 질문', 1),
+  ];
+  const { rerender } = render(<Chat {...props} />);
+  expect(screen.getByText('앞 질문 근거 1건')).toBeTruthy();
+  expect(screen.getByText('뒤 질문 근거 2건')).toBeTruthy();
+
+  mocks.messages = [
+    ...mocks.messages.slice(0, -1),
+    answer('근거 없는 답변', '앞 질문', 0),
+  ];
+  rerender(<Chat {...props} />);
+  expect(screen.getByText('앞 질문')).toBeTruthy();
+  expect(screen.getByText('뒤 질문 근거 2건')).toBeTruthy();
+});
+
+it('부탁받은 웹 검색을 하지 않았다는 값을 그 답변에 넘긴다', () => {
+  mocks.messages = [
+    { id: 'q', from: 'owner', content: '질문', attachments: [] },
+    {
+      id: 'a',
+      from: null,
+      content: '답변',
+      attachments: [],
+      citations: [],
+      groundingNotice: null,
+      webNotice: 'not_searched',
+    },
+  ];
+  render(<Chat {...props} />);
+  expect(screen.getByText('답변 웹 not_searched')).toBeTruthy();
 });
 
 describe('이력을 못 읽었을 때의 토스트(이슈 #442)', () => {
