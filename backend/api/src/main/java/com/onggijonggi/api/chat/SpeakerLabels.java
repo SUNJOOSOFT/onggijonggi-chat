@@ -87,6 +87,9 @@ record SpeakerLabels(ZoneId zone, Instant now) {
 	}
 
 	private static String saved(MemoryView memory) {
+		// 문장은 다른 전문가의 기억이라 적지 않는다.
+		if (memory.share() && memory.status().equals("CONFIRMED")) return "(다른 전문가의 기억을 함께 쓰기로 함)";
+		if (memory.share() && memory.status().equals("CANDIDATE")) return "(다른 전문가의 기억을 함께 쓰게 해 달라고 승인 요청함)";
 		// 취소·반려·만료된 문장은 다시 보이지 않는다 — 맞는 사실로 읽힐 수 있다.
 		String state = switch (memory.status()) {
 			case "CONFIRMED" -> "확정";

@@ -114,6 +114,7 @@
     "status" : "CONFIRMED",
     "secret" : true,
     "cancellable" : true,
+    "share" : false,
     "agent" : "fin"
   } ],
   "nothingSaved" : false,
@@ -126,5 +127,19 @@
   "nothingDrafted" : false,
   "webNotice" : null,
   "stoppedSecret" : false,
-  "minutes" : false
+  "minutes" : false,
+  "memoryChoices" : [ {
+    "ordinal" : 1,
+    "fact" : "교육비 한도는 60만 원이다",
+    "mark" : "law",
+    "memories" : [ {
+      "id" : "55555555-5555-4555-8555-555555555555",
+      "fact" : "교육비 한도는 50만 원이다",
+      "agents" : [ "fin" ],
+      "savedOn" : "2026-07-02",
+      "together" : [ "fin", "law" ]
+    } ],
+    "shared" : false,
+    "choosable" : true
+  } ]
 }

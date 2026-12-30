@@ -2540,6 +2540,32 @@ describe('memories — 답변이 저장한 기억(이슈 #541)', () => {
     expect(chats(missedEnd)[0].nothingSaved).toBe(true);
   });
 
+  it('비슷한 기억을 고를 것도 끝 프레임과 이력에서 읽고, 이미 고른 것을 늦은 끝 프레임이 되돌리지 않는다(이슈 #617)', () => {
+    const choice = {
+      ordinal: 1,
+      fact: '교육비 한도는 60만 원이다',
+      mark: 'law',
+      memories: [],
+      shared: false,
+      choosable: true,
+    };
+    const ended = { ...end('done'), memories: [], memoryChoices: [choice] };
+    // 글자 없이 끝난 답이어도 고를 것은 보인다.
+    for (const frames of [[answer('답', 'streaming'), ended], [ended]])
+      expect(chats(fold(frames))[0].memoryChoices).toEqual([choice]);
+
+    const missedEnd = applyHistory(fold([answer('답', 'streaming')]), [
+      { ...history([]), memoryChoices: [choice] },
+    ]);
+    expect(chats(missedEnd)[0].memoryChoices).toEqual([choice]);
+
+    const chosen = applyHistory(initialRoomState, [
+      { ...history([]), memoryChoices: [] },
+    ]);
+    expect(chats(chosen)[0].memoryChoices).toEqual([]);
+    expect(chats(applyFrame(chosen, ended))[0].memoryChoices).toEqual([]);
+  });
+
   it('이력이 이미 담은 취소를 늦게 온 끝 프레임이 되돌리지 않는다', () => {
     const opened = applyHistory(initialRoomState, [history([cancelled])]);
     expect(chats(applyFrame(opened, end('done')))[0].memories).toEqual([

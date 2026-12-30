@@ -107,7 +107,7 @@ class KnowledgeMemoryHttpTest {
 		String item = """
 				{"id":"%s","nodeId":"%s","nodeName":"재무팀","nodeActive":true,"agents":["fin"],"fact":"품의 기준은 500만 원이다","status":"CANDIDATE",
 				"usable":false,"reason":null,"userId":"%s","userName":"황정민 대리","createdAt":"2026-12-28T01:00:00Z","approvedAt":null,"startsAt":"2026-12-28T01:00:00Z",
-				"endsAt":null,"expiresAt":"2026-12-28T01:00:00Z","expiring":true,"replaces":true,"previousFact":"옛 기준","previousNodeId":null,"together":["fin","law"],"revives":false,"uses":2,
+				"endsAt":null,"expiresAt":"2026-12-28T01:00:00Z","expiring":true,"replaces":true,"previousFact":"옛 기준","previousNodeId":null,"together":["fin","law"],"share":false,"revives":false,"uses":2,
 				"lastUsedAt":null,"grade":"SECRET"}""".formatted(memory, node, saver);
 		when(reads.confirmed("acme", node)).thenReturn(List.of(item()));
 		when(reads.stale("acme")).thenReturn(List.of(item()));
@@ -218,7 +218,7 @@ class KnowledgeMemoryHttpTest {
 
 	private KnowledgeMemoriesView.Item item() {
 		return new KnowledgeMemoriesView.Item(memory, node, "재무팀", true, List.of("fin"), "품의 기준은 500만 원이다", "CANDIDATE", false, null, saver, null, now, null, now,
-				null, now, true, true, "옛 기준", null, List.of("fin", "law"), false, 2, null, Grade.SECRET);
+				null, now, true, true, "옛 기준", null, List.of("fin", "law"), false, false, 2, null, Grade.SECRET);
 	}
 
 	private RestTestClient.ResponseSpec get(String path) {

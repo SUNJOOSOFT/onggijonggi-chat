@@ -8,6 +8,7 @@ import { bffUrl } from './config';
 import { friendlyMessageForCode, parseErrorEnvelope } from './errors';
 import { authFetch } from './http';
 import type { KnowledgeMark } from './knowledge';
+import type { SavedMemory } from '@/lib/transport/frames';
 
 /** 기억이 나온 방. 볼 수 없는 방이면 제목과 id가 오지 않는다. */
 export interface MemorySource {
@@ -85,6 +86,8 @@ export interface MemoryRequest {
   expiresOn: string | null;
   /** 승인되면 지금 쓰이는 이전 기억을 대체한다. 그 기억을 쓰던 전문가는 이어서 쓴다. */
   replaces: boolean;
+  /** 있던 기억을 함께 쓰게 해 달라는 요청이다. agents는 더할 전문가다. */
+  share: boolean;
 }
 
 /** 내가 이 방에서 남긴 이의 요청. */
@@ -169,6 +172,52 @@ export async function objectToThreadMemory(
   );
 }
 
+/** 있던 기억을 함께 쓰거나(SHARE), 새 문장으로 바꾸거나(REPLACE), 따로 남긴다(KEEP). */
+export type MemoryChoiceKind = 'SHARE' | 'REPLACE' | 'KEEP';
+
+/**
+ * 비슷한 기억을 어떻게 할지 고른 것을 보낸다. memoryId는 고른 기억이고, 따로 남기면 null이다. 새로 생긴 기억이나 요청을 돌려주고, 바로 함께
+ * 쓰게 됐으면 null이다. 답변이 막 끝나 아직 저장되는 중이면 두 번까지 다시 보낸다. 같은 것을 다시 보내도 한 번만 된다.
+ */
+export async function chooseMemory(
+  threadId: string,
+  messageId: string,
+  choice: {
+    ordinal: number;
+    choice: MemoryChoiceKind;
+    memoryId: string | null;
+  },
+): Promise<SavedMemory | null> {
+  for (let retries = 2; ; retries--) {
+    try {
+      const response = await request(
+        `/api/threads/${encodeURIComponent(threadId)}/messages/${encodeURIComponent(messageId)}/memory-choice`,
+        post(choice),
+        CHANGE_FAILED,
+      );
+      return ((await response.json()) as { memory: SavedMemory | null }).memory;
+    } catch (cause) {
+      if (
+        retries === 0 ||
+        !(cause instanceof MemoryRequestError) ||
+        cause.code !== 'MEMORY_ANSWER_PENDING'
+      )
+        throw cause;
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+    }
+  }
+}
+
+/** 서버가 거절했다. code는 서버가 준 오류 코드다. */
+class MemoryRequestError extends Error {
+  constructor(
+    message: string,
+    readonly code?: string,
+  ) {
+    super(message);
+  }
+}
+
 const CHANGE_FAILED =
   '반영됐는지 확인하지 못했어요. 잠시 후 다시 시도해 주세요.';
 
@@ -202,7 +251,8 @@ async function request(
   if (response.ok) return response;
   if (response.status === 403 && forbidden) throw new Error(forbidden);
   const envelope = parseErrorEnvelope(await response.text().catch(() => ''));
-  throw new Error(
+  throw new MemoryRequestError(
     envelope?.code ? friendlyMessageForCode(envelope.code) : failed,
+    envelope?.code,
   );
 }

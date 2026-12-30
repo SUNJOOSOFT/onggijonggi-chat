@@ -4,9 +4,9 @@ import com.onggijonggi.api.auth.CurrentActor;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.time.format.DateTimeParseException;
-import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
@@ -14,6 +14,7 @@ import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.tool.annotation.Tool;
@@ -63,6 +64,9 @@ public class SaveMemoryTool {
 	private final Map<UUID, String> shown = new HashMap<>();
 	/** 끝 프레임을 만드는 스레드가 도구가 도는 동안에도 읽는다. */
 	private volatile List<MemoryView> saved = List.of();
+	/** 다른 전문가에게 비슷한 기억이 있어 사람에게 고르게 한 것(#617)과 그 화면 모양. saved처럼 다른 스레드가 읽는다. */
+	private volatile List<MemoryChoice> choices = List.of();
+	private volatile List<MemoryChoiceView> choiceViews = List.of();
 
 	SaveMemoryTool(ThreadMemoryService memories, UUID thread, CurrentActor actor, UUID originMsg, UUID answerMsg, Agent called,
 			BooleanSupplier ended, UnaryOperator<String> withoutMarks, Consumer<List<ThreadMemoryService.Similar>> onSimilar,
@@ -82,6 +86,14 @@ public class SaveMemoryTool {
 	/** 이 턴에 저장한 기억. 저장한 순서다. */
 	List<MemoryView> saved() {
 		return saved;
+	}
+
+	List<MemoryChoice> choices() {
+		return choices;
+	}
+
+	List<MemoryChoiceView> choiceViews() {
+		return choiceViews;
 	}
 
 	@Tool(name = NAME, description = "정정이나 결정을 이 방의 워크스페이스 기억으로 저장해 다른 방의 답변에도 쓰이게 한다. "
@@ -123,8 +135,7 @@ public class SaveMemoryTool {
 		String fact = ThreadMemoryService.clean(text);
 		MemoryView before = savedByFact.get(fact);
 		if (before != null) return message(before, true);
-		if (saved.size() >= MAX_PER_TURN)
-			return NOT_SAVED + "한 번에 " + MAX_PER_TURN + "개까지만 저장합니다. 나머지는 따로 부탁해 달라고 알립니다.";
+		if (saved.size() >= MAX_PER_TURN) return tooMany();
 		if (askedEarlier == null) askedEarlier = memories.takeAsked(thread);
 		if (asked && (replaces != null ? !askedEarlier(replaces) : keepBoth))
 			return NOT_SAVED + "비슷한 기억을 어떻게 할지 사용자가 아직 답하지 않았습니다. 먼저 사용자에게 묻고 다음 메시지를 기다립니다.";
@@ -133,6 +144,9 @@ public class SaveMemoryTool {
 		ThreadMemoryService.Outcome outcome = memories.save(new ThreadMemoryService.Save(thread, actor, key, originMsg, answerMsg, called, common,
 				fact, validFrom, replaces, keepBoth && !askedEarlier.isEmpty(), askedEarlier::containsKey, ended, inherited));
 		if (outcome.saved() == null) {
+			List<ThreadMemoryService.Similar> hidden = outcome.similar().stream().filter(ThreadMemoryService.Similar::hidden).toList();
+			if (!hidden.isEmpty()) return offer(new MemoryChoice(ordinal, fact, common || called == null ? ThreadMemoryService.COMMON : called.key(), validFrom,
+					outcome.similar().stream().map(ThreadMemoryService.Similar::id).toList()), outcome.similar(), hidden);
 			onSimilar.accept(outcome.similar());
 			List<ThreadMemoryService.Similar> replaceable = outcome.similar().stream().filter(memory -> !memory.waiting()).toList();
 			boolean answered = !replaceable.isEmpty() && replaceable.stream().allMatch(memory -> askedEarlier.containsKey(memory.id()));
@@ -142,10 +156,42 @@ public class SaveMemoryTool {
 			return similarMessage(outcome.similar(), replaceable.isEmpty(), answered);
 		}
 		savedByFact.put(fact, outcome.saved());
-		List<MemoryView> all = new ArrayList<>(saved);
-		all.add(outcome.saved());
-		saved = List.copyOf(all);
+		saved = added(saved, outcome.saved());
+		withdraw(ordinal);
 		return message(outcome.saved(), outcome.similarityChecked());
+	}
+
+	/**
+	 * 다른 전문가의 기억이 걸렸으면 문장은 화면에만 보이고 답변 아래에서 고르게 한다(#617). 모델에는 누구의 것인지만 알린다. 모델이 읽지 않은 문장이라
+	 * onSimilar로 알리지 않는다. 물은 기억으로는 숨긴 것만 남긴다 — 함께 걸린 보이는 기억은 답변에 적히지 않으므로, 말로 대체하라고 하면 먼저 물어야 한다.
+	 */
+	private String offer(MemoryChoice choice, List<ThreadMemoryService.Similar> similar, List<ThreadMemoryService.Similar> hidden) {
+		withdraw(choice.ordinal());
+		if (choices.size() >= MAX_PER_TURN) return tooMany();
+		choices = added(choices, choice);
+		choiceViews = added(choiceViews, new MemoryChoiceView(choice.ordinal(), choice.fact(), choice.mark(), similar.stream()
+				.map(memory -> new MemoryChoiceView.Memory(memory.id(), memory.fact(), memory.agents(), memory.savedOn(),
+						ThreadMemoryService.together(memory.agents(), List.of(choice.mark())))).toList(), false, true));
+		asked = true;
+		hidden.forEach(memory -> shown.put(memory.id(), memory.fact()));
+		memories.ask(thread, Map.copyOf(shown));
+		String owners = hidden.stream().flatMap(memory -> memory.agents().stream()).distinct().map(mark -> mark.toUpperCase(Locale.ROOT))
+				.collect(Collectors.joining(" · "));
+		return NOT_SAVED + owners + "에게 비슷한 기억이 있습니다. 그 내용은 알려 주지 않습니다. 사용자가 이 답변 아래 화면에서 함께 쓸지, 바꿀지, 따로 남길지 고릅니다. "
+				+ "답변에는 \"" + owners + "에게 비슷한 기억이 있어요. 아래에서 어떻게 할지 골라 주세요.\"라고만 적고, 내용을 짐작하거나 저장했다고 말하지 않습니다." + AFTER_ANSWER;
+	}
+
+	private void withdraw(int ordinal) {
+		choices = choices.stream().filter(choice -> choice.ordinal() != ordinal).toList();
+		choiceViews = choiceViews.stream().filter(choice -> choice.ordinal() != ordinal).toList();
+	}
+
+	private static <T> List<T> added(List<T> all, T one) {
+		return Stream.concat(all.stream(), Stream.of(one)).toList();
+	}
+
+	private static String tooMany() {
+		return NOT_SAVED + "한 번에 " + MAX_PER_TURN + "개까지만 저장합니다. 나머지는 따로 부탁해 달라고 알립니다.";
 	}
 
 	private boolean askedEarlier(String target) {

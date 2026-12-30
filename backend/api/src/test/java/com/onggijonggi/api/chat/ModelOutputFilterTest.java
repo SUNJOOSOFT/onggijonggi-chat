@@ -6,6 +6,7 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 
@@ -144,16 +145,28 @@ class ModelOutputFilterTest {
 		}
 	}
 
+	/** 함께 쓰기 요청이 담은 문장은 다른 전문가의 기억이다(이슈 #617). 다음 답변의 문맥으로 새지 않게 한다. */
+	@Test
+	void aShareIsMentionedToTheModelWithoutItsSentence() {
+		Map<String, String> said = Map.of("CONFIRMED", "다른 전문가의 기억을 함께 쓰기로 함", "CANDIDATE", "다른 전문가의 기억을 함께 쓰게 해 달라고 승인 요청함",
+				"CANCELLED", "취소된 기억", "REJECTED", "쓰지 않는 기억");
+		said.forEach((status, text) -> {
+			String mark = SpeakerLabels.saved(List.of(new MemoryView(UUID.randomUUID(), List.of("law"), "재무팀", "한도는 50만 원이다", status, false, false, true)), false);
+			assertThat(mark).isEqualTo("[saveMemory로 저장: (" + text + ")]");
+			assertThat(ModelOutputFilter.finished(mark + "\n답", "FIN")).isEqualTo("답");
+		});
+	}
+
 	/** 앞 답변에 붙이는 저장 표시(이슈 #541)를 흉내 내면 이름표와 함께 지운다. 흐르는 동안에도 보이지 않고, 본문 가운데의 것은 둔다. */
 	@Test
 	void aMimickedSaveMarkAtTheStartIsRemoved() {
-		MemoryView memory = new MemoryView(UUID.randomUUID(), List.of("fin"), "재무팀", "기준은 [월 단위] \"500만 원\"이다", "CANDIDATE", false, true);
-		MemoryView cancelled = new MemoryView(UUID.randomUUID(), List.of("fin"), "재무팀", "틀린 사실", "CANCELLED", false, false);
+		MemoryView memory = new MemoryView(UUID.randomUUID(), List.of("fin"), "재무팀", "기준은 [월 단위] \"500만 원\"이다", "CANDIDATE", false, true, false);
+		MemoryView cancelled = new MemoryView(UUID.randomUUID(), List.of("fin"), "재무팀", "틀린 사실", "CANCELLED", false, false, false);
 		String mark = SpeakerLabels.saved(List.of(memory, cancelled), false);
 		assertThat(mark).isEqualTo("[saveMemory로 저장: \"기준은  월 단위  '500만 원'이다\" (승인 요청); (취소된 기억)]");
 		assertThat(SpeakerLabels.saved(List.of(), false)).isNull();
 		for (String status : List.of("REJECTED", "EXPIRED"))
-			assertThat(SpeakerLabels.saved(List.of(new MemoryView(UUID.randomUUID(), List.of("fin"), "재무팀", "틀린 사실", status, false, false)), false))
+			assertThat(SpeakerLabels.saved(List.of(new MemoryView(UUID.randomUUID(), List.of("fin"), "재무팀", "틀린 사실", status, false, false, false)), false))
 					.isEqualTo("[saveMemory로 저장: (쓰지 않는 기억)]");
 		String drafted = SpeakerLabels.drafted(new SkillDraftView(UUID.randomUUID(), "acme", "[품의]\n\"확인\"", true), false);
 		assertThat(drafted).isEqualTo("[draftSkill로 만든 초안: \" 품의  '확인'\" (승인 대기)]");

@@ -21,7 +21,25 @@ const ENDED_LABEL: Record<string, string> = {
   EXPIRED: '승인 기간이 지난 기억이에요',
 };
 
+/** 함께 쓰기의 문구(이슈 #617). marks는 더할 전문가다. 서버는 거둔 요청과 승인된 뒤 끝난 것을 모두 CANCELLED로 보낸다. */
+export function shareLabel(marks: readonly string[], status: string): string {
+  const who = marks.includes('common') ? '공통으로' : `${ownerOf(marks)}도`;
+  switch (status) {
+    case 'CONFIRMED':
+      return `${who} 함께 쓰기로 했어요`;
+    case 'CANDIDATE':
+      return `${who} 함께 쓰게 해 달라고 요청했어요. 관리자 확인이 필요해요`;
+    case 'REJECTED':
+      return '함께 쓰기가 승인되지 않았어요';
+    case 'EXPIRED':
+      return '함께 쓰기 승인 기간이 지났어요';
+    default:
+      return '지금은 함께 쓰지 않아요';
+  }
+}
+
 function labelOf(memory: SavedMemory, status: string): string {
+  if (memory.share) return shareLabel(marksOf(memory), status);
   if (status === 'CONFIRMED')
     return `📝 ${ownerOf(marksOf(memory))} 기억 · ${memory.nodeName} 범위로 저장했어요`;
   if (status === 'CANDIDATE')
@@ -59,6 +77,11 @@ function SavedMemoryLine({
   const send = useResend();
 
   const fact = withoutDisguising(memory.fact);
+  const label = !cancelled
+    ? labelOf(memory, memory.status)
+    : memory.share
+      ? '함께 쓰기 요청을 거두었어요'
+      : ENDED_LABEL.CANCELLED;
 
   const cancel = async () => {
     setBusy(true);
@@ -78,9 +101,7 @@ function SavedMemoryLine({
 
   return (
     <li className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
-      <span className="min-w-0 break-words">
-        {`${labelOf(memory, cancelled ? 'CANCELLED' : memory.status)}: '${fact}'`}
-      </span>
+      <span className="min-w-0 break-words">{`${label}: '${fact}'`}</span>
       {memory.cancellable && !cancelled && (
         <Button
           type="button"

@@ -1062,7 +1062,7 @@ public class ThreadMessageDispatcher {
 				activeTurn.turn.agent(), null, content, null, activeTurn.turn.fromSubject(),
 				activeTurn.turn.askedMsgId(), activeTurn.startedAt, activeTurn.savedMemories(), activeTurn.nothingSaved(),
 				activeTurn.madeDraft(), activeTurn.nothingDrafted(), webNotice(activeTurn), stoppedSecret,
-				activeTurn.minutes != null);
+				activeTurn.minutes != null, activeTurn.memory == null ? List.of() : activeTurn.memory.choiceViews());
 	}
 
 	/**
@@ -2657,7 +2657,8 @@ public class ThreadMessageDispatcher {
 		return new AnswerTrace(agent, modelIdFor(activeTurn.turn), agent == null ? null : agentDefinitions.get(agent).version(),
 				instructions == null ? null : instructions.versions(agent),
 				activeTurn.skills == null ? Map.of() : activeTurn.skills.loaded(), activeTurn.recall.missed() ? true : null,
-				activeTurn.nothingSaved() ? true : null, activeTurn.nothingDrafted() ? true : null, webNotice(activeTurn), activeTurn.minutes).toPylJson(json);
+				activeTurn.nothingSaved() ? true : null, activeTurn.nothingDrafted() ? true : null, webNotice(activeTurn), activeTurn.minutes,
+				activeTurn.memory == null ? List.of() : activeTurn.memory.choices()).toPylJson(json);
 	}
 
 	/** 웹에서 찾아 달라고 부탁받은 답변이 찾지 못했거나 찾지 않았으면 화면에 알릴 값. 웹 도구가 없는 배포에서는 늘 null이다. */

@@ -75,6 +75,7 @@ import org.springframework.web.server.ResponseStatusException;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
+import tools.jackson.databind.ObjectMapper;
 import reactor.core.publisher.Mono;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -284,6 +285,123 @@ class KnowledgeMemoryPostgresTest {
 		service.confirm(tenant, candidate, request, admin, seen);
 		service.confirm(tenant, candidate, request, admin, seen);
 		assertThat(actions(candidate)).containsExactly("CREATED", "AGENTS_CHANGED", "CONFIRMED");
+	}
+
+	// ------------------------------------------------------------------ 함께 쓰기(#617)
+
+	/** 대체하지 않고 있던 기억에 전문가만 더한다. 그래서 글, 쓰인 기록, 색인이 그대로이고 그 기억의 기록 한 줄로 되돌린다. */
+	@Test void approvingAShareKeepsTheMemoryItsUsesAndAddsTheExpert() {
+		UUID old = indexed(save(manager, OLD));
+		jdbc.update("insert into knw_mem_use(mem_id, msg_id) values (?, ?)", old, UUID.randomUUID());
+		Map<String, Object> before = row(old);
+		UUID candidate = sharing(member, Agent.LAW, old);
+		assertThat(reads.waiting(tenantKey).candidates()).singleElement().satisfies(item -> {
+			assertThat(item.share()).isTrue();
+			assertThat(item.agents()).containsExactly("law");
+			assertThat(item.together()).containsExactly("fin", "law");
+			assertThat(item.previousNodeId()).isEqualTo(finance);
+		});
+
+		UUID request = UUID.randomUUID();
+		for (int sent = 0; sent < 2; sent++) service.confirm(tenant, candidate, request, admin, new Approval(null, null, false, Set.of("law")));
+
+		assertThat(agents(old)).containsExactly("fin", "law");
+		before.remove("agn");
+		assertThat(row(old)).containsAllEntriesOf(before);
+		assertThat(item(old).uses()).isEqualTo(1);
+		assertThat(usable(room)).containsExactly(OLD);
+		assertThat(row(candidate)).containsEntry("status", "REPLACED").containsEntry("apv_user_id", admin.userId()).containsEntry("exp_at", null);
+		assertThat(actions(candidate)).containsExactly("CREATED", "CONFIRMED");
+		assertThat(actions(old)).containsExactly("CREATED", "AGENTS_CHANGED");
+		assertThat(reads.history(tenantKey, candidate).events().get(0).after().get("sharedWith").asString()).isEqualTo(old.toString());
+		assertThat(reads.history(tenantKey, old).lineage()).as("대체한 것이 아니다").extracting(KnowledgeMemoriesView.Version::id).containsExactly(old);
+		assertThat(reads.ended(tenantKey, null)).singleElement().satisfies(item -> assertThat(item.share()).isTrue());
+
+		assertThat(states(candidate)).containsEntry("CONFIRMED", Revert.MEMORY);
+		revert(old, "AGENTS_CHANGED");
+		assertThat(agents(old)).containsExactly("fin");
+	}
+
+	/** 먼저 승인된 요청이 이미 더했으면 요청만 닫힌다. 공통이 된 기억도 그렇다. */
+	@Test void aShareThatAddsNothingOnlyClosesTheRequest() {
+		UUID old = save(manager, OLD);
+		UUID candidate = sharing(member, Agent.LAW, old);
+		service.changeAgents(tenant, old, UUID.randomUUID(), admin, Set.of("fin"), Set.of("common"));
+		approve(candidate);
+		assertThat(agents(old)).containsExactly("common");
+		assertThat(row(candidate)).containsEntry("status", "REPLACED");
+		assertThat(actions(old)).containsExactly("CREATED", "AGENTS_CHANGED");
+	}
+
+	/** 대체 요청을 옛 문장으로 고쳐 승인해도 똑같은 문장의 기억이 둘 이어지지 않는다. */
+	@Test void editingAReplacementBackToTheOldSentenceSharesAndCanBeResent() {
+		UUID old = save(manager, OLD);
+		UUID candidate = replacing(member, NEW, old);
+		jdbc.update("update knw_mem set agn = '{law}' where id = ?", candidate);
+		UUID request = UUID.randomUUID();
+		for (int sent = 0; sent < 2; sent++) service.confirm(tenant, candidate, request, admin, new Approval("  품의 기준은 300만 원이다 ", null, false, null));
+
+		assertThat(row(old)).containsEntry("status", "CONFIRMED");
+		assertThat(agents(old)).containsExactly("fin", "law");
+		assertThat(row(candidate)).containsEntry("status", "REPLACED").containsEntry("fact", OLD);
+		assertThat(reads.ended(tenantKey, null)).singleElement().satisfies(item -> assertThat(item.share()).isTrue());
+
+		UUID rewritten = sharing(member, Agent.SOL, old);
+		service.confirm(tenant, rewritten, UUID.randomUUID(), admin, new Approval(NEW, null, false, null));
+		assertThat(row(old)).as("새 문장으로 고쳐 승인하면 보통의 대체다").containsEntry("status", "REPLACED");
+		assertThat(agents(rewritten)).containsExactly("sol", "fin", "law");
+	}
+
+	/** 있던 기억이 옮겨졌으면 그 조직을 골라 승인한다. 요청도 그 조직의 것이 되고 어디서 옮겼는지 기록에 남는다. */
+	@Test void approvingAShareWhileMovingItToTheMemorysNodeRecordsTheMove() {
+		UUID old = save(manager, OLD);
+		UUID candidate = sharing(member, Agent.LAW, old);
+		service.move(tenant, old, UUID.randomUUID(), admin, finance, sales);
+		refused("MEMORY_REPLACEMENT_GONE", () -> approve(candidate));
+
+		service.confirm(tenant, candidate, UUID.randomUUID(), admin, new Approval(null, sales, false, null));
+
+		assertThat(agents(old)).containsExactly("fin", "law");
+		assertThat(row(candidate)).containsEntry("wrk_node_id", sales).containsEntry("status", "REPLACED");
+		KnowledgeDocumentView.Event confirmed = reads.history(tenantKey, candidate).events().get(0);
+		assertThat(confirmed.before().get("nodeId").asString()).isEqualTo(finance.toString());
+		assertThat(confirmed.after().get("nodeId").asString()).isEqualTo(sales.toString());
+	}
+
+	/** 틀렸다고 거둔 문장이 함께 쓰기 요청 때문에 되살아나지 않는다. */
+	@Test void cancellingOrPurgingASharedMemoryBringsNothingBack() {
+		List<Consumer<UUID>> endings = List.of(old -> service.withdraw(tenant, old, UUID.randomUUID(), admin, finance, null),
+				old -> service.withdraw(tenant, old, UUID.randomUUID(), admin, finance, object(member, old, "틀림", null)),
+				old -> service.purge(tenant, old, UUID.randomUUID(), admin, "CONFIRMED"));
+		for (Consumer<UUID> ending : endings) {
+			UUID old = save(manager, OLD);
+			approve(sharing(member, Agent.LAW, old));
+			ending.accept(old);
+			assertThat(usable(room)).isEmpty();
+			assertThat(jdbc.queryForObject("select count(*) from knw_mem where tnn_id = ? and status in ('CONFIRMED', 'CANDIDATE')", Integer.class, tenant)).isZero();
+		}
+	}
+
+	/** 요청은 그 기억의 문장을 담고 있다. 기다리던 것도 승인된 것도 글을 지우고, 지운 뒤에도 뒤를 이은 기억으로 보이지 않는다. */
+	@Test void purgingAMemoryErasesTheSharesThatCopiedIt() {
+		UUID old = save(manager, OLD);
+		UUID approved = sharing(member, Agent.LAW, old);
+		approve(approved);
+		UUID waiting = sharing(member, Agent.SOL, old);
+		UUID replacing = replacing(member, NEW, old);
+
+		service.purge(tenant, old, UUID.randomUUID(), admin, "CONFIRMED");
+
+		for (UUID share : List.of(approved, waiting)) {
+			assertThat(row(share)).containsEntry("fact", null).containsEntry("salt", null);
+			assertThat(actions(share)).last().isEqualTo("DELETED");
+		}
+		assertThat(row(approved)).containsEntry("status", "REPLACED");
+		assertThat(row(waiting)).containsEntry("status", "CANCELLED");
+		assertThat(row(replacing)).as("다른 문장으로 바꾸려던 요청은 그대로다").containsEntry("status", "CANDIDATE").containsEntry("fact", NEW);
+		assertThat(reads.history(tenantKey, old).lineage()).extracting(KnowledgeMemoriesView.Version::id).containsExactly(old);
+		assertThat(reads.history(tenantKey, approved).lineage()).extracting(KnowledgeMemoriesView.Version::id).containsExactly(approved);
+		assertThat(jdbc.queryForList("select row_to_json(m)::text from knw_mem m where tnn_id = ?", String.class, tenant)).noneMatch(line -> line.contains("300만"));
 	}
 
 	// ------------------------------------------------------------------ 전문가 바꾸기
@@ -1454,6 +1572,18 @@ class KnowledgeMemoryPostgresTest {
 		assertThat(agents(candidate)).containsAll(agents(old));
 	}
 
+	/** 취소가 먼저면 승인이 거절되고, 승인이 먼저면 더한 뒤에 취소된다. 어느 쪽이든 그 문장은 더 쓰이지 않는다. */
+	@Test void aShareApprovedWhileTheMemoryIsCancelledLeavesNothingInUse() throws Exception {
+		UUID old = save(manager, OLD);
+		UUID candidate = sharing(member, Agent.LAW, old);
+		List<Object> results = together(() -> approve(candidate), () -> service.withdraw(tenant, old, UUID.randomUUID(), admin, finance, null));
+
+		assertThat(results.get(1)).isEqualTo("끝");
+		if (!results.get(0).equals("끝")) assertThat(results.get(0)).hasFieldOrPropertyWithValue("code", "MEMORY_REPLACEMENT_GONE");
+		assertThat(row(old)).containsEntry("status", "CANCELLED");
+		assertThat(usable(room)).isEmpty();
+	}
+
 	/** 만료가 행을 먼저 잡으면 승인은 409다. */
 	@Test void approvalWaitsForAnExpiryAndIsRefused() throws Exception {
 		UUID candidate = save(member, NEW);
@@ -1608,6 +1738,17 @@ class KnowledgeMemoryPostgresTest {
 	private UUID save(CurrentActor actor, String fact, UUID origin, UUID answer, LocalDate from, String replaces) {
 		return service.save(new ThreadMemoryService.Save(room, actor, UUID.randomUUID(), origin, answer, Agent.FIN, false, fact, from, replaces, true,
 				id -> true, () -> false, SeenGrade.NONE)).saved().id();
+	}
+
+	/** old를 called도 함께 쓰게 해 달라고 답변 아래에서 고른 요청. */
+	private UUID sharing(CurrentActor asker, Agent called, UUID old) {
+		int seq = jdbc.queryForObject("select coalesce(max(seq), 0) from msg where thr_id = ?", Integer.class, room);
+		UUID question = message(room, seq + 1, "HUMAN", "기억해줘", "COMPLETE");
+		UUID answer = message(room, seq + 2, "AGENT", "아래에서 골라 주세요", "PENDING");
+		String trace = new AnswerTrace(called, "m", null, null, Map.of(), null, true, null, null, null,
+				List.of(new MemoryChoice(1, "남기려던 문장", called.key(), null, List.of(old)))).toPylJson(new ObjectMapper());
+		jdbc.update("update msg set status = 'COMPLETE', completed_at = now(), rpl_msg_id = ?, pyl_json = ?::jsonb where id = ?", question, trace, answer);
+		return service.choose(room, answer, 1, ThreadMemoryService.Choice.SHARE, old, asker).id();
 	}
 
 	private UUID saveSeeing(SeenGrade seen, String fact) {

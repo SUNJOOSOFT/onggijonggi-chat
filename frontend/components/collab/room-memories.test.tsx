@@ -183,6 +183,7 @@ it('내가 남긴 요청과 이의 요청의 결과와 관리자의 답을 보�
     savedOn: '2026-12-01',
     expiresOn: null,
     replaces: false,
+    share: false,
   };
   const objection = { proposed: null, savedOn: '2026-12-02', answer: null };
   has({
@@ -235,6 +236,41 @@ it('내가 남긴 요청과 이의 요청의 결과와 관리자의 답을 보�
   expect(objections[1]).toContain('받아들여지지 않았어요 ·');
   expect(objections[2]).toContain('받아들여졌어요 ·');
   expect(objections[2]).toContain('내가 적은 글은 완전히 삭제됐어요');
+});
+
+it('함께 쓰기를 요청한 것은 함께 쓰는지로 보인다(이슈 #617)', async () => {
+  const request = {
+    agents: ['law'] as RoomMemory['agents'],
+    nodeName: '재무팀',
+    fact: '품의 기준은 300만 원이다',
+    reason: null,
+    savedOn: '2026-12-01',
+    expiresOn: null,
+    replaces: false,
+    share: true,
+  };
+  has({
+    requests: [
+      {
+        ...request,
+        id: 'r1',
+        status: 'CANDIDATE',
+        expiresOn: '2026-12-31',
+      },
+      { ...request, id: 'r2', status: 'CONFIRMED' },
+      { ...request, id: 'r3', status: 'REJECTED', reason: '맞지 않습니다' },
+      { ...request, id: 'r4', status: 'EXPIRED', agents: ['common'] },
+    ],
+  });
+  await open();
+  const requests = texts('내가 저장을 요청한 기억');
+  expect(requests[0]).toContain(
+    'LAW도 함께 쓰게 해 달라고 요청했어요. 관리자 확인이 필요해요 · 2026-12-31까지',
+  );
+  expect(requests[1]).toContain('LAW도 함께 쓰기로 했어요');
+  expect(requests[2]).toContain('함께 쓰기가 승인되지 않았어요');
+  expect(requests[2]).toContain('관리자의 답: 맞지 않습니다');
+  expect(requests[3]).toContain('함께 쓰기 승인 기간이 지났어요');
 });
 
 it('권한이 없으면 이유를 적어 이의 요청을 남기고 목록을 다시 읽는다', async () => {
@@ -362,6 +398,7 @@ it('승인을 기다리는 내 요청의 전문가를 바꾸고, 거절되면 �
     savedOn: '2026-12-01',
     expiresOn: '2026-12-31',
     replaces: true,
+    share: false,
   };
   has({
     requests: [

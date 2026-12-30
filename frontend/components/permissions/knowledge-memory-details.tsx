@@ -403,7 +403,7 @@ function Uses({ uses: { total, answers } }: { uses: MemoryUses }) {
   );
 }
 
-export const STATUS_LABEL: Record<MemoryStatus, string> = {
+const STATUS_LABEL: Record<MemoryStatus, string> = {
   CANDIDATE: '승인 대기',
   CONFIRMED: '확정',
   REPLACED: '다른 기억으로 대체됨',
@@ -418,6 +418,13 @@ export const statusOf = ({
   expiresAt,
 }: Pick<KnowledgeMemory, 'status' | 'expiresAt'>): MemoryStatus =>
   status === 'CANDIDATE' && expiresAt === null ? 'EXPIRED' : status;
+
+export const statusLabel = (
+  memory: Pick<KnowledgeMemory, 'status' | 'expiresAt' | 'share'>,
+): string =>
+  memory.share && memory.status === 'REPLACED'
+    ? '함께 쓰기로 함'
+    : STATUS_LABEL[statusOf(memory)];
 
 function describeEvent(
   { action, before, after }: MemoryEvent,
@@ -441,7 +448,7 @@ function describeEvent(
           : '저장함';
     case 'CONFIRMED':
       return [
-        '승인함',
+        after?.sharedWith ? '함께 쓰기를 승인함' : '승인함',
         after?.nodeId && (moved ? `조직을 바꿈(${moved})` : '조직을 바꿈'),
         agents && `전문가를 합침${agents}`,
         after?.withoutReplacing && '이전 기억을 대체하지 않음',

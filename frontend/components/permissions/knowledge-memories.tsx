@@ -43,7 +43,7 @@ import { markLabels, timeOf } from '@/lib/knowledge/documents';
 import { MarksDialog, MoveDialog } from './knowledge-document-dialogs';
 import {
   MemoryDetails,
-  STATUS_LABEL,
+  statusLabel,
   statusOf,
 } from './knowledge-memory-details';
 import {
@@ -785,7 +785,7 @@ function MemoryItem({
           memory.nodeActive
             ? memory.nodeName
             : `${memory.nodeName}(비활성 조직)`,
-          memory.status !== 'CONFIRMED' && STATUS_LABEL[statusOf(memory)],
+          memory.status !== 'CONFIRMED' && statusLabel(memory),
           `${nameOf(memory.userName)} · ${timeOf(memory.createdAt)}`,
           memory.approvedAt !== null &&
             (memory.uses > 0 && memory.lastUsedAt
@@ -817,7 +817,7 @@ function MemoryItem({
       )}
       {memory.status === 'CANDIDATE' && memory.replaces && (
         <p className="text-xs">
-          대체하려는 기억:{' '}
+          {memory.share ? '함께 쓰려는 기억: ' : '대체하려는 기억: '}
           {memory.previousFact === null
             ? '(완전히 삭제된 기억)'
             : withoutDisguising(memory.previousFact)}

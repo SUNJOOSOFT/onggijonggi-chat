@@ -71,6 +71,9 @@ import java.util.UUID;
  *
  *               minutes는 회의록 답변이고 그 답이 본 대화의 범위가 남아 있다는 표시다(이슈 #619). 끝까지 답한 끝 프레임에만 실리고, 이력(MsgItem)의
  *               같은 값과 짝이다.
+ *
+ *               memoryChoices는 다른 전문가에게 비슷한 기억이 있어 저장하지 않고 사람에게 고르게 한 것이다(이슈 #617). 끝 프레임에만 실리고,
+ *               요청자에게만 고를 수 있다고 알린다.
  */
 public record ChatAnswerFrame(
 		UUID threadId,
@@ -96,9 +99,10 @@ public record ChatAnswerFrame(
 		boolean nothingDrafted,
 		WebNotice webNotice,
 		boolean stoppedSecret,
-		boolean minutes) implements WsFrame {
+		boolean minutes,
+		List<MemoryChoiceView> memoryChoices) implements WsFrame {
 
-	/** 회의록 표시를 싣지 않는 프레임. */
+	/** 회의록 표시와 고를 기억을 싣지 않는 프레임. */
 	public ChatAnswerFrame(UUID threadId, UUID msgId, UUID turnId, String model, long seq, String delta,
 			List<Citation> citations, boolean restrictedResultsOmitted, ChatAnswerStatus status,
 			GroundingNotice groundingNotice, Agent agent, Integer offset, String content, Boolean mine,
@@ -106,7 +110,7 @@ public record ChatAnswerFrame(
 			SkillDraftView skillDraft, boolean nothingDrafted, WebNotice webNotice, boolean stoppedSecret) {
 		this(threadId, msgId, turnId, model, seq, delta, citations, restrictedResultsOmitted, status, groundingNotice,
 				agent, offset, content, mine, requesterSubject, askedMsgId, createdAt, memories, nothingSaved, skillDraft,
-				nothingDrafted, webNotice, stoppedSecret, false);
+				nothingDrafted, webNotice, stoppedSecret, false, List.of());
 	}
 
 	/** 멈춘 답변의 등급을 싣지 않는 프레임. */
@@ -175,6 +179,6 @@ public record ChatAnswerFrame(
 		return new ChatAnswerFrame(threadId, msgId, turnId, model, seq, delta, citations, restrictedResultsOmitted,
 				status, groundingNotice, agent, offset, content, requester, requesterSubject, askedMsgId, createdAt,
 				requester ? memories : memories.stream().map(MemoryView::notCancellable).toList(), nothingSaved, skillDraft, nothingDrafted, webNotice,
-				stoppedSecret, minutes);
+				stoppedSecret, minutes, requester ? memoryChoices : memoryChoices.stream().map(MemoryChoiceView::notChoosable).toList());
 	}
 }

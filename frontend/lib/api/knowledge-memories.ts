@@ -51,6 +51,8 @@ export interface KnowledgeMemory {
   previousNodeId: string | null;
   /** 승인해서 이전 기억을 대체하면 이 기억을 쓸 전문가. 이전 기억이 없으면 null이다. */
   together: KnowledgeMark[] | null;
+  /** 이전 기억을 대체하지 않고 agents도 함께 쓰게 해 달라는 요청이다. 승인되면 이전 기억을 together가 쓰고 이 기억은 끝난다. */
+  share: boolean;
   /** 취소하면 이전 기억이 다시 쓰인다. */
   revives: boolean;
   /** 쓰인 답변 수. */
@@ -152,6 +154,8 @@ export interface MemoryEventValues {
   nodeId?: string;
   replaces?: string;
   withoutReplacing?: boolean;
+  /** 함께 쓰기로 승인된 요청이면 함께 쓰는 기억. */
+  sharedWith?: string;
   grade?: Grade;
   /** 이 기억을 쓰는 전문가. */
   agents?: KnowledgeMark[];

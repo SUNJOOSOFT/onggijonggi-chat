@@ -160,6 +160,52 @@ describe('CollabRoom — 저장한 기억(이슈 #541)', () => {
     ]);
   });
 
+  it('함께 쓰기는 함께 쓰는지로 보이고, 거두면 거두었다고 보인다(이슈 #617)', async () => {
+    const share = { share: true, agents: ['law'], cancellable: false };
+    open([
+      memory({ ...share }),
+      memory({ ...share, id: 'mem-2', agents: ['common'] }),
+      memory({ ...share, id: 'mem-3', status: 'CANCELLED' }),
+      memory({
+        ...share,
+        id: 'mem-4',
+        status: 'CANDIDATE',
+        cancellable: true,
+      }),
+    ]);
+    const labels = () =>
+      [...line().children].map((item) => item.textContent?.split(':')[0]);
+    expect(labels()).toEqual([
+      'LAW도 함께 쓰기로 했어요',
+      '공통으로 함께 쓰기로 했어요',
+      '지금은 함께 쓰지 않아요',
+      'LAW도 함께 쓰게 해 달라고 요청했어요. 관리자 확인이 필요해요',
+    ]);
+    cancelMemory.mockResolvedValue();
+    fireEvent.click(cancelButton() as HTMLElement);
+    await waitFor(() =>
+      expect(labels()[3]).toBe('함께 쓰기 요청을 거두었어요'),
+    );
+  });
+
+  it('고를 것이 있으면 카드를 붙이고, 저장한 기억이 없다고 하지 않는다(이슈 #617)', () => {
+    open([], {
+      nothingSaved: true,
+      memoryChoices: [
+        {
+          ordinal: 1,
+          fact: '교육비 한도는 60만 원이다',
+          mark: 'law',
+          memories: [],
+          shared: true,
+          choosable: false,
+        },
+      ],
+    });
+    screen.getByText('LAW도 함께 쓰기로 했어요');
+    expect(screen.queryByText('이 답변에서 저장한 기억은 없어요.')).toBeNull();
+  });
+
   it('취소하면 버튼이 사라지고 취소했다고 보인다', async () => {
     cancelMemory.mockResolvedValue();
     open([memory()]);

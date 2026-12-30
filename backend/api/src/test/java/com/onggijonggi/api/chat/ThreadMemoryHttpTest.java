@@ -83,6 +83,14 @@ class ThreadMemoryHttpTest {
 		send(HttpMethod.PUT, "/agents", "{" + id + ",\"expectedAgents\":[\"fin\"],\"agents\":[\"law\",\"fin\"]}").expectStatus().isNoContent();
 		verify(memories).changeRoomAgents(eq(thread), eq(memory), eq(request), any(), eq(Set.of("fin")), eq(Set.of("fin", "law")));
 
+		UUID answer = UUID.randomUUID();
+		when(memories.choose(eq(thread), eq(answer), eq(2), eq(ThreadMemoryService.Choice.SHARE), eq(memory), any())).thenReturn(null);
+		choose(answer, "{\"ordinal\":2,\"choice\":\"SHARE\",\"memoryId\":\"" + memory + "\"}").expectStatus().isOk().expectBody().json("{\"memory\":null}",
+				JsonCompareMode.STRICT);
+		when(memories.choose(eq(thread), eq(answer), eq(1), eq(ThreadMemoryService.Choice.KEEP), eq(null), any()))
+				.thenReturn(new MemoryView(memory, List.of("law"), "재무팀", "품의 기준", "CANDIDATE", false, true, false));
+		choose(answer, "{\"ordinal\":1,\"choice\":\"KEEP\"}").expectStatus().isOk().expectBody().jsonPath("$.memory.agents[0]").isEqualTo("law");
+
 		doThrow(ThreadDocumentException.memoryObjectionOpen()).when(memories).object(any(), any(), any(), any(), any(), any());
 		post("objections", "{" + id + ",\"reason\":\"틀림\"}").expectStatus().isEqualTo(HttpStatus.CONFLICT)
 				.expectBody().jsonPath("$.error.code").isEqualTo("MEMORY_OBJECTION_OPEN");
@@ -95,9 +103,14 @@ class ThreadMemoryHttpTest {
 		for (String action : List.of("cancel", "correct")) post(action, "{\"requestId\":\"" + request + "\"}").expectStatus().isBadRequest();
 		for (String incomplete : List.of("\"agents\":[\"law\"]", "\"expectedAgents\":[\"fin\"]", "\"expectedAgents\":[null],\"agents\":[\"law\"]"))
 			send(HttpMethod.PUT, "/agents", "{\"requestId\":\"" + request + "\"," + incomplete + "}").expectStatus().isBadRequest();
+		for (String incomplete : List.of("{\"choice\":\"KEEP\"}", "{\"ordinal\":1}", "{\"ordinal\":1,\"choice\":\"LATER\"}"))
+			choose(UUID.randomUUID(), incomplete).expectStatus().isBadRequest();
 		client.post().uri("/api/threads/" + thread + "/memories/" + memory + "/cancel").exchange().expectStatus().isUnauthorized();
 		verifyNoInteractions(memories);
 
+		doThrow(ThreadDocumentException.memoryAnswerPending()).when(memories).choose(any(), any(), eq(1), any(), any(), any());
+		choose(UUID.randomUUID(), "{\"ordinal\":1,\"choice\":\"KEEP\"}").expectStatus().isEqualTo(HttpStatus.CONFLICT)
+				.expectBody().jsonPath("$.error.code").isEqualTo("MEMORY_ANSWER_PENDING");
 		doThrow(ThreadDocumentException.memoryConflict()).when(memories).cancel(any(), any(), any(), any(), any());
 		cancel("{\"requestId\":\"" + request + "\",\"expectedStatus\":\"CONFIRMED\"}").expectStatus().isEqualTo(HttpStatus.CONFLICT)
 				.expectBody().jsonPath("$.error.code").isEqualTo("MEMORY_STATE_CONFLICT");
@@ -147,8 +160,16 @@ class ThreadMemoryHttpTest {
 		return send(HttpMethod.POST, "/" + action, body);
 	}
 
+	private RestTestClient.ResponseSpec choose(UUID answer, String body) {
+		return sendTo(HttpMethod.POST, "/messages/" + answer + "/memory-choice", body);
+	}
+
 	private RestTestClient.ResponseSpec send(HttpMethod method, String path, String body) {
-		return client.method(method).uri("/api/threads/" + thread + "/memories/" + memory + path)
+		return sendTo(method, "/memories/" + memory + path, body);
+	}
+
+	private RestTestClient.ResponseSpec sendTo(HttpMethod method, String path, String body) {
+		return client.method(method).uri("/api/threads/" + thread + path)
 				.header(HttpHeaders.AUTHORIZATION, "Bearer " + TestJwtSupport.signedJwt("memory-owner", List.of("USER")))
 				.contentType(MediaType.APPLICATION_JSON).body(body).exchange();
 	}

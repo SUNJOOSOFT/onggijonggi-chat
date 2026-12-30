@@ -79,6 +79,7 @@ const memory = (change: Partial<KnowledgeMemory> = {}): KnowledgeMemory => ({
   previousFact: null,
   previousNodeId: null,
   together: null,
+  share: false,
   revives: false,
   uses: 0,
   lastUsedAt: null,
@@ -392,6 +393,35 @@ describe('승인 대기', () => {
       withoutReplacing: true,
       expectedAgents: ['law'],
     });
+  });
+
+  it('함께 쓰기 요청은 대체한다고 하지 않고, 문장을 고치면 대체한다고 알린다', async () => {
+    waits([
+      candidate({
+        agents: ['law'],
+        replaces: true,
+        share: true,
+        previousFact: '품의 기준은 500만 원이다',
+        previousNodeId: 'fin',
+        together: ['fin', 'law'],
+        startsAt: '2999-01-01T00:00:00Z',
+      }),
+    ]);
+    await open();
+    screen.getByText(/^함께 쓰려는 기억: /);
+    click(/^승인: /);
+    dialog().getByText(
+      '승인하면 이 기억을 FIN · LAW가 함께 씁니다. 글과 쓰인 기록은 그대로입니다.',
+    );
+    expect(dialog().queryByText(/대체합니다|이전 기억도/)).toBeNull();
+    type('문장', '품의 기준은 700만 원이다');
+    dialog().getByText(/대체합니다. FIN · LAW가 함께 씁니다/);
+    expect(dialog().queryByText(/그대로입니다/)).toBeNull();
+    fireEvent.click(await dialog().findByRole('button', { name: '영업팀' }));
+    dialog().getByText(
+      /함께 쓰려던 기억이 이미 끝났거나.*틀려서 끝났을 수 있으니 확인해 주세요.*부탁한 대로 LAW만 씁니다/,
+    );
+    expect(submitButton('승인').disabled).toBe(true);
   });
 
   it('승인 요청에 보고 있던 전문가를 함께 보낸다', async () => {
@@ -755,6 +785,7 @@ describe('확정', () => {
           before: { agents: ['law'] },
           after: { agents: ['fin', 'law'] },
         },
+        { ...event, seq: 4, action: 'CONFIRMED', after: { sharedWith: 'm0' } },
         { ...event, seq: 3, action: 'REVIEWED' },
         {
           ...event,
@@ -777,6 +808,7 @@ describe('확정', () => {
     await screen.findByText(/옮김\(영업팀 → 재무팀\)/);
     screen.getByText(/· 전문가를 바꿈\(FIN → FIN · LAW\)$/);
     screen.getByText(/· 승인함 · 전문가를 합침\(LAW → FIN · LAW\)$/);
+    screen.getByText(/· 함께 쓰기를 승인함$/);
     screen.getByText(/이전 기억을 대체해 저장함/);
     screen.getByText('(완전히 삭제된 기억)');
     screen.getByText(/확인함\(지식 감사\)/);
@@ -888,8 +920,17 @@ describe('정리 후보와 끝난 기억', () => {
         startsAt: later,
         endsAt: later,
       }),
+      memory({
+        id: 'm4',
+        fact: '함께 쓰는 사실',
+        status: 'REPLACED',
+        usable: false,
+        share: true,
+      }),
     ]);
     await open('끝난 기억');
+    screen.getByText(/ · 함께 쓰기로 함 · /);
+    expect(screen.getAllByText(/ · 다른 기억으로 대체됨 · /)).toHaveLength(2);
     expect(screen.getAllByText(/부터 쓰이지 않습니다/)).toHaveLength(1);
     expect(screen.queryByText(/부터 적용됩니다/)).toBeNull();
     click('완전 삭제: 품의 기준은 500만 원이다');

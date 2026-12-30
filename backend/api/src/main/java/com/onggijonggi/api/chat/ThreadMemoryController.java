@@ -18,8 +18,8 @@ import reactor.core.scheduler.Schedulers;
 
 /**
  * Class Name : ThreadMemoryController.java
- * Description : 방에서 남긴 기억의 API(#541). 저장은 AI 도구(SaveMemoryTool)로만 하고, 여기서는 취소와 출처 조회, 방 기억 목록과
- *               틀렸다고 알리기(#542)를 받는다. 관리 화면의 API는 KnowledgeMemoryController다.
+ * Description : 방에서 남긴 기억의 API(#541). 저장은 AI 도구(SaveMemoryTool)로 하고, 여기서는 그 도구가 사람에게 넘긴 고르기(#617)와 취소, 출처 조회,
+ *               방 기억 목록, 틀렸다고 알리기(#542)를 받는다. 관리 화면의 API는 KnowledgeMemoryController다.
  */
 @RestController
 public class ThreadMemoryController {
@@ -48,6 +48,21 @@ public class ThreadMemoryController {
 
 	/** agents로 바꾼다. expectedAgents는 화면이 보고 있던 전문가다. 그사이 달라졌으면 409다. */
 	public record AgentsRequest(@NotNull UUID requestId, @NotNull Set<@NotNull String> expectedAgents, @NotNull Set<@NotNull String> agents) {
+	}
+
+	/** 답변 아래에서 고른 것(#617). ordinal은 그 답변의 몇 번째 문장인가이고, memoryId는 함께 쓰거나 바꿀 기억이다. 따로 남기면 없다. */
+	public record ChoiceRequest(@NotNull Integer ordinal, @NotNull ThreadMemoryService.Choice choice, UUID memoryId) {
+	}
+
+	/** @param memory 새로 저장했거나 승인을 요청한 기억. 있던 기억을 바로 함께 쓰게 됐으면 null이다 */
+	public record ChoiceResult(MemoryView memory) {
+	}
+
+	/** 저장을 부탁한 사람이 비슷한 기억을 함께 쓸지, 바꿀지, 따로 남길지 고른다(#617). 같은 것을 다시 고르면 앞 결과를 돌려준다. */
+	@PostMapping("/api/threads/{threadId}/messages/{messageId}/memory-choice")
+	public Mono<ChoiceResult> choose(@PathVariable UUID threadId, @PathVariable UUID messageId, @Valid @RequestBody ChoiceRequest request) {
+		return actors.currentActor().flatMap(actor -> Mono.fromCallable(() -> new ChoiceResult(memories.choose(threadId, messageId, request.ordinal(),
+				request.choice(), request.memoryId(), actor))).subscribeOn(Schedulers.boundedElastic()));
 	}
 
 	@PostMapping("/api/threads/{threadId}/memories/{memoryId}/cancel")

@@ -46,6 +46,7 @@ import tools.jackson.databind.ObjectMapper;
  * @param webNotice 웹에서 찾아 달라는 부탁에 답했는데 찾지 못했거나 찾지 않았으면 그 안내. 없으면 null이다 — WS chat.answer의 같은 필드와 짝이다
  * @param stoppedSecret 멈춘 답변에 저장된 등급이 기밀이면 true(이슈 #544). 그 밖의 메시지는 false다 — WS chat.answer의 같은 필드와 짝이다
  * @param minutes 회의록 답변이고 그 답이 본 대화의 범위가 남아 있으면 true(이슈 #619) — WS chat.answer의 같은 필드와 짝이다
+ * @param memoryChoices 비슷한 기억을 어떻게 할지 고를 것과 지금 상태(이슈 #617). 없으면 빈 배열이다 — WS chat.answer의 같은 필드와 짝이다
  */
 public record MsgItem(
 		UUID id,
@@ -72,7 +73,8 @@ public record MsgItem(
 		boolean nothingDrafted,
 		WebNotice webNotice,
 		boolean stoppedSecret,
-		boolean minutes
+		boolean minutes,
+		List<MemoryChoiceView> memoryChoices
 ) {
 
 	/**
@@ -97,7 +99,7 @@ public record MsgItem(
 	/** pyl_json은 종류마다 담는 것이 달라, AGENT만 에이전트 표시로·HUMAN만 이어받은 답변으로·SYSTEM만 입퇴장 줄로 읽는다. */
 	static MsgItem from(Msg msg, String authorSubject, String authorDisplayName, List<MsgFileView> attachments,
 			Membership membership, Approval approval, boolean askable, UUID askedMsgId,
-			List<MemoryView> memories, SkillDraftView skillDraft, ObjectMapper objectMapper) {
+			List<MemoryView> memories, SkillDraftView skillDraft, List<MemoryChoiceView> memoryChoices, ObjectMapper objectMapper) {
 		return new MsgItem(msg.getId(), msg.getSeq(), msg.getAthKind().name(), msg.getStatus().name(),
 				msg.getContent(), authorSubject, authorDisplayName, msg.getCreatedAt(), msg.getCompletedAt(),
 				attachments, Citation.fromSrcJson(objectMapper, msg.getSrcJson()),
@@ -110,7 +112,7 @@ public record MsgItem(
 				msg.getAthKind() == AthKind.AGENT && skillDraft == null && AnswerTrace.nothingDrafted(objectMapper, msg.getPylJson()),
 				msg.getAthKind() == AthKind.AGENT ? AnswerTrace.webNotice(objectMapper, msg.getPylJson()) : null,
 				msg.getStatus() == MsgStatus.CANCELLED && SeenGrade.secret(objectMapper, msg.getGrdJson()),
-				msg.getAthKind() == AthKind.AGENT && AnswerTrace.minutes(objectMapper, msg.getPylJson()) != null);
+				msg.getAthKind() == AthKind.AGENT && AnswerTrace.minutes(objectMapper, msg.getPylJson()) != null, memoryChoices);
 	}
 
 }

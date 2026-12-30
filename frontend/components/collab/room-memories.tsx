@@ -48,6 +48,7 @@ import {
   objectToThreadMemory,
 } from '@/lib/api/thread-memories';
 import { withoutDisguising } from '@/lib/chat/visible-text';
+import { shareLabel } from './saved-memories';
 
 /** 서버의 ThreadMemoryService.MAX_FACT_CHARS와 같다. */
 const TEXT_LIMIT = 300;
@@ -318,8 +319,16 @@ const PURGED = '완전히 삭제된 기억이에요';
 const shown = (text: string | null) =>
   text === null ? PURGED : withoutDisguising(text);
 
-function requestStatus({ status, expiresOn, fact }: MemoryRequest): string {
+function requestStatus(request: MemoryRequest): string {
+  const { status, expiresOn, fact } = request;
   if (fact === null) return '삭제됨';
+  if (request.share)
+    return [
+      shareLabel(request.agents, status),
+      status === 'CANDIDATE' && `${expiresOn}까지`,
+    ]
+      .filter(Boolean)
+      .join(' · ');
   switch (status) {
     case 'CANDIDATE':
       return `관리자 승인을 기다려요 · ${expiresOn}까지`;

@@ -10,7 +10,8 @@ import tools.jackson.databind.ObjectMapper;
 
 /**
  * Class Name : AnswerTrace.java
- * Description : AI 답변이 무엇으로 만들어졌는지(이슈 #534). 답변 메시지의 msg.pyl_json에 남고, 화면에는 agent, nothingSaved, nothingDrafted, webNotice와 minutes가 있는지만 나간다(MsgItem).
+ * Description : AI 답변이 무엇으로 만들어졌는지(이슈 #534). 답변 메시지의 msg.pyl_json에 남고, 화면에는 agent, nothingSaved, nothingDrafted, webNotice와 minutes가 있는지,
+ *               memoryChoices에서 만든 MemoryChoiceView만 나간다(MsgItem).
  *               없는 값은 칸을 뺀다. agent는 Agent.fromPylJson이 읽는다.
  *
  * @param agent        답한 전문가. `@AI`와 1:1은 null이다.
@@ -24,11 +25,12 @@ import tools.jackson.databind.ObjectMapper;
  * @param nothingDrafted 스킬을 만들어 달라는 부탁이었는데 만든 초안이 없으면 true다(이슈 #540). 나머지는 nothingSaved와 같다.
  * @param webNotice 웹에서 찾아 달라는 부탁이었는데 찾지 못했거나 찾지 않았으면 그 안내다(WebNotice). 그 밖에는 칸을 뺀다.
  * @param minutes 끝까지 답한 회의록 답변이면 그 답이 본 대화다(이슈 #619). 그 밖에는 칸을 뺀다.
+ * @param memoryChoices 다른 전문가에게 비슷한 기억이 있어 사람에게 고르게 한 것이다(이슈 #617). 없으면 칸을 뺀다.
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
 record AnswerTrace(Agent agent, String model, String baseVersion, Map<String, Integer> instructions,
 		@JsonInclude(JsonInclude.Include.NON_EMPTY) Map<String, String> skills, Boolean memoryMissed, Boolean nothingSaved, Boolean nothingDrafted,
-		WebNotice webNotice, Minutes minutes) {
+		WebNotice webNotice, Minutes minutes, @JsonInclude(JsonInclude.Include.NON_EMPTY) List<MemoryChoice> memoryChoices) {
 
 	/**
 	 * 회의록 답변이 본 대화(이슈 #619).
@@ -50,7 +52,7 @@ record AnswerTrace(Agent agent, String model, String baseVersion, Map<String, In
 
 	/** 스킬을 불러오지 않은 답변. */
 	AnswerTrace(Agent agent, String model, String baseVersion, Map<String, Integer> instructions) {
-		this(agent, model, baseVersion, instructions, Map.of(), null, null, null, null, null);
+		this(agent, model, baseVersion, instructions, Map.of(), null, null, null, null, null, List.of());
 	}
 
 	/** 답변을 끝내는 길에서 부르므로 예외를 던지지 않는다. */
@@ -92,6 +94,18 @@ record AnswerTrace(Agent agent, String model, String baseVersion, Map<String, In
 		} catch (RuntimeException unreadable) {
 			log.error("답변 추적 역직렬화 실패", unreadable);
 			return null;
+		}
+	}
+
+	/** 사람에게 고르게 한 것. 없거나 읽지 못하면 비어 있다. */
+	static List<MemoryChoice> memoryChoices(ObjectMapper objectMapper, String pylJson) {
+		if (pylJson == null) return List.of();
+		try {
+			JsonNode choices = objectMapper.readTree(pylJson).path("memoryChoices");
+			return choices.isMissingNode() ? List.of() : List.of(objectMapper.treeToValue(choices, MemoryChoice[].class));
+		} catch (RuntimeException unreadable) {
+			log.error("답변 추적 역직렬화 실패", unreadable);
+			return List.of();
 		}
 	}
 

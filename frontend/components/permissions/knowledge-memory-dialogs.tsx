@@ -63,6 +63,8 @@ export function ApproveDialog({
   const moved = nodeId !== memory.nodeId;
   const replaced = memory.replaces && memory.previousNodeId === nodeId;
   const gone = memory.replaces && !replaced;
+  /** 문장을 고치면 함께 쓰지 않고 새 문장으로 대체한다. */
+  const sharing = memory.share && oneLine(fact) === memory.fact;
   const previous =
     memory.previousFact === null
       ? '(완전히 삭제된 기억)'
@@ -111,10 +113,16 @@ export function ApproveDialog({
       {startsLater(memory) && (
         <p className="text-sm">
           {timeOf(memory.startsAt)}부터 적용되는 사실입니다.
-          {replaced && ' 그때까지는 이전 기억도 함께 쓰입니다.'}
+          {replaced && !sharing && ' 그때까지는 이전 기억도 함께 쓰입니다.'}
         </p>
       )}
-      {replaced && (
+      {replaced && sharing && (
+        <Note>
+          승인하면 이 기억을 {whoUses(memory.together ?? memory.agents)} 글과
+          쓰인 기록은 그대로입니다.
+        </Note>
+      )}
+      {replaced && !sharing && (
         <Note>
           승인하면 이전 기억 {previous}을(를) 대체합니다.{' '}
           {whoUses(memory.together ?? memory.agents)}
@@ -130,9 +138,10 @@ export function ApproveDialog({
             onChange={(event) => setAccepted(event.target.checked)}
           />
           <span>
-            대체하려던 기억 {previous}이(가) 이미 끝났거나 다른 조직에 있습니다.
-            아무것도 대체하지 않고 확정합니다. 부탁한 대로{' '}
-            {whoUses(memory.agents)}
+            {memory.share
+              ? '함께 쓰려던 기억이 이미 끝났거나 다른 조직에 있습니다. 틀려서 끝났을 수 있으니 확인해 주세요. 새 기억으로 따로 확정합니다. '
+              : `대체하려던 기억 ${previous}이(가) 이미 끝났거나 다른 조직에 있습니다. 아무것도 대체하지 않고 확정합니다. `}
+            부탁한 대로 {whoUses(memory.agents)}
           </span>
         </label>
       )}

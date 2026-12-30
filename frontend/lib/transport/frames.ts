@@ -88,6 +88,8 @@ export interface ChatAnswerFrame {
   stoppedSecret?: boolean;
   /** 회의록 답변이고 그 답이 본 대화의 범위가 서버에 남아 있다(이슈 #619). done 끝 프레임에만 true다. 옛 서버는 보내지 않는다. */
   minutes?: boolean;
+  /** 비슷한 기억이 있어 아직 저장하지 않은 것(이슈 #617). 끝 프레임에만 실린다. 옛 서버는 보내지 않는다. */
+  memoryChoices?: MemoryChoice[];
 }
 
 /** 답변이 만든 스킬 초안(백엔드 SkillDraftView, 이슈 #540). 이력(MsgItem.skillDraft)과 모양이 같다. */
@@ -117,6 +119,30 @@ export interface SavedMemory {
   secret?: boolean;
   /** 받는 사람이 지금 취소할 수 있는지. 취소할 때 서버가 다시 확인한다. */
   cancellable: boolean;
+  /** 있던 기억을 함께 쓰게 해 달라는 요청이다(이슈 #617). agents는 더할 전문가이고 fact는 있던 기억의 문장이다. 옛 서버는 보내지 않는다. */
+  share?: boolean;
+}
+
+/** 비슷한 기억이 있어 저장하지 않고 답변 아래에서 고르게 하는 것(백엔드 MemoryChoiceView, 이슈 #617). 이력(MsgItem.memoryChoices)과 모양이 같다. */
+export interface MemoryChoice {
+  /** 이 답변에서 몇 번째 문장인지. 고른 것을 보낼 때 함께 보낸다. */
+  ordinal: number;
+  /** 남기려는 말. */
+  fact: string;
+  /** 남기려는 전문가 표시. */
+  mark: string;
+  /** 비슷한 기억. together는 함께 쓰거나 바꾸면 쓸 전문가다. shared면 비어 있다. */
+  memories: {
+    id: string;
+    fact: string;
+    agents: string[];
+    savedOn: string;
+    together: string[];
+  }[];
+  /** 이미 함께 쓰기로 했다. */
+  shared: boolean;
+  /** 받는 사람이 고를 수 있는지. 저장을 부탁한 사람뿐이다. */
+  choosable: boolean;
 }
 
 /**

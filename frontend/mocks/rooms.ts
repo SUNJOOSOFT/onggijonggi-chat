@@ -264,6 +264,7 @@ export function answerFrame(
     webNotice: null,
     stoppedSecret: false,
     minutes: false,
+    memoryChoices: [],
   };
 }
 

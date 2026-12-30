@@ -39,9 +39,10 @@ public record RoomMemoriesView(boolean savable, List<Usable> memories, List<Requ
 	 * @param reason 반려한 이유
 	 * @param expiresOn 승인을 기다리는 기한. 끝났으면 null이다
 	 * @param replaces 승인되면 대체할 이전 기억이 지금 쓰이는가. 그 기억을 쓰던 전문가는 이어서 쓴다
+	 * @param share 다른 전문가의 기억을 함께 쓰게 해 달라는 요청인가(#617). 뜻은 MemoryView와 같다. 대체하지 않으므로 replaces는 false다
 	 */
 	public record Request(UUID id, List<String> agents, String nodeName, String fact, String status, String reason, LocalDate savedOn, LocalDate expiresOn,
-			boolean replaces) {
+			boolean replaces, boolean share) {
 	}
 
 	/**

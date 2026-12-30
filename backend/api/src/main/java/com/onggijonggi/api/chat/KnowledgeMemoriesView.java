@@ -32,17 +32,18 @@ public final class KnowledgeMemoriesView {
 	 * @param previousFact 그 문장. 완전 삭제됐으면 null이다
 	 * @param previousNodeId 그 기억이 아직 쓰이면 붙어 있는 노드. 같은 노드로 확정해야 대체된다
 	 * @param together 후보가 그 기억을 대체하면 이 기억을 쓸 전문가. 이전 기억이 없으면 null이다
+	 * @param share 이전 기억을 대체하지 않고 함께 쓰게 해 달라는 요청인가(#617). 승인되면 이전 기억을 together가 쓰고 이 행은 REPLACED로 끝난다
 	 * @param revives 취소하면 대체했던 기억이 다시 쓰이는가
 	 * @param uses 쓰인 답변 수
 	 * @param grade 저장할 때 정한 보안 등급(#545). 등급이 생기기 전에 저장했으면 null이다
 	 */
 	public record Item(UUID id, UUID nodeId, String nodeName, boolean nodeActive, List<String> agents, String fact, String status, boolean usable, String reason,
 			UUID userId, String userName, Instant createdAt, Instant approvedAt, Instant startsAt, Instant endsAt, Instant expiresAt, boolean expiring,
-			boolean replaces, String previousFact, UUID previousNodeId, List<String> together, boolean revives, int uses, Instant lastUsedAt, Grade grade) {
+			boolean replaces, String previousFact, UUID previousNodeId, List<String> together, boolean share, boolean revives, int uses, Instant lastUsedAt, Grade grade) {
 
 		Item withUserName(String name) {
 			return new Item(id, nodeId, nodeName, nodeActive, agents, fact, status, usable, reason, userId, name, createdAt, approvedAt, startsAt, endsAt, expiresAt,
-					expiring, replaces, previousFact, previousNodeId, together, revives, uses, lastUsedAt, grade);
+					expiring, replaces, previousFact, previousNodeId, together, share, revives, uses, lastUsedAt, grade);
 		}
 	}
 

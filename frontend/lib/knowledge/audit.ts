@@ -201,6 +201,7 @@ const FIELDS: Readonly<Record<string, string>> = {
   validUntil: '유효 종료',
   replaces: '대체한 기억',
   replacedBy: '대신하는 기억',
+  sharedWith: '함께 쓰는 기억',
   withoutReplacing: '이전 기억',
   purged: '기억의 글',
   proposed: '제안한 문장',
@@ -213,6 +214,7 @@ const HIDDEN = [
   'objection',
   'objectionId',
   'reasonHash',
+  'sharedFrom',
 ];
 /** 참과 거짓으로 남는 칸의 말. */
 const FLAGS: Readonly<Record<string, readonly [yes: string, no: string]>> = {
@@ -239,6 +241,7 @@ function valueLabel(
       case 'baseVersion':
       case 'replaces':
       case 'replacedBy':
+      case 'sharedWith':
         return value.slice(0, 8);
       case 'status':
         return known(STATUSES, value);

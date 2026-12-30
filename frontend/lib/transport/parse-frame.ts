@@ -86,10 +86,32 @@ const chatAnswerFrameSchema = z.object({
         status: z.string(),
         secret: z.boolean().optional(),
         cancellable: z.boolean(),
+        share: z.boolean().optional(),
       }),
     )
     .optional(),
   nothingSaved: z.boolean().optional(),
+  // 이슈 #617 — 옛 서버는 보내지 않는다.
+  memoryChoices: z
+    .array(
+      z.object({
+        ordinal: z.number(),
+        fact: z.string(),
+        mark: z.string(),
+        memories: z.array(
+          z.object({
+            id: z.string(),
+            fact: z.string(),
+            agents: z.array(z.string()),
+            savedOn: z.string(),
+            together: z.array(z.string()),
+          }),
+        ),
+        shared: z.boolean(),
+        choosable: z.boolean(),
+      }),
+    )
+    .optional(),
   // 이슈 #540 — 옛 서버는 보내지 않는다.
   skillDraft: z
     .object({
