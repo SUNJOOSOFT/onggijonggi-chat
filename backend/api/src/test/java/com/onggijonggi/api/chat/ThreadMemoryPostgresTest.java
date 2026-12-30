@@ -872,8 +872,11 @@ class ThreadMemoryPostgresTest {
 				.as("모두가 쓰게 해 달라는 부탁은 LAW만 쓰는 것으로 끝나지 않는다").extracting(ThreadMemoryService.Similar::id).containsExactly(own, others);
 
 		service.cancel(room, own, UUID.randomUUID(), manager, "CONFIRMED");
-		service.save(command(member, null, LIMIT_500, false, null, null, true));
-		assertThat(save(member, Agent.LAW, LIMIT_500).similar()).as("공통으로 부탁해 둔 문장").isEmpty();
+		UUID asked = service.save(command(member, null, LIMIT_500, false, null, null, true)).saved().id();
+		assertThat(save(member, Agent.LAW, LIMIT_500)).as("공통으로 부탁해 둔 문장은 하나 더 남기지 않는다").satisfies(outcome -> {
+			assertThat(outcome.saved()).isNull();
+			assertThat(outcome.similar()).extracting(ThreadMemoryService.Similar::id, ThreadMemoryService.Similar::waiting).containsExactly(tuple(asked, true));
+		});
 	}
 
 	/** 방마다 물음을 하나로 기억하지만, 고른 카드와 상관없는 물음은 답을 기다린다. */

@@ -393,11 +393,11 @@ public class ThreadMemoryService implements KnowledgeReverter {
 
 	/**
 	 * 같은 노드에서 뜻이 비슷한 확정 기억과, 색인이 늦어도 걸리게 문장이 똑같은 확정 기억. 누가 쓰는 기억인지는 가리지 않는다. 문장이 똑같은 대기 중 후보는
-	 * 같은 표시의 것만 본다. 이 문장을 이미 쓰거나 부탁했으면(covered) 다른 전문가의 기억을 두고 고르게 하지 않는다 — 따로 남기기도 바꾸기도 거절된다.
+	 * 이 표시의 전문가나 공통이 쓸 것만 본다. 이 문장을 이미 쓰거나 부탁했으면(covered) 다른 전문가의 기억을 두고 고르게 하지 않는다 — 따로 남기기도 바꾸기도 거절된다.
 	 */
 	private List<Similar> similar(UUID node, Save command, String fact, List<UUID> nearby) {
 		List<Similar> found = jdbc.query(SELECT + "m.wrk_node_id = ? and (" + LIVE + " and (m.id = any(?) or m.fact = ?) or " + WAITING
-				+ " and m.fact = ? and m.agn @> ?::text[]) order by m.created_at", ThreadMemoryService::memory, node, nearby.toArray(UUID[]::new), fact, fact,
+				+ " and m.fact = ? and " + USED_BY + ") order by m.created_at", ThreadMemoryService::memory, node, nearby.toArray(UUID[]::new), fact, fact,
 				new String[] { command.mark() }).stream().map(memory -> similar(memory, command)).toList();
 		return covered(node, List.of(command.mark()), fact) ? found.stream().filter(memory -> !memory.hidden()).toList() : found;
 	}
