@@ -99,6 +99,7 @@ import {
   jumpToEntry,
   entryAnchorId,
 } from './approval-card';
+import { ToolConfirmationDialog } from '@/components/tool-confirmation-dialog';
 import { ApprovalDialog } from './approval-dialog';
 import { ApprovalRequestDialog } from './approval-request-dialog';
 import { CollabInput, type CollabInputHandle } from './collab-input';
@@ -1013,6 +1014,10 @@ export function CollabRoom({ threadId }: { threadId: string }) {
         }
         onDecided={reload}
         onClose={() => setReviewing(null)}
+      />
+      <ToolConfirmationDialog
+        threadId={threadId}
+        confirmation={state.confirmation?.mine ? state.confirmation : null}
       />
     </ThreadDocumentsProvider>
   );

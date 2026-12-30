@@ -133,6 +133,15 @@ public class ThreadMessageDispatcher {
 	/** 답변에 웹 검색·웹 읽기 도구가 붙는지(app.web.enabled). 꺼져 있으면 지시에서 웹을 말하지 않는다 — 쓸 수 없는 도구를 제안하지 않게. */
 	private final boolean webEnabled;
 
+	/** 파일을 만들거나 등록하는 도구의 실행 전 확인(이슈 #435). null이면 확인 없이 바로 실행한다(끈 배포·테스트용 생성자). */
+	private final ToolConfirmations toolConfirmations;
+
+	/** 확인을 기다리는 상한. 지나면 실행하지 않는다. 기다리는 동안 턴 시간 제한은 멈춘다. */
+	private final Duration confirmationTimeout;
+
+	/** 실행 전에 요청자의 확인을 받는 도구 — 파일을 만들거나 방 문서로 등록해 결과가 방에 남는 것들이다(이슈 #435). */
+	static final Set<String> CONFIRMED_TOOLS = Set.of(ThreadDocumentCreateTool.NAME, ThreadDocumentTool.REVISE_NAME);
+
 	/**
 	* 방 하나가 워커 앞에 쌓아둘 수 있는 메시지 수. 초과하면 그 자리에서 RATE_LIMITED로 거절한다
 	* — 워커가 막혔을 때 메모리가 무한히 늘지 않게 하는 백프레셔다. AI 대기열 한도
@@ -176,6 +185,33 @@ public class ThreadMessageDispatcher {
 			+ "웹 검색을 요청하지 않았다면 웹을 쓰지 말고 웹 검색을 먼저 제안하지도 마세요. "
 			+ "이번 답변에서 webSearch 도구의 결과를 받지 않았다면 \"웹 검색 결과\", \"웹에서 찾은\" 같은 표현을 쓰지 말고 웹 검색을 하지 못했다고 말하세요. "
 			+ "예: \"웹에서 찾아서 우리 규정과 비교해줘\" → webSearch를 먼저 호출하고, 그 결과와 문서 근거를 함께 비교한다.";
+
+	/**
+	* 확인을 받지 못해 도구를 실행하지 않았을 때 모델에 돌려줄 문장(이슈 #435). 도구의 실패 머리말("…만들지 못했습니다")로
+	* 시작하지 않는다 — 그 머리말에는 도구 설명의 "고쳐 다시 부르거나 실패 이유를 알린다" 규칙이 걸려, 모델이 사람의 거절을
+	* 오류로 알리기 때문이다. 사용자에게 전할 문장도 그대로 준다 — 지시만 주면 작은 모델이 없는 원인("요청이 명확하지 않거나")을
+	* 지어내거나 지시문을 그대로 옮겨 적었다. 그 문장은 확인 창에 보인 이름(새 문서 제목·개정할 파일 이름)으로 이 호출만 가리키고,
+	* 답 전체가 아니라 답에 넣을 문장으로 준다 — 한 답변에서 다른 문서는 만들어졌을 때 모델이 그 결과를 빼먹지 않게.
+	*/
+	static String notRunMessage(String toolName, String target, ToolConfirmations.Decision decision) {
+		boolean revise = ThreadDocumentTool.REVISE_NAME.equals(toolName);
+		String kind = revise ? "개정본" : "문서";
+		String named = target == null || target.isBlank() ? kind
+				: revise ? "'" + target + "'의 개정본" : "'" + target + "' 문서";
+		String object = named + (revise ? "을" : "를");
+		String topic = named + (revise ? "은" : "는");
+		String made = object + " 만들지 않았습니다(아무 파일도 등록하지 않음). ";
+		String others = " 이번 답변에서 다른 문서를 등록했다면 그 결과도 함께 알리세요.";
+		return switch (decision) {
+			case REJECTED -> made + "이유: 사용자가 실행 전 확인에서 '만들지 않기'를 골랐습니다. 오류가 아닙니다. 이 " + kind
+					+ (revise ? "은" : "는") + " 다시 부르지 마세요. 답에 다음 문장을 넣으세요: \"요청하신 대로 " + topic
+					+ " 만들지 않았어요. " + (revise ? "고칠 내용을" : "내용이나 양식을") + " 바꿔서 다시 만들어 드릴까요?\"" + others;
+			case EXPIRED -> made + "이유: 정해진 확인 시간 안에 사용자가 '만들기'를 누르지 않았습니다. 오류가 아닙니다. 이 " + kind
+					+ (revise ? "은" : "는") + " 다시 부르지 마세요. 답에 다음 문장을 넣으세요: \"확인 시간이 지나서 " + topic
+					+ " 만들지 않았어요. 다시 요청하시면 만들어 드릴게요.\"" + others;
+			case CANCELLED, CONFIRMED -> "답변이 중지되어 " + made;
+		};
+	}
 
 	/** 문서 목록 지시에 태그를 싣는 최대 문서 수와 요약 길이. 그 밖의 문서는 파일 이름만 싣는다. */
 	static final int MAX_TAGGED_DOCUMENTS = 20;
@@ -238,11 +274,15 @@ public class ThreadMessageDispatcher {
 			@Value("${app.thread.ai.turn-timeout:120s}") Duration turnTimeout,
 			@Value("${app.thread.ai.max-pending-per-room:20}") int maxPendingPerRoom,
 			@Value("${app.thread.ai.max-context-messages:20}") int maxContextMessages,
-			@Value("${app.thread.ai.max-agents-per-message:3}") int maxAgentsPerMessage) {
+			@Value("${app.thread.ai.max-agents-per-message:3}") int maxAgentsPerMessage,
+			ToolConfirmations toolConfirmations,
+			@Value("${app.thread.ai.tool-confirmation.enabled:true}") boolean confirmationEnabled,
+			@Value("${app.thread.ai.tool-confirmation.timeout:120s}") Duration confirmationTimeout) {
 		this(roomSessionRegistry, llmChatStreamService, msgPersistenceService, threadDocumentSearch, json, modelId,
 				turnTimeout, maxPendingPerRoom, maxContextMessages, Schedulers.parallel(), webTools.enabled(), documentRevision,
 				documentCreation, agentDefinitions, skillDefinitions, organizationSkills, knowledgeSearch, currentTimeTool, speakerNames, conversationReader, agentInstructions,
-				summaryContext, documentGrades, memories, skillDrafts, maxAgentsPerMessage);
+				summaryContext, documentGrades, memories, skillDrafts, maxAgentsPerMessage,
+				confirmationEnabled ? toolConfirmations : null, confirmationTimeout);
 	}
 
 	/** 웹 도구가 켜진 배포(기본값)로 만든다. */
@@ -343,6 +383,39 @@ public class ThreadMessageDispatcher {
 			ThreadConversationReader conversationReader, AgentInstructionStore agentInstructions,
 			ThreadSummaryContext summaryContext, DocumentGrades documentGrades, ThreadMemoryService memories, KnowledgeSkillService skillDrafts,
 			int maxAgentsPerMessage) {
+		this(roomSessionRegistry, llmChatStreamService, msgPersistenceService, threadDocumentSearch, json, modelId,
+				turnTimeout, maxPendingPerRoom, maxContextMessages, deadlineScheduler, webEnabled, documentRevision,
+				documentCreation, agentDefinitions, skillDefinitions, organizationSkills, knowledgeSearch, currentTimeTool, speakerNames,
+				conversationReader, agentInstructions, summaryContext, documentGrades, memories, skillDrafts, maxAgentsPerMessage,
+				null, Duration.ofSeconds(120));
+	}
+
+	/** 실행 전 확인(이슈 #435)을 받는 디스패처 — 전문가 지침·요약·등급·기억·스킬 없이 만든다(테스트용). */
+	ThreadMessageDispatcher(RoomSessionRegistry roomSessionRegistry, LlmChatStreamService llmChatStreamService,
+			MsgPersistenceService msgPersistenceService, ThreadDocumentSearch threadDocumentSearch, ObjectMapper json,
+			String modelId, Duration turnTimeout, int maxPendingPerRoom, int maxContextMessages,
+			Scheduler deadlineScheduler, boolean webEnabled, ThreadDocumentRevision documentRevision,
+			ThreadDocumentCreation documentCreation, AgentDefinitions agentDefinitions, CurrentTimeTool currentTimeTool,
+			SpeakerNames speakerNames, ThreadConversationReader conversationReader, ToolConfirmations toolConfirmations,
+			Duration confirmationTimeout) {
+		this(roomSessionRegistry, llmChatStreamService, msgPersistenceService, threadDocumentSearch, json, modelId,
+				turnTimeout, maxPendingPerRoom, maxContextMessages, deadlineScheduler, webEnabled, documentRevision,
+				documentCreation, agentDefinitions, null, null, null, currentTimeTool, speakerNames, conversationReader,
+				null, null, null, null, null, 3, toolConfirmations, confirmationTimeout);
+	}
+
+	/**
+	* 모든 의존을 받는 생성자. toolConfirmations가 null이면 파일 도구도 묻지 않고 실행한다(확인 끔·테스트, 이슈 #435).
+	*/
+	ThreadMessageDispatcher(RoomSessionRegistry roomSessionRegistry, LlmChatStreamService llmChatStreamService,
+			MsgPersistenceService msgPersistenceService, ThreadDocumentSearch threadDocumentSearch, ObjectMapper json,
+			String modelId, Duration turnTimeout, int maxPendingPerRoom, int maxContextMessages,
+			Scheduler deadlineScheduler, boolean webEnabled, ThreadDocumentRevision documentRevision,
+			ThreadDocumentCreation documentCreation, AgentDefinitions agentDefinitions, SkillDefinitions skillDefinitions,
+			OrganizationSkills organizationSkills, KnowledgeSearch knowledgeSearch, CurrentTimeTool currentTimeTool, SpeakerNames speakerNames,
+			ThreadConversationReader conversationReader, AgentInstructionStore agentInstructions,
+			ThreadSummaryContext summaryContext, DocumentGrades documentGrades, ThreadMemoryService memories, KnowledgeSkillService skillDrafts,
+			int maxAgentsPerMessage, ToolConfirmations toolConfirmations, Duration confirmationTimeout) {
 		if (modelId == null || modelId.isBlank()) {
 			throw new IllegalArgumentException("app.thread.ai.model must not be blank");
 		}
@@ -357,6 +430,9 @@ public class ThreadMessageDispatcher {
 		}
 		if (maxAgentsPerMessage < 1) {
 			throw new IllegalArgumentException("app.thread.ai.max-agents-per-message must be positive");
+		}
+		if (confirmationTimeout == null || confirmationTimeout.isZero() || confirmationTimeout.isNegative()) {
+			throw new IllegalArgumentException("app.thread.ai.tool-confirmation.timeout must be positive");
 		}
 		this.roomSessionRegistry = roomSessionRegistry;
 		this.llmChatStreamService = llmChatStreamService;
@@ -385,6 +461,8 @@ public class ThreadMessageDispatcher {
 		this.documentGrades = documentGrades;
 		this.memories = memories;
 		this.skillDrafts = skillDrafts;
+		this.toolConfirmations = toolConfirmations;
+		this.confirmationTimeout = confirmationTimeout;
 		// 방 프레임은 registry의 대기열에서 비동기로 나가 실패를 방송한 자리로 돌려받을 수 없다(이슈 #405) — 실패한
 		// 프레임의 세대를 registry가 알려 주면 그 방의 AI 작업을 실패로 닫는다(예전에 방송이 예외를 던질 때 하던 처리와 같다).
 		roomSessionRegistry.onBroadcastFailure(this::closeAfterBroadcastFailure);
@@ -901,6 +979,12 @@ public class ThreadMessageDispatcher {
 			frames.add(new ChatActivityFrame(threadId, activeTurn.msgId, turn.turnId(), ToolActivity.THINKING, null, true,
 					turn.agent(), activeTurn.seq));
 		}
+		// 확인을 기다리는 중이면 그 요청도 다시 준다 — 요청자가 새로고침하거나 다른 탭으로 들어와도 확인할 수 있게(이슈 #435).
+		// 남은 시간은 지금 기준으로 고쳐 보낸다 — 처음 값 그대로면 화면이 처음부터 다시 센다.
+		ToolConfirmationFrame confirmation = activeTurn.pendingConfirmation.get();
+		if (confirmation != null) {
+			frames.add(confirmation.sentAt(Instant.now()).forRecipient(subject));
+		}
 		frames.addAll(waiting);
 		return frames;
 	}
@@ -1165,7 +1249,7 @@ public class ThreadMessageDispatcher {
 
 		// 턴 제한은 LLM 호출 앞 단계(문맥 조회·문서 목록)까지 덮는다 — 연결이 끊겨도 턴이 끝나지 않으므로(이슈 #413)
 		// 앞 단계가 멈추면 이 방의 다음 턴과 상태 정리가 영영 막힌다. 예전엔 방이 비면 세대를 닫아 끊겼다.
-		Disposable subscription = withTotalDeadline(activeTurn.turn.context()
+		Disposable subscription = withTotalDeadline(activeTurn.deadline, activeTurn.turn.context()
 				.flatMap(window -> withBackground(activeTurn, window))
 				.flatMap(background -> withoutUnansweredRequests(activeTurn.turn.threadId(), background.context())
 						.flatMap(context -> {
@@ -2196,11 +2280,13 @@ public class ThreadMessageDispatcher {
 		return messages;
 	}
 
-	private Flux<String> withTotalDeadline(Flux<String> source) {
+	/** 턴의 총 시간 제한. 도구 실행 전 확인을 기다리는 동안은 deadline이 멈춘다(이슈 #435). */
+	private static Flux<String> withTotalDeadline(TurnDeadline deadline, Flux<String> source) {
 		return Flux.defer(() -> {
 			AtomicBoolean sourceCompleted = new AtomicBoolean();
+			deadline.start();
 			return source.doOnComplete(() -> sourceCompleted.set(true))
-					.take(turnTimeout, deadlineScheduler)
+					.takeUntilOther(deadline.expired())
 					.concatWith(Flux.defer(() -> sourceCompleted.get()
 							? Flux.empty()
 							: Flux.error(new TurnTimeoutException())));
@@ -2825,6 +2911,22 @@ public class ThreadMessageDispatcher {
 
 		private final AtomicBoolean terminalClaimed = new AtomicBoolean();
 
+		/** 이 턴의 총 시간 제한. 도구 실행 전 확인을 기다리는 동안 멈춘다(이슈 #435). */
+		private final TurnDeadline deadline = new TurnDeadline(turnTimeout, deadlineScheduler);
+
+		/** 지금 요청자의 확인을 기다리는 확인(이슈 #435). 턴이 끝나면(claimTerminal) 바로 풀어 도구 스레드가 놓이게 한다. */
+		private final AtomicReference<ToolConfirmations.Pending> openConfirmation = new AtomicReference<>();
+
+		/** 그 확인의 PENDING 프레임 — 기다리는 동안 방에 들어온 화면에 다시 준다. */
+		private final AtomicReference<ToolConfirmationFrame> pendingConfirmation = new AtomicReference<>();
+
+		/**
+		* 이 답변에서 요청자가 확인 시간 안에 답하지 않은 적이 있다 — 자리를 비웠다고 보고, 이 답변의 다음 파일 도구는 묻지 않고
+		* 시간 초과로 돌려준다(이슈 #435). 기다리는 동안 시간 제한이 멈추므로, 모델이 거듭 부르면 아무도 없는데 방의 AI 작업이
+		* 호출마다 확인 시간만큼 묶인다. 다음 답변에서는 다시 묻는다.
+		*/
+		private final AtomicBoolean requesterAway = new AtomicBoolean();
+
 		/** 이 답변의 PENDING 행을 만드는 때. 프레임이 화면에 생성 시각으로 싣는다(이슈 #417). 1:1은 이미 저장된 행의 시각이다. */
 		private final Instant startedAt;
 
@@ -3040,7 +3142,66 @@ public class ThreadMessageDispatcher {
 		}
 
 		boolean claimTerminal() {
-			return terminalClaimed.compareAndSet(false, true);
+			boolean claimed = terminalClaimed.compareAndSet(false, true);
+			if (claimed) {
+				// 중지·시간 초과·방 닫힘 — 확인을 기다리던 도구 스레드를 풀어 준다. 풀린 도구는 실행하지 않는다.
+				ToolConfirmations.Pending waiting = openConfirmation.get();
+				if (waiting != null) waiting.cancel();
+			}
+			return claimed;
+		}
+
+		/**
+		* 파일을 만들거나 등록하는 도구는 실행 전에 이 턴을 부른 사람의 확인을 받는다(이슈 #435). 도구 실행 스레드에서
+		* 불려 결정이 올 때까지 막힌다. 기다리는 동안 턴 시간 제한은 멈춘다. 확인하지 않으면 실행하지 않고, 실행하지
+		* 않은 까닭을 도구 결과 자리로 돌려줘 모델이 사용자에게 파일이 없다고 알리게 한다. 이 답변에서 이미 확인 시간이 지난
+		* 적이 있으면 다시 묻지 않고 시간 초과로 돌려준다(requesterAway). 요청자를 모르는 턴(테스트·시스템)과 대상이 아닌 도구는
+		* 지금처럼 바로 실행한다.
+		*/
+		private String confirmBeforeCall(String toolName, String input) {
+			if (toolConfirmations == null || !CONFIRMED_TOOLS.contains(toolName) || turn.fromSubject() == null) {
+				return null;
+			}
+			ToolActivity target = ToolActivity.of(toolName, input, json).orElse(new ToolActivity("TOOL", null));
+			if (terminalClaimed.get()) {
+				return notRunMessage(toolName, target.target(), ToolConfirmations.Decision.CANCELLED);
+			}
+			if (requesterAway.get()) {
+				log.info("도구 실행 전 확인 생략(이 답변에서 앞선 확인 시간 초과) threadId={} traceId={} tool={}", turn.threadId(),
+						turn.traceId(), toolName);
+				return notRunMessage(toolName, target.target(), ToolConfirmations.Decision.EXPIRED);
+			}
+			ToolConfirmations.Pending confirmation = toolConfirmations.open(turn.threadId(), turn.fromSubject());
+			ToolConfirmationFrame frame = ToolConfirmationFrame.pending(turn.threadId(), msgId, turn.turnId(),
+					confirmation.id(), target.kind(), target.target(), Instant.now(), confirmationTimeout, turn.agent(),
+					turn.fromSubject());
+			openConfirmation.set(confirmation);
+			pendingConfirmation.set(frame);
+			// 위에서 연 사이에 턴이 끝났으면 claimTerminal이 이 확인을 못 봤을 수 있다 — 직접 푼다.
+			if (terminalClaimed.get()) confirmation.cancel();
+			deadline.pause();
+			ToolConfirmations.Decision decision;
+			try {
+				// 진행 표시처럼 부가 통보로 보낸다 — 못 가도 방의 AI 작업을 닫지 않는다. 못 받은 화면은 시간이 지나 거절과 같다.
+				roomSessionRegistry.notifyRoom(turn.threadId(), frame);
+				decision = confirmation.await(confirmationTimeout);
+			} finally {
+				pendingConfirmation.set(null);
+				openConfirmation.set(null);
+				deadline.resume();
+			}
+			log.info("도구 실행 전 확인 threadId={} traceId={} tool={} decision={}", turn.threadId(), turn.traceId(), toolName,
+					decision);
+			if (decision == ToolConfirmations.Decision.EXPIRED) {
+				requesterAway.set(true);
+			}
+			// 끝난 상태는 턴이 끝났어도 보낸다 — 열려 있던 확인 모달을 닫게.
+			roomSessionRegistry.notifyRoom(turn.threadId(), frame.withStatus(ToolConfirmationFrame.statusOf(decision)));
+			if (decision == ToolConfirmations.Decision.CONFIRMED && !terminalClaimed.get()) {
+				return null;
+			}
+			return notRunMessage(toolName, target.target(), decision == ToolConfirmations.Decision.CONFIRMED
+					? ToolConfirmations.Decision.CANCELLED : decision);
 		}
 
 		/** 끝난 답을 같은 메시지를 받은 다음 전문가의 문맥에 실을 모양으로 만든다(이슈 #548). */
@@ -3137,7 +3298,7 @@ public class ThreadMessageDispatcher {
 			this.terminalPersisted = turn.terminalPersisted();
 			this.startedAt = turn.reservedTurn() != null ? turn.reservedTurn().agentCreatedAt() : Instant.now();
 			this.toolExecutions = new TurnToolExecutions(turn.threadId(), turn.traceId(),
-					List.of(activities), webGuard);
+					List.of(activities), webGuard, this::confirmBeforeCall);
 			if (turn.reservedTurn() != null) {
 				// DIRECT — PENDING AGENT는 DirectChatTurnService가 이미 만들어뒀다(이슈 #162).
 				// 새로 만들지 않고 그 msgId·seq를 그대로 쓴다.

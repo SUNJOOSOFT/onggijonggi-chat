@@ -1,9 +1,17 @@
 // @vitest-environment jsdom
 
-// 새 draft의 미전송 보존과 서버 에코 뒤 세션 생성을 실제 화면 배선으로 검증한다.
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+// 새 draft의 미전송 보존과 서버 에코 뒤 세션 생성, AI 도구 실행 확인창(이슈 #435)을 실제 화면 배선으로 검증한다.
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Chat } from './chat';
+import { decideToolConfirmation } from '@/lib/api/tool-confirmations';
+import type { RoomConfirmation } from '@/lib/chat/room-state';
 import { useChatSessionsStore } from '@/lib/store/chat-sessions';
 import { toast } from 'sonner';
 
@@ -15,6 +23,7 @@ const mocks = vi.hoisted(() => ({
   },
   fetchThreadMessages: vi.fn(),
   messages: [] as Array<Record<string, unknown>>,
+  confirmation: null as RoomConfirmation | null,
 }));
 vi.mock('@/app/(chat)/actions', () => ({ saveModelId: vi.fn() }));
 vi.mock('sonner', () => ({ toast: { error: vi.fn() } }));
@@ -31,6 +40,7 @@ vi.mock('@/lib/chat/use-room', () => ({
         error: null,
         notices: [],
         pendingAnswers: {},
+        confirmation: mocks.confirmation,
       },
       connection: 'open',
       caughtUp: true,
@@ -48,6 +58,10 @@ vi.mock('@/lib/chat/use-room', () => ({
 vi.mock('@/lib/api/thread-history', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   fetchThreadMessages: mocks.fetchThreadMessages,
+}));
+vi.mock('@/lib/api/tool-confirmations', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/api/tool-confirmations')>()),
+  decideToolConfirmation: vi.fn(),
 }));
 vi.mock('@/components/chat-header', () => ({ ChatHeader: () => null }));
 vi.mock('@/components/thread-documents', () => ({
@@ -121,7 +135,9 @@ const props = {
 };
 beforeEach(() => {
   mocks.messages = [];
+  mocks.confirmation = null;
   mocks.send.mockReset();
+  vi.mocked(decideToolConfirmation).mockReset();
   useChatSessionsStore.setState({ sessions: [], currentSessionId: null });
 });
 afterEach(cleanup);
@@ -337,5 +353,40 @@ describe('이력을 못 읽었을 때의 토스트(이슈 #442)', () => {
     vi.mocked(toast.error).mockClear();
     await failWith(500);
     expect(toast.error).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('AI 도구 실행 확인창(이슈 #435)', () => {
+  const waiting = (mine: boolean): RoomConfirmation => ({
+    confirmationId: 'confirm-1',
+    msgId: 'agent-msg-1',
+    kind: 'DOCUMENT_CREATE',
+    target: '회의록',
+    expiresInMs: 60_000,
+    mine,
+  });
+
+  it('내가 부른 AI가 묻는 것이면 창을 띄우고, 답을 이 대화방으로 보낸다', () => {
+    mocks.confirmation = waiting(true);
+    render(<Chat {...props} id="thr-1" isNewDraft={false} />);
+
+    expect(
+      within(screen.getByRole('alertdialog')).getByText(
+        '새 문서 「회의록」을(를) 만들어 방에 등록할까요?',
+      ),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '만들기' }));
+    expect(decideToolConfirmation).toHaveBeenCalledWith(
+      'thr-1',
+      'confirm-1',
+      true,
+    );
+  });
+
+  it('내가 부르지 않은 AI가 묻는 것이면 창을 띄우지 않는다', () => {
+    mocks.confirmation = waiting(false);
+    render(<Chat {...props} id="thr-1" isNewDraft={false} />);
+
+    expect(screen.queryByRole('alertdialog')).toBeNull();
   });
 });

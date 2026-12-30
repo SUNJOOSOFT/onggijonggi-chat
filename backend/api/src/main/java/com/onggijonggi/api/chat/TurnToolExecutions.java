@@ -22,6 +22,7 @@ import org.springframework.ai.tool.metadata.ToolMetadata;
  *               턴마다 새로 만든다. 다른 턴의 실행이 섞이지 않고, 끝난 턴의 도구가 늦게 끝나도 그 턴의 기록에만 쌓인다.
  *               방 문서 도구의 출처·안내는 지금처럼 도구 안에서 쌓는다. 진행 표시(#397)가 리스너를 붙여 쓴다.
  *               웹 검색·읽기가 사내 문서 내용을 밖으로 보내려 하면(WebLeakGuard, 이슈 #445) 도구도 알림도 거치지 않고 사유만 돌려준다.
+ *               파일을 만들거나 등록하는 도구는 실행 직전 자리(ToolGate)에서 요청자의 확인을 기다린다(이슈 #435).
  */
 public final class TurnToolExecutions {
 
@@ -32,6 +33,8 @@ public final class TurnToolExecutions {
 	private final List<ToolExecutionListener> listeners;
 	/** 웹 도구가 사내 문서 내용을 밖으로 보내려 하면 막는 검사(이슈 #445). 없으면 검사하지 않는다. */
 	private final WebLeakGuard webGuard;
+	/** 실행 직전 자리(이슈 #435). 막힌 호출은 실행 기록·리스너 알림 없이 막은 문장을 모델에 돌려준다. */
+	private final ToolGate gate;
 	/** 도구는 boundedElastic에서 실행되고 기록은 다른 스레드가 읽는다. */
 	private final List<ToolExecution> executions = new CopyOnWriteArrayList<>();
 
@@ -40,10 +43,16 @@ public final class TurnToolExecutions {
 	}
 
 	public TurnToolExecutions(UUID threadId, String traceId, List<ToolExecutionListener> listeners, WebLeakGuard webGuard) {
+		this(threadId, traceId, listeners, webGuard, ToolGate.PASS);
+	}
+
+	TurnToolExecutions(UUID threadId, String traceId, List<ToolExecutionListener> listeners, WebLeakGuard webGuard,
+			ToolGate gate) {
 		this.threadId = threadId;
 		this.traceId = traceId;
 		this.listeners = List.copyOf(listeners);
 		this.webGuard = webGuard;
+		this.gate = gate;
 	}
 
 	/** 도구들을 이 턴의 공통 지점으로 감싼다. */
@@ -122,7 +131,13 @@ public final class TurnToolExecutions {
 				executions.add(new ToolExecution(toolName, null, refusal.get().message().length(), "WebLeakBlocked", Duration.ZERO));
 				return refusal.get().message();
 			}
-			// 실행 직전 자리 — 권한 재확인·승인·끝난 턴의 도구 막기가 들어올 곳이다. 지금은 모두 통과시킨다.
+			// 실행 직전 자리 — 권한 재확인·승인·끝난 턴의 도구 막기가 들어올 곳이다. 지금은 사용자 확인(이슈 #435)이 쓴다.
+			// 막힌 호출은 실행하지 않았으므로 시작·끝 알림도 기록도 남기지 않는다.
+			String blocked = gate.beforeCall(toolName, toolInput);
+			if (blocked != null) {
+				log.debug("도구 실행 막힘 threadId={} traceId={} tool={}", threadId, traceId, toolName);
+				return blocked;
+			}
 			notifyStarted(toolName, toolInput);
 			long started = System.nanoTime();
 			String output;

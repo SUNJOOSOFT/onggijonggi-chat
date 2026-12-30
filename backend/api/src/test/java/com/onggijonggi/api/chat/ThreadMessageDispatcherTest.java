@@ -30,6 +30,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -70,6 +71,7 @@ import tools.jackson.databind.ObjectMapper;
 import static com.onggijonggi.api.chat.Eventually.awaitIdle;
 import static com.onggijonggi.api.chat.Eventually.eventually;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.ArgumentMatchers.any;
@@ -1069,6 +1071,535 @@ class ThreadMessageDispatcherTest {
 		verify(msgPersistenceService, timeout(1000)).completeBlocking(eq(pending.getId()), eq("답"),
 				citationsJson.capture(), eq(PLAIN_TRACE), eq(NO_DOCS));
 		assertThat(Citation.fromSrcJson(new ObjectMapper(), citationsJson.getValue())).containsExactly(web);
+	}
+
+	/**
+	* 파일을 만드는 도구는 요청자가 확인해야 실행된다(이슈 #435). 기다리는 동안 PENDING 프레임이 방에 가고, 확인하면
+	* 실행한 뒤 CONFIRMED가 간다. 기다리는 동안은 턴 시간 제한이 멈춘다 — 제한(10초)보다 오래(1분) 기다려도 시간 초과가 아니다.
+	*/
+	@Test
+	void runsAFileToolOnlyAfterTheRequesterConfirms() {
+		TestRoom room = new TestRoom();
+		ToolConfirmations confirmations = new ToolConfirmations();
+		AtomicInteger runs = new AtomicInteger();
+		AtomicReference<String> result = new AtomicReference<>();
+		VirtualTimeScheduler clock = VirtualTimeScheduler.create();
+		ThreadMessageDispatcher dispatcher = confirmingDispatcher(room.registry,
+				llmCalling(ThreadDocumentCreateTool.NAME, "{\"title\":\"회의록\"}", runs, result), confirmations,
+				Duration.ofSeconds(10), clock);
+
+		dispatcher.dispatch(command(room, "@AI 회의록 만들어줘"));
+
+		ToolConfirmationFrame pending = awaitConfirmation(room, ToolConfirmationFrame.Status.PENDING);
+		assertThat(pending.kind()).isEqualTo("DOCUMENT_CREATE");
+		assertThat(pending.target()).isEqualTo("회의록");
+		// 화면은 남은 시간을 이 값부터 스스로 센다 — 처음 보낼 때는 확인 시간 전체다.
+		assertThat(pending.expiresInMs()).isEqualTo(Duration.ofSeconds(120).toMillis());
+		assertThat(runs).hasValue(0);
+		clock.advanceTimeBy(Duration.ofMinutes(1));
+
+		confirmations.decide(room.threadId, pending.confirmationId(), room.participant.subject(), true);
+
+		assertThat(awaitConfirmation(room, ToolConfirmationFrame.Status.CONFIRMED).expiresInMs()).isZero();
+		eventually(() -> assertThat(room.frames).filteredOn(ChatAnswerFrame.class::isInstance)
+				.extracting(frame -> ((ChatAnswerFrame) frame).status()).contains(ChatAnswerStatus.DONE));
+		assertThat(runs).hasValue(1);
+		assertThat(result).hasValue("결과");
+		assertThat(confirmations.size()).isZero();
+	}
+
+	/**
+	* 거절하면 실행하지 않고, 파일이 없다는 문장을 모델에 돌려준다(이슈 #435). 도구 실패 머리말로 시작하지 않아야 모델이
+	* 사람의 거절을 오류로 알리지 않는다.
+	*/
+	@Test
+	void doesNotRunAFileToolTheRequesterRejects() {
+		TestRoom room = new TestRoom();
+		ToolConfirmations confirmations = new ToolConfirmations();
+		AtomicInteger runs = new AtomicInteger();
+		AtomicReference<String> result = new AtomicReference<>();
+		ThreadMessageDispatcher dispatcher = confirmingDispatcher(room.registry,
+				llmCalling(ThreadDocumentTool.REVISE_NAME, "{\"fileName\":\"규칙.docx\"}", runs, result), confirmations,
+				Duration.ofSeconds(120), VirtualTimeScheduler.create());
+
+		dispatcher.dispatch(command(room, "@AI 개정본 만들어줘"));
+		ToolConfirmationFrame pending = awaitConfirmation(room, ToolConfirmationFrame.Status.PENDING);
+		assertThat(pending.kind()).isEqualTo("DOCUMENT_REVISE");
+
+		confirmations.decide(room.threadId, pending.confirmationId(), room.participant.subject(), false);
+
+		awaitConfirmation(room, ToolConfirmationFrame.Status.REJECTED);
+		eventually(() -> assertThat(result.get()).doesNotStartWith(ThreadDocumentRevision.FAILED)
+				.contains("만들지 않기", "'규칙.docx'의 개정본을 만들지 않았습니다(아무 파일도 등록하지 않음)",
+						"\"요청하신 대로 '규칙.docx'의 개정본은 만들지 않았어요."));
+		assertThat(runs).hasValue(0);
+	}
+
+	/**
+	* 요청자가 정해진 시간 안에 결정하지 않으면 실행하지 않고 EXPIRED를 방에 알린 뒤, 파일이 없다는 문장을 모델에 돌려준다(이슈 #435).
+	* 답변은 멈추지 않고 이어져 끝까지 간다.
+	*/
+	@Test
+	void doesNotRunAFileToolWhenNobodyConfirmsInTime() {
+		TestRoom room = new TestRoom();
+		ToolConfirmations confirmations = new ToolConfirmations();
+		AtomicInteger runs = new AtomicInteger();
+		AtomicReference<String> result = new AtomicReference<>();
+		ThreadMessageDispatcher dispatcher = confirmingDispatcher(room.registry,
+				llmCalling(ThreadDocumentCreateTool.NAME, "{\"title\":\"회의록\"}", runs, result), confirmations,
+				Duration.ofSeconds(120), VirtualTimeScheduler.create(), Duration.ofMillis(200));
+
+		dispatcher.dispatch(command(room, "@AI 회의록 만들어줘"));
+		ToolConfirmationFrame pending = awaitConfirmation(room, ToolConfirmationFrame.Status.PENDING);
+
+		ToolConfirmationFrame expired = awaitConfirmation(room, ToolConfirmationFrame.Status.EXPIRED);
+		assertThat(expired.confirmationId()).isEqualTo(pending.confirmationId());
+		eventually(() -> assertThat(result.get()).doesNotStartWith(ThreadDocumentCreation.FAILED)
+				.contains("'회의록' 문서를 만들지 않았습니다(아무 파일도 등록하지 않음)",
+						"정해진 확인 시간 안에 사용자가 '만들기'를 누르지 않았습니다",
+						"\"확인 시간이 지나서 '회의록' 문서는 만들지 않았어요."));
+		eventually(() -> assertThat(room.frames).filteredOn(ChatAnswerFrame.class::isInstance)
+				.extracting(frame -> ((ChatAnswerFrame) frame).status()).contains(ChatAnswerStatus.DONE));
+		assertThat(runs).hasValue(0);
+		assertThat(confirmations.size()).isZero();
+		assertThatExceptionOfType(ToolConfirmations.ConfirmationNotFound.class)
+				.isThrownBy(() -> confirmations.decide(room.threadId, pending.confirmationId(),
+						room.participant.subject(), true));
+	}
+
+	/**
+	* 한 답변에서 확인 시간이 한 번 지나면 요청자가 자리를 비웠다고 보고, 그 답변의 다음 파일 도구는 묻지 않고 바로 시간 초과로
+	* 돌려준다(이슈 #435). 기다리는 동안 시간 제한이 멈추므로, 매번 물으면 모델이 거듭 부를 때마다 아무도 없는 방의 AI 작업이
+	* 확인 시간만큼 묶인다. 자리 비움은 그 답변 안에서만 치고, 다음 답변에서는 다시 묻는다.
+	*/
+	@Test
+	void stopsAskingInAnAnswerOnceTheRequesterLetsAConfirmationExpire() {
+		TestRoom room = new TestRoom();
+		ToolConfirmations confirmations = new ToolConfirmations();
+		AtomicInteger runs = new AtomicInteger();
+		List<String> results = new CopyOnWriteArrayList<>();
+		ThreadMessageDispatcher dispatcher = confirmingDispatcher(room.registry,
+				llmCallingRepeatedly(ThreadDocumentCreateTool.NAME, "{\"title\":\"회의록\"}", 3, runs, results),
+				confirmations, Duration.ofSeconds(120), VirtualTimeScheduler.create(), Duration.ofMillis(200));
+
+		dispatcher.dispatch(command(room, "@AI 회의록 만들어줘"));
+
+		eventually(() -> assertThat(doneAnswers(room)).isEqualTo(1));
+		assertThat(confirmationStatuses(room)).containsExactly(ToolConfirmationFrame.Status.PENDING,
+				ToolConfirmationFrame.Status.EXPIRED);
+		assertThat(results).hasSize(3).allSatisfy(result -> assertThat(result)
+				.contains("'회의록' 문서를 만들지 않았습니다(아무 파일도 등록하지 않음)",
+						"\"확인 시간이 지나서 '회의록' 문서는 만들지 않았어요."));
+		assertThat(runs).hasValue(0);
+
+		dispatcher.dispatch(command(room, "@AI 회의록 다시 만들어줘"));
+
+		eventually(() -> assertThat(doneAnswers(room)).isEqualTo(2));
+		assertThat(confirmationStatuses(room)).containsExactly(ToolConfirmationFrame.Status.PENDING,
+				ToolConfirmationFrame.Status.EXPIRED, ToolConfirmationFrame.Status.PENDING,
+				ToolConfirmationFrame.Status.EXPIRED);
+		assertThat(results).hasSize(6);
+		assertThat(runs).hasValue(0);
+		assertThat(confirmations.size()).isZero();
+	}
+
+	private static long doneAnswers(TestRoom room) {
+		return room.frames.stream().filter(ChatAnswerFrame.class::isInstance)
+				.filter(frame -> ((ChatAnswerFrame) frame).status() == ChatAnswerStatus.DONE).count();
+	}
+
+	private static List<ToolConfirmationFrame.Status> confirmationStatuses(TestRoom room) {
+		return room.frames.stream().filter(ToolConfirmationFrame.class::isInstance)
+				.map(frame -> ((ToolConfirmationFrame) frame).status()).toList();
+	}
+
+	/**
+	* 실행하지 않은 호출의 문장은 확인 창에 보인 이름으로 그 문서만 가리키고, 이름을 모르면 "문서"·"개정본"으로 쓴다(이슈 #435).
+	* 한 답변에서 다른 문서는 만들어졌을 수 있어 그 결과도 함께 알리라고 덧붙인다.
+	*/
+	@Test
+	void theNotRunMessageNamesOnlyThatDocument() {
+		assertThat(ThreadMessageDispatcher.notRunMessage(ThreadDocumentCreateTool.NAME, null,
+				ToolConfirmations.Decision.REJECTED))
+				.startsWith("문서를 만들지 않았습니다(아무 파일도 등록하지 않음). ")
+				.contains("\"요청하신 대로 문서는 만들지 않았어요. 내용이나 양식을 바꿔서 다시 만들어 드릴까요?\"",
+						"이번 답변에서 다른 문서를 등록했다면 그 결과도 함께 알리세요.");
+		assertThat(ThreadMessageDispatcher.notRunMessage(ThreadDocumentTool.REVISE_NAME, "규칙.docx",
+				ToolConfirmations.Decision.EXPIRED))
+				.startsWith("'규칙.docx'의 개정본을 만들지 않았습니다(아무 파일도 등록하지 않음). ")
+				.contains("이 개정본은 다시 부르지 마세요.",
+						"\"확인 시간이 지나서 '규칙.docx'의 개정본은 만들지 않았어요. 다시 요청하시면 만들어 드릴게요.\"");
+		assertThat(ThreadMessageDispatcher.notRunMessage(ThreadDocumentTool.REVISE_NAME, " ",
+				ToolConfirmations.Decision.CANCELLED))
+				.isEqualTo("답변이 중지되어 개정본을 만들지 않았습니다(아무 파일도 등록하지 않음). ");
+	}
+
+	/**
+	* 한 답변에서 모델이 파일 도구를 두 번 부르면 호출마다 따로 확인을 받는다(이슈 #435). 앞 호출의 거절이 뒤 호출에 이어지지
+	* 않고, 기다린 두 번 모두 턴 시간 제한에서 빠진다 — 제한(10초)보다 오래(각 1분) 기다려도 시간 초과가 아니다.
+	*/
+	@Test
+	void asksAgainForEachFileToolCallInOneAnswer() {
+		TestRoom room = new TestRoom();
+		ToolConfirmations confirmations = new ToolConfirmations();
+		AtomicInteger runs = new AtomicInteger();
+		List<String> results = new CopyOnWriteArrayList<>();
+		VirtualTimeScheduler clock = VirtualTimeScheduler.create();
+		ThreadMessageDispatcher dispatcher = confirmingDispatcher(room.registry,
+				llmCallingRepeatedly(ThreadDocumentCreateTool.NAME, "{\"title\":\"회의록\"}", 2, runs, results),
+				confirmations, Duration.ofSeconds(10), clock);
+
+		dispatcher.dispatch(command(room, "@AI 회의록 만들어줘"));
+
+		ToolConfirmationFrame first = awaitConfirmation(room, ToolConfirmationFrame.Status.PENDING);
+		clock.advanceTimeBy(Duration.ofMinutes(1));
+		confirmations.decide(room.threadId, first.confirmationId(), room.participant.subject(), false);
+
+		ToolConfirmationFrame second = awaitPendingOtherThan(room, first.confirmationId());
+		assertThat(results).hasSize(1);
+		assertThat(results.get(0)).startsWith("'회의록' 문서를 만들지 않았습니다(아무 파일도 등록하지 않음)")
+				.contains("이번 답변에서 다른 문서를 등록했다면 그 결과도 함께 알리세요");
+		assertThat(runs).hasValue(0);
+		assertThat(dispatcher.snapshotFor(room.threadId, room.participant.subject()))
+				.filteredOn(ToolConfirmationFrame.class::isInstance).singleElement()
+				.satisfies(frame -> assertThat(((ToolConfirmationFrame) frame).confirmationId())
+						.isEqualTo(second.confirmationId()));
+		clock.advanceTimeBy(Duration.ofMinutes(1));
+		confirmations.decide(room.threadId, second.confirmationId(), room.participant.subject(), true);
+
+		eventually(() -> assertThat(room.frames).filteredOn(ChatAnswerFrame.class::isInstance)
+				.extracting(frame -> ((ChatAnswerFrame) frame).status()).contains(ChatAnswerStatus.DONE));
+		assertThat(runs).hasValue(1);
+		assertThat(results).hasSize(2);
+		assertThat(results.get(1)).isEqualTo("결과");
+		assertThat(room.frames).filteredOn(ToolConfirmationFrame.class::isInstance)
+				.extracting(frame -> ((ToolConfirmationFrame) frame).status())
+				.containsExactly(ToolConfirmationFrame.Status.PENDING, ToolConfirmationFrame.Status.REJECTED,
+						ToolConfirmationFrame.Status.PENDING, ToolConfirmationFrame.Status.CONFIRMED);
+		assertThat(confirmations.size()).isZero();
+	}
+
+	/** 요청자가 아닌 사람은 결정할 수 없다 — 그 시도는 기다림을 풀지 않는다(이슈 #435). */
+	@Test
+	void onlyTheRequesterCanDecide() {
+		TestRoom room = new TestRoom();
+		ToolConfirmations confirmations = new ToolConfirmations();
+		ThreadMessageDispatcher dispatcher = confirmingDispatcher(room.registry,
+				llmCalling(ThreadDocumentCreateTool.NAME, "{}", new AtomicInteger(), new AtomicReference<>()),
+				confirmations, Duration.ofSeconds(120), VirtualTimeScheduler.create());
+
+		dispatcher.dispatch(command(room, "@AI 문서 만들어줘"));
+		ToolConfirmationFrame pending = awaitConfirmation(room, ToolConfirmationFrame.Status.PENDING);
+
+		assertThatExceptionOfType(ToolConfirmations.ConfirmationForbidden.class)
+				.isThrownBy(() -> confirmations.decide(room.threadId, pending.confirmationId(), "someone-else", true));
+		assertThatExceptionOfType(ToolConfirmations.ConfirmationNotFound.class)
+				.isThrownBy(() -> confirmations.decide(UUID.randomUUID(), pending.confirmationId(),
+						room.participant.subject(), true));
+		assertThat(confirmations.size()).isEqualTo(1);
+		confirmations.decide(room.threadId, pending.confirmationId(), room.participant.subject(), false);
+	}
+
+	/** 파일을 남기지 않는 도구(웹 검색 등)는 확인 없이 지금처럼 바로 실행한다(이슈 #435). */
+	@Test
+	void runsOtherToolsWithoutConfirmation() {
+		TestRoom room = new TestRoom();
+		AtomicInteger runs = new AtomicInteger();
+		AtomicReference<String> result = new AtomicReference<>();
+		ThreadMessageDispatcher dispatcher = confirmingDispatcher(room.registry,
+				llmCalling("webSearch", "{\"query\":\"서울 날씨\"}", runs, result), new ToolConfirmations(),
+				Duration.ofSeconds(120), VirtualTimeScheduler.create());
+
+		dispatcher.dispatch(command(room, "@AI 서울 날씨"));
+
+		eventually(() -> assertThat(result.get()).isEqualTo("결과"));
+		assertThat(runs).hasValue(1);
+		assertThat(room.frames).noneMatch(ToolConfirmationFrame.class::isInstance);
+	}
+
+	/** 확인을 기다리는 중에 답변을 중지하면 기다림이 바로 풀리고 도구는 실행되지 않는다(이슈 #435). */
+	@Test
+	void stoppingTheTurnReleasesAWaitingConfirmation() {
+		TestRoom room = new TestRoom();
+		ToolConfirmations confirmations = new ToolConfirmations();
+		AtomicInteger runs = new AtomicInteger();
+		AtomicReference<String> result = new AtomicReference<>();
+		ThreadMessageDispatcher dispatcher = confirmingDispatcher(room.registry,
+				llmCalling(ThreadDocumentCreateTool.NAME, "{}", runs, result), confirmations, Duration.ofSeconds(120),
+				VirtualTimeScheduler.create());
+		UUID turnId = UUID.randomUUID();
+
+		dispatcher.dispatch(command(room, "@AI 문서 만들어줘", turnId));
+		awaitConfirmation(room, ToolConfirmationFrame.Status.PENDING);
+		dispatcher.cancel(room.threadId, turnId, room.participant.subject());
+
+		awaitConfirmation(room, ToolConfirmationFrame.Status.CANCELLED);
+		eventually(() -> assertThat(result.get()).startsWith("답변이 중지되어 문서를 만들지 않았습니다(아무 파일도 등록하지 않음)"));
+		assertThat(runs).hasValue(0);
+		assertThat(confirmations.size()).isZero();
+	}
+
+	/**
+	* 확인을 기다리는 중에 방이 지워지거나 서버가 꺼져도 기다림이 바로 풀리고 도구는 실행되지 않는다(이슈 #435). 풀리지 않으면
+	* 꺼지는 서버가 확인 시간만큼 도구 스레드를 붙잡고, 그 사이 "만들기"가 오면 닫힌 방에 파일이 생긴다. 열려 있던 확인
+	* 모달이 닫히게 끝난 상태도 알린다. 도구는 답변 구독과 떨어진 스레드에서 부른다 — 구독을 끊을 때 스레드가 함께
+	* 인터럽트되면 턴 종료(claimTerminal)가 확인을 풀지 않아도 풀려 보이기 때문이다.
+	*/
+	@Test
+	void closingTheRoomReleasesAWaitingConfirmation() {
+		Map<String, Consumer<ClosingRoom>> closings = Map.of(
+				"방 삭제", closing -> closing.dispatcher().discard(closing.room().threadId),
+				"서버 종료", closing -> closing.dispatcher().closeAll());
+		closings.forEach((label, close) -> {
+			ExecutorService toolThread = Executors.newSingleThreadExecutor();
+			try {
+				TestRoom room = new TestRoom();
+				ToolConfirmations confirmations = new ToolConfirmations();
+				AtomicInteger runs = new AtomicInteger();
+				AtomicReference<String> result = new AtomicReference<>();
+				ThreadMessageDispatcher dispatcher = confirmingDispatcher(room.registry,
+						llmCallingOffTheSubscription(ThreadDocumentCreateTool.NAME, "{\"title\":\"회의록\"}", runs, result,
+								toolThread),
+						confirmations, Duration.ofSeconds(120), VirtualTimeScheduler.create());
+
+				dispatcher.dispatch(command(room, "@AI 회의록 만들어줘"));
+				ToolConfirmationFrame pending = awaitConfirmation(room, ToolConfirmationFrame.Status.PENDING);
+				close.accept(new ClosingRoom(dispatcher, room));
+
+				awaitConfirmation(room, ToolConfirmationFrame.Status.CANCELLED);
+				eventually(() -> assertThat(result.get()).as(label)
+						.startsWith("답변이 중지되어 '회의록' 문서를 만들지 않았습니다(아무 파일도 등록하지 않음)"));
+				assertThat(runs).as(label).hasValue(0);
+				assertThat(confirmations.size()).as(label).isZero();
+				assertThatExceptionOfType(ToolConfirmations.ConfirmationNotFound.class).as(label)
+						.isThrownBy(() -> confirmations.decide(room.threadId, pending.confirmationId(),
+								room.participant.subject(), true));
+			} finally {
+				toolThread.shutdownNow();
+			}
+		});
+	}
+
+	/**
+	* llmCalling과 같지만 도구를 답변 구독과 떨어진 스레드에서 부르는 가짜 모델. 구독을 끊어도(dispose) 그 스레드는
+	* 인터럽트되지 않아, 기다리던 확인은 턴 종료가 직접 풀어야만 풀린다.
+	*/
+	private static LlmChatStreamService llmCallingOffTheSubscription(String toolName, String input, AtomicInteger runs,
+			AtomicReference<String> result, ExecutorService toolThread) {
+		LlmChatStreamService llm = mock(LlmChatStreamService.class);
+		when(llm.streamChat(any())).thenAnswer(invocation -> {
+			TurnToolExecutions toolExecutions = ((ChatStreamRequest) invocation.getArgument(0)).toolExecutions();
+			ToolCallback tool = toolExecutions.wrap(new ToolCallback[] { countingTool(toolName, runs) })[0];
+			return Mono.fromFuture(() -> CompletableFuture.supplyAsync(() -> {
+						String output = tool.call(input);
+						result.set(output);
+						return output;
+					}, toolThread))
+					.thenMany(Flux.just("답"));
+		});
+		return llm;
+	}
+
+	/** 확인을 기다리는 동안 방에 들어온 화면에도 확인 요청이 가고, 받는 사람이 요청자인지(mine)가 채워진다(이슈 #435). */
+	@Test
+	void aJoiningScreenReceivesTheWaitingConfirmation() {
+		TestRoom room = new TestRoom();
+		ToolConfirmations confirmations = new ToolConfirmations();
+		ThreadMessageDispatcher dispatcher = confirmingDispatcher(room.registry,
+				llmCalling(ThreadDocumentCreateTool.NAME, "{}", new AtomicInteger(), new AtomicReference<>()),
+				confirmations, Duration.ofSeconds(120), VirtualTimeScheduler.create());
+
+		dispatcher.dispatch(command(room, "@AI 문서 만들어줘"));
+		ToolConfirmationFrame pending = awaitConfirmation(room, ToolConfirmationFrame.Status.PENDING);
+
+		assertThat(dispatcher.snapshotFor(room.threadId, room.participant.subject()))
+				.filteredOn(ToolConfirmationFrame.class::isInstance).singleElement()
+				.satisfies(frame -> {
+					assertThat(((ToolConfirmationFrame) frame).confirmationId()).isEqualTo(pending.confirmationId());
+					assertThat(((ToolConfirmationFrame) frame).mine()).isTrue();
+				});
+		assertThat(dispatcher.snapshotFor(room.threadId, "someone-else"))
+				.filteredOn(ToolConfirmationFrame.class::isInstance).singleElement()
+				.satisfies(frame -> assertThat(((ToolConfirmationFrame) frame).mine()).isFalse());
+		confirmations.decide(room.threadId, pending.confirmationId(), room.participant.subject(), false);
+	}
+
+	/**
+	* 기다리는 도중에 방에 들어온 화면(새로고침·다른 탭)에는 그때 남은 시간만 준다(이슈 #435) — 처음 값 그대로 주면 화면이
+	* 확인 시간 전체를 처음부터 다시 세어, 서버가 이미 끝낸 확인을 아직 기다리는 것처럼 보인다. 마감 시각은 그대로다.
+	*/
+	@Test
+	void aScreenJoiningLaterIsGivenOnlyTheTimeThatIsLeft() throws InterruptedException {
+		TestRoom room = new TestRoom();
+		ToolConfirmations confirmations = new ToolConfirmations();
+		ThreadMessageDispatcher dispatcher = confirmingDispatcher(room.registry,
+				llmCalling(ThreadDocumentCreateTool.NAME, "{}", new AtomicInteger(), new AtomicReference<>()),
+				confirmations, Duration.ofSeconds(120), VirtualTimeScheduler.create());
+
+		dispatcher.dispatch(command(room, "@AI 문서 만들어줘"));
+		ToolConfirmationFrame pending = awaitConfirmation(room, ToolConfirmationFrame.Status.PENDING);
+		Thread.sleep(300);
+
+		assertThat(dispatcher.snapshotFor(room.threadId, room.participant.subject()))
+				.filteredOn(ToolConfirmationFrame.class::isInstance).singleElement()
+				.satisfies(frame -> {
+					ToolConfirmationFrame replayed = (ToolConfirmationFrame) frame;
+					assertThat(replayed.expiresAt()).isEqualTo(pending.expiresAt());
+					assertThat(replayed.expiresInMs()).isLessThanOrEqualTo(pending.expiresInMs() - 300)
+							.isGreaterThan(pending.expiresInMs() - 60_000);
+				});
+		confirmations.decide(room.threadId, pending.confirmationId(), room.participant.subject(), false);
+	}
+
+	/**
+	 * 배포 설정으로 확인을 끄면(app.thread.ai.tool-confirmation.enabled=false) 파일 도구도 묻지 않고 바로 실행한다(이슈 #435).
+	 * 문제가 생겼을 때 이 기능 전으로 되돌리는 길이다. 스프링이 실제로 부르는 생성자로 만든다.
+	 */
+	@Test
+	void runsAFileToolWithoutAskingWhenConfirmationIsTurnedOff() {
+		TestRoom room = new TestRoom();
+		ToolConfirmations confirmations = new ToolConfirmations();
+		AtomicInteger runs = new AtomicInteger();
+		AtomicReference<String> result = new AtomicReference<>();
+		ThreadMessageDispatcher dispatcher = configuredDispatcher(room.registry,
+				llmCalling(ThreadDocumentCreateTool.NAME, "{\"title\":\"회의록\"}", runs, result), confirmations, false);
+
+		dispatcher.dispatch(command(room, "@AI 회의록 만들어줘"));
+
+		eventually(() -> assertThat(result.get()).isEqualTo("결과"));
+		assertThat(runs).hasValue(1);
+		assertThat(room.frames).noneMatch(ToolConfirmationFrame.class::isInstance);
+		assertThat(confirmations.size()).isZero();
+	}
+
+	/** 같은 생성자에 켜짐(true)을 주면 묻는다 — 위 테스트의 "묻지 않음"이 설정 때문임을 보인다(이슈 #435). */
+	@Test
+	void asksBeforeAFileToolWhenConfirmationIsTurnedOn() {
+		TestRoom room = new TestRoom();
+		ToolConfirmations confirmations = new ToolConfirmations();
+		AtomicInteger runs = new AtomicInteger();
+		ThreadMessageDispatcher dispatcher = configuredDispatcher(room.registry,
+				llmCalling(ThreadDocumentCreateTool.NAME, "{\"title\":\"회의록\"}", runs, new AtomicReference<>()),
+				confirmations, true);
+
+		dispatcher.dispatch(command(room, "@AI 회의록 만들어줘"));
+
+		ToolConfirmationFrame pending = awaitConfirmation(room, ToolConfirmationFrame.Status.PENDING);
+		assertThat(runs).hasValue(0);
+		assertThat(confirmations.size()).isEqualTo(1);
+		confirmations.decide(room.threadId, pending.confirmationId(), room.participant.subject(), false);
+	}
+
+	/** 같은 도구를 한 답변 안에서 차례로 여러 번 부르는 가짜 모델. 호출마다 모델이 받은 결과를 순서대로 남긴다. */
+	private static LlmChatStreamService llmCallingRepeatedly(String toolName, String input, int times,
+			AtomicInteger runs, List<String> results) {
+		LlmChatStreamService llm = mock(LlmChatStreamService.class);
+		when(llm.streamChat(any())).thenAnswer(invocation -> {
+			TurnToolExecutions toolExecutions = ((ChatStreamRequest) invocation.getArgument(0)).toolExecutions();
+			ToolCallback tool = toolExecutions.wrap(new ToolCallback[] { countingTool(toolName, runs) })[0];
+			return Mono.fromRunnable(() -> {
+						for (int call = 0; call < times; call++) {
+							results.add(tool.call(input));
+						}
+					})
+					.subscribeOn(Schedulers.boundedElastic())
+					.thenMany(Flux.just("답"));
+		});
+		return llm;
+	}
+
+	/** 앞서 받은 확인 요청과 다른, 새로 기다리는 확인 요청 프레임. */
+	private static ToolConfirmationFrame awaitPendingOtherThan(TestRoom room, UUID earlier) {
+		AtomicReference<ToolConfirmationFrame> found = new AtomicReference<>();
+		eventually(() -> {
+			found.set(room.frames.stream().filter(ToolConfirmationFrame.class::isInstance)
+					.map(ToolConfirmationFrame.class::cast)
+					.filter(frame -> frame.status() == ToolConfirmationFrame.Status.PENDING
+							&& !frame.confirmationId().equals(earlier))
+					.findFirst().orElse(null));
+			assertThat(found.get()).isNotNull();
+		});
+		return found.get();
+	}
+
+	/** 도구 하나를 도구 실행 스레드에서 부르고 답을 내는 가짜 모델. 도구가 실제로 돈 횟수와 모델이 받은 결과를 남긴다. */
+	private static LlmChatStreamService llmCalling(String toolName, String input, AtomicInteger runs,
+			AtomicReference<String> result) {
+		LlmChatStreamService llm = mock(LlmChatStreamService.class);
+		when(llm.streamChat(any())).thenAnswer(invocation -> {
+			TurnToolExecutions toolExecutions = ((ChatStreamRequest) invocation.getArgument(0)).toolExecutions();
+			ToolCallback tool = toolExecutions.wrap(new ToolCallback[] { countingTool(toolName, runs) })[0];
+			// 결과는 부른 자리에서 바로 남긴다 — 중지로 구독이 끊기면 그 뒤 단계(doOnNext)는 돌지 않는다.
+			return Mono.fromCallable(() -> {
+						String output = tool.call(input);
+						result.set(output);
+						return output;
+					})
+					.subscribeOn(Schedulers.boundedElastic())
+					.thenMany(Flux.just("답"));
+		});
+		return llm;
+	}
+
+	private static ToolCallback countingTool(String name, AtomicInteger runs) {
+		ToolCallback tool = fakeTool(name);
+		return new ToolCallback() {
+			@Override
+			public ToolDefinition getToolDefinition() {
+				return tool.getToolDefinition();
+			}
+
+			@Override
+			public String call(String toolInput) {
+				runs.incrementAndGet();
+				return tool.call(toolInput);
+			}
+		};
+	}
+
+	private static ToolConfirmationFrame awaitConfirmation(TestRoom room, ToolConfirmationFrame.Status status) {
+		AtomicReference<ToolConfirmationFrame> found = new AtomicReference<>();
+		eventually(() -> {
+			found.set(room.frames.stream().filter(ToolConfirmationFrame.class::isInstance)
+					.map(ToolConfirmationFrame.class::cast).filter(frame -> frame.status() == status)
+					.findFirst().orElse(null));
+			assertThat(found.get()).isNotNull();
+		});
+		return found.get();
+	}
+
+	private static ThreadMessageDispatcher confirmingDispatcher(RoomSessionRegistry registry, LlmChatStreamService llm,
+			ToolConfirmations confirmations, Duration turnTimeout, VirtualTimeScheduler scheduler) {
+		return confirmingDispatcher(registry, llm, confirmations, turnTimeout, scheduler, Duration.ofSeconds(120));
+	}
+
+	private static ThreadMessageDispatcher confirmingDispatcher(RoomSessionRegistry registry, LlmChatStreamService llm,
+			ToolConfirmations confirmations, Duration turnTimeout, VirtualTimeScheduler scheduler,
+			Duration confirmationTimeout) {
+		return new ThreadMessageDispatcher(registry, llm, mock(MsgPersistenceService.class), noOpDocumentSearch(),
+				new ObjectMapper(), "test-model", turnTimeout, 20, 20, scheduler, true, null, null, new AgentDefinitions(),
+				new CurrentTimeTool("Asia/Seoul"), ids -> Mono.just(Map.of()), null, confirmations, confirmationTimeout);
+	}
+
+	/** 스프링이 부르는 생성자(배포 설정을 받는 쪽)로 만든다. 확인 켜짐/꺼짐(enabled)이 여기서만 갈린다. */
+	private static ThreadMessageDispatcher configuredDispatcher(RoomSessionRegistry registry, LlmChatStreamService llm,
+			ToolConfirmations confirmations, boolean confirmationEnabled) {
+		ThreadDocumentRevision noRevision = null;
+		ThreadDocumentCreation noCreation = null;
+		ThreadConversationReader noReader = null;
+		SkillDefinitions noSkills = null;
+		OrganizationSkills noOrganizationSkills = null;
+		KnowledgeSearch noKnowledge = null;
+		AgentInstructionStore noInstructions = null;
+		ThreadSummaryContext noSummary = null;
+		DocumentGrades noGrades = null;
+		ThreadMemoryService noMemories = null;
+		KnowledgeSkillService noSkillDrafts = null;
+		return new ThreadMessageDispatcher(registry, llm, mock(MsgPersistenceService.class), noOpDocumentSearch(),
+				noRevision, noCreation, mock(WebTools.class), new AgentDefinitions(), noSkills, noOrganizationSkills,
+				noKnowledge, new CurrentTimeTool("Asia/Seoul"), ids -> Mono.just(Map.of()), noReader, noInstructions,
+				noSummary, noGrades, noMemories, noSkillDrafts, new ObjectMapper(), "test-model", Duration.ofSeconds(120),
+				20, 20, 3, confirmations, confirmationEnabled, Duration.ofSeconds(120));
 	}
 
 	private static ToolCallback fakeTool(String name) {
@@ -3957,6 +4488,29 @@ class ThreadMessageDispatcherTest {
 						"model", Duration.ofSeconds(1), 0, -1, scheduler));
 		org.assertj.core.api.Assertions.assertThatIllegalArgumentException()
 				.isThrownBy(() -> new AgentsRoom(List.of(), conversation(), 20, 0));
+	}
+
+	/**
+	 * 확인 대기 시간(이슈 #435)이 0이거나 음수이거나 비어 있으면 서버가 뜨지 않는다. 그대로 띄우면 확인을 묻자마자 시간이 지나
+	 * 파일 도구가 한 번도 실행되지 않는데, 오류 없이 "확인 시간이 지나서 만들지 않았어요"만 남아 설정 실수인 줄 모른다.
+	 */
+	@Test
+	void rejectsANonPositiveConfirmationTimeoutAtStartup() {
+		RoomSessionRegistry registry = new RoomSessionRegistry(Duration.ofMillis(50));
+		LlmChatStreamService llm = mock(LlmChatStreamService.class);
+		VirtualTimeScheduler scheduler = VirtualTimeScheduler.create();
+		ToolConfirmations confirmations = new ToolConfirmations();
+
+		for (Duration invalid : new Duration[] {Duration.ZERO, Duration.ofSeconds(-1), null}) {
+			assertThatThrownBy(() -> confirmingDispatcher(registry, llm, confirmations, Duration.ofSeconds(10), scheduler,
+					invalid))
+					.as("확인 대기 시간 %s", invalid)
+					.isInstanceOf(IllegalArgumentException.class)
+					.hasMessage("app.thread.ai.tool-confirmation.timeout must be positive");
+		}
+		// 가장 짧은 양수는 받는다 — 경계가 0 하나뿐이다.
+		assertThat(confirmingDispatcher(registry, llm, confirmations, Duration.ofSeconds(10), scheduler,
+				Duration.ofMillis(1))).isNotNull();
 	}
 
 	/**

@@ -57,6 +57,7 @@ const OUTBOUND_TYPES: Record<WsFrameType, true> = {
   'room.subscribed': true,
   'approval.changed': true,
   'chat.activity': true,
+  'tool.confirmation': true,
 };
 
 /**

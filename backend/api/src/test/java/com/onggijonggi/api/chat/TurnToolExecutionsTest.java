@@ -64,6 +64,27 @@ class TurnToolExecutionsTest {
 				.containsExactly("echo:{}:v".length(), "echo:{}".length());
 	}
 
+	/** 실행 직전 자리(이슈 #435)가 막으면 도구를 부르지 않고 막은 문장을 돌려준다. 실행하지 않았으니 기록·알림도 없다. */
+	@Test
+	void aGateCanStopTheToolBeforeItRuns() {
+		List<String> started = new ArrayList<>();
+		TurnToolExecutions executions = new TurnToolExecutions(UUID.randomUUID(), "trace",
+				List.of(new ToolExecutionListener() {
+					@Override
+					public void started(String toolName, String input) {
+						started.add(toolName);
+					}
+				}), null, (toolName, input) -> input.equals("막아") ? "실행하지 않았습니다" : null);
+		ToolCallback wrapped = executions.wrap(new ToolCallback[] { ECHO })[0];
+
+		assertThat(wrapped.call("막아")).isEqualTo("실행하지 않았습니다");
+		assertThat(started).isEmpty();
+		assertThat(executions.executions()).isEmpty();
+
+		assertThat(wrapped.call("통과")).isEqualTo("echo:통과");
+		assertThat(started).containsExactly("echo");
+	}
+
 	@Test
 	void aBrokenListenerDoesNotBreakTheTool() {
 		TurnToolExecutions executions = new TurnToolExecutions(UUID.randomUUID(), "trace",

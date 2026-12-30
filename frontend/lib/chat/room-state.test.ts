@@ -2547,3 +2547,90 @@ describe('memories — 답변이 저장한 기억(이슈 #541)', () => {
     ]);
   });
 });
+
+describe('applyFrame - tool.confirmation(이슈 #435)', () => {
+  function confirmation(
+    status: string,
+    confirmationId = 'confirm-1',
+    mine: boolean | null = true,
+    expiresInMs = status === 'PENDING' ? 120_000 : 0,
+  ): WsFrame {
+    return {
+      type: 'tool.confirmation',
+      threadId: THREAD,
+      msgId: 'agent-msg-1',
+      turnId: null,
+      confirmationId,
+      kind: 'DOCUMENT_CREATE',
+      target: '회의록',
+      status,
+      expiresAt: '2026-01-02T03:04:05Z',
+      expiresInMs,
+      agent: null,
+      mine,
+    };
+  }
+
+  it('기다리는 확인을 들고, 받는 사람이 요청자인지와 남은 시간을 함께 둔다', () => {
+    expect(fold([confirmation('PENDING')]).confirmation).toEqual({
+      confirmationId: 'confirm-1',
+      msgId: 'agent-msg-1',
+      kind: 'DOCUMENT_CREATE',
+      target: '회의록',
+      expiresInMs: 120_000,
+      mine: true,
+    });
+    expect(fold([confirmation('PENDING', 'c', null)]).confirmation?.mine).toBe(
+      false,
+    );
+  });
+
+  // 방에 다시 들어오면 서버가 같은 확인을 그때 남은 시간으로 다시 보낸다 — 확인창이 그 값부터 다시 센다.
+  it('같은 확인을 다시 받으면 새로 받은 남은 시간으로 바꾼다', () => {
+    const state = fold([
+      confirmation('PENDING'),
+      confirmation('PENDING', 'confirm-1', true, 20_000),
+    ]);
+    expect(state.confirmation?.confirmationId).toBe('confirm-1');
+    expect(state.confirmation?.expiresInMs).toBe(20_000);
+  });
+
+  it.each(['CONFIRMED', 'REJECTED', 'EXPIRED', 'CANCELLED'])(
+    '%s가 오면 같은 확인을 지운다',
+    (status) => {
+      expect(
+        fold([confirmation('PENDING'), confirmation(status)]).confirmation,
+      ).toBeNull();
+    },
+  );
+
+  it('다른 확인의 끝은 지금 기다리는 확인을 지우지 않는다', () => {
+    const state = fold([
+      confirmation('PENDING', 'confirm-2'),
+      confirmation('EXPIRED', 'confirm-1'),
+    ]);
+    expect(state.confirmation?.confirmationId).toBe('confirm-2');
+  });
+
+  it('이미 끝난 답변의 늦은 확인은 띄우지 않는다', () => {
+    const state = fold([
+      answer('끝', 'done', { msgId: 'agent-msg-1' }),
+      confirmation('PENDING'),
+    ]);
+    expect(state.confirmation).toBeNull();
+  });
+
+  it('그 턴의 답변이 끝나면 확인도 지운다', () => {
+    const state = fold([
+      confirmation('PENDING'),
+      answer('', 'cancelled', { msgId: 'agent-msg-1' }),
+    ]);
+    expect(state.confirmation).toBeNull();
+  });
+
+  it('연결이 끊기면 확인도 함께 지운다', () => {
+    expect(
+      clearLiveProgress(fold([confirmation('PENDING')])).confirmation,
+    ).toBeNull();
+  });
+});
