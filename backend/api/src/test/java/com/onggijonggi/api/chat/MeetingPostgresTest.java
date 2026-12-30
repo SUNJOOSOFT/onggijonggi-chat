@@ -666,6 +666,16 @@ class MeetingPostgresTest {
 		assertThat(service.get(room, id, member).lines()).extracting(MeetingView.Line::current).containsExactly(true);
 	}
 
+	/** 부탁한 뒤에도 이야기가 이어지면 부탁한 메시지가 읽은 구간의 가운데에 있다. */
+	@Test void theRequestIsLeftOutEvenInTheMiddleOfTheRange() {
+		room = room();
+		say(1, "말");
+		UUID asked = say(2, "@SOL 회의록 써줘");
+		say(3, "말");
+		UUID id = start(member, message(4, "AGENT", asked, "COMPLETE", "회의록", "[[1,3]]", null, null)).id();
+		assertThat(jdbc.queryForObject("select seq_json::text from thr_mtn where id = ?", String.class, id)).isEqualTo("[[1, 1], [3, 3]]");
+	}
+
 	/** 앞 회의록을 부탁하면서 바꾼 것은 앞 기록에 담기지 않았다. 이미 남긴 이야기로 접지 않는다. */
 	@Test void aDecisionMadeWhileAskingIsNewToTheNextMeeting() {
 		keep(member, answer, line("d1", DECIDED, "2,000만 원부터 승인", 20, 21));
