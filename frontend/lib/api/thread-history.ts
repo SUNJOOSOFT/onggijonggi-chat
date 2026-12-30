@@ -14,6 +14,7 @@ import type {
 import type { Citation } from './chat';
 import { type HistoryPaging, bffUrl, threadMessagesPath } from './config';
 import { authFetch } from './http';
+import type { MeetingStatus } from './meetings';
 
 /**
  * 메시지 이력 응답 항목(백엔드 MsgItem과 짝, 이슈 #190). DIRECT·COLLAB이 같은 엔드포인트 계약을
@@ -89,6 +90,14 @@ export interface ThreadMessageItem {
   stoppedSecret?: boolean;
   /** 회의록 답변이고 그 답이 본 대화의 범위가 남아 있으면 true(이슈 #619). 옛 서버의 응답에는 칸이 없다. */
   minutes?: boolean;
+  /** 이 회의록 답변의 회의 기록(이슈 #620). 없거나 지웠으면 null이고, 옛 서버의 응답에는 칸이 없다. WS 프레임에는 싣지 않는다. */
+  meeting?: MeetingRef | null;
+}
+
+/** 답변에 달린 회의 기록의 id와 상태. */
+export interface MeetingRef {
+  id: string;
+  status: MeetingStatus;
 }
 
 export async function fetchThreadMessages(

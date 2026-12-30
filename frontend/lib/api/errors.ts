@@ -63,6 +63,11 @@ export type BffErrorCode =
   | 'MEMORY_REPLACEMENT_GONE' // 409 CORE — 후보가 대체하려던 기억이 이미 끝났거나 다른 조직에 있음(#542)
   | 'MEMORY_OBJECTION_OPEN' // 409 CORE — 같은 기억에 내가 남긴 이의 요청이 아직 열려 있음(#542)
   | 'MEMORY_TEXT_INVALID' // 400 CORE — 기억의 문장이나 이유가 비었거나 길거나 쓸 수 없는 문자가 있음(#542)
+  | 'MEETING_STATE_CONFLICT' // 409 CORE — 회의 기록이 그사이 바뀜(#620)
+  | 'MEETING_ROOM_CLOSED' // 409 CORE — 잠기거나 보관된 방의 회의 기록(#620)
+  | 'MEETING_NOT_MINUTES' // 409 CORE — 회의 기록을 만들 수 있는 회의록 답변이 아님(#620)
+  | 'MEETING_ANSWER_PENDING' // 409 CORE — 회의록 답변이 아직 저장되는 중(#620)
+  | 'MEETING_LINE_INVALID' // 400 CORE — 회의 기록의 줄이 비었거나 길거나 전문가를 고르지 않음(#620)
   | 'APPROVAL_ALREADY_PENDING' // 409 CORE — 같은 글에 처리 전인 승인 요청이 이미 있음(#423)
   | 'APPROVER_NOT_ALLOWED' // 409 CORE — 지정한 사람의 직급이 승인권자 규칙에 맞지 않음(#418)
   | 'APPROVER_CHECK_UNAVAILABLE' // 503 CORE — 직급을 읽지 못해 승인권자 규칙을 확인하지 못함(#418)
@@ -166,6 +171,14 @@ const FRIENDLY_BY_CODE: Record<string, string> = {
     '이 기억에 남긴 이의 요청이 아직 처리를 기다리고 있어요.',
   MEMORY_TEXT_INVALID:
     '글자나 숫자를 넣어 한 줄, 300자 안에서 적어 주세요. 보이지 않는 문자가 섞여 있으면 지워 주세요.',
+  MEETING_STATE_CONFLICT:
+    '회의 기록이 그사이 바뀌었어요. 지금 기록을 확인한 뒤 다시 해 주세요.',
+  MEETING_ROOM_CLOSED: '잠기거나 보관된 방이라 회의 기록을 바꿀 수 없어요.',
+  MEETING_NOT_MINUTES:
+    '이 답변으로는 회의 기록을 만들 수 없어요. 회의록을 다시 부탁해 주세요.',
+  MEETING_ANSWER_PENDING: '답변을 저장하는 중이에요. 잠시 뒤 다시 눌러 주세요.',
+  MEETING_LINE_INVALID:
+    '빈 칸이나 너무 긴 글, 고르지 않은 전문가가 있는지 확인해 주세요.',
   // 다시 시도해도 같다 — 방이 다시 열려야 풀린다(이슈 #561).
   THREAD_LOCKED: '잠기거나 보관된 방이라 메시지를 보낼 수 없어요.',
   // 같은 글에 대기 중인 요청이 있다 — 그 요청이 승인이나 반려로 끝나야 다시 요청할 수 있어 새로고침만으로는 풀리지 않는다.

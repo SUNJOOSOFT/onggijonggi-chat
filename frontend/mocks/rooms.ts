@@ -337,8 +337,8 @@ export function aiTurnFrames(
     }
   }
 
-  frames.push(
-    answerFrame(
+  frames.push({
+    ...answerFrame(
       threadId,
       answerMsgId,
       turnId,
@@ -351,7 +351,8 @@ export function aiTurnFrames(
       null,
       { content: reply },
     ),
-  );
+    minutes: prompt.includes('회의록'),
+  });
   return frames;
 }
 
