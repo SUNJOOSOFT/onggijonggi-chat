@@ -179,6 +179,26 @@ it('고르면 늘 있던 알림 자리에 결과를 넣고 초점을 옮긴다',
   expect(document.activeElement).toBe(document.body);
 });
 
+it('결과를 기다리는 동안 입력창으로 옮겨 갔으면 초점을 빼앗지 않는다', async () => {
+  let answer: (response: Response) => void = () => {};
+  fetcher.mockReturnValue(
+    new Promise((resolve) => {
+      answer = resolve;
+    }),
+  );
+  show();
+  const input = document.body.appendChild(document.createElement('textarea'));
+  try {
+    click(/^따로 남기기/);
+    input.focus();
+    await act(async () => answer(answers({})));
+    expect(screen.getByRole('status').textContent).toMatch(/^📝 LAW 기억/);
+    expect(document.activeElement).toBe(input);
+  } finally {
+    input.remove();
+  }
+});
+
 it('이미 다른 것을 골랐으면 고른 것이 있다고 알린다', async () => {
   fetcher.mockResolvedValue(refuses('IDEMPOTENCY_KEY_CONFLICT'));
   show();

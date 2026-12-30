@@ -67,9 +67,11 @@ function ChoiceCard({
   const result = useRef<HTMLDivElement>(null);
   const picked = useRef(false);
 
-  // 누른 단추가 카드째 사라지므로 결과로 초점을 옮긴다. 처음부터 골라 둔 것이면 옮기지 않는다.
+  // 누른 단추가 카드째 사라져 초점을 잃었으면 결과로 옮긴다. 결과가 늦게 와 그사이 다른 곳에서 쓰고 있으면 빼앗지 않는다.
   useEffect(() => {
-    if (chosen !== undefined && picked.current) result.current?.focus();
+    if (chosen === undefined || !picked.current) return;
+    const active = document.activeElement;
+    if (!active || active === document.body) result.current?.focus();
   }, [chosen]);
 
   const choose = async (kind: MemoryChoiceKind, memoryId: string | null) => {

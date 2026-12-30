@@ -879,6 +879,38 @@ class ThreadMemoryPostgresTest {
 		});
 	}
 
+	/** 다른 사람이 공통으로 부탁해 둔 문장이라도 바로 확정할 수 있는 저장은 막지 않는다. 승인을 거칠 저장이면 이미 기다린다고 알린다. */
+	@Test void aWaitingCommonRequestDoesNotBlockADirectSave() {
+		UUID asked = service.save(command(member, null, LIMIT_500, false, null, null, true)).saved().id();
+		SeenGrade secret = SeenGrade.knowledge(Map.of(UUID.randomUUID(), Grade.SECRET));
+		for (var waits : List.of(save(member, Agent.LAW, LIMIT_500), save(manager, LIMIT_500, null, secret))) {
+			assertThat(waits.saved()).isNull();
+			assertThat(waits.similar()).extracting(ThreadMemoryService.Similar::id, ThreadMemoryService.Similar::waiting).containsExactly(tuple(asked, true));
+		}
+		assertThat(save(manager, Agent.LAW, LIMIT_500).saved()).extracting(MemoryView::status, MemoryView::agents).containsExactly("CONFIRMED", List.of("law"));
+	}
+
+	/** 다른 전문가의 비슷한 기억이 있으면 바로 저장하지 않고 고르게 한다. 그 카드는 새로고침해도 남고, 고르면 된다. */
+	@Test void aWaitingCommonRequestStillLetsAManagerChoose() {
+		UUID others = savedAt(finance, Agent.FIN, LIMIT_300);
+		service.save(command(member, null, LIMIT_500, false, null, null, true));
+		when(searcher.similar(any(), any(), eq(LIMIT_500))).thenAnswer(call -> List.copyOf(call.<Collection<UUID>>getArgument(1)));
+
+		assertThat(save(manager, Agent.LAW, LIMIT_500)).satisfies(outcome -> {
+			assertThat(outcome.saved()).isNull();
+			assertThat(outcome.similar()).extracting(ThreadMemoryService.Similar::id, ThreadMemoryService.Similar::hidden).containsExactly(tuple(others, true));
+		});
+		UUID byMember = offered(member, Agent.LAW, LIMIT_500, others);
+		UUID secret = stored(answering(manager, Agent.LAW, LIMIT_500, others), "{\"grade\":\"SECRET\",\"docs\":{}}");
+		for (UUID waits : List.of(byMember, secret)) assertThat(choices(waits, manager)).isEmpty();
+		conflict(() -> choose(member, byMember, Choice.KEEP, null));
+		conflict(() -> choose(manager, secret, Choice.KEEP, null));
+
+		UUID answer = offered(manager, Agent.LAW, LIMIT_500, others);
+		assertThat(choices(answer, manager)).singleElement().satisfies(choice -> assertThat(choice.choosable()).isTrue());
+		assertThat(choose(manager, answer, Choice.KEEP, null)).extracting(MemoryView::status, MemoryView::agents).containsExactly("CONFIRMED", List.of("law"));
+	}
+
 	/** 방마다 물음을 하나로 기억하지만, 고른 카드와 상관없는 물음은 답을 기다린다. */
 	@Test void choosingLeavesTheOtherQuestionsOfTheRoom() {
 		UUID old = savedAt(finance, Agent.FIN, LIMIT_300);

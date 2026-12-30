@@ -294,15 +294,13 @@ public class ThreadMemoryService implements KnowledgeReverter {
 				+ "회사 관리자에게 전문가 지침이나 서류철에 넣어 달라고 요청해 주세요.");
 		if (!node.attachable()) throw new Refused("이 방의 워크스페이스에는 기억을 남길 수 없습니다.");
 
-		// 고르는 사이 말로 저장했거나 다른 사람이 남겼으면 같은 문장이 둘 생긴다.
 		List<String> asked = picked == null ? List.of(command.mark()) : picked.marks();
-		if (picked != null && covered(node.id(), asked, fact)) throw ThreadDocumentException.memoryConflict();
 		Memory old = picked != null ? picked.memory() == null ? null : pickedTarget(node.id(), picked.memory(), fact)
 				: command.replaces() == null ? null : replaceTarget(command, node.id(), nearby.ids());
 		// 답변에 쓰는 기억이 문맥에 있어 모델이 묻지 않고도 대체할 것을 댈 수 있다. 물은 적이 없으면 비슷한 기억처럼 돌려줘 먼저 묻게 한다.
 		if (old != null && !command.asked().test(old.id())) return new Outcome(null, List.of(similar(old, command)), true);
 		if (old == null && (command.replaces() != null || !command.keepBoth())) {
-			List<Similar> similar = similar(node.id(), command, fact, nearby.ids());
+			List<Similar> similar = similar(node.id(), command, fact, nearby.ids(), seen.effective() != Grade.SECRET && manages(command.actor(), node.id()));
 			if (!similar.isEmpty()) return new Outcome(null, similar, true);
 			if (command.replaces() != null) throw new Refused("대체할 기억을 찾지 못했습니다. 이미 취소됐거나 대체됐을 수 있습니다.");
 		}
@@ -312,6 +310,8 @@ public class ThreadMemoryService implements KnowledgeReverter {
 		Grade grade = sources.effective();
 		// 기밀 근거에서 나온 문장이 방을 넘어 퍼지기 전에 회사 관리자가 본다.
 		boolean confirmed = grade != Grade.SECRET && manages(command.actor(), node.id());
+		// 고르는 사이 말로 저장했거나 다른 사람이 남겼으면 같은 문장이 둘 생긴다.
+		if (picked != null && covered(node.id(), asked, fact, confirmed)) throw ThreadDocumentException.memoryConflict();
 		// 후보에는 부탁한 전문가만 둔다. 옛 기억을 쓰던 전문가는 승인하는 순간에 합친다(confirm).
 		List<String> marks = confirmed && old != null ? together(old.agents(), asked) : asked;
 		UUID id = UUID.randomUUID();
@@ -333,10 +333,19 @@ public class ThreadMemoryService implements KnowledgeReverter {
 		return new Outcome(view(saved, node.name(), true, sharing(id)), List.of(), nearby.checked());
 	}
 
-	/** 같은 노드에 같은 문장의 기억이 이미 있거나 승인을 기다리고, 그것을 이 표시의 전문가가 모두 쓰는가. */
-	private boolean covered(UUID node, List<String> marks, String fact) {
-		return !jdbc.queryForList("select 1 from knw_mem m where m.wrk_node_id = ? and m.fact = ? and " + USED_BY + " and (" + LIVE + " or " + WAITING
-				+ ") limit 1", node, fact, marks.toArray(String[]::new)).isEmpty();
+	/** 같은 노드에 같은 문장의 기억이 이미 있거나 승인을 기다리고(waitingFor), 그것을 이 표시의 전문가가 모두 쓰는가. */
+	private boolean covered(UUID node, List<String> marks, String fact, boolean direct) {
+		String[] agents = marks.toArray(String[]::new);
+		return !jdbc.queryForList("select 1 from knw_mem m where m.wrk_node_id = ? and m.fact = ? and (" + LIVE + " and " + USED_BY + " or "
+				+ waitingFor(direct) + ") limit 1", node, fact, agents, agents).isEmpty();
+	}
+
+	/**
+	 * 이 표시의 전문가가 쓰게 될, 승인을 기다리는 후보. 바로 확정할 수 있는 저장(direct)이면 같은 표시를 가진 것만 센다 — 다른 사람이 공통으로 부탁해 둔 것
+	 * 때문에 관리 권한이 있는 사람의 저장이 막히지 않게 한다.
+	 */
+	private static String waitingFor(boolean direct) {
+		return WAITING + " and " + (direct ? "m.agn @> ?::text[]" : USED_BY);
 	}
 
 	private static boolean uses(List<String> agents, List<String> marks) {
@@ -393,13 +402,13 @@ public class ThreadMemoryService implements KnowledgeReverter {
 
 	/**
 	 * 같은 노드에서 뜻이 비슷한 확정 기억과, 색인이 늦어도 걸리게 문장이 똑같은 확정 기억. 누가 쓰는 기억인지는 가리지 않는다. 문장이 똑같은 대기 중 후보는
-	 * 이 표시의 전문가나 공통이 쓸 것만 본다. 이 문장을 이미 쓰거나 부탁했으면(covered) 다른 전문가의 기억을 두고 고르게 하지 않는다 — 따로 남기기도 바꾸기도 거절된다.
+	 * 이 표시의 전문가가 쓰게 될 것만 본다(waitingFor). 이 문장을 이미 쓰거나 부탁했으면(covered) 다른 전문가의 기억을 두고 고르게 하지 않는다 — 따로 남기기도 바꾸기도 거절된다.
 	 */
-	private List<Similar> similar(UUID node, Save command, String fact, List<UUID> nearby) {
-		List<Similar> found = jdbc.query(SELECT + "m.wrk_node_id = ? and (" + LIVE + " and (m.id = any(?) or m.fact = ?) or " + WAITING
-				+ " and m.fact = ? and " + USED_BY + ") order by m.created_at", ThreadMemoryService::memory, node, nearby.toArray(UUID[]::new), fact, fact,
+	private List<Similar> similar(UUID node, Save command, String fact, List<UUID> nearby, boolean direct) {
+		List<Similar> found = jdbc.query(SELECT + "m.wrk_node_id = ? and (" + LIVE + " and (m.id = any(?) or m.fact = ?) or m.fact = ? and "
+				+ waitingFor(direct) + ") order by m.created_at", ThreadMemoryService::memory, node, nearby.toArray(UUID[]::new), fact, fact,
 				new String[] { command.mark() }).stream().map(memory -> similar(memory, command)).toList();
-		return covered(node, List.of(command.mark()), fact) ? found.stream().filter(memory -> !memory.hidden()).toList() : found;
+		return covered(node, List.of(command.mark()), fact, direct) ? found.stream().filter(memory -> !memory.hidden()).toList() : found;
 	}
 
 	private Similar similar(Memory memory, Save command) {
@@ -459,7 +468,7 @@ public class ThreadMemoryService implements KnowledgeReverter {
 		MemoryView result;
 		if (choice == Choice.SHARE) result = share(threadId, answer, found.origin(), called, offered.marks(), target, key, actor);
 		else {
-			SeenGrade seen = grades.resolve(found.grade() == null ? new SeenGrade(Grade.SECRET, Map.of()) : SeenGrade.fromJson(json, found.grade()));
+			SeenGrade seen = answerGrade(found.grade());
 			Save command = new Save(threadId, actor, key, found.origin(), answer, called, offered.marks().contains(COMMON), offered.fact(), offered.validFrom(),
 					target == null ? null : target.toString(), choice == Choice.KEEP, id -> true, () -> false, seen);
 			try {
@@ -477,6 +486,10 @@ public class ThreadMemoryService implements KnowledgeReverter {
 			return left.isEmpty() ? null : new Question(Map.copyOf(left), question.at());
 		});
 		return result;
+	}
+
+	private SeenGrade answerGrade(String stored) {
+		return grades.resolve(stored == null ? new SeenGrade(Grade.SECRET, Map.of()) : SeenGrade.fromJson(json, stored));
 	}
 
 	private static UUID choiceKey(UUID answer, int ordinal) {
@@ -532,7 +545,7 @@ public class ThreadMemoryService implements KnowledgeReverter {
 	 * byAnswer에 보이므로 뺀다. 고를 까닭이 없어진 것(같은 문장을 이미 쓰거나 비슷한 기억이 모두 끝남)도 뺀다. 읽지 못하면 비워 둔다 — 대화 이력까지 막지 않는다.
 	 */
 	Map<UUID, List<MemoryChoiceView>> choices(Map<UUID, List<MemoryChoice>> offered, String subject) {
-		record Row(UUID answer, UUID tenant, UUID node, String asker) {
+		record Row(UUID answer, UUID tenant, UUID node, String asker, String grade) {
 		}
 		record Chosen(String action, UUID memory) {
 		}
@@ -540,10 +553,10 @@ public class ThreadMemoryService implements KnowledgeReverter {
 			UUID[] similar = offered.values().stream().flatMap(List::stream).flatMap(choice -> choice.similar().stream()).distinct().toArray(UUID[]::new);
 			Map<UUID, Memory> live = jdbc.query(SELECT + "m.id = any(?) and " + LIVE, ThreadMemoryService::memory, (Object) similar).stream()
 					.collect(Collectors.toMap(Memory::id, Function.identity()));
-			List<Row> rows = jdbc.query("select a.id, h.tnn_id, h.wrk_node_id, u.keycloak_subj from msg a join thr h on h.id = a.thr_id"
+			List<Row> rows = jdbc.query("select a.id, a.grd_json, h.tnn_id, h.wrk_node_id, u.keycloak_subj from msg a join thr h on h.id = a.thr_id"
 					+ " left join msg q on q.id = a.rpl_msg_id left join thr_mbr b on b.id = q.thr_mbr_id left join app_user u on u.id = b.user_id"
 					+ " where a.id = any(?)", (rs, row) -> new Row(rs.getObject("id", UUID.class), rs.getObject("tnn_id", UUID.class),
-							rs.getObject("wrk_node_id", UUID.class), rs.getString("keycloak_subj")), (Object) offered.keySet().toArray(UUID[]::new));
+							rs.getObject("wrk_node_id", UUID.class), rs.getString("keycloak_subj"), rs.getString("grd_json")), (Object) offered.keySet().toArray(UUID[]::new));
 			Map<UUID, List<MemoryChoiceView>> views = new HashMap<>();
 			for (Row row : rows) for (MemoryChoice choice : offered.get(row.answer())) {
 				Chosen chosen = jdbc.query("select evt_kind, trg_id from knw_adt where tnn_id = ? and req_key = ?",
@@ -555,7 +568,10 @@ public class ThreadMemoryService implements KnowledgeReverter {
 							.add(new MemoryChoiceView(choice.ordinal(), choice.fact(), choice.marks(), choice.validFrom(), List.of(), true, false));
 					continue;
 				}
-				if (chosen != null || covered(row.node(), choice.marks(), choice.fact())) continue;
+				if (chosen != null) continue;
+				// 누를 때(choose)와 같은 기준이다. 등급과 권한은 막는 것이 있을 때만 본다.
+				if (covered(row.node(), choice.marks(), choice.fact(), false) && (row.asker() == null || answerGrade(row.grade()).effective() == Grade.SECRET
+						|| !manages(row.asker(), row.node()) || covered(row.node(), choice.marks(), choice.fact(), true))) continue;
 				List<MemoryChoiceView.Memory> memories = choice.similar().stream().map(live::get)
 						.filter(memory -> memory != null && memory.node().equals(row.node()))
 						.map(memory -> new MemoryChoiceView.Memory(memory.id(), memory.fact(), memory.agents(), day(memory.createdAt()),
