@@ -2406,6 +2406,18 @@ describe('skillDraft — 답변이 만든 스킬 초안(이슈 #540)', () => {
     expect(chats(applyFrame(old, ended))[0].minutes).toBe(true);
   });
 
+  it('이력의 회의 기록 상태를 읽고 늦은 끝 프레임이 지우지 않는다', () => {
+    const meeting = { id: 'm1', status: 'SAVED' as const };
+    const item = { ...history(null), minutes: true, meeting };
+    const opened = applyHistory(initialRoomState, [item]);
+    expect(chats(opened)[0].meeting).toEqual(meeting);
+    expect(chats(applyFrame(opened, frame('done')))[0].meeting).toEqual(
+      meeting,
+    );
+    const missedEnd = applyHistory(fold([answer('답', 'streaming')]), [item]);
+    expect(chats(missedEnd)[0].meeting).toEqual(meeting);
+  });
+
   it('이력이 담은 검토 결과를 늦게 온 끝 프레임이 되돌리지 않는다', () => {
     const opened = applyHistory(initialRoomState, [history(reviewed)]);
     expect(chats(applyFrame(opened, frame('done')))[0].skillDraft).toEqual(

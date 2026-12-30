@@ -83,9 +83,11 @@ import { useCallableAgents } from '@/lib/collab/agent-roles';
 import { type AgentKey, agentInfo } from '@/lib/collab/agents';
 import { preparingText, waitingText } from '@/lib/collab/answer-progress';
 import { handoffRefOf } from '@/lib/collab/handoff';
+import { meetingsShown } from '@/lib/collab/meetings-shown';
 import { agentStyle } from './agent-style';
 import { useMarkRead } from '@/lib/collab/use-mark-read';
 import { useThreadApprovals } from '@/lib/collab/use-thread-approvals';
+import { cn } from '@/lib/utils';
 import {
   type RoomConnection,
   useCollabRoom,
@@ -101,6 +103,8 @@ import { ApprovalDialog } from './approval-dialog';
 import { ApprovalRequestDialog } from './approval-request-dialog';
 import { CollabInput, type CollabInputHandle } from './collab-input';
 import { HandoffButtons, HandoffChip } from './handoff';
+import { MeetingButton, MeetingDialog } from './meeting-dialog';
+import { MeetingRecordsButton } from './meeting-records';
 import {
   DateDivider,
   MessageTime,
@@ -114,6 +118,7 @@ import { SavedMemories } from './saved-memories';
 import { SkillDraftNote } from './skill-draft-note';
 import { extendSpeakerOrder, speakerColor } from './speaker-color';
 import { SpeakerColumn, SpeakerDrawer } from './speaker-panel';
+import { useMeetings } from './use-meetings';
 import { useParticipantManager } from './use-participant-manager';
 import {
   type ReplyQuote,
@@ -196,6 +201,8 @@ function MessageRow({
   seekingMessageId = null,
   onHandoff,
   handoffDisabled = false,
+  onMeeting,
+  meetingSaved = false,
   activity = null,
   mine = false,
   speakerOrder,
@@ -225,6 +232,10 @@ function MessageRow({
   onHandoff?: (answer: HandoffRef, target: AgentKey) => void;
   /** 연결이 끊겨 넘겨주기 버튼을 잠글지. */
   handoffDisabled?: boolean;
+  /** 이 회의록 답변의 회의 기록을 연다(이슈 #620). 생략하면 버튼을 보이지 않는다. */
+  onMeeting?: () => void;
+  /** 이 답변의 회의 기록이 이미 남아 있는지. */
+  meetingSaved?: boolean;
   /** 이 답변의 턴이 지금 실행 중인 도구의 문구(이슈 #397). */
   activity?: string | null;
   /** 내가 쓴 메시지인지. 이름 옆에 "(나)"를 단다. 배경은 사람마다 다른 색이다(speaker-color.ts). */
@@ -337,6 +348,9 @@ function MessageRow({
               </p>
             )}
             <WebNoticeNote notice={message.webNotice} />
+            {onMeeting && (
+              <MeetingButton saved={meetingSaved} onOpen={onMeeting} />
+            )}
           </>
         ) : (
           <>
@@ -486,6 +500,7 @@ export function CollabRoom({ threadId }: { threadId: string }) {
     loadingOlder,
     olderFailed,
   } = useCollabRoom(threadId);
+  const meetings = useMeetings();
   useMarkRead(threadId, state.messages);
   // 서버가 알려 준 "AI 답변이 응한 메시지 → 그 답변" — 새로고침·다른 참여자 화면에서도 표식이 남는 근거이고, 칩을 누르면 그 답변으로 간다(이슈 #488).
   const askedMessageIds = useMemo(() => {
@@ -647,13 +662,22 @@ export function CollabRoom({ threadId }: { threadId: string }) {
     );
   }
 
-  if (connection === 'stalled') {
+  // 회의 기록 창이 열려 있으면 화면을 바꾸지 않는다. 쓰던 글이 창과 함께 사라진다(이슈 #620).
+  if (connection === 'stalled' && meetings.target === null) {
     return (
       <RoomBlocked
         title="방에 연결하지 못했습니다"
         detail="접근 권한이 없거나 서버에 닿지 못하고 있습니다. 브라우저는 이 둘을 구분할 수 없어 계속 다시 시도하는 중입니다."
       />
     );
+  }
+
+  /** 회의록 답변의 버튼이 할 일. 잠긴 방에서는 새로 만들 수 없어 남긴 기록만 연다. */
+  function meetingAction(message: RoomMessage): (() => void) | undefined {
+    if (!meetingsShown() || !message.minutes) return undefined;
+    const ref = meetings.refOf(message);
+    if (ref?.status === 'SAVED') return () => meetings.showRecords(ref.id);
+    return writable ? () => meetings.open({ answerId: message.id }) : undefined;
   }
 
   return (
@@ -691,7 +715,13 @@ export function CollabRoom({ threadId }: { threadId: string }) {
             <div className="min-[1440px]:hidden">
               <PresenceAvatars participants={state.participants} />
             </div>
-            <span className="whitespace-nowrap pr-2 text-xs text-muted-foreground">
+            {/* 좁은 화면에서는 헤더가 넘치지 않게, 잘 연결됐을 때의 글을 감춘다(이슈 #620). */}
+            <span
+              className={cn(
+                'whitespace-nowrap pr-2 text-xs text-muted-foreground',
+                connection === 'open' && 'hidden sm:inline',
+              )}
+            >
               {CONNECTION_LABEL[connection]}
             </span>
           </div>
@@ -707,6 +737,13 @@ export function CollabRoom({ threadId }: { threadId: string }) {
             onAfterClose={() => inputRef.current?.focus()}
           />
           <RoomMemoriesButton threadId={threadId} />
+          {meetingsShown() && (
+            <MeetingRecordsButton
+              threadId={threadId}
+              writable={writable}
+              meetings={meetings}
+            />
+          )}
           <ThreadDocumentsButton className="md:hidden" />
         </header>
 
@@ -851,6 +888,8 @@ export function CollabRoom({ threadId }: { threadId: string }) {
                           : undefined
                       }
                       handoffDisabled={connection !== 'open'}
+                      onMeeting={meetingAction(entry)}
+                      meetingSaved={meetings.refOf(entry)?.status === 'SAVED'}
                       quote={resolveReplyQuote(entry, messageById)}
                       onAsk={
                         connection === 'open' &&
@@ -953,6 +992,15 @@ export function CollabRoom({ threadId }: { threadId: string }) {
         onClose={() => setRequestingMessageId(null)}
       />
       <ParticipantActionDialog manager={manager} />
+      {meetings.target && (
+        <MeetingDialog
+          key={JSON.stringify(meetings.target)}
+          threadId={threadId}
+          target={meetings.target}
+          onChanged={meetings.changed}
+          onClose={meetings.close}
+        />
+      )}
       <ApprovalDialog
         threadId={threadId}
         approval={reviewing?.approval ?? null}

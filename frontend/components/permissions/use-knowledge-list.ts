@@ -11,11 +11,12 @@ import { messageOf } from './management-controls';
 
 const POLL_MS = 10_000;
 
-/** active인 동안 방 문서 화면과 같은 간격으로 다시 읽는다. 가려진 탭은 쉬고, 다시 보이면 바로 읽는다. */
+/** active인 동안 every(기본은 방 문서 화면과 같은 간격)마다 다시 읽는다. 가려진 탭은 쉬고, 다시 보이면 바로 읽는다. */
 export function usePoll(
   active: boolean,
   idle: () => boolean,
   refresh: () => Promise<void>,
+  every = POLL_MS,
 ) {
   useEffect(() => {
     if (!active) return;
@@ -23,13 +24,13 @@ export function usePoll(
       if (document.visibilityState === 'hidden') return;
       if (idle()) void refresh();
     };
-    const timer = setInterval(poll, POLL_MS);
+    const timer = setInterval(poll, every);
     document.addEventListener('visibilitychange', poll);
     return () => {
       clearInterval(timer);
       document.removeEventListener('visibilitychange', poll);
     };
-  }, [active, idle, refresh]);
+  }, [active, idle, refresh, every]);
 }
 
 export function useKnowledgeList<T>({

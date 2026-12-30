@@ -3,6 +3,7 @@ import {
   dayDividerLabel,
   formatClockTime,
   formatDayLabel,
+  formatShortDay,
   isSameMinute,
 } from './message-time';
 
@@ -53,6 +54,13 @@ describe('formatDayLabel', () => {
     expect(formatDayLabel('2026-10-16T05:41:07Z', KST)).toBe(
       '2026년 10월 16일 금요일',
     );
+  });
+});
+
+describe('formatShortDay', () => {
+  it('보는 사람의 날짜로 달과 날만 보인다', () => {
+    expect(formatShortDay('2026-12-29T16:00:00Z', KST)).toBe('12-30');
+    expect(formatShortDay('어제', KST)).toBeNull();
   });
 });
 

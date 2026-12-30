@@ -13,6 +13,7 @@
 
 import { isMockMode } from '@/lib/api/config';
 import type { ThreadMessageItem } from '@/lib/api/thread-history';
+import { sharedMeetingsMock } from '@/mocks/meetings';
 
 const MESSAGES: ThreadMessageItem[] = [
   {
@@ -51,14 +52,54 @@ const MESSAGES: ThreadMessageItem[] = [
     completedAt: '2026-09-10T01:01:09Z',
     attachments: [],
   },
+  {
+    id: 'mock-msg-4',
+    seq: 6,
+    athKind: 'HUMAN',
+    status: 'COMPLETE',
+    content: '@SOL 회의록 정리해서 알려줘',
+    authorSubject: 'mock-owner',
+    authorDisplayName: '나',
+    createdAt: '2026-12-29T01:18:00Z',
+    completedAt: '2026-12-29T01:18:00Z',
+    attachments: [],
+  },
+  {
+    id: 'mock-msg-5',
+    seq: 7,
+    athKind: 'AGENT',
+    status: 'COMPLETE',
+    content:
+      '「목업 이력」 일시: 2026년 12월 29일\n\n- 외주 용역비 승인 기준을 바꾸기로 함\n- 옛 자료를 옮기는 범위는 아직 정하지 않음',
+    authorSubject: null,
+    authorDisplayName: null,
+    createdAt: '2026-12-29T01:18:02Z',
+    completedAt: '2026-12-29T01:18:20Z',
+    attachments: [],
+    agent: 'sol',
+    minutes: true,
+  },
 ];
 
-export async function GET() {
+export async function GET(
+  _request: Request,
+  { params }: { params: Promise<{ threadId: string }> },
+) {
   if (!isMockMode()) {
     return new Response('Mock disabled: real BFF is configured', {
       status: 404,
     });
   }
 
-  return Response.json(MESSAGES);
+  const { threadId } = await params;
+  return Response.json(
+    MESSAGES.map((message) =>
+      message.minutes
+        ? {
+            ...message,
+            meeting: sharedMeetingsMock().refOf(threadId, message.id),
+          }
+        : message,
+    ),
+  );
 }
