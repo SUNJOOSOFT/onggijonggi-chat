@@ -38,8 +38,10 @@ public record RoomMemoriesView(boolean savable, List<Usable> memories, List<Requ
 	 * @param status CANDIDATE·CONFIRMED·REJECTED·EXPIRED. fact가 null이면 완전 삭제된 것이다
 	 * @param reason 반려한 이유
 	 * @param expiresOn 승인을 기다리는 기한. 끝났으면 null이다
+	 * @param replaces 승인되면 대체할 이전 기억이 지금 쓰이는가. 그 기억을 쓰던 전문가는 이어서 쓴다
 	 */
-	public record Request(UUID id, List<String> agents, String nodeName, String fact, String status, String reason, LocalDate savedOn, LocalDate expiresOn) {
+	public record Request(UUID id, List<String> agents, String nodeName, String fact, String status, String reason, LocalDate savedOn, LocalDate expiresOn,
+			boolean replaces) {
 	}
 
 	/**

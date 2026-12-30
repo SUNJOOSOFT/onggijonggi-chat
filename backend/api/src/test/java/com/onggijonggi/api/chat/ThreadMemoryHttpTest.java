@@ -12,6 +12,7 @@ import com.onggijonggi.common.user.AppUserRepository;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -20,6 +21,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.ActiveProfiles;
@@ -78,6 +80,8 @@ class ThreadMemoryHttpTest {
 		post("objections", "{" + id + "}").expectStatus().isBadRequest();
 		verify(memories).correct(eq(thread), eq(memory), eq(request), any(), eq("CONFIRMED"), eq(node), eq("새 기준"));
 		verify(memories).object(eq(thread), eq(memory), eq(request), any(), eq("틀림"), eq(null));
+		send(HttpMethod.PUT, "/agents", "{" + id + ",\"expectedAgents\":[\"fin\"],\"agents\":[\"law\",\"fin\"]}").expectStatus().isNoContent();
+		verify(memories).changeRoomAgents(eq(thread), eq(memory), eq(request), any(), eq(Set.of("fin")), eq(Set.of("fin", "law")));
 
 		doThrow(ThreadDocumentException.memoryObjectionOpen()).when(memories).object(any(), any(), any(), any(), any(), any());
 		post("objections", "{" + id + ",\"reason\":\"틀림\"}").expectStatus().isEqualTo(HttpStatus.CONFLICT)
@@ -89,6 +93,8 @@ class ThreadMemoryHttpTest {
 		cancel("{}").expectStatus().isBadRequest();
 		// 무엇을 보고 눌렀는지 모르는 요청은 받지 않는다.
 		for (String action : List.of("cancel", "correct")) post(action, "{\"requestId\":\"" + request + "\"}").expectStatus().isBadRequest();
+		for (String incomplete : List.of("\"agents\":[\"law\"]", "\"expectedAgents\":[\"fin\"]", "\"expectedAgents\":[null],\"agents\":[\"law\"]"))
+			send(HttpMethod.PUT, "/agents", "{\"requestId\":\"" + request + "\"," + incomplete + "}").expectStatus().isBadRequest();
 		client.post().uri("/api/threads/" + thread + "/memories/" + memory + "/cancel").exchange().expectStatus().isUnauthorized();
 		verifyNoInteractions(memories);
 
@@ -138,7 +144,11 @@ class ThreadMemoryHttpTest {
 	}
 
 	private RestTestClient.ResponseSpec post(String action, String body) {
-		return client.post().uri("/api/threads/" + thread + "/memories/" + memory + "/" + action)
+		return send(HttpMethod.POST, "/" + action, body);
+	}
+
+	private RestTestClient.ResponseSpec send(HttpMethod method, String path, String body) {
+		return client.method(method).uri("/api/threads/" + thread + "/memories/" + memory + path)
 				.header(HttpHeaders.AUTHORIZATION, "Bearer " + TestJwtSupport.signedJwt("memory-owner", List.of("USER")))
 				.contentType(MediaType.APPLICATION_JSON).body(body).exchange();
 	}

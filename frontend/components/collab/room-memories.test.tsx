@@ -22,6 +22,7 @@ import { RoomMemoriesButton } from './room-memories';
 const api = vi.hoisted(() => ({
   fetchRoomMemories: vi.fn(),
   fetchMemorySource: vi.fn(),
+  changeThreadMemoryAgents: vi.fn(),
   correctThreadMemory: vi.fn(),
   objectToThreadMemory: vi.fn(),
 }));
@@ -181,6 +182,7 @@ it('내가 남긴 요청과 이의 요청의 결과와 관리자의 답을 보�
     reason: null,
     savedOn: '2026-12-01',
     expiresOn: null,
+    replaces: false,
   };
   const objection = { proposed: null, savedOn: '2026-12-02', answer: null };
   has({
@@ -324,6 +326,67 @@ it('실패하면 창과 이유를 두고 목록을 다시 읽으며, 같은 내�
   await screen.findByText('이 기억을 더 쓰지 않아요.');
   const [first, second] = api.correctThreadMemory.mock.calls;
   expect(second[2]).toBe(first[2]);
+});
+
+it('조직의 관리자는 쓰이는 기억의 전문가를 바꾼다', async () => {
+  has({
+    memories: [
+      memory({ action: 'WITHDRAW' }),
+      memory({ id: 'mem-2', fact: '남의 조직 기억' }),
+    ],
+  });
+  await open();
+  fireEvent.click(button(/^전문가 바꾸기/));
+  expect(button('바꾸기').disabled).toBe(true);
+  fireEvent.click(screen.getByLabelText('LAW'));
+  fireEvent.click(button('바꾸기'));
+  await screen.findByText('전문가를 바꿨어요. 다음 답변부터 쓰입니다.');
+  expect(api.changeThreadMemoryAgents).toHaveBeenCalledWith(
+    'room-1',
+    'mem-1',
+    expect.any(String),
+    ['fin'],
+    ['fin', 'law'],
+  );
+  expect(api.fetchRoomMemories).toHaveBeenCalledTimes(2);
+});
+
+it('승인을 기다리는 내 요청의 전문가를 바꾸고, 거절되면 지금 전문가를 보이고 새로 보낸다', async () => {
+  const request = {
+    id: 'r1',
+    agents: ['fin' as const],
+    nodeName: '재무팀',
+    fact: '하나',
+    status: 'CANDIDATE',
+    reason: null,
+    savedOn: '2026-12-01',
+    expiresOn: '2026-12-31',
+    replaces: true,
+  };
+  has({
+    requests: [
+      request,
+      { ...request, id: 'r2', fact: '둘', status: 'CONFIRMED' },
+    ],
+  });
+  api.changeThreadMemoryAgents.mockRejectedValueOnce(new Error('이미 바뀜'));
+  await open();
+  fireEvent.click(button(/^전문가 바꾸기/));
+  screen.getByText(/이전 기억을 쓰던 전문가는 그대로 함께/);
+  fireEvent.click(screen.getByLabelText('공통'));
+  screen.getByText(/공통으로 하면 모든 전문가가/);
+  has({ requests: [{ ...request, agents: ['sol'] }] });
+  fireEvent.click(button('바꾸기'));
+  await screen.findByText('이미 바뀜');
+  await waitFor(() =>
+    expect(screen.getAllByText('SOL').length).toBeGreaterThan(1),
+  );
+  fireEvent.click(button('바꾸기'));
+  await screen.findByText('전문가를 바꿨어요. 관리자가 승인하면 쓰입니다.');
+  const [first, second] = api.changeThreadMemoryAgents.mock.calls;
+  expect(first.slice(3)).toEqual([['fin'], ['common']]);
+  expect(second.slice(3)).toEqual([['sol'], ['common']]);
+  expect(second[2]).not.toBe(first[2]);
 });
 
 it('누가 남겼는지는 누를 때 묻고, 목록을 못 읽으면 다시 조회할 수 있다', async () => {

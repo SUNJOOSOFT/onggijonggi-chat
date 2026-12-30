@@ -12,6 +12,7 @@ import { friendlyMessageForCode } from './errors';
 import { authFetch } from './http';
 import {
   cancelThreadMemory,
+  changeThreadMemoryAgents,
   correctThreadMemory,
   fetchMemorySource,
   fetchRoomMemories,
@@ -110,6 +111,17 @@ describe('방 기억 목록(이슈 #542)', () => {
         `${base}/mem-1/objections`,
         '{"requestId":"q2","reason":"틀림","fact":"맞는 글"}',
       ],
+    ]);
+  });
+
+  it('전문가 바꾸기는 보고 있던 전문가를 함께 보낸다(이슈 #617)', async () => {
+    fetcher.mockResolvedValue(new Response(null, { status: 204 }));
+    await changeThreadMemoryAgents('room-1', 'mem-1', 'q', ['fin'], ['law']);
+    const [url, init] = fetcher.mock.calls[0];
+    expect([init?.method, url, init?.body]).toEqual([
+      'PUT',
+      '/api/threads/room-1/memories/mem-1/agents',
+      '{"requestId":"q","expectedAgents":["fin"],"agents":["law"]}',
     ]);
   });
 

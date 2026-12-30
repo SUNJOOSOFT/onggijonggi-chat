@@ -50,6 +50,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -156,7 +157,7 @@ class KnowledgeMemoryPostgresTest {
 	@Test void anAdministratorEditsAndMovesACandidateWhileApprovingIt() {
 		UUID candidate = save(member, OLD);
 		UUID request = UUID.randomUUID();
-		Approval edited = new Approval("  품의 기준은  500만 원이다 ", sales, false);
+		Approval edited = new Approval("  품의 기준은  500만 원이다 ", sales, false, null);
 
 		service.confirm(tenant, candidate, request, admin, edited);
 		service.confirm(tenant, candidate, request, admin, edited);
@@ -164,13 +165,13 @@ class KnowledgeMemoryPostgresTest {
 		assertThat(row(candidate)).containsEntry("status", "CONFIRMED").containsEntry("fact", NEW).containsEntry("wrk_node_id", sales)
 				.containsEntry("apv_user_id", admin.userId()).containsEntry("user_id", member.userId());
 		assertThat(actions(candidate)).containsExactly("CREATED", "CONFIRMED");
-		assertThatThrownBy(() -> service.confirm(tenant, candidate, request, admin, new Approval(LATEST, sales, false)))
+		assertThatThrownBy(() -> service.confirm(tenant, candidate, request, admin, new Approval(LATEST, sales, false, null)))
 				.isInstanceOf(KnowledgeRequestConflictException.class);
 	}
 
 	/** 승인하면서 바꾼 글과 노드는 관리자가 정한 것이다. 요청한 사람이 끝내지 못하고, 원래 방의 다른 참여자에게 보이지 않는다. */
 	@Test void whatAnAdministratorChangedWhileApprovingIsNoLongerTheRequesters() {
-		for (Approval approval : List.of(new Approval(NEW, null, false), new Approval(null, sales, false))) {
+		for (Approval approval : List.of(new Approval(NEW, null, false, null), new Approval(null, sales, false, null))) {
 			UUID answer = UUID.randomUUID();
 			UUID candidate = save(member, OLD, UUID.randomUUID(), answer, null, null);
 			assertThat(service.byAnswer(List.of(answer), member.subject())).containsKey(answer);
@@ -186,7 +187,7 @@ class KnowledgeMemoryPostgresTest {
 
 		UUID answer = UUID.randomUUID();
 		UUID asIs = save(member, LATEST, UUID.randomUUID(), answer, null, null);
-		service.confirm(tenant, asIs, UUID.randomUUID(), admin, new Approval(LATEST, finance, false));
+		service.confirm(tenant, asIs, UUID.randomUUID(), admin, new Approval(LATEST, finance, false, null));
 		assertThat(service.byAnswer(List.of(answer), member.subject()).get(answer)).extracting(MemoryView::cancellable).containsExactly(true);
 		service.cancel(room, asIs, UUID.randomUUID(), member, "CONFIRMED");
 		assertThat(row(asIs)).containsEntry("status", "CANCELLED");
@@ -194,7 +195,7 @@ class KnowledgeMemoryPostgresTest {
 
 	/** 승인 요청으로 보이는 화면에서 누른 취소가, 그사이 확정된 기억을 끝내지 않는다. */
 	@Test void aStaleScreenDoesNotEndAMemoryThatWasJustApproved() {
-		for (Approval approval : List.of(Approval.AS_IS, new Approval(LATEST, null, false))) {
+		for (Approval approval : List.of(Approval.AS_IS, new Approval(LATEST, null, false, null))) {
 			UUID candidate = save(member, NEW);
 			service.confirm(tenant, candidate, UUID.randomUUID(), admin, approval);
 			refused("MEMORY_STATE_CONFLICT", () -> service.cancel(room, candidate, UUID.randomUUID(), member, "CANDIDATE"));
@@ -215,10 +216,10 @@ class KnowledgeMemoryPostgresTest {
 
 		refused("MEMORY_NODE_NOT_ATTACHABLE", () -> approve(candidate));
 		for (UUID node : List.of(common, root.getId()))
-			refused("MEMORY_NODE_NOT_ATTACHABLE", () -> service.confirm(tenant, candidate, UUID.randomUUID(), admin, new Approval(null, node, false)));
+			refused("MEMORY_NODE_NOT_ATTACHABLE", () -> service.confirm(tenant, candidate, UUID.randomUUID(), admin, new Approval(null, node, false, null)));
 		assertThat(reads.waiting(tenantKey).candidates()).singleElement().satisfies(item -> assertThat(item.nodeActive()).isFalse());
 
-		service.confirm(tenant, candidate, UUID.randomUUID(), admin, new Approval(null, sales, false));
+		service.confirm(tenant, candidate, UUID.randomUUID(), admin, new Approval(null, sales, false, null));
 		assertThat(row(candidate)).containsEntry("status", "CONFIRMED").containsEntry("wrk_node_id", sales);
 	}
 
@@ -227,7 +228,7 @@ class KnowledgeMemoryPostgresTest {
 		UUID old = save(manager, OLD);
 		UUID candidate = replacing(member, NEW, old);
 		assertThat(reads.waiting(tenantKey).candidates()).extracting(KnowledgeMemoriesView.Item::previousNodeId).containsExactly(finance);
-		refused("MEMORY_STATE_CONFLICT", () -> service.confirm(tenant, candidate, UUID.randomUUID(), admin, new Approval(null, null, true)));
+		refused("MEMORY_STATE_CONFLICT", () -> service.confirm(tenant, candidate, UUID.randomUUID(), admin, new Approval(null, null, true, null)));
 		UUID winner = replacing(manager, LATEST, old);
 		refused("MEMORY_REPLACEMENT_GONE", () -> approve(candidate));
 		assertThat(reads.waiting(tenantKey).candidates()).singleElement().satisfies(item -> {
@@ -236,11 +237,122 @@ class KnowledgeMemoryPostgresTest {
 			assertThat(item.previousNodeId()).as("이미 끝난 기억").isNull();
 		});
 
-		service.confirm(tenant, candidate, UUID.randomUUID(), admin, new Approval(null, null, true));
+		service.confirm(tenant, candidate, UUID.randomUUID(), admin, new Approval(null, null, true, null));
 		assertThat(row(candidate)).containsEntry("status", "CONFIRMED").containsEntry("prv_id", null);
 		service.withdraw(tenant, candidate, UUID.randomUUID(), admin, finance, null);
 		assertThat(row(old)).containsEntry("status", "REPLACED");
 		assertThat(row(winner)).containsEntry("status", "CONFIRMED");
+	}
+
+	/** 승인을 기다리는 사이 옛 기억의 전문가가 바뀌었으면 바뀐 것과 합친다. */
+	@Test void approvingAReplacementJoinsTheExpertsOfTheOldMemoryAtThatMoment() {
+		UUID old = save(manager, OLD);
+		UUID candidate = replacing(member, NEW, old);
+		assertThat(agents(candidate)).as("승인 전에는 부탁한 전문가만").containsExactly("fin");
+		service.changeAgents(tenant, old, UUID.randomUUID(), admin, Set.of("fin"), Set.of("law"));
+		assertThat(reads.waiting(tenantKey).candidates()).singleElement().satisfies(item -> {
+			assertThat(item.agents()).containsExactly("fin");
+			assertThat(item.together()).containsExactly("fin", "law");
+		});
+
+		approve(candidate);
+
+		assertThat(agents(candidate)).containsExactly("fin", "law");
+		assertThat(service.byAnswer(List.of((UUID) row(candidate).get("ans_msg_id")), member.subject())).as("답변 아래에 그대로 보인다").hasSize(1);
+		KnowledgeDocumentView.Event confirmed = reads.history(tenantKey, candidate).events().get(0);
+		assertThat(RecordedChange.agents(confirmed.before())).containsExactly("fin");
+		assertThat(RecordedChange.agents(confirmed.after())).containsExactlyInAnyOrder("fin", "law");
+	}
+
+	@Test void approvingWithoutReplacingKeepsOnlyTheAskedExpert() {
+		UUID old = save(manager, OLD);
+		sharedBy(old, "fin", "law");
+		UUID candidate = replacing(member, NEW, old);
+		service.withdraw(tenant, old, UUID.randomUUID(), admin, finance, null);
+		service.confirm(tenant, candidate, UUID.randomUUID(), admin, new Approval(null, null, true, Set.of("fin")));
+		assertThat(agents(candidate)).containsExactly("fin");
+	}
+
+	@Test void anApprovalOfOtherExpertsThanSeenIsRefused() {
+		UUID candidate = save(member, NEW);
+		service.changeRoomAgents(room, candidate, UUID.randomUUID(), member, Set.of("fin"), Set.of("fin", "law"));
+		refused("MEMORY_STATE_CONFLICT", () -> service.confirm(tenant, candidate, UUID.randomUUID(), admin, new Approval(null, null, false, Set.of("fin"))));
+		assertThat(row(candidate)).containsEntry("status", "CANDIDATE");
+
+		UUID request = UUID.randomUUID();
+		Approval seen = new Approval(null, null, false, Set.of("law", "fin"));
+		service.confirm(tenant, candidate, request, admin, seen);
+		service.confirm(tenant, candidate, request, admin, seen);
+		assertThat(actions(candidate)).containsExactly("CREATED", "AGENTS_CHANGED", "CONFIRMED");
+	}
+
+	// ------------------------------------------------------------------ 전문가 바꾸기
+
+	@Test void theCompanyAdministratorChangesTheExpertsOfConfirmedAndWaitingMemories() {
+		for (UUID memory : List.of(save(manager, OLD), save(member, NEW))) {
+			UUID request = UUID.randomUUID();
+			service.changeAgents(tenant, memory, request, admin, Set.of("fin"), Set.of("law", "sol"));
+			service.changeAgents(tenant, memory, request, admin, Set.of("fin"), Set.of("law", "sol"));
+			assertThat(agents(memory)).as("정해진 순서로").containsExactly("sol", "law");
+			assertThat(actions(memory)).containsExactly("CREATED", "AGENTS_CHANGED");
+
+			refused("MEMORY_STATE_CONFLICT", () -> service.changeAgents(tenant, memory, UUID.randomUUID(), admin, Set.of("fin"), Set.of("law")));
+			refused("MEMORY_STATE_CONFLICT", () -> service.changeAgents(tenant, memory, UUID.randomUUID(), admin, Set.of("sol", "law"), Set.of("law", "sol")));
+			for (Set<String> bad : List.of(Set.<String>of(), Set.of("누구")))
+				status(HttpStatus.BAD_REQUEST, () -> service.changeAgents(tenant, memory, UUID.randomUUID(), admin, Set.of("sol", "law"), bad));
+			service.changeAgents(tenant, memory, UUID.randomUUID(), admin, Set.of("sol", "law"), Set.of("common", "fin"));
+			assertThat(agents(memory)).as("공통이 들면 공통만").containsExactly("common");
+		}
+		UUID ended = save(manager, LATEST);
+		service.withdraw(tenant, ended, UUID.randomUUID(), admin, finance, null);
+		refused("MEMORY_STATE_CONFLICT", () -> service.changeAgents(tenant, ended, UUID.randomUUID(), admin, Set.of("fin"), Set.of("law")));
+	}
+
+	/** 전문가 말고는 아무것도 바뀌지 않는다. */
+	@Test void aChangeOfExpertsIsRecordedAndGoesBack() {
+		for (UUID memory : List.of(save(manager, OLD), save(member, NEW))) {
+			Map<String, Object> before = row(memory);
+			service.changeAgents(tenant, memory, UUID.randomUUID(), admin, Set.of("fin"), Set.of("fin", "law"));
+			before.remove("agn");
+			assertThat(row(memory)).containsAllEntriesOf(before);
+			assertThat(changes(memory).get(0)).satisfies(change -> {
+				assertThat(change.action()).isEqualTo("AGENTS_CHANGED");
+				assertThat(change.revert()).isEqualTo(Revert.AVAILABLE);
+			});
+			KnowledgeDocumentView.Event event = reads.history(tenantKey, memory).events().get(0);
+			assertThat(event.actorUserId()).isEqualTo(admin.userId());
+			assertThat(RecordedChange.agents(event.before())).containsExactly("fin");
+			assertThat(RecordedChange.agents(event.after())).containsExactlyInAnyOrder("fin", "law");
+
+			revert(memory, "AGENTS_CHANGED");
+			assertThat(agents(memory)).containsExactly("fin");
+			assertThat(actions(memory)).containsExactly("CREATED", "AGENTS_CHANGED", "AGENTS_CHANGED");
+		}
+	}
+
+	@Test void aLaterChangeOfExpertsBlocksGoingBack() {
+		UUID memory = save(manager, OLD);
+		service.changeAgents(tenant, memory, UUID.randomUUID(), admin, Set.of("fin"), Set.of("fin", "law"));
+		long first = seq(memory, "AGENTS_CHANGED");
+		service.changeAgents(tenant, memory, UUID.randomUUID(), admin, Set.of("fin", "law"), Set.of("law"));
+
+		assertThat(changes(memory)).extracting(KnowledgeAuditView.Change::revert).startsWith(Revert.AVAILABLE, Revert.CHANGED);
+		notReverted("KNOWLEDGE_REVERT_CHANGED", () -> reverts.revert(tenantKey, admin, first, UUID.randomUUID(), null));
+		service.withdraw(tenant, memory, UUID.randomUUID(), admin, finance, null);
+		assertThat(states(memory)).containsEntry("AGENTS_CHANGED", Revert.CHANGED);
+		assertThat(agents(memory)).containsExactly("law");
+	}
+
+	@Test void undoingAReplacementGivesTheOldMemoryBackToItsExperts() {
+		UUID old = save(manager, OLD);
+		sharedBy(old, "fin", "law");
+		UUID next = replacing(manager, NEW, old);
+		assertThat(agents(next)).containsExactly("fin", "law");
+		service.changeAgents(tenant, next, UUID.randomUUID(), admin, Set.of("fin", "law"), Set.of("fin"));
+
+		revert(old, "REPLACED");
+		assertThat(row(old)).containsEntry("status", "CONFIRMED");
+		assertThat(agents(old)).containsExactly("fin", "law");
 	}
 
 	@Test void aRejectedCandidateKeepsTheReasonForTheRequester() {
@@ -382,7 +494,7 @@ class KnowledgeMemoryPostgresTest {
 		UUID rejected = save(member, "비밀 후보");
 		service.reject(tenant, rejected, UUID.randomUUID(), admin, "비밀 반려 이유");
 		UUID candidate = save(member, "비밀 초안");
-		service.confirm(tenant, candidate, UUID.randomUUID(), admin, new Approval("비밀 기억", null, false));
+		service.confirm(tenant, candidate, UUID.randomUUID(), admin, new Approval("비밀 기억", null, false, null));
 		object(member, candidate, "비밀 이의", "비밀 제안");
 		service.rejectObjection(tenant, objection(candidate), UUID.randomUUID(), admin, "비밀 답");
 		object(member, candidate, "비밀 이의", "비밀 제안");
@@ -575,7 +687,7 @@ class KnowledgeMemoryPostgresTest {
 		UUID old = save(manager, OLD);
 		UUID next = replacing(member, NEW, old);
 		service.withdraw(tenant, old, UUID.randomUUID(), admin, finance, null);
-		service.confirm(tenant, next, UUID.randomUUID(), admin, new Approval(null, null, true));
+		service.confirm(tenant, next, UUID.randomUUID(), admin, new Approval(null, null, true, null));
 		assertThat(row(next)).containsEntry("prv_id", null);
 
 		assertThat(states(old)).containsEntry("CANCELLED", Revert.SUCCEEDED);
@@ -594,7 +706,7 @@ class KnowledgeMemoryPostgresTest {
 		UUID old = save(manager, OLD);
 		UUID next = replacing(member, NEW, old);
 		service.withdraw(tenant, old, UUID.randomUUID(), admin, finance, null);
-		service.confirm(tenant, next, UUID.randomUUID(), admin, new Approval(null, null, true));
+		service.confirm(tenant, next, UUID.randomUUID(), admin, new Approval(null, null, true, null));
 		service.withdraw(tenant, next, UUID.randomUUID(), admin, finance, null);
 		assertThat(states(next)).containsEntry("CANCELLED", Revert.AVAILABLE);
 
@@ -857,7 +969,7 @@ class KnowledgeMemoryPostgresTest {
 		UUID proposal = object(member, old, "올랐습니다", NEW);
 		UUID candidate = replacing(member, NEW, old);
 		service.withdraw(tenant, old, UUID.randomUUID(), admin, finance, null);
-		service.confirm(tenant, candidate, UUID.randomUUID(), admin, new Approval(null, null, true));
+		service.confirm(tenant, candidate, UUID.randomUUID(), admin, new Approval(null, null, true, null));
 
 		service.purge(tenant, candidate, UUID.randomUUID(), admin, "CONFIRMED");
 
@@ -871,7 +983,7 @@ class KnowledgeMemoryPostgresTest {
 		UUID unrelated = object(join(actor()), old, "그대로 둘 이유", LATEST);
 		UUID candidate = replacing(member, NEW, old);
 		service.withdraw(tenant, old, UUID.randomUUID(), admin, finance, null);
-		service.confirm(tenant, candidate, UUID.randomUUID(), admin, new Approval("품의 기준은 오백만 원이다", null, true));
+		service.confirm(tenant, candidate, UUID.randomUUID(), admin, new Approval("품의 기준은 오백만 원이다", null, true, null));
 
 		service.purge(tenant, candidate, UUID.randomUUID(), admin, "CONFIRMED");
 
@@ -981,7 +1093,7 @@ class KnowledgeMemoryPostgresTest {
 	@Test void whatAnAdministratorDoesNeverChangesTheGrade() {
 		SeenGrade seen = SeenGrade.knowledge(Map.of(UUID.randomUUID(), Grade.SECRET));
 		UUID memory = saveSeeing(seen, OLD);
-		service.confirm(tenant, memory, UUID.randomUUID(), admin, new Approval(NEW, null, false));
+		service.confirm(tenant, memory, UUID.randomUUID(), admin, new Approval(NEW, null, false, null));
 		service.move(tenant, memory, UUID.randomUUID(), admin, finance, sales);
 		service.rewrite(tenant, memory, UUID.randomUUID(), admin, sales, LATEST, null);
 		UUID next = successor(memory);
@@ -1318,6 +1430,30 @@ class KnowledgeMemoryPostgresTest {
 		assertThat(actions(candidate)).hasSize(2);
 	}
 
+	/** 어느 쪽이 먼저든 승인하는 사람이 보지 못한 전문가로 확정되지 않는다. */
+	@Test void approvalAndAChangeOfExpertsAtOnceNeverConfirmUnseenExperts() throws Exception {
+		UUID candidate = save(member, NEW);
+		List<Object> results = together(() -> service.confirm(tenant, candidate, UUID.randomUUID(), admin, new Approval(null, null, false, Set.of("fin"))),
+				() -> service.changeRoomAgents(room, candidate, UUID.randomUUID(), member, Set.of("fin"), Set.of("law")));
+
+		assertThat(results).filteredOn("끝"::equals).hasSize(1);
+		if (row(candidate).get("status").equals("CONFIRMED")) assertThat(agents(candidate)).containsExactly("fin");
+		else assertThat(agents(candidate)).containsExactly("law");
+	}
+
+	/** 바꾸기가 먼저면 바뀐 것과 합치고, 승인이 먼저면 바꾸기가 거절된다. */
+	@Test void aReplacementApprovedWhileTheOldExpertsChangeKeepsThemAll() throws Exception {
+		UUID old = save(manager, OLD);
+		UUID candidate = replacing(member, NEW, old);
+		List<Object> results = together(() -> approve(candidate),
+				() -> service.changeAgents(tenant, old, UUID.randomUUID(), admin, Set.of("fin"), Set.of("fin", "law")));
+
+		assertThat(row(candidate)).containsEntry("status", "CONFIRMED");
+		if (results.get(1).equals("끝")) assertThat(agents(candidate)).containsExactly("fin", "law");
+		else assertThat(agents(candidate)).containsExactly("fin");
+		assertThat(agents(candidate)).containsAll(agents(old));
+	}
+
 	/** 만료가 행을 먼저 잡으면 승인은 409다. */
 	@Test void approvalWaitsForAnExpiryAndIsRefused() throws Exception {
 		UUID candidate = save(member, NEW);
@@ -1376,7 +1512,7 @@ class KnowledgeMemoryPostgresTest {
 
 		UUID candidate = save(member, NEW);
 		UUID approval = UUID.randomUUID();
-		Runnable approve = () -> service.confirm(tenant, candidate, approval, admin, new Approval(null, sales, false));
+		Runnable approve = () -> service.confirm(tenant, candidate, approval, admin, new Approval(null, sales, false, null));
 		assertThat(together(approve, approve)).containsOnly("끝");
 		assertThat(actions(candidate)).containsExactly("CREATED", "CONFIRMED");
 	}
@@ -1538,6 +1674,10 @@ class KnowledgeMemoryPostgresTest {
 	private UUID indexed(UUID memory) {
 		jdbc.update("update knw_mem set idx_status = 'DONE', emb_mdl = 'model' where id = ?", memory);
 		return memory;
+	}
+
+	private List<String> agents(UUID memory) {
+		return jdbc.queryForObject("select * from knw_mem where id = ?", (rs, row) -> KnowledgeDocumentService.agents(rs), memory);
 	}
 
 	private void sharedBy(UUID memory, String... agents) {

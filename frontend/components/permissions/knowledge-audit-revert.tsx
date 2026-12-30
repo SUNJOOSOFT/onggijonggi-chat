@@ -33,6 +33,7 @@ const MEMORY_EFFECTS: Readonly<Record<string, string>> = {
   RESTORED:
     '되살린 기억을 다시 취소합니다. 열린 이의 요청은 받아들인 것으로 닫힙니다.',
   NODE_MOVED: '앞 조직과 그 아래의 방에서 다시 씁니다.',
+  AGENTS_CHANGED: '바꾸기 전의 전문가가 다시 씁니다.',
 };
 
 export function AuditRevert({

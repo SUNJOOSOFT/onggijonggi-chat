@@ -40,6 +40,7 @@ const api = vi.hoisted(() => ({
   rejectMemory: vi.fn(),
   replaceMemory: vi.fn(),
   cancelMemory: vi.fn(),
+  changeMemoryAgents: vi.fn(),
   moveMemory: vi.fn(),
   purgeMemory: vi.fn(),
   rejectObjection: vi.fn(),
@@ -77,6 +78,7 @@ const memory = (change: Partial<KnowledgeMemory> = {}): KnowledgeMemory => ({
   replaces: false,
   previousFact: null,
   previousNodeId: null,
+  together: null,
   revives: false,
   uses: 0,
   lastUsedAt: null,
@@ -193,6 +195,7 @@ describe('승인 대기', () => {
       fact: null,
       nodeId: null,
       withoutReplacing: false,
+      expectedAgents: ['fin'],
     });
     expect(api.countMemories).toHaveBeenCalledTimes(before + 1);
   });
@@ -357,6 +360,7 @@ describe('승인 대기', () => {
       fact: '품의 기준은 600만 원이다',
       nodeId: 'sales',
       withoutReplacing: false,
+      expectedAgents: ['fin'],
     });
   });
 
@@ -364,16 +368,21 @@ describe('승인 대기', () => {
     waits([
       candidate({
         replaces: true,
+        agents: ['law'],
         previousFact: '옛 기준',
         previousNodeId: 'fin',
+        together: ['fin', 'law'],
       }),
     ]);
     await open();
     click(/^승인: /);
-    dialog().getByText(/이전 기억 "옛 기준"을\(를\) 대체합니다/);
+    dialog().getByText(
+      /이전 기억 "옛 기준"을\(를\) 대체합니다. FIN · LAW가 함께 씁니다/,
+    );
     expect(submitButton('승인').disabled).toBe(false);
     fireEvent.click(await dialog().findByRole('button', { name: '영업팀' }));
     expect(submitButton('승인').disabled).toBe(true);
+    dialog().getByText(/부탁한 대로 LAW만 씁니다/);
     fireEvent.click(dialog().getByRole('checkbox'));
     submit('승인');
     await screen.findByText(/승인했어요/);
@@ -381,7 +390,52 @@ describe('승인 대기', () => {
       fact: null,
       nodeId: 'sales',
       withoutReplacing: true,
+      expectedAgents: ['law'],
     });
+  });
+
+  it('승인 요청에 보고 있던 전문가를 함께 보낸다', async () => {
+    waits([candidate()]);
+    api.approveMemory.mockRejectedValueOnce(
+      new RbacApiError(409, '이미 바뀌었어요', 'MEMORY_STATE_CONFLICT'),
+    );
+    await open();
+    click(/^승인: /);
+    dialog().getByText('FIN');
+    waits([candidate({ agents: ['fin', 'law'] })]);
+    submit('승인');
+    await dialog().findByText('FIN · LAW');
+    submit('승인');
+    await screen.findByText(/승인했어요/);
+    expect(
+      api.approveMemory.mock.calls.map((call) => call[3].expectedAgents),
+    ).toEqual([['fin'], ['fin', 'law']]);
+  });
+
+  it('기다리는 기억의 전문가를 바꾸고, 공통과 전문가는 함께 고르지 못한다', async () => {
+    waits([candidate({ agents: ['common'] })]);
+    await open();
+    click(/^전문가 바꾸기: /);
+    const box = (name: string) =>
+      dialog().getByLabelText<HTMLInputElement>(name);
+    expect(submitButton('바꾸기').disabled).toBe(true);
+    fireEvent.click(box('FIN'));
+    expect(box('공통').checked).toBe(false);
+    fireEvent.click(box('LAW'));
+    fireEvent.click(box('공통'));
+    expect(box('FIN').checked).toBe(false);
+    expect(submitButton('바꾸기').disabled).toBe(true);
+    fireEvent.click(box('LAW'));
+    fireEvent.click(box('FIN'));
+    submit('바꾸기');
+    await screen.findByText('전문가를 바꿨어요. 승인하면 쓰입니다.');
+    expect(api.changeMemoryAgents).toHaveBeenCalledWith(
+      'acme',
+      'm1',
+      id,
+      ['common'],
+      ['fin', 'law'],
+    );
   });
 
   it('창을 연 사이 대체할 기억이 끝났으면, 거절된 뒤 열린 창에서 바로 고를 수 있다', async () => {
@@ -580,6 +634,21 @@ describe('확정', () => {
     );
   });
 
+  it('확정된 기억을 공통으로 넓히면 누가 쓰게 되는지 알린다', async () => {
+    api.listConfirmedMemories.mockResolvedValue([memory()]);
+    await openNode();
+    click(/^전문가 바꾸기: /);
+    expect(dialog().queryByText(/공통으로 하면/)).toBeNull();
+    fireEvent.click(dialog().getByLabelText('공통'));
+    dialog().getByText(/공통으로 하면 모든 전문가가/);
+    submit('바꾸기');
+    await screen.findByText('전문가를 바꿨어요. 다음 답변부터 쓰입니다.');
+    expect(api.changeMemoryAgents.mock.calls[0].slice(3)).toEqual([
+      ['fin'],
+      ['common'],
+    ]);
+  });
+
   it('조직의 목록에서 사라진 기억을 끝내려 했으면 옮겨졌을 수 있다고 알린다', async () => {
     api.listConfirmedMemories.mockResolvedValue([memory()]);
     api.cancelMemory.mockRejectedValueOnce(
@@ -637,6 +706,7 @@ describe('확정', () => {
         {
           id: 'm0',
           fact: null,
+          agents: ['fin'],
           status: 'REPLACED',
           usable: false,
           startsAt: '2026-11-01T00:00:00Z',
@@ -646,6 +716,7 @@ describe('확정', () => {
         {
           id: 'm1',
           fact: '품의 기준은 500만 원이다',
+          agents: ['fin', 'law'],
           status: 'CONFIRMED',
           usable: true,
           startsAt: '2026-12-01T00:00:00Z',
@@ -655,6 +726,7 @@ describe('확정', () => {
         {
           id: 'm2',
           fact: '기한이 지난 후보',
+          agents: ['law'],
           status: 'CANDIDATE',
           usable: false,
           startsAt: '2999-01-01T00:00:00Z',
@@ -668,6 +740,20 @@ describe('확정', () => {
           seq: 4,
           action: 'RESTORED',
           after: { status: 'CONFIRMED', revertedSeq: 31 },
+        },
+        {
+          ...event,
+          seq: 6,
+          action: 'AGENTS_CHANGED',
+          before: { agents: ['fin'] },
+          after: { agents: ['law', 'fin'] },
+        },
+        {
+          ...event,
+          seq: 5,
+          action: 'CONFIRMED',
+          before: { agents: ['law'] },
+          after: { agents: ['fin', 'law'] },
         },
         { ...event, seq: 3, action: 'REVIEWED' },
         {
@@ -689,6 +775,8 @@ describe('확정', () => {
     screen.getByText(/^다른 방의 답변/);
     screen.getByText(/^지워진 답변/);
     await screen.findByText(/옮김\(영업팀 → 재무팀\)/);
+    screen.getByText(/· 전문가를 바꿈\(FIN → FIN · LAW\)$/);
+    screen.getByText(/· 승인함 · 전문가를 합침\(LAW → FIN · LAW\)$/);
     screen.getByText(/이전 기억을 대체해 저장함/);
     screen.getByText('(완전히 삭제된 기억)');
     screen.getByText(/확인함\(지식 감사\)/);
@@ -696,9 +784,11 @@ describe('확정', () => {
     const [ended, used, overdue] = within(
       screen.getByRole('list', { name: '대체 이력' }),
     ).getAllByRole('listitem');
-    expect(ended.textContent).toBe('(완전히 삭제된 기억)다른 기억으로 대체됨');
-    expect(used.textContent).toMatch(/확정 · 2026.*부터$/);
-    expect(overdue.textContent).toBe('기한이 지난 후보승인 기간이 지남');
+    expect(ended.textContent).toBe(
+      '(완전히 삭제된 기억)다른 기억으로 대체됨 · FIN',
+    );
+    expect(used.textContent).toMatch(/확정 · FIN · LAW · 2026.*부터$/);
+    expect(overdue.textContent).toBe('기한이 지난 후보승인 기간이 지남 · LAW');
     expect(api.readMemorySource).not.toHaveBeenCalled();
   });
 });

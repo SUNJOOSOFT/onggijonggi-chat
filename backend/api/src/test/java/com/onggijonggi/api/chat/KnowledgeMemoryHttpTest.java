@@ -15,6 +15,7 @@ import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -106,7 +107,7 @@ class KnowledgeMemoryHttpTest {
 		String item = """
 				{"id":"%s","nodeId":"%s","nodeName":"재무팀","nodeActive":true,"agents":["fin"],"fact":"품의 기준은 500만 원이다","status":"CANDIDATE",
 				"usable":false,"reason":null,"userId":"%s","userName":"황정민 대리","createdAt":"2026-12-28T01:00:00Z","approvedAt":null,"startsAt":"2026-12-28T01:00:00Z",
-				"endsAt":null,"expiresAt":"2026-12-28T01:00:00Z","expiring":true,"replaces":true,"previousFact":"옛 기준","previousNodeId":null,"revives":false,"uses":2,
+				"endsAt":null,"expiresAt":"2026-12-28T01:00:00Z","expiring":true,"replaces":true,"previousFact":"옛 기준","previousNodeId":null,"together":["fin","law"],"revives":false,"uses":2,
 				"lastUsedAt":null,"grade":"SECRET"}""".formatted(memory, node, saver);
 		when(reads.confirmed("acme", node)).thenReturn(List.of(item()));
 		when(reads.stale("acme")).thenReturn(List.of(item()));
@@ -171,22 +172,24 @@ class KnowledgeMemoryHttpTest {
 		String one = "/" + memory;
 		String seen = ",\"expectedNodeId\":\"" + node + "\"";
 		send(HttpMethod.POST, one + "/approve", "{" + id + ",\"withoutReplacing\":false}").expectStatus().isNoContent();
-		send(HttpMethod.POST, one + "/approve", "{" + id + ",\"fact\":\"고침\",\"nodeId\":\"" + node + "\",\"withoutReplacing\":true}").expectStatus()
-				.isNoContent();
+		send(HttpMethod.POST, one + "/approve", "{" + id + ",\"fact\":\"고침\",\"nodeId\":\"" + node + "\",\"withoutReplacing\":true,\"expectedAgents\":[\"fin\"]}")
+				.expectStatus().isNoContent();
 		send(HttpMethod.POST, one + "/reject", "{" + id + ",\"reason\":\"이유\"}").expectStatus().isNoContent();
 		send(HttpMethod.POST, one + "/replace", "{" + id + seen + ",\"fact\":\"새 글\",\"objectionId\":\"" + objection + "\"}").expectStatus().isNoContent();
 		send(HttpMethod.POST, one + "/cancel", "{" + id + seen + "}").expectStatus().isNoContent();
 		send(HttpMethod.POST, one + "/purge", "{" + id + ",\"expectedStatus\":\"CONFIRMED\"}").expectStatus().isNoContent();
 		send(HttpMethod.PUT, one + "/node", "{" + id + ",\"nodeId\":\"" + node + "\",\"expectedNodeId\":\"" + saver + "\"}").expectStatus().isNoContent();
+		send(HttpMethod.PUT, one + "/agents", "{" + id + ",\"expectedAgents\":[\"fin\"],\"agents\":[\"fin\",\"law\"]}").expectStatus().isNoContent();
 		send(HttpMethod.POST, "/objections/" + objection + "/reject", "{" + id + ",\"reason\":\"아님\"}").expectStatus().isNoContent();
 
 		verify(memories).confirm(eq(tenant), eq(memory), eq(request), any(), eq(ThreadMemoryService.Approval.AS_IS));
-		verify(memories).confirm(eq(tenant), eq(memory), eq(request), any(), eq(new ThreadMemoryService.Approval("고침", node, true)));
+		verify(memories).confirm(eq(tenant), eq(memory), eq(request), any(), eq(new ThreadMemoryService.Approval("고침", node, true, Set.of("fin"))));
 		verify(memories).reject(eq(tenant), eq(memory), eq(request), any(), eq("이유"));
 		verify(memories).rewrite(eq(tenant), eq(memory), eq(request), any(), eq(node), eq("새 글"), eq(objection));
 		verify(memories).withdraw(eq(tenant), eq(memory), eq(request), any(), eq(node), eq(null));
 		verify(memories).purge(eq(tenant), eq(memory), eq(request), any(), eq("CONFIRMED"));
 		verify(memories).move(eq(tenant), eq(memory), eq(request), any(), eq(saver), eq(node));
+		verify(memories).changeAgents(eq(tenant), eq(memory), eq(request), any(), eq(Set.of("fin")), eq(Set.of("fin", "law")));
 		verify(memories).rejectObjection(eq(tenant), eq(objection), eq(request), any(), eq("아님"));
 	}
 
@@ -196,6 +199,7 @@ class KnowledgeMemoryHttpTest {
 			send(HttpMethod.POST, "/" + memory + "/" + path, "{" + id + ",\"fact\":\"새 글\"}").expectStatus().isBadRequest();
 		send(HttpMethod.POST, "/" + memory + "/approve", "{\"withoutReplacing\":false}").expectStatus().isBadRequest();
 		send(HttpMethod.PUT, "/" + memory + "/node", "{" + id + ",\"nodeId\":\"" + node + "\"}").expectStatus().isBadRequest();
+		send(HttpMethod.PUT, "/" + memory + "/agents", "{" + id + ",\"agents\":[\"law\"]}").expectStatus().isBadRequest();
 		verifyNoInteractions(memories);
 
 		for (var refusal : Map.of("MEMORY_REPLACEMENT_GONE", ThreadDocumentException.memoryReplacementGone(), "MEMORY_NODE_NOT_ATTACHABLE",
@@ -214,7 +218,7 @@ class KnowledgeMemoryHttpTest {
 
 	private KnowledgeMemoriesView.Item item() {
 		return new KnowledgeMemoriesView.Item(memory, node, "재무팀", true, List.of("fin"), "품의 기준은 500만 원이다", "CANDIDATE", false, null, saver, null, now, null, now,
-				null, now, true, true, "옛 기준", null, false, 2, null, Grade.SECRET);
+				null, now, true, true, "옛 기준", null, List.of("fin", "law"), false, 2, null, Grade.SECRET);
 	}
 
 	private RestTestClient.ResponseSpec get(String path) {

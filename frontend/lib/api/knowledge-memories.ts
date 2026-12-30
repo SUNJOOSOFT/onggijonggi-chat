@@ -49,6 +49,8 @@ export interface KnowledgeMemory {
   previousFact: string | null;
   /** 이전 기억이 아직 쓰이면 그 조직. 같은 조직으로 확정해야 대체된다. */
   previousNodeId: string | null;
+  /** 승인해서 이전 기억을 대체하면 이 기억을 쓸 전문가. 이전 기억이 없으면 null이다. */
+  together: KnowledgeMark[] | null;
   /** 취소하면 이전 기억이 다시 쓰인다. */
   revives: boolean;
   /** 쓰인 답변 수. */
@@ -215,6 +217,8 @@ export interface MemoryApproval {
   nodeId: string | null;
   /** 대체하려던 기억이 이미 끝난 것을 알고 확정한다. */
   withoutReplacing: boolean;
+  /** 보고 있던 전문가. 그사이 바뀌었으면 거절된다. */
+  expectedAgents: KnowledgeMark[];
 }
 export const approveMemory = (
   tenantKey: string,
@@ -278,6 +282,20 @@ export const moveMemory = (
     requestId,
     nodeId,
     expectedNodeId,
+  });
+
+/** 이 기억을 쓰는 전문가를 바꾼다. expectedAgents는 보고 있던 전문가다. */
+export const changeMemoryAgents = (
+  tenantKey: string,
+  id: string,
+  requestId: string,
+  expectedAgents: readonly KnowledgeMark[],
+  agents: readonly KnowledgeMark[],
+) =>
+  rbacRequest<void>(`${memoryPath(tenantKey, id)}/agents`, 'PUT', {
+    requestId,
+    expectedAgents,
+    agents,
   });
 
 /** 문장까지 지운다. 되돌릴 수 없다. */

@@ -51,6 +51,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
@@ -451,6 +452,20 @@ class ThreadMemoryPostgresTest {
 		assertThat(replace(manager, LIMIT_500, shared.toString()).saved()).as("공통은 모든 전문가가 본다").isNotNull();
 	}
 
+	@Test void replacingACommonMemoryWithAnExpertStaysCommon() {
+		UUID old = save(manager, null, LIMIT_300).saved().id();
+		assertThat(replace(manager, LIMIT_500, old.toString()).saved().agents()).containsExactly("common");
+	}
+
+	@Test void replacingAMemoryOfTwoExpertsKeepsTheOther() {
+		UUID old = sharedBy(save(manager, Agent.FIN, LIMIT_300).saved().id(), "fin", "law");
+		UUID next = replace(manager, LIMIT_500, old.toString()).saved().id();
+
+		assertThat(agents(next)).containsExactly("fin", "law");
+		indexed(next);
+		assertThat(candidates(Agent.LAW)).as("LAW도 새 글을 쓴다").containsExactly(next);
+	}
+
 	@Test void aCandidateReplacesOnlyWhenItIsConfirmed() {
 		UUID old = save(manager, Agent.FIN, LIMIT_300).saved().id();
 		UUID candidate = replace(member, LIMIT_500, old.toString()).saved().id();
@@ -502,6 +517,57 @@ class ThreadMemoryPostgresTest {
 		assertThat(row(mine)).containsEntry("status", "CANCELLED");
 		assertThat(audits(mine)).extracting(audit -> audit.get("evt_kind")).containsExactly("CREATED", "CANCELLED");
 		conflict(() -> service.cancel(room, mine, UUID.randomUUID(), member, "CANDIDATE"));
+	}
+
+	// ------------------------------------------------------------------ 전문가 바꾸기
+
+	@Test void onlyManagersChangeTheExpertsOfAConfirmedMemory() {
+		UUID memory = save(manager, Agent.FIN, LIMIT_500).saved().id();
+		status(HttpStatus.FORBIDDEN, () -> change(member, memory, "fin", "law"));
+		status(HttpStatus.NOT_FOUND, () -> change(actor(), memory, "fin", "law"));
+
+		change(manager, memory, "fin", "law");
+		assertThat(agents(memory)).containsExactly("law");
+
+		// 이 방에서 쓰이는 기억이면 어느 방에서 저장했든 바꾼다.
+		UUID here = room;
+		room = room(finance);
+		change(manager, memory, "law", "common");
+		room = room(node("다른 팀"));
+		status(HttpStatus.NOT_FOUND, () -> change(manager, memory, "common", "fin"));
+		room = here;
+		assertThat(agents(memory)).containsExactly("common");
+	}
+
+	@Test void theSaverChangesTheExpertsOnlyWhileWaiting() {
+		UUID memory = save(member, Agent.FIN, LIMIT_500).saved().id();
+		change(member, memory, "fin", "sol");
+		assertThat(agents(memory)).containsExactly("sol");
+		assertThat(row(memory)).as("바꿔도 승인을 기다린다").containsEntry("status", "CANDIDATE");
+
+		service.confirm(tenant, memory, UUID.randomUUID(), manager, ThreadMemoryService.Approval.AS_IS);
+		status(HttpStatus.FORBIDDEN, () -> change(member, memory, "sol", "fin"));
+		// 다른 조직으로 옮겨져 이 방에서 쓰이지 않는 기억은 저장한 사람이라도 바꾸지 못한다.
+		service.move(tenant, memory, UUID.randomUUID(), manager, finance, node("다른 팀"));
+		status(HttpStatus.NOT_FOUND, () -> change(member, memory, "sol", "fin"));
+		assertThat(agents(memory)).containsExactly("sol");
+	}
+
+	@Test void aManagerChangesTheExpertsOfAnotherPersonsRequestInItsRoom() {
+		UUID memory = save(member, Agent.FIN, LIMIT_500).saved().id();
+		change(manager, memory, "fin", "law");
+		assertThat(agents(memory)).containsExactly("law");
+		assertThat(row(memory)).containsEntry("status", "CANDIDATE").containsEntry("user_id", member.userId());
+	}
+
+	/** 관리 권한이 없는 참여자와 다른 방에는 있는지도 알리지 않는다. */
+	@Test void anotherPersonsRequestIsNotRevealed() {
+		UUID memory = save(member, Agent.FIN, LIMIT_500).saved().id();
+		CurrentActor other = join(actor());
+		status(HttpStatus.NOT_FOUND, () -> change(other, memory, "fin", "law"));
+		room = room(finance);
+		for (CurrentActor actor : List.of(member, manager)) status(HttpStatus.NOT_FOUND, () -> change(actor, memory, "fin", "law"));
+		assertThat(agents(memory)).containsExactly("fin");
 	}
 
 	@Test void aMemoryOfAnotherRoomIsNotFound() {
@@ -1030,6 +1096,14 @@ class ThreadMemoryPostgresTest {
 		jdbc.update("insert into msg(id, thr_id, seq, ath_kind, thr_mbr_id, status, content, completed_at) values (?, ?, ?, ?, ?, 'COMPLETE', '글', now())",
 				id, room, seq, kind, author);
 		return id;
+	}
+
+	private void change(CurrentActor actor, UUID memory, String expected, String agent) {
+		service.changeRoomAgents(room, memory, UUID.randomUUID(), actor, Set.of(expected), Set.of(agent));
+	}
+
+	private List<String> agents(UUID memory) {
+		return jdbc.queryForObject("select * from knw_mem where id = ?", (rs, row) -> KnowledgeDocumentService.agents(rs), memory);
 	}
 
 	/** 이 기억을 쓰는 전문가를 이미 정해 둔 것으로 흉내 낸다. */

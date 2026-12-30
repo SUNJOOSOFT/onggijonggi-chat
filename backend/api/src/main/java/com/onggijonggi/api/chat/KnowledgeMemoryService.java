@@ -53,10 +53,10 @@ public class KnowledgeMemoryService {
 	private static final String LIVE = ThreadMemoryService.LIVE;
 	private static final String WAITING = ThreadMemoryService.WAITING;
 	private static final String OBJECTED = "exists (select 1 from knw_mem_obj o where o.mem_id = m.id and o.status = 'OPEN')";
-	private static final String PREVIOUS_LIVE = LIVE.replace("m.", "p.");
+	private static final String PREVIOUS_LIVE = ThreadMemoryService.PREVIOUS_LIVE;
 	/** 기억과 그 노드·이전 기억·쓰인 수. 뒤에 조건과 순서를 잇는다. */
 	private static final String ITEM = "select m.*, n.name as node_name, n.status = 'ACTIVE' as node_active, " + WAITING
-			+ " as waiting, " + ThreadMemoryService.USABLE + " as usable, m.exp_at <= now() + interval '7 days' as expiring, p.fact as previous_fact, case when "
+			+ " as waiting, " + ThreadMemoryService.USABLE + " as usable, m.exp_at <= now() + interval '7 days' as expiring, p.fact as previous_fact, p.agn as previous_agents, case when "
 			+ PREVIOUS_LIVE + " then p.wrk_node_id end as previous_node_id, " + LIVE
 			+ " and p.wrk_node_id = m.wrk_node_id and p.status = 'REPLACED' and p.fact is not null as revives,"
 			+ " used.total as uses, used.last_at from knw_mem m join wrk_node n on n.id = m.wrk_node_id left join knw_mem p on p.id = m.prv_id"
@@ -318,8 +318,13 @@ public class KnowledgeMemoryService {
 				rs.getString("status"), rs.getBoolean("usable"), rs.getString("rsn"), rs.getObject("user_id", UUID.class), null, instant(rs, "created_at"), instant(rs, "apv_at"),
 				instant(rs, "vld_from"), instant(rs, "vld_unt"), rs.getBoolean("waiting") ? instant(rs, "exp_at") : null,
 				rs.getBoolean("waiting") && rs.getBoolean("expiring"), rs.getObject("prv_id") != null, rs.getString("previous_fact"),
-				rs.getObject("previous_node_id", UUID.class), rs.getBoolean("revives"),
+				rs.getObject("previous_node_id", UUID.class), together(rs), rs.getBoolean("revives"),
 				rs.getInt("uses"), instant(rs, "last_at"), rs.getString("grd") == null ? null : Grade.valueOf(rs.getString("grd"))), args);
+	}
+
+	private static List<String> together(ResultSet rs) throws SQLException {
+		return rs.getArray("previous_agents") == null ? null : ThreadMemoryService.together(List.of((String[]) rs.getArray("previous_agents").getArray()),
+				KnowledgeDocumentService.agents(rs));
 	}
 
 	/** 다른 회사의 것이거나 완전 삭제됐으면 404다. */

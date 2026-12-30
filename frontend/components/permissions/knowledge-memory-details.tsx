@@ -146,7 +146,7 @@ export function MemoryDetails({
                   >
                     {each.fact === null ? PURGED : withoutDisguising(each.fact)}
                     <Small>
-                      {STATUS_LABEL[statusOf(each)]}
+                      {STATUS_LABEL[statusOf(each)]} · {markLabels(each.agents)}
                       {(each.usable || each.expiresAt) &&
                         ` · ${timeOf(each.startsAt)}${each.endsAt ? ` ~ ${timeOf(each.endsAt)}` : '부터'}`}
                     </Small>
@@ -428,6 +428,10 @@ function describeEvent(
     nodes.length > 0 && before?.nodeId && after?.nodeId
       ? `${nodePath(nodes, before.nodeId)} → ${nodePath(nodes, after.nodeId)}`
       : '';
+  const agents =
+    before?.agents && after?.agents
+      ? `(${markLabels(before.agents)} → ${markLabels(after.agents)})`
+      : '';
   switch (action) {
     case 'CREATED':
       return after?.status === 'CANDIDATE'
@@ -439,6 +443,7 @@ function describeEvent(
       return [
         '승인함',
         after?.nodeId && (moved ? `조직을 바꿈(${moved})` : '조직을 바꿈'),
+        agents && `전문가를 합침${agents}`,
         after?.withoutReplacing && '이전 기억을 대체하지 않음',
       ]
         .filter(Boolean)
@@ -457,6 +462,8 @@ function describeEvent(
         : '다시 확정함';
     case 'NODE_MOVED':
       return moved ? `옮김(${moved})` : '옮김';
+    case 'AGENTS_CHANGED':
+      return `전문가를 바꿈${agents}`;
     case 'DELETED':
       return '문장을 완전히 삭제함';
     case 'OBJECTED':

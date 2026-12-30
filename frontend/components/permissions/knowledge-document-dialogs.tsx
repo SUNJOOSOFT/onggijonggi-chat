@@ -217,10 +217,13 @@ function FileField({
 export function MarksField({
   marks,
   busy,
+  commonAlone = false,
   onChange,
 }: {
   marks: readonly KnowledgeMark[];
   busy: boolean;
+  /** 기억은 공통이면 공통만 남는다(서버의 ThreadMemoryService.marks). 함께 고르지 못하게 한다. */
+  commonAlone?: boolean;
   onChange: (marks: KnowledgeMark[]) => void;
 }) {
   return (
@@ -237,7 +240,12 @@ export function MarksField({
                   MARKS.filter((value) =>
                     value === mark
                       ? event.target.checked
-                      : marks.includes(value),
+                      : marks.includes(value) &&
+                        !(
+                          commonAlone &&
+                          event.target.checked &&
+                          (value === 'common' || mark === 'common')
+                        ),
                   ),
                 )
               }
@@ -450,18 +458,31 @@ export function ReplaceDialog({
   );
 }
 
+export const sameMarks = (
+  one: readonly KnowledgeMark[],
+  other: readonly KnowledgeMark[],
+) => one.length === other.length && one.every((mark) => other.includes(mark));
+
+/** 기억을 공통으로 넓힐 때의 안내. */
+export const CommonNote = ({ marks }: { marks: readonly KnowledgeMark[] }) =>
+  marks.includes('common') && (
+    <p className="text-sm">
+      공통으로 하면 모든 전문가가 이 기억으로 판단하고 계산해요.
+    </p>
+  );
+
 export function MarksDialog({
   item,
+  commonAlone,
   onChange,
   ...dialog
 }: DialogProps & {
   item: AttachedItem;
+  commonAlone?: boolean;
   onChange: (agents: KnowledgeMark[]) => void;
 }) {
   const [marks, setMarks] = useState<KnowledgeMark[]>(item.agents);
-  const same =
-    marks.length === item.agents.length &&
-    marks.every((mark) => item.agents.includes(mark));
+  const same = sameMarks(marks, item.agents);
   return (
     <ActionDialog
       {...dialog}
@@ -471,7 +492,13 @@ export function MarksDialog({
       disabled={marks.length === 0 || same}
       onSubmit={() => onChange(marks)}
     >
-      <MarksField marks={marks} busy={dialog.busy} onChange={setMarks} />
+      <MarksField
+        marks={marks}
+        busy={dialog.busy}
+        commonAlone={commonAlone}
+        onChange={setMarks}
+      />
+      {commonAlone && !same && <CommonNote marks={marks} />}
     </ActionDialog>
   );
 }

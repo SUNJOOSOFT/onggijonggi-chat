@@ -83,6 +83,8 @@ export interface MemoryRequest {
   reason: string | null;
   savedOn: string;
   expiresOn: string | null;
+  /** 승인되면 지금 쓰이는 이전 기억을 대체한다. 그 기억을 쓰던 전문가는 이어서 쓴다. */
+  replaces: boolean;
 }
 
 /** 내가 이 방에서 남긴 이의 요청. */
@@ -132,7 +134,23 @@ export async function correctThreadMemory(
       fact,
     }),
     CHANGE_FAILED,
-    '이 조직의 기억을 바꿀 권한이 바뀌었어요. 창을 닫고 새로 읽은 목록에서 다시 확인해 주세요.',
+    NOT_ALLOWED,
+  );
+}
+
+/** 이 기억을 쓰는 전문가를 바꾼다. expectedAgents는 보고 있던 전문가라, 그사이 달라졌으면 거절된다. */
+export async function changeThreadMemoryAgents(
+  threadId: string,
+  memoryId: string,
+  requestId: string,
+  expectedAgents: readonly KnowledgeMark[],
+  agents: readonly KnowledgeMark[],
+): Promise<void> {
+  await request(
+    `${memoryPath(threadId, memoryId)}/agents`,
+    { ...post({ requestId, expectedAgents, agents }), method: 'PUT' },
+    CHANGE_FAILED,
+    NOT_ALLOWED,
   );
 }
 
@@ -153,6 +171,9 @@ export async function objectToThreadMemory(
 
 const CHANGE_FAILED =
   '반영됐는지 확인하지 못했어요. 잠시 후 다시 시도해 주세요.';
+
+const NOT_ALLOWED =
+  '이 조직의 기억을 바꿀 권한이 바뀌었어요. 창을 닫고 새로 읽은 목록에서 다시 확인해 주세요.';
 
 const post = (body: unknown): RequestInit => ({
   method: 'POST',

@@ -802,6 +802,12 @@ it('기억은 이유를 묻지 않고, 무엇이 바뀌는지 알린 뒤 바로 
         memoryPlace: 'ENDED',
       }),
       change(6, { ...memory, action: 'RESTORED', revert: 'REVIVED' }),
+      change(5, {
+        ...memory,
+        action: 'AGENTS_CHANGED',
+        before: { agents: ['fin'] },
+        after: { agents: ['fin', 'law'] },
+      }),
     ],
   );
   render(<KnowledgeAudit />);
@@ -815,7 +821,18 @@ it('기억은 이유를 묻지 않고, 무엇이 바뀌는지 알린 뒤 바로 
     screen
       .getAllByRole('link', { name: '관리 화면에서 열기' })
       .map((each) => each.getAttribute('href')),
-  ).toEqual([link, `${link}&view=confirmed`, `${link}&view=ended`, link]);
+  ).toEqual([link, `${link}&view=confirmed`, `${link}&view=ended`, link, link]);
+  fireEvent.click(
+    screen.getByRole('button', { name: /전문가 표시 변경 되돌리기/ }),
+  );
+  within(await screen.findByRole('alertdialog')).getByText(
+    /^바꾸기 전의 전문가가 다시 씁니다\./,
+  );
+  fireEvent.click(
+    within(screen.getByRole('alertdialog')).getByRole('button', {
+      name: '취소',
+    }),
+  );
   fireEvent.click(
     screen.getByRole('button', { name: /다른 기억으로 대체 되돌리기/ }),
   );

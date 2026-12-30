@@ -24,6 +24,13 @@ export const markLabels = (marks: readonly KnowledgeMark[]) =>
     .map(markLabel)
     .join(' · ');
 
+/** 이 기억을 누가 쓰게 되는지 한 문장으로. */
+export function whoUses(marks: readonly KnowledgeMark[]): string {
+  if (marks.includes('common')) return '모든 전문가가 씁니다.';
+  if (marks.length === 1) return `${markLabels(marks)}만 씁니다.`;
+  return `${markLabels(marks)}${marks.includes('law') ? '가' : '이'} 함께 씁니다.`;
+}
+
 /** 카테고리를 보고 추천하는 표시(설계 #524). 배포에서 바꾼 이름처럼 여기 없는 카테고리면 추천하지 않는다. */
 export const CATEGORY_MARKS: Readonly<Record<string, KnowledgeMark>> = {
   재무·회계: 'fin',

@@ -26,6 +26,7 @@ import {
   type MemoryCounts,
   approveMemory,
   cancelMemory,
+  changeMemoryAgents,
   countMemories,
   listConfirmedMemories,
   listEndedMemories,
@@ -39,7 +40,7 @@ import {
 } from '@/lib/api/knowledge-memories';
 import { withoutDisguising } from '@/lib/chat/visible-text';
 import { markLabels, timeOf } from '@/lib/knowledge/documents';
-import { MoveDialog } from './knowledge-document-dialogs';
+import { MarksDialog, MoveDialog } from './knowledge-document-dialogs';
 import {
   MemoryDetails,
   STATUS_LABEL,
@@ -194,7 +195,14 @@ const refusal = (reason: unknown) =>
     '반영됐는지 확인하지 못했어요. 연결을 확인하고 다시 시도해 주세요.',
   );
 
-type Action = 'approve' | 'reject' | 'replace' | 'cancel' | 'move' | 'purge';
+type Action =
+  | 'approve'
+  | 'reject'
+  | 'replace'
+  | 'agents'
+  | 'cancel'
+  | 'move'
+  | 'purge';
 interface OpenDialog {
   action: Action;
   memory: KnowledgeMemory;
@@ -354,6 +362,29 @@ function useMemoryList<T>({
                 [],
                 (requestId) =>
                   cancelMemory(key, id, requestId, memory.nodeId, objectionId),
+              )
+            }
+          />
+        );
+      case 'agents':
+        return (
+          <MarksDialog
+            {...common}
+            commonAlone
+            item={{
+              noun: '기억',
+              title,
+              nodeId: memory.nodeId,
+              agents: memory.agents,
+            }}
+            onChange={(agents) =>
+              submit(
+                memory.status === 'CONFIRMED'
+                  ? '전문가를 바꿨어요. 다음 답변부터 쓰입니다.'
+                  : '전문가를 바꿨어요. 승인하면 쓰입니다.',
+                [memory.agents, agents],
+                (requestId) =>
+                  changeMemoryAgents(key, id, requestId, memory.agents, agents),
               )
             }
           />
@@ -697,11 +728,13 @@ function actionsOf(
       return [
         ['approve', '승인'],
         ['reject', '반려'],
+        ['agents', '전문가 바꾸기'],
         ['purge', '완전 삭제'],
       ];
     case 'CONFIRMED':
       return [
         ['replace', '고치기'],
+        ['agents', '전문가 바꾸기'],
         ['move', '옮기기'],
         ['cancel', '취소'],
         ['purge', '완전 삭제'],

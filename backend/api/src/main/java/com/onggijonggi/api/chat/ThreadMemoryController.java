@@ -3,11 +3,13 @@ package com.onggijonggi.api.chat;
 import com.onggijonggi.api.auth.CurrentActorProvider;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
+import java.util.Set;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
@@ -44,6 +46,10 @@ public class ThreadMemoryController {
 	public record ObjectRequest(@NotNull UUID requestId, @NotNull String reason, String fact) {
 	}
 
+	/** agents로 바꾼다. expectedAgents는 화면이 보고 있던 전문가다. 그사이 달라졌으면 409다. */
+	public record AgentsRequest(@NotNull UUID requestId, @NotNull Set<@NotNull String> expectedAgents, @NotNull Set<@NotNull String> agents) {
+	}
+
 	@PostMapping("/api/threads/{threadId}/memories/{memoryId}/cancel")
 	@ResponseStatus(HttpStatus.NO_CONTENT)
 	public Mono<Void> cancel(@PathVariable UUID threadId, @PathVariable UUID memoryId, @Valid @RequestBody CancelRequest request) {
@@ -64,6 +70,14 @@ public class ThreadMemoryController {
 	public Mono<Void> correct(@PathVariable UUID threadId, @PathVariable UUID memoryId, @Valid @RequestBody CorrectRequest request) {
 		return actors.currentActor().flatMap(actor -> Mono.<Void>fromRunnable(() -> memories.correct(threadId, memoryId, request.requestId(), actor,
 				request.expectedStatus(), request.expectedNodeId(), request.fact())).subscribeOn(Schedulers.boundedElastic()));
+	}
+
+	/** 이 기억을 쓰는 전문가를 바꾼다(#617). 확정된 기억은 노드의 관리자, 승인을 기다리는 기억은 저장한 사람도 바꾼다. */
+	@PutMapping("/api/threads/{threadId}/memories/{memoryId}/agents")
+	@ResponseStatus(HttpStatus.NO_CONTENT)
+	public Mono<Void> changeAgents(@PathVariable UUID threadId, @PathVariable UUID memoryId, @Valid @RequestBody AgentsRequest request) {
+		return actors.currentActor().flatMap(actor -> Mono.<Void>fromRunnable(() -> memories.changeRoomAgents(threadId, memoryId, request.requestId(), actor,
+				request.expectedAgents(), request.agents())).subscribeOn(Schedulers.boundedElastic()));
 	}
 
 	/** 참여자가 틀렸다고 알린다(#542). 회사 관리자가 처리할 때까지 기억은 그대로 쓰인다. */
