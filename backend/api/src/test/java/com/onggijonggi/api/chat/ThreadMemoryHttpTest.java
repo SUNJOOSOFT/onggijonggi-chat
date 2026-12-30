@@ -68,10 +68,12 @@ class ThreadMemoryHttpTest {
 	@Test
 	void theRoomListAndCorrectionsReachTheServiceAsTheCaller() {
 		when(memories.inRoom(eq(thread), any())).thenReturn(new RoomMemoriesView(true, List.of(new RoomMemoriesView.Usable(memory, node, List.of("fin"), "재무팀", "품의 기준",
-				LocalDate.of(2026, 12, 28), null, null, "CONFIRMED", RoomMemoriesView.Action.OBJECT, null, true)), List.of(), List.of()));
+				LocalDate.of(2026, 12, 28), null, null, "CONFIRMED", RoomMemoriesView.Action.OBJECT, null, true)),
+				List.of(new RoomMemoriesView.Request(memory, List.of("law"), "재무팀", "품의 기준", "CANDIDATE", null, LocalDate.of(2026, 12, 28), null, false, true)), List.of()));
 		get("memory-owner", "").expectStatus().isOk().expectBody().json("""
 				{"savable":true,"memories":[{"id":"%s","nodeId":"%s","agents":["fin"],"agent":"fin","nodeName":"재무팀","fact":"품의 기준","savedOn":"2026-12-28","startsOn":null,"endsOn":null,
-				"status":"CONFIRMED","action":"OBJECT","revives":null,"objected":true}],"requests":[],"objections":[]}""".formatted(memory, node), JsonCompareMode.STRICT);
+				"status":"CONFIRMED","action":"OBJECT","revives":null,"objected":true}],"requests":[{"id":"%s","agents":["law"],"agent":"law","nodeName":"재무팀","fact":"품의 기준","status":"CANDIDATE","reason":null,
+				"savedOn":"2026-12-28","expiresOn":null,"replaces":false,"share":true}],"objections":[]}""".formatted(memory, node, memory), JsonCompareMode.STRICT);
 
 		String id = "\"requestId\":\"" + request + "\"";
 		post("correct", "{" + id + ",\"expectedStatus\":\"CONFIRMED\",\"expectedNodeId\":\"" + node + "\",\"fact\":\"새 기준\"}").expectStatus().isNoContent();
