@@ -29,6 +29,7 @@ import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
@@ -64,7 +65,7 @@ import tools.jackson.databind.ObjectMapper;
 
 /**
  * Class Name : ThreadMemoryService.java
- * Description : 협업방에서 남긴 기억(knw_mem, #541)의 저장·확정·반려·취소·고치기·옮기기·삭제·만료와 이의 요청(#542), 답변에 쓸
+ * Description : 협업방에서 남긴 기억(knw_mem, #541)의 저장·확정·반려·취소·고치기·옮기기·삭제·만료와 이의 요청(#542), 전문가 바꾸기(#617), 답변에 쓸
  *               기억 고르기. 기억의 상태는 여기서만 바꾼다. 정본은 DB이고 색인은 ETL이 따라간다.
  *               바꾸는 길은 모두 고객사 → (방) → 노드 → 기억 → 이의 요청 → 변경 기록 순서로 잠근다. 노드 행이 같은 노드의 저장·대체·취소를 줄 세운다.
  *               기억의 등급(#545)은 저장할 때 한 번 정하고 뒤에 바꾸지 않는다. 고친 기억은 옛 기억의 등급을 잇는다.
@@ -90,6 +91,8 @@ public class ThreadMemoryService implements KnowledgeReverter {
 	private static final int EXPIRY_BATCH = 500;
 
 	static final String LIVE = "(m.status = 'CONFIRMED' and (m.vld_unt is null or m.vld_unt > now()))";
+	/** 이전 기억(p)이 LIVE인가. */
+	static final String PREVIOUS_LIVE = LIVE.replace("m.", "p.");
 	/**
 	 * 답변에 쓰는 범위. 앞날부터 바뀌는 대체면 그날까지는 이전 기억이 맞으므로, 끝난 기억이라도 유효 종료 전이면 함께 쓴다. 이전 기억을 대체한 것이 다시
 	 * 더 이른 날짜로 대체됐으면 유효 종료가 남아 있어도 이미 낡은 값이다. 그래서 뒤를 이은 기억 가운데 시작한 것이 있는지도 본다. 시작하기 전에
@@ -104,6 +107,23 @@ public class ThreadMemoryService implements KnowledgeReverter {
 					select s.id, s.vld_from, s.vld_unt from knw_mem s join successor p on s.prv_id = p.id where s.status in ('CONFIRMED', 'REPLACED')
 				) select 1 from successor where vld_from <= now() and (vld_unt is null or vld_unt >= vld_from))))""".formatted(LIVE);
 	static final String WAITING = "(m.status = 'CANDIDATE' and m.exp_at > now())";
+	/**
+	 * 승인된 함께 쓰기(#617). 이전 기억을 대체하지 않고 그 기억에 전문가를 더한 뒤 시작한 적 없이 끝낸 행이다(confirm). 완전 삭제하면 문장이 없고, 대체를
+	 * 되돌려 끝난 기억도 끝난 모양이 같아 승인 기록으로 가린다.
+	 */
+	static final String SHARED = "(m.status = 'REPLACED' and m.vld_unt < m.vld_from and exists (select 1 from knw_adt a where a.tnn_id = m.tnn_id"
+			+ " and a.trg_kind = 'MEMORY' and a.trg_id = m.id and a.evt_kind = 'CONFIRMED' and a.aft_json ->> 'sharedWith' is not null))";
+	/**
+	 * 다른 전문가의 기억을 함께 쓰게 해 달라는 요청(#617). 승인된 적이 없으면 이전 기억과 문장이 같고 시작일을 바꾸지 않는 것으로 가린다. 함께 쓰기의 시작일은
+	 * 늘 이전 기억의 것이거나 요청한 때다(share). 문장이 같아도 시작일이 다르면 그것을 고치려는 대체다.
+	 */
+	static final String SHARE = "(" + SHARED + " or m.apv_at is null and exists (select 1 from knw_mem o where o.id = m.prv_id and o.fact = m.fact"
+			+ " and m.vld_from = greatest(m.created_at, o.vld_from)))";
+	/** 함께 쓰기로 한 기억이 지금도 쓰이고, 더한 전문가도 그대로 쓰는가. */
+	private static final String SHARING = "exists (select 1 from knw_mem o where o.id = m.prv_id and " + LIVE.replace("m.", "o.")
+			+ " and (o.agn @> m.agn or '" + COMMON + "' = any(o.agn)))";
+	/** 이 표시의 전문가가 모두 쓰는가. 자바의 uses와 같다. */
+	private static final String USED_BY = "(m.agn @> ?::text[] or '" + COMMON + "' = any(m.agn))";
 	private static final String SELECT = "select m.*, " + LIVE + " as live, " + WAITING + " as waiting from knw_mem m where ";
 
 	/** 방의 노드에서 ROOT까지에 붙은 기억. 상태는 가리지 않는다. 읽을 칸을 채워 쓰고 뒤에 조건을 잇는다. */
@@ -169,8 +189,20 @@ public class ThreadMemoryService implements KnowledgeReverter {
 		}
 	}
 
-	/** 이미 있는 비슷한 기억. waiting이면 아직 승인을 기다리는 후보라 대체할 수 없다. grade가 null이면 등급이 생기기 전에 저장한 것이다. */
-	record Similar(UUID id, String fact, LocalDate savedOn, boolean waiting, Grade grade) {
+	/**
+	 * 이미 있는 비슷한 기억. waiting이면 아직 승인을 기다리는 후보라 대체할 수 없다. grade가 null이면 등급이 생기기 전에 저장한 것이다. hidden이면 부른
+	 * 전문가가 쓰지 않는 기억이라 문장과 id를 모델에 주지 않는다(#617). startsOn은 아직 시작하지 않은 기억의 시작일이고, 이미 시작했으면 null이다.
+	 */
+	record Similar(UUID id, String fact, LocalDate savedOn, LocalDate startsOn, boolean waiting, Grade grade, List<String> agents, boolean hidden) {
+	}
+
+	/** 비슷한 기억이 있을 때 사람이 고르는 것(#617). 있던 기억을 함께 쓴다, 두 전문가 모두 새 문장으로 바꾼다, 따로 남긴다. */
+	public enum Choice {
+		SHARE, REPLACE, KEEP
+	}
+
+	/** 화면에서 고른 저장. memory는 대체할 기억이고, 따로 남기면 null이다. marks는 이 문장을 쓸 전문가다. */
+	private record Picked(UUID memory, List<String> marks) {
 	}
 
 	/** saved가 null이면 저장하지 않았고 similar에 이유가 있다. similarityChecked가 false면 비슷한 기억을 확인하지 못하고 저장했다. */
@@ -240,10 +272,11 @@ public class ThreadMemoryService implements KnowledgeReverter {
 		// 임베딩과 색인은 느릴 수 있어 잠금 밖에서 부른다. 찾은 기억이 그대로인지는 잠근 뒤 DB에서 다시 본다.
 		Nearby nearby = command.keepBoth() ? new Nearby(List.of(), true) : nearby(command, fact);
 		SeenGrade seen = grades.resolve(command.seen());
-		return applied(() -> save(command, fact, nearby, seen));
+		return applied(() -> save(command, fact, nearby, seen, null));
 	}
 
-	private Outcome save(Save command, String fact, Nearby nearby, SeenGrade seen) {
+	/** @param picked 화면에서 골라 저장하는 것이면 그 고른 것. 말로 저장하면 null이다 */
+	private Outcome save(Save command, String fact, Nearby nearby, SeenGrade seen, Picked picked) {
 		Thr thread = rooms.access(command.thread(), command.actor());
 		Node node = lockNode(thread.getWorkspaceNodeId());
 		KnowledgeRequest request = new KnowledgeRequest(thread.getTenantId(), command.key(), KnowledgeActor.user(command.actor().userId()),
@@ -253,7 +286,7 @@ public class ThreadMemoryService implements KnowledgeReverter {
 			Memory before = find(done.get().targetId());
 			// 문장은 요청 지문에 넣을 수 없어 여기서 비교한다(KnowledgeAuditWriter 머리말).
 			if (!fact.equals(before.fact())) throw new KnowledgeRequestConflictException();
-			return new Outcome(view(before, node.name(), true), List.of(), true);
+			return new Outcome(view(before, node.name(), true, sharing(before.id())), List.of(), true);
 		}
 		// 중지한 뒤에 저장하면 이미 나간 끝 프레임에 없어, 화면에 확인 문구도 [취소]도 보이지 않는다.
 		if (command.ended().getAsBoolean()) throw new Refused("답변이 이미 끝났습니다.");
@@ -261,11 +294,13 @@ public class ThreadMemoryService implements KnowledgeReverter {
 				+ "회사 관리자에게 전문가 지침이나 서류철에 넣어 달라고 요청해 주세요.");
 		if (!node.attachable()) throw new Refused("이 방의 워크스페이스에는 기억을 남길 수 없습니다.");
 
-		Memory old = command.replaces() == null ? null : replaceTarget(command, node.id(), nearby.ids());
+		List<String> asked = picked == null ? List.of(command.mark()) : picked.marks();
+		Memory old = picked != null ? picked.memory() == null ? null : pickedTarget(node.id(), picked.memory(), fact)
+				: command.replaces() == null ? null : replaceTarget(command, node.id(), nearby.ids());
 		// 답변에 쓰는 기억이 문맥에 있어 모델이 묻지 않고도 대체할 것을 댈 수 있다. 물은 적이 없으면 비슷한 기억처럼 돌려줘 먼저 묻게 한다.
-		if (old != null && !command.asked().test(old.id())) return new Outcome(null, List.of(similar(old)), true);
+		if (old != null && !command.asked().test(old.id())) return new Outcome(null, List.of(similar(old, command)), true);
 		if (old == null && (command.replaces() != null || !command.keepBoth())) {
-			List<Similar> similar = similar(node.id(), command.mark(), fact, nearby.ids());
+			List<Similar> similar = similar(node.id(), command, fact, nearby.ids(), seen.effective() != Grade.SECRET && manages(command.actor(), node.id()));
 			if (!similar.isEmpty()) return new Outcome(null, similar, true);
 			if (command.replaces() != null) throw new Refused("대체할 기억을 찾지 못했습니다. 이미 취소됐거나 대체됐을 수 있습니다.");
 		}
@@ -275,6 +310,10 @@ public class ThreadMemoryService implements KnowledgeReverter {
 		Grade grade = sources.effective();
 		// 기밀 근거에서 나온 문장이 방을 넘어 퍼지기 전에 회사 관리자가 본다.
 		boolean confirmed = grade != Grade.SECRET && manages(command.actor(), node.id());
+		// 고르는 사이 말로 저장했거나 다른 사람이 남겼으면 같은 문장이 둘 생긴다.
+		if (picked != null && covered(node.id(), asked, fact, confirmed)) throw ThreadDocumentException.memoryConflict();
+		// 후보에는 부탁한 전문가만 둔다. 옛 기억을 쓰던 전문가는 승인하는 순간에 합친다(confirm).
+		List<String> marks = confirmed && old != null ? together(old.agents(), asked) : asked;
 		UUID id = UUID.randomUUID();
 		UUID approver = confirmed ? command.actor().userId() : null;
 		jdbc.update("""
@@ -282,7 +321,7 @@ public class ThreadMemoryService implements KnowledgeReverter {
 					apv_user_id, apv_at, vld_from, prv_id, grd, grd_json, exp_at)
 				values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, case when ? then now() end, coalesce(?::timestamptz, now()), ?, ?, ?::jsonb,
 					case when ? then null else now() + make_interval(days => ?) end)""",
-				id, thread.getTenantId(), node.id(), new String[] { command.mark() }, fact, salt(),
+				id, thread.getTenantId(), node.id(), marks.toArray(String[]::new), fact, salt(),
 				confirmed ? "CONFIRMED" : "CANDIDATE", command.thread(), command.originMsg(), command.answerMsg(), command.actor().userId(),
 				command.called() == null ? null : command.called().key(), approver, confirmed,
 				command.validFrom() == null ? null : command.validFrom().atStartOfDay(zone).toOffsetDateTime(),
@@ -291,7 +330,32 @@ public class ThreadMemoryService implements KnowledgeReverter {
 		List<Related> related = confirmed && old != null ? replace(old, saved, command.actor()) : List.of();
 
 		record(request, created(saved, old), related);
-		return new Outcome(view(saved, node.name(), true), List.of(), nearby.checked());
+		return new Outcome(view(saved, node.name(), true, sharing(id)), List.of(), nearby.checked());
+	}
+
+	/** 같은 노드에 같은 문장의 기억이 이미 있거나 승인을 기다리고(waitingFor), 그것을 이 표시의 전문가가 모두 쓰는가. */
+	private boolean covered(UUID node, List<String> marks, String fact, boolean direct) {
+		String[] agents = marks.toArray(String[]::new);
+		return !jdbc.queryForList("select 1 from knw_mem m where m.wrk_node_id = ? and m.fact = ? and (" + LIVE + " and " + USED_BY + " or "
+				+ waitingFor(direct) + ") limit 1", node, fact, agents, agents).isEmpty();
+	}
+
+	/**
+	 * 이 표시의 전문가가 쓰게 될, 승인을 기다리는 후보. 바로 확정할 수 있는 저장(direct)이면 같은 표시를 가진 것만 센다 — 다른 사람이 공통으로 부탁해 둔 것
+	 * 때문에 관리 권한이 있는 사람의 저장이 막히지 않게 한다.
+	 */
+	private static String waitingFor(boolean direct) {
+		return WAITING + " and " + (direct ? "m.agn @> ?::text[]" : USED_BY);
+	}
+
+	private static boolean uses(List<String> agents, List<String> marks) {
+		return agents.contains(COMMON) || agents.containsAll(marks);
+	}
+
+	/** 사용자가 화면에서 문장을 보고 고른 기억. 그래서 여기서만 부른 전문가가 쓰지 않는 기억도 대체한다. */
+	private Memory pickedTarget(UUID node, UUID id, String fact) {
+		return jdbc.query(SELECT + "m.id = ? and m.wrk_node_id = ? and " + LIVE + " for update of m", ThreadMemoryService::memory, id, node).stream()
+				.filter(memory -> !memory.fact().equals(fact)).findFirst().orElseThrow(ThreadDocumentException::memoryConflict);
 	}
 
 	/** 요청에 담겨 온 값만 넣는다. 대체할 기억을 문장으로 가리켰으면 문장 대신 그렇다는 것만 남긴다. */
@@ -310,38 +374,51 @@ public class ThreadMemoryService implements KnowledgeReverter {
 
 	/**
 	 * 확정한 지 INDEX_LAG가 지났는데도 색인에 없는 기억이 있으면(색인이 끊겼거나 다시 채우는 중) 확인하지 못했다고 한다. 막 저장한 것은 색인이 곧
-	 * 따라오고 같은 문장은 DB에서 걸리므로, 저장할 때마다 확인하지 못했다고 알리지 않게 뺀다.
+	 * 따라오고 같은 문장은 DB에서 걸리므로, 저장할 때마다 확인하지 못했다고 알리지 않게 뺀다. 색인은 가까운 몇 개만 주므로, 다른 전문가의 기억이
+	 * 이 전문가의 것을 밀어내지 않게 나눠 찾는다.
 	 */
 	private Nearby nearby(Save command, String fact) {
-		record Row(UUID id, boolean indexed, boolean overdue) {
+		record Row(UUID id, boolean own, boolean indexed, boolean overdue) {
 		}
-		List<Row> live = jdbc.query("select m.id, (m.idx_status = 'DONE' and m.emb_mdl is not distinct from ?) as indexed,"
+		List<Row> live = jdbc.query("select m.id, m.agn @> ?::text[] as own, (m.idx_status = 'DONE' and m.emb_mdl is not distinct from ?) as indexed,"
 				+ " m.apv_at < now() - make_interval(secs => ?) as overdue from knw_mem m join thr t on t.wrk_node_id = m.wrk_node_id"
-				+ " where t.id = ? and m.agn @> ?::text[] and " + LIVE,
-				(rs, row) -> new Row(rs.getObject("id", UUID.class), rs.getBoolean("indexed"), rs.getBoolean("overdue")),
-				searcher.model(), INDEX_LAG.toSeconds(), command.thread(), new String[] { command.mark() });
-		List<UUID> indexed = live.stream().filter(Row::indexed).map(Row::id).toList();
+				+ " where t.id = ? and " + LIVE,
+				(rs, row) -> new Row(rs.getObject("id", UUID.class), rs.getBoolean("own"), rs.getBoolean("indexed"), rs.getBoolean("overdue")),
+				new String[] { command.mark() }, searcher.model(), INDEX_LAG.toSeconds(), command.thread());
+		Map<Boolean, List<UUID>> indexed = live.stream().filter(Row::indexed)
+				.collect(Collectors.groupingBy(Row::own, Collectors.mapping(Row::id, Collectors.toList())));
 		boolean complete = live.stream().noneMatch(row -> !row.indexed() && row.overdue());
 		if (indexed.isEmpty()) return new Nearby(List.of(), complete);
 		try {
 			UUID tenant = jdbc.queryForObject("select tnn_id from thr where id = ?", UUID.class, command.thread());
-			return new Nearby(searcher.similar(tenant, indexed, fact), complete);
+			List<UUID> found = new ArrayList<>();
+			for (List<UUID> ids : indexed.values()) found.addAll(searcher.similar(tenant, ids, fact));
+			return new Nearby(found, complete);
 		} catch (RagUnavailableException unavailable) {
 			log.warn("비슷한 기억을 확인하지 못했다 threadId={}: {}", command.thread(), unavailable.getMessage());
 			return new Nearby(List.of(), false);
 		}
 	}
 
-	/** 같은 노드·같은 표시에서 뜻이 비슷한 확정 기억과, 색인이 늦어도 걸리게 문장이 똑같은 확정 기억·대기 중 후보. */
-	private List<Similar> similar(UUID node, String mark, String fact, List<UUID> nearby) {
-		return jdbc.query(SELECT + "m.wrk_node_id = ? and m.agn @> ?::text[] and ((" + LIVE + " and m.id = any(?)) or ((" + LIVE + " or " + WAITING
-				+ ") and m.fact = ?)) order by m.created_at", ThreadMemoryService::memory, node, new String[] { mark },
-				nearby.toArray(UUID[]::new), fact).stream()
-				.map(this::similar).toList();
+	/**
+	 * 같은 노드에서 뜻이 비슷한 확정 기억과, 색인이 늦어도 걸리게 문장이 똑같은 확정 기억. 누가 쓰는 기억인지는 가리지 않는다. 문장이 똑같은 대기 중 후보는
+	 * 이 표시의 전문가가 쓰게 될 것만 본다(waitingFor). 이 문장을 이미 쓰거나 부탁했으면(covered) 다른 전문가의 기억을 두고 고르게 하지 않는다 — 따로 남기기도 바꾸기도 거절된다.
+	 */
+	private List<Similar> similar(UUID node, Save command, String fact, List<UUID> nearby, boolean direct) {
+		List<Similar> found = jdbc.query(SELECT + "m.wrk_node_id = ? and (" + LIVE + " and (m.id = any(?) or m.fact = ?) or m.fact = ? and "
+				+ waitingFor(direct) + ") order by m.created_at", ThreadMemoryService::memory, node, nearby.toArray(UUID[]::new), fact, fact,
+				new String[] { command.mark() }).stream().map(memory -> similar(memory, command)).toList();
+		return covered(node, List.of(command.mark()), fact, direct) ? found.stream().filter(memory -> !memory.hidden()).toList() : found;
 	}
 
-	private Similar similar(Memory memory) {
-		return new Similar(memory.id(), memory.fact(), LocalDate.ofInstant(memory.createdAt(), zone), memory.waiting(), memory.grade());
+	private Similar similar(Memory memory, Save command) {
+		return new Similar(memory.id(), memory.fact(), day(memory.createdAt()), startsOn(memory), memory.waiting(), memory.grade(), memory.agents(),
+				Collections.disjoint(memory.agents(), List.of(command.visibleMarks())));
+	}
+
+	/** 아직 시작하지 않은 기억의 적용 시작일. 이미 시작했으면 null이다. */
+	private LocalDate startsOn(Memory memory) {
+		return memory.validFrom().isAfter(Instant.now()) ? day(memory.validFrom()) : null;
 	}
 
 	/**
@@ -363,6 +440,152 @@ public class ThreadMemoryService implements KnowledgeReverter {
 		return close.size() == 1 ? close.get(0) : null;
 	}
 
+	// ------------------------------------------------------------------ 비슷한 기억을 두고 고르기
+
+	/**
+	 * 답변 아래에서 고른 것을 한다(#617). 저장을 부탁한 사람만, 그 답변이 보인 기억 가운데서만 고른다. 요청 키를 답변과 문장으로 만들어 두 번 눌러도 한
+	 * 번만 되고, 다른 것을 다시 고르면 409다. 바로 함께 쓰게 됐으면 null이고, 아니면 새로 생긴 기억이나 요청이다.
+	 */
+	MemoryView choose(UUID threadId, UUID answer, int ordinal, Choice choice, UUID target, CurrentActor actor) {
+		record Answer(String status, String trace, String grade, UUID origin, UUID asker) {
+		}
+		Answer found = transactions.execute(tx -> {
+			collabRoom(threadId, actor);
+			return jdbc.query("select a.status, a.pyl_json, a.grd_json, a.rpl_msg_id, b.user_id from msg a left join msg q on q.id = a.rpl_msg_id"
+					+ " left join thr_mbr b on b.id = q.thr_mbr_id where a.id = ? and a.thr_id = ? and a.ath_kind = 'AGENT'",
+					(rs, row) -> new Answer(rs.getString("status"), rs.getString("pyl_json"), rs.getString("grd_json"), rs.getObject("rpl_msg_id", UUID.class),
+							rs.getObject("user_id", UUID.class)), answer, threadId).stream().findFirst().orElseThrow(ThreadMemoryService::notFound);
+		});
+		if (!actor.userId().equals(found.asker())) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+		// 트레이스도 답변과 함께 저장되므로 그 안을 보기 전에 확인한다.
+		if (found.status().equals("PENDING")) throw ThreadDocumentException.memoryAnswerPending();
+		MemoryChoice offered = AnswerTrace.memoryChoices(json, found.trace()).stream().filter(each -> each.ordinal() == ordinal).findFirst()
+				.orElseThrow(ThreadMemoryService::notFound);
+		if (choice == Choice.KEEP ? target != null : !offered.similar().contains(target)) throw notFound();
+
+		UUID key = choiceKey(answer, ordinal);
+		Agent called = Agent.fromPylJson(json, found.trace());
+		MemoryView result;
+		if (choice == Choice.SHARE) result = share(threadId, answer, found.origin(), called, offered.marks(), target, key, actor);
+		else {
+			SeenGrade seen = answerGrade(found.grade());
+			Save command = new Save(threadId, actor, key, found.origin(), answer, called, offered.marks().contains(COMMON), offered.fact(), offered.validFrom(),
+					target == null ? null : target.toString(), choice == Choice.KEEP, id -> true, () -> false, seen);
+			try {
+				result = applied(() -> save(command, offered.fact(), new Nearby(List.of(), true), seen, new Picked(target, offered.marks()))).saved();
+			} catch (Refused closed) {
+				throw ThreadDocumentException.memoryNodeNotAttachable();
+			}
+			// 화면은 빈 답을 바로 함께 쓰게 된 것으로 읽는다.
+			if (result == null) throw ThreadDocumentException.memoryConflict();
+		}
+		// 남겨 두면 다음 메시지를 이 물음의 답으로 읽는다. 방의 다른 물음은 그대로 둔다.
+		questions.computeIfPresent(threadId, (room, question) -> {
+			Map<UUID, String> left = new HashMap<>(question.memories());
+			offered.similar().forEach(left::remove);
+			return left.isEmpty() ? null : new Question(Map.copyOf(left), question.at());
+		});
+		return result;
+	}
+
+	private SeenGrade answerGrade(String stored) {
+		return grades.resolve(stored == null ? new SeenGrade(Grade.SECRET, Map.of()) : SeenGrade.fromJson(json, stored));
+	}
+
+	private static UUID choiceKey(UUID answer, int ordinal) {
+		return derived("choice:" + ordinal, answer);
+	}
+
+	/**
+	 * 있던 기억을 marks의 전문가도 함께 쓰게 한다. 노드의 관리자면 바로 더한다. 새 문장이 생기지 않으므로 기밀 기억도 그렇다. 아니면 그 기억의 문장과
+	 * 더할 전문가만 담은 후보로 승인을 기다린다(confirm). 관리자가 바로 더하면 기다리던 같은 요청은 승인할 때 요청만 닫힌다.
+	 */
+	private MemoryView share(UUID threadId, UUID answer, UUID origin, Agent called, List<String> marks, UUID target, UUID key, CurrentActor actor) {
+		return applied(() -> {
+			Thr room = collabRoom(threadId, actor);
+			Memory old = lock(room.getTenantId(), target, null);
+			boolean manages = manages(actor, old.node());
+			// 그 기억을 지금 누가 쓰는지는 넣지 않는다. 그사이 바뀌면 다시 보낸 같은 요청이 다른 요청이 된다.
+			KnowledgeRequest request = new KnowledgeRequest(old.tenant(), key, KnowledgeActor.user(actor.userId()), KnowledgeTargetKind.MEMORY,
+					manages ? target : null, manages ? "AGENTS_CHANGED" : "CREATED", null,
+					Map.of("answerId", answer.toString(), "agents", Set.copyOf(marks), "choice", Choice.SHARE.name(), "replaces", target.toString()));
+			var done = audits.replayed(request);
+			if (done.isPresent()) return manages ? null : shareView(find(done.get().targetId()));
+			if (!old.live() || !old.node().equals(room.getWorkspaceNodeId()) || uses(old.agents(), marks)) throw ThreadDocumentException.memoryConflict();
+			requireAttachable(old.node());
+			if (manages) {
+				record(request, setAgents(old, together(old.agents(), marks), null), List.of());
+				return null;
+			}
+			String[] more = marks.stream().filter(mark -> !old.agents().contains(mark)).toArray(String[]::new);
+			if (!jdbc.queryForList("select 1 from knw_mem m where m.prv_id = ? and " + USED_BY + " and " + WAITING + " and " + SHARE + " limit 1", target, more)
+					.isEmpty()) throw ThreadDocumentException.memoryShareWaiting();
+			UUID id = UUID.randomUUID();
+			jdbc.update("""
+					insert into knw_mem(id, tnn_id, wrk_node_id, agn, fact, salt, status, thr_id, msg_id, ans_msg_id, user_id, call_agn, vld_from, prv_id,
+						grd, grd_json, exp_at)
+					select ?, tnn_id, wrk_node_id, ?, fact, ?, 'CANDIDATE', ?, ?, ?, ?, ?, greatest(now(), vld_from), id, grd, grd_json,
+						now() + make_interval(days => ?)
+					from knw_mem where id = ?""", id, more, salt(), threadId, origin, answer, actor.userId(),
+					called == null ? null : called.key(), CANDIDATE_DAYS, target);
+			Memory saved = find(id);
+			KnowledgeChange change = created(saved, old);
+			change.after().put("sharedWith", target.toString());
+			record(request, change, List.of());
+			return shareView(saved);
+		});
+	}
+
+	private MemoryView shareView(Memory share) {
+		return view(share, jdbc.queryForObject("select name from wrk_node where id = ?", String.class, share.node()), true, sharing(share.id()));
+	}
+
+	/**
+	 * 답변마다 고를 것과 지금 상태. 고른 결과를 따로 저장하지 않으므로 고른 요청의 기록과 지금 기억으로 정한다. 저장했거나 요청했으면 그 기억이
+	 * byAnswer에 보이므로 뺀다. 고를 까닭이 없어진 것(같은 문장을 이미 쓰거나 비슷한 기억이 모두 끝남)도 뺀다. 읽지 못하면 비워 둔다 — 대화 이력까지 막지 않는다.
+	 */
+	Map<UUID, List<MemoryChoiceView>> choices(Map<UUID, List<MemoryChoice>> offered, String subject) {
+		record Row(UUID answer, UUID tenant, UUID node, String asker, String grade) {
+		}
+		record Chosen(String action, UUID memory) {
+		}
+		try {
+			UUID[] similar = offered.values().stream().flatMap(List::stream).flatMap(choice -> choice.similar().stream()).distinct().toArray(UUID[]::new);
+			Map<UUID, Memory> live = jdbc.query(SELECT + "m.id = any(?) and " + LIVE, ThreadMemoryService::memory, (Object) similar).stream()
+					.collect(Collectors.toMap(Memory::id, Function.identity()));
+			List<Row> rows = jdbc.query("select a.id, a.grd_json, h.tnn_id, h.wrk_node_id, u.keycloak_subj from msg a join thr h on h.id = a.thr_id"
+					+ " left join msg q on q.id = a.rpl_msg_id left join thr_mbr b on b.id = q.thr_mbr_id left join app_user u on u.id = b.user_id"
+					+ " where a.id = any(?)", (rs, row) -> new Row(rs.getObject("id", UUID.class), rs.getObject("tnn_id", UUID.class),
+							rs.getObject("wrk_node_id", UUID.class), rs.getString("keycloak_subj"), rs.getString("grd_json")), (Object) offered.keySet().toArray(UUID[]::new));
+			Map<UUID, List<MemoryChoiceView>> views = new HashMap<>();
+			for (Row row : rows) for (MemoryChoice choice : offered.get(row.answer())) {
+				Chosen chosen = jdbc.query("select evt_kind, trg_id from knw_adt where tnn_id = ? and req_key = ?",
+						(rs, at) -> new Chosen(rs.getString("evt_kind"), rs.getObject("trg_id", UUID.class)), row.tenant(),
+						choiceKey(row.answer(), choice.ordinal())).stream().findFirst().orElse(null);
+				Memory shared = chosen != null && chosen.action().equals("AGENTS_CHANGED") ? live.get(chosen.memory()) : null;
+				if (shared != null && uses(shared.agents(), choice.marks())) {
+					views.computeIfAbsent(row.answer(), answer -> new ArrayList<>())
+							.add(new MemoryChoiceView(choice.ordinal(), choice.fact(), choice.marks(), choice.validFrom(), List.of(), true, false));
+					continue;
+				}
+				if (chosen != null) continue;
+				// 누를 때(choose)와 같은 기준이다. 등급과 권한은 막는 것이 있을 때만 본다.
+				if (covered(row.node(), choice.marks(), choice.fact(), false) && (row.asker() == null || answerGrade(row.grade()).effective() == Grade.SECRET
+						|| !manages(row.asker(), row.node()) || covered(row.node(), choice.marks(), choice.fact(), true))) continue;
+				List<MemoryChoiceView.Memory> memories = choice.similar().stream().map(live::get)
+						.filter(memory -> memory != null && memory.node().equals(row.node()))
+						.map(memory -> new MemoryChoiceView.Memory(memory.id(), memory.fact(), memory.agents(), day(memory.createdAt()),
+								startsOn(memory), together(memory.agents(), choice.marks()))).toList();
+				if (!memories.isEmpty()) views.computeIfAbsent(row.answer(), answer -> new ArrayList<>()).add(new MemoryChoiceView(choice.ordinal(),
+						choice.fact(), choice.marks(), choice.validFrom(), memories, false, row.asker() != null && row.asker().equals(subject)));
+			}
+			return views;
+		} catch (DataAccessException error) {
+			log.warn("답변 아래에서 고를 기억을 읽지 못했다: {}", error.getClass().getSimpleName());
+			return Map.of();
+		}
+	}
+
 	// ------------------------------------------------------------------ 확정·반려·취소·만료
 
 	/**
@@ -370,41 +593,61 @@ public class ThreadMemoryService implements KnowledgeReverter {
 	 * @param fact 고친 문장. 그대로면 null이다
 	 * @param node 옮길 노드. 그대로면 null이다
 	 * @param withoutReplacing 대체하려던 기억이 이미 끝났거나 다른 노드에 있음을 알고도 확정하는가
+	 * @param agents 승인하는 사람이 본 후보의 전문가. null이면 견주지 않는다(먼저 열어 둔 옛 화면)
 	 */
-	record Approval(String fact, UUID node, boolean withoutReplacing) {
-		static final Approval AS_IS = new Approval(null, null, false);
+	record Approval(String fact, UUID node, boolean withoutReplacing, Set<String> agents) {
+		static final Approval AS_IS = new Approval(null, null, false, null);
 	}
 
-	/** 후보를 확정한다. 대체하려던 기억이 있으면 함께 끝낸다. 승인 권한은 부르는 쪽이 확인한다. 후보가 만료됐거나 이미 처리됐으면 409다. */
+	/**
+	 * 후보를 확정한다. 대체하려던 기억이 있으면 함께 끝내고, 지금 그 기억을 쓰는 전문가도 이어서 쓴다. 문장과 시작일이 그 기억과 같으면 함께 쓰기라(SHARE), 대체하지 않고 그
+	 * 기억에 전문가만 더한 뒤 후보를 끝낸다. 그래야 그 기억을 취소했을 때 같은 문장이 되살아나지 않고, 쓰인 기록도 이어진다. 승인 권한은 부르는
+	 * 쪽이 확인한다. 후보가 만료됐거나 이미 처리됐거나 승인하는 사람이 본 것과 전문가가 다르면 409다.
+	 */
 	void confirm(UUID tenant, UUID id, UUID requestId, CurrentActor approver, Approval approval) {
 		String fact = approval.fact() == null ? null : text(approval.fact());
 		applied(() -> {
 			Memory candidate = lock(tenant, id, approval.node());
 			Map<String, Object> asked = new HashMap<>(Map.of("edited", fact != null, "withoutReplacing", approval.withoutReplacing()));
 			if (approval.node() != null) asked.put("nodeId", approval.node().toString());
+			if (approval.agents() != null) asked.put("expectedAgents", Set.copyOf(approval.agents()));
 			KnowledgeRequest request = request(candidate, requestId, KnowledgeActor.user(approver.userId()), "CONFIRMED", asked);
 			if (audits.replayed(request).isPresent()) {
 				if (fact != null) requireSame(fact, candidate.fact());
 				return null;
 			}
 			if (!candidate.waiting()) throw ThreadDocumentException.memoryConflict();
+			if (approval.agents() != null) requireAgents(candidate, approval.agents());
 			UUID node = approval.node() == null ? candidate.node() : approval.node();
 			requireAttachable(node);
 			Memory old = candidate.previous() == null ? null : jdbc.query(SELECT + "m.id = ? and m.wrk_node_id = ? and " + LIVE + " for update of m",
 					ThreadMemoryService::memory, candidate.previous(), node).stream().findFirst().orElse(null);
 			boolean gone = candidate.previous() != null && old == null;
 			if (gone != approval.withoutReplacing()) throw gone ? ThreadDocumentException.memoryReplacementGone() : ThreadDocumentException.memoryConflict();
+			List<String> marks = old == null ? candidate.agents() : together(old.agents(), candidate.agents());
+			boolean share = old != null && old.fact().equals(fact == null ? candidate.fact() : fact) && candidate.validFrom()
+					.equals(old.validFrom().isAfter(candidate.createdAt()) ? old.validFrom() : candidate.createdAt());
 			boolean edited = !node.equals(candidate.node()) || fact != null && !fact.equals(candidate.fact());
+			// 끝난 모양은 되돌려 끝난 기억과 같다(replace). 답변에 쓰이지 않고, 뒤를 이은 것으로 세지도 않는다.
+			if (share) jdbc.update("update knw_mem set status = 'REPLACED', apv_user_id = ?, apv_at = now(), exp_at = null, fact = coalesce(?, fact),"
+					+ " wrk_node_id = ?, vld_unt = vld_from - interval '1 millisecond' where id = ?", approver.userId(), fact, node, id);
 			// 대체하지 않았으면 이전 기억도 끊는다. 남겨 두면 이 기억을 취소할 때 상관없는 기억이 되살아난다.
-			jdbc.update("update knw_mem set status = 'CONFIRMED', apv_user_id = ?, apv_at = now(), exp_at = null, fact = coalesce(?, fact),"
-					+ " wrk_node_id = ?, prv_id = ?, edt = ? where id = ?", approver.userId(), fact, node, old == null ? null : old.id(), edited, id);
+			else jdbc.update("update knw_mem set status = 'CONFIRMED', apv_user_id = ?, apv_at = now(), exp_at = null, fact = coalesce(?, fact),"
+					+ " wrk_node_id = ?, agn = ?, prv_id = ?, edt = ? where id = ?", approver.userId(), fact, node, marks.toArray(String[]::new),
+					old == null ? null : old.id(), edited, id);
 			Memory confirmed = find(id);
-			List<Related> related = old == null ? List.of() : replace(old, confirmed, approver);
+			List<Related> related = old == null || share && marks.equals(old.agents()) ? List.of()
+					: share ? List.of(new Related("AGENTS_CHANGED", "AGENTS_CHANGED", setAgents(old, marks, id))) : replace(old, confirmed, approver);
 			Map<String, Object> before = values(candidate);
 			Map<String, Object> after = graded(values(confirmed), confirmed);
 			if (!node.equals(candidate.node())) {
 				before.put("nodeId", candidate.node().toString());
 				after.put("nodeId", node.toString());
+			}
+			if (share) after.put("sharedWith", old.id().toString());
+			else if (!marks.equals(candidate.agents())) {
+				before.put("agents", Set.copyOf(candidate.agents()));
+				after.put("agents", Set.copyOf(marks));
 			}
 			if (gone) after.put("withoutReplacing", true);
 			record(request, new KnowledgeChange(id, node, before, after, candidate.hash(), confirmed.hash()), related);
@@ -584,11 +827,67 @@ public class ThreadMemoryService implements KnowledgeReverter {
 		return new KnowledgeChange(memory.id(), to, Map.of("nodeId", memory.node().toString()), Map.of("nodeId", to.toString()), memory.hash(), memory.hash());
 	}
 
+	/** 회사 관리자가 확정됐거나 승인을 기다리는 기억의 전문가를 바꾼다(#617). expected는 보고 있던 전문가다. */
+	void changeAgents(UUID tenant, UUID id, UUID requestId, CurrentActor actor, Set<String> expected, Set<String> agents) {
+		List<String> marks = marks(agents);
+		applied(() -> {
+			changeAgents(lock(tenant, id, null), requestId, actor, expected, marks);
+			return null;
+		});
+	}
+
+	/** 방에서 바꾼다. 확정된 기억은 노드의 관리자, 승인을 기다리는 기억은 저장한 방에서 저장한 사람이나 노드의 관리자다(cancel과 같다). */
+	void changeRoomAgents(UUID threadId, UUID id, UUID requestId, CurrentActor actor, Set<String> expected, Set<String> agents) {
+		List<String> marks = marks(agents);
+		applied(() -> {
+			Memory memory = lock(collabRoom(threadId, actor).getTenantId(), id, null);
+			boolean manages = manages(actor, memory.node());
+			if (approvedInRoom(threadId, id)) {
+				if (!manages) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+			} else if (memory.live() || !memory.thread().equals(threadId) || !manages && !memory.user().equals(actor.userId())) throw notFound();
+			changeAgents(memory, requestId, actor, expected, marks);
+			return null;
+		});
+	}
+
+	private void changeAgents(Memory memory, UUID requestId, CurrentActor actor, Set<String> expected, List<String> marks) {
+		KnowledgeRequest request = request(memory, requestId, KnowledgeActor.user(actor.userId()), "AGENTS_CHANGED",
+				Map.of("agents", Set.copyOf(marks), "expectedAgents", Set.copyOf(expected)));
+		if (audits.replayed(request).isPresent()) return;
+		if (!memory.live() && !memory.waiting()) throw ThreadDocumentException.memoryConflict();
+		requireAgents(memory, expected);
+		if (Set.copyOf(memory.agents()).equals(Set.copyOf(marks))) throw ThreadDocumentException.memoryConflict();
+		record(request, setAgents(memory, marks, null), List.of());
+	}
+
+	/** @param sharedFrom 함께 쓰기를 승인해 바뀌면 그 요청(후보)의 id. 사람이 바로 바꾸면 null이다 */
+	private KnowledgeChange setAgents(Memory memory, List<String> marks, UUID sharedFrom) {
+		jdbc.update("update knw_mem set agn = ? where id = ?", marks.toArray(String[]::new), memory.id());
+		Map<String, Object> after = new LinkedHashMap<>(Map.of("agents", Set.copyOf(marks)));
+		if (sharedFrom != null) after.put("sharedFrom", sharedFrom.toString());
+		return new KnowledgeChange(memory.id(), memory.node(), Map.of("agents", Set.copyOf(memory.agents())), after, memory.hash(), memory.hash());
+	}
+
+	private static void requireAgents(Memory memory, Set<String> expected) {
+		if (!Set.copyOf(memory.agents()).equals(expected)) throw ThreadDocumentException.memoryConflict();
+	}
+
+	/** 정해진 순서로 놓는다. 공통이 들면 나머지는 뜻이 없어 공통만 남긴다. 비었거나 모르는 표시면 400이다. */
+	static List<String> marks(Set<String> agents) {
+		List<String> ordered = KnowledgeDocumentService.agents(agents);
+		return ordered.contains(COMMON) ? List.of(COMMON) : ordered;
+	}
+
+	/** 옛 기억을 쓰던 전문가에 더한다. */
+	static List<String> together(List<String> old, List<String> more) {
+		return marks(Stream.concat(old.stream(), more.stream()).collect(Collectors.toSet()));
+	}
+
 	/**
 	 * 문장과 salt, 반려 이유, 이의 요청의 글을 지운다. 되돌릴 수 없다. 쓰이던 기억이면 취소한 것과 같이 끝내고, 이미 끝난 기억은 상태를 그대로 둔다 —
 	 * 대체된 것을 바꾸면 더 오래된 기억이 다시 쓰인다(USABLE). 색인에서는 ETL이 뺀다. 이 문장으로 고쳐 달라던 요청과 받아들여 이 기억이 된 요청은
 	 * 다른 기억에 달려 있어도 글을 지운다. 승인하면서 고쳤으면 고치기 전 문장도 찾는다. 그 문장은 어디에도 없어 승인 기록의 해시와 견준다. 이유나
-	 * salt가 남으면 변경 기록의 해시로 문장을 맞춰 볼 수 있어 함께 지운다.
+	 * salt가 남으면 변경 기록의 해시로 문장을 맞춰 볼 수 있어 함께 지운다. 이 기억을 함께 쓰거나 시작일만 고쳐 달라던 요청(#617)은 같은 문장을 담고 있어 함께 지운다.
 	 * @param expected 관리자가 보고 있던 상태
 	 */
 	void purge(UUID tenant, UUID id, UUID requestId, CurrentActor actor, String expected) {
@@ -597,19 +896,27 @@ public class ThreadMemoryService implements KnowledgeReverter {
 			KnowledgeRequest request = request(memory, requestId, KnowledgeActor.user(actor.userId()), "DELETED", Map.of("expectedStatus", expected));
 			if (audits.replayed(request).isPresent()) return null;
 			if (memory.fact() == null || !memory.status().equals(expected)) throw ThreadDocumentException.memoryConflict();
+			List<Memory> shares = jdbc.query(SELECT + "m.prv_id = ? and m.fact is not null and (" + SHARED + " or m.apv_at is null and m.fact = ?)"
+					+ " order by m.id for update of m", ThreadMemoryService::memory, id, memory.fact());
 			// 다른 기억의 요청도 건드리므로 id 순서로 먼저 잠근다. 겹친 완전 삭제가 서로 기다리지 않게 한다.
 			List<UUID> objections = jdbc.queryForList("select id from knw_mem_obj where tnn_id = ? and (mem_id = ? or next_mem_id = ? or fact = ?"
 					+ " or encode(sha256(convert_to(? || ':' || fact, 'UTF8')), 'hex') in (select bfr_content_hash from knw_adt"
 					+ " where tnn_id = ? and trg_kind = 'MEMORY' and trg_id = ? and evt_kind = 'CONFIRMED')) order by id for update",
 					UUID.class, tenant, id, id, memory.fact(), memory.salt(), tenant, id);
-			List<Related> related = withdrawn(memory, actor);
-			String status = Set.of("CANDIDATE", "CONFIRMED").contains(memory.status()) ? "CANCELLED" : memory.status();
-			jdbc.update("update knw_mem set status = ?, fact = null, salt = null, rsn = null where id = ?", status, id);
+			List<Related> related = new ArrayList<>(withdrawn(memory, actor));
+			KnowledgeChange change = erase(memory);
+			shares.forEach(share -> related.add(new Related("DELETED", "DELETED:" + share.id(), erase(share))));
 			jdbc.update("update knw_mem_obj set rsn = null, fact = null, salt = null, prc_rsn = null where id = any(?)",
 					(Object) objections.toArray(UUID[]::new));
-			record(request, new KnowledgeChange(id, memory.node(), values(memory), Map.of("status", status, "purged", true), memory.hash(), null), related);
+			record(request, change, related);
 			return null;
 		});
+	}
+
+	private KnowledgeChange erase(Memory memory) {
+		String status = Set.of("CANDIDATE", "CONFIRMED").contains(memory.status()) ? "CANCELLED" : memory.status();
+		jdbc.update("update knw_mem set status = ?, fact = null, salt = null, rsn = null where id = ?", status, memory.id());
+		return new KnowledgeChange(memory.id(), memory.node(), values(memory), Map.of("status", status, "purged", true), memory.hash(), null);
 	}
 
 	// ------------------------------------------------------------------ 되돌리기
@@ -679,13 +986,14 @@ public class ThreadMemoryService implements KnowledgeReverter {
 		boolean sameNode = memory.node().equals(change.entry().workspaceNodeId());
 		Revert state = switch (change.action()) {
 			case "NODE_MOVED" -> memory.live() ? change.nodeState(memory.node()) : Revert.CHANGED;
+			case "AGENTS_CHANGED" -> memory.live() || memory.waiting() ? change.agentsState(memory.agents()) : Revert.CHANGED;
 			case "RESTORED" -> RecordedChange.state(memory.live() && sameNode);
 			case "REPLACED" -> RecordedChange.state(memory.status().equals("REPLACED") && live.size() == 1 && live.get(0).node().equals(memory.node())
 					&& live.get(0).id().toString().equals(RecordedChange.text(change.after(), "replacedBy")));
 			default -> !memory.status().equals("CANCELLED") || !sameNode ? Revert.CHANGED : others.stream().anyMatch(Kin::usable) ? Revert.SUCCEEDED
 					: Revert.AVAILABLE;
 		};
-		if (state != Revert.AVAILABLE || change.action().equals("RESTORED")) return state;
+		if (state != Revert.AVAILABLE || Set.of("RESTORED", "AGENTS_CHANGED").contains(change.action())) return state;
 		return attachable.test(change.action().equals("NODE_MOVED") ? change.nodeBefore() : memory.node()) ? state : Revert.NODE_CLOSED;
 	}
 
@@ -696,14 +1004,14 @@ public class ThreadMemoryService implements KnowledgeReverter {
 	private static Revert neverReverted(RecordedChange change, Memory memory) {
 		String before = RecordedChange.text(change.before(), "status");
 		return switch (change.action()) {
-			case "NODE_MOVED", "REPLACED" -> null;
+			case "NODE_MOVED", "AGENTS_CHANGED", "REPLACED" -> null;
 			case "CANCELLED" -> "CONFIRMED".equals(before) ? null : Revert.REQUEST;
 			case "REJECTED", "EXPIRED" -> Revert.REQUEST;
 			// 되돌리기로 다시 확정한 것이면 다시 취소한다. 그 밖은 대체를 되돌렸거나, 대체했던 기억이 취소돼 되살아난 것이다.
 			case "RESTORED" -> "CANCELLED".equals(before) ? null : change.after().has(KnowledgeRevert.REVERTED_SEQ) ? Revert.TOGETHER : Revert.REVIVED;
 			case "CREATED" -> "CONFIRMED".equals(RecordedChange.text(change.after(), "status")) && change.after().has("replaces") ? Revert.TOGETHER : Revert.MEMORY;
-			// 대체하지 않고 승인했으면 이전 기억과의 연결이 끊겨 있다.
-			case "CONFIRMED" -> memory.previous() != null ? Revert.TOGETHER : Revert.MEMORY;
+			// 대체하지 않고 승인했으면 이전 기억과의 연결이 끊겨 있다. 함께 쓰기를 승인한 것은 그 기억의 전문가를 되돌린다.
+			case "CONFIRMED" -> memory.previous() != null && !change.after().has("sharedWith") ? Revert.TOGETHER : Revert.MEMORY;
 			case "OBJECTION_ACCEPTED" -> Revert.OBJECTION_CLOSED;
 			case "OBJECTED", "OBJECTION_REJECTED" -> Revert.MEMORY;
 			case "DELETED" -> Revert.DELETED;
@@ -712,7 +1020,7 @@ public class ThreadMemoryService implements KnowledgeReverter {
 	}
 
 	/**
-	 * 대체, 취소, 옮기기를 되돌린다. 행을 새로 만들지 않고 상태나 노드만 바꾸므로 등급(#545)은 그대로다. 받아들인 이의 요청은 다시 열지 않는다.
+	 * 대체, 취소, 옮기기, 전문가 바꾸기를 되돌린다. 행을 새로 만들지 않고 상태나 노드, 전문가만 바꾸므로 등급(#545)은 그대로다. 받아들인 이의 요청은 다시 열지 않는다.
 	 * 이어진 기억이 있는 노드를 모두 잠근다 — 옮긴 기억은 노드가 달라, 자기 노드만 잠그면 겹친 요청이 둘을 함께 되살릴 수 있다.
 	 */
 	@Override
@@ -727,7 +1035,7 @@ public class ThreadMemoryService implements KnowledgeReverter {
 			families(tenant, List.of(id)).getOrDefault(id, List.of()).forEach(kin -> nodes.add(kin.node()));
 			Memory memory = lockAll(tenant, id, nodes);
 			KnowledgeRequest request = revert.request(switch (change.action()) {
-				case "NODE_MOVED" -> "NODE_MOVED";
+				case "NODE_MOVED", "AGENTS_CHANGED" -> change.action();
 				case "RESTORED" -> "CANCELLED";
 				default -> "RESTORED";
 			});
@@ -737,6 +1045,7 @@ public class ThreadMemoryService implements KnowledgeReverter {
 			KnowledgeRevert.require(revertState(change, memory, family, node -> lockNode(node).attachable()));
 			switch (change.action()) {
 				case "NODE_MOVED" -> record(request, revert.mark(moved(memory, to)), List.of());
+				case "AGENTS_CHANGED" -> record(request, revert.mark(setAgents(memory, marks(RecordedChange.agents(change.before())), null)), List.of());
 				case "RESTORED" -> {
 					// 이어진 기억이 하나도 쓰이지 않던 때로 돌아간다. 취소(withdrawn)와 달리 이전 기억을 되살리지 않는다.
 					jdbc.update("update knw_mem set status = 'CANCELLED' where id = ?", id);
@@ -894,20 +1203,24 @@ public class ThreadMemoryService implements KnowledgeReverter {
 						RoomMemoriesView.Action action = !memory.live() ? null
 								: !managed.computeIfAbsent(memory.node(), node -> manages(viewer, node)) ? RoomMemoriesView.Action.OBJECT
 										: memory.treatedAs() == Grade.SECRET ? RoomMemoriesView.Action.WITHDRAW : RoomMemoriesView.Action.DIRECT;
-						return new RoomMemoriesView.Usable(memory.id(), memory.node(), memory.agents().get(0), rs.getString("node_name"), memory.fact(),
-								day(memory.createdAt()), memory.validFrom().isAfter(Instant.now()) ? day(memory.validFrom()) : null,
+						return new RoomMemoriesView.Usable(memory.id(), memory.node(), memory.agents(), rs.getString("node_name"), memory.fact(),
+								day(memory.createdAt()), startsOn(memory),
 								until == null ? null : day(until), memory.status(), action,
 								action != null && action != RoomMemoriesView.Action.OBJECT ? rs.getString("revives") : null, rs.getBoolean("objected"));
 					}, viewer.userId(), threadId);
 			// 승인된 것은 다른 사람이 승인했을 때만 요청의 결과다. 관리자가 바로 저장한 것은 요청이 아니다.
-			List<RoomMemoriesView.Request> requests = jdbc.query("select m.*, n.name as node_name, m.status = 'CANDIDATE' and m.exp_at <= now() as overdue"
+			List<RoomMemoriesView.Request> requests = jdbc.query("select m.*, n.name as node_name, m.status = 'CANDIDATE' and m.exp_at <= now() as overdue,"
+					+ " " + SHARE + " as share, exists(select 1 from knw_mem p where p.id = m.prv_id and " + PREVIOUS_LIVE
+					+ " and p.wrk_node_id = m.wrk_node_id) as replaces"
 					+ " from knw_mem m join wrk_node n on n.id = m.wrk_node_id where m.tnn_id = ? and m.thr_id = ? and m.user_id = ?"
-					+ " and (m.status in ('CANDIDATE', 'REJECTED', 'EXPIRED') or (m.status = 'CONFIRMED' and m.apv_user_id <> m.user_id)"
-					+ " or (m.fact is null and m.apv_at is null)) order by m.created_at desc, m.id limit " + REQUESTS,
-					(rs, row) -> new RoomMemoriesView.Request(rs.getObject("id", UUID.class), ((String[]) rs.getArray("agn").getArray())[0],
-							rs.getString("node_name"), rs.getString("fact"), rs.getBoolean("overdue") ? "EXPIRED" : rs.getString("status"),
+					+ " and (m.status in ('CANDIDATE', 'REJECTED', 'EXPIRED') or (m.status = 'CONFIRMED' or " + SHARED + " and " + SHARING
+					+ ") and m.apv_user_id <> m.user_id or (m.fact is null and m.apv_at is null)) order by m.created_at desc, m.id limit " + REQUESTS,
+					(rs, row) -> new RoomMemoriesView.Request(rs.getObject("id", UUID.class), KnowledgeDocumentService.agents(rs),
+							rs.getString("node_name"), rs.getString("fact"), rs.getBoolean("overdue") ? "EXPIRED"
+									: rs.getString("status").equals("REPLACED") ? "CONFIRMED" : rs.getString("status"),
 							rs.getString("rsn"), day(instant(rs, "created_at")),
-							rs.getString("status").equals("CANDIDATE") ? day(instant(rs, "exp_at")) : null),
+							rs.getString("status").equals("CANDIDATE") ? day(instant(rs, "exp_at")) : null,
+							rs.getBoolean("replaces") && !rs.getBoolean("share"), rs.getBoolean("share")),
 					tenant, threadId, viewer.userId());
 			List<RoomMemoriesView.Objection> objections = jdbc.query("select o.*, m.fact as memory_fact from knw_mem_obj o join knw_mem m on m.id = o.mem_id"
 					+ " where o.tnn_id = ? and o.thr_id = ? and o.user_id = ? order by o.created_at desc, o.id limit " + REQUESTS,
@@ -927,8 +1240,12 @@ public class ThreadMemoryService implements KnowledgeReverter {
 	/** 방의 노드 경로에 붙어 있고 확정된 적이 있는 기억만 잠근다. 다른 사람의 후보는 있는지도 알리지 않는다(404). */
 	private Memory lockInRoom(UUID threadId, CurrentActor actor, UUID id) {
 		Memory memory = lock(collabRoom(threadId, actor).getTenantId(), id, null);
-		if (jdbc.queryForList(IN_ROOM.formatted("m.id") + " and m.id = ? and m.apv_at is not null", UUID.class, threadId, id).isEmpty()) throw notFound();
+		if (!approvedInRoom(threadId, id)) throw notFound();
 		return memory;
+	}
+
+	private boolean approvedInRoom(UUID threadId, UUID id) {
+		return !jdbc.queryForList(IN_ROOM.formatted("m.id") + " and m.id = ? and m.apv_at is not null", UUID.class, threadId, id).isEmpty();
 	}
 
 	// ------------------------------------------------------------------ 답변에 쓰기
@@ -974,7 +1291,7 @@ public class ThreadMemoryService implements KnowledgeReverter {
 					(rs, row) -> {
 						Instant from = rs.getObject("vld_from", OffsetDateTime.class).toInstant();
 						return new Usable(rs.getObject("tnn_id", UUID.class), new MemoryRecall.Memory(rs.getObject("id", UUID.class),
-								rs.getString("fact"), ((String[]) rs.getArray("agn").getArray())[0], rs.getString("node_name"),
+								rs.getString("fact"), KnowledgeDocumentService.agents(rs), rs.getString("node_name"),
 								LocalDate.ofInstant(rs.getObject("created_at", OffsetDateTime.class).toInstant(), zone),
 								from.isAfter(now) ? LocalDate.ofInstant(from, zone) : null, 0, grade(rs)),
 								rs.getBoolean("indexed"), rs.getBoolean("overdue"));
@@ -1037,21 +1354,23 @@ public class ThreadMemoryService implements KnowledgeReverter {
 	/** 답변마다 저장한 기억을 저장한 순서대로. 완전 삭제됐거나 관리자가 승인하면서 고쳤거나 옮긴 것은 뺀다 — 이 방에서 한 말이 아니다. 읽지 못하면 비워 둔다 — 대화 이력까지 막지 않는다. */
 	Map<UUID, List<MemoryView>> byAnswer(Collection<UUID> answers, String subject) {
 		if (answers.isEmpty()) return Map.of();
-		record Row(UUID answer, Memory memory, String nodeName, String saver) {
+		record Row(UUID answer, Memory memory, String nodeName, String saver, Boolean sharing) {
 		}
 		try {
-			List<Row> rows = jdbc.query("select m.*, " + LIVE + " as live, " + WAITING + " as waiting, n.name as node_name, u.keycloak_subj"
+			List<Row> rows = jdbc.query("select m.*, " + LIVE + " as live, " + WAITING + " as waiting, n.name as node_name, u.keycloak_subj, case when "
+					+ SHARE + " then " + SHARING + " end as sharing"
 					+ " from knw_mem m join wrk_node n on n.id = m.wrk_node_id join app_user u on u.id = m.user_id"
 					+ " where m.ans_msg_id = any(?) and m.fact is not null and not m.edt"
 					+ " and not exists (select 1 from knw_mem p where p.id = m.prv_id and p.ans_msg_id = m.ans_msg_id) order by m.created_at, m.id",
-					(rs, row) -> new Row(rs.getObject("ans_msg_id", UUID.class), memory(rs, row), rs.getString("node_name"), rs.getString("keycloak_subj")),
+					(rs, row) -> new Row(rs.getObject("ans_msg_id", UUID.class), memory(rs, row), rs.getString("node_name"), rs.getString("keycloak_subj"),
+							rs.getObject("sharing", Boolean.class)),
 					(Object) answers.toArray(UUID[]::new));
 			Map<UUID, Boolean> managed = new HashMap<>();
 			Map<UUID, List<MemoryView>> views = new HashMap<>();
 			for (Row row : rows) {
 				boolean mine = subject != null && (row.saver().equals(subject)
 						|| managed.computeIfAbsent(row.memory().node(), node -> manages(subject, node)));
-				views.computeIfAbsent(row.answer(), answer -> new ArrayList<>()).add(view(row.memory(), row.nodeName(), mine));
+				views.computeIfAbsent(row.answer(), answer -> new ArrayList<>()).add(view(row.memory(), row.nodeName(), mine, row.sharing()));
 			}
 			return views;
 		} catch (DataAccessException error) {
@@ -1060,9 +1379,17 @@ public class ThreadMemoryService implements KnowledgeReverter {
 		}
 	}
 
-	private static MemoryView view(Memory memory, String nodeName, boolean mine) {
-		return new MemoryView(memory.id(), memory.agents().get(0), nodeName, memory.fact(), memory.status(),
-				memory.grade() == Grade.SECRET, mine && (memory.live() || memory.waiting()));
+	/** @param sharing 함께 쓰기 요청이면 지금 함께 쓰는가(sharing). 아니면 null이다 */
+	private static MemoryView view(Memory memory, String nodeName, boolean mine, Boolean sharing) {
+		// 승인된 함께 쓰기는 끝난 행이라, 지금 상태는 함께 쓰는 기억을 따른다.
+		String status = sharing != null && memory.status().equals("REPLACED") ? sharing ? "CONFIRMED" : "CANCELLED" : memory.status();
+		return new MemoryView(memory.id(), memory.agents(), nodeName, memory.fact(), status,
+				memory.grade() == Grade.SECRET, mine && (memory.live() || memory.waiting()), sharing != null);
+	}
+
+	/** 함께 쓰기 요청이면 지금 함께 쓰는지, 아니면 null이다. */
+	private Boolean sharing(UUID id) {
+		return jdbc.queryForObject("select case when " + SHARE + " then " + SHARING + " end from knw_mem m where m.id = ?", Boolean.class, id);
 	}
 
 	// ------------------------------------------------------------------ 공통
@@ -1189,7 +1516,7 @@ public class ThreadMemoryService implements KnowledgeReverter {
 
 	private static Memory memory(ResultSet rs, int row) throws SQLException {
 		return new Memory(rs.getObject("id", UUID.class), rs.getObject("tnn_id", UUID.class), rs.getObject("wrk_node_id", UUID.class),
-				List.of((String[]) rs.getArray("agn").getArray()), rs.getString("fact"), rs.getString("salt"), rs.getString("status"),
+				KnowledgeDocumentService.agents(rs), rs.getString("fact"), rs.getString("salt"), rs.getString("status"),
 				rs.getObject("thr_id", UUID.class), rs.getObject("user_id", UUID.class), rs.getObject("created_at", OffsetDateTime.class).toInstant(),
 				rs.getObject("vld_from", OffsetDateTime.class).toInstant(), rs.getObject("prv_id", UUID.class), rs.getBoolean("edt"),
 				grade(rs), rs.getBoolean("live"), rs.getBoolean("waiting"));

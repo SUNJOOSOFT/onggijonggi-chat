@@ -133,6 +133,8 @@ export interface RoomMessage {
   memories?: SavedMemory[];
   /** 저장을 부탁받았는데 이 답변에서 저장한 기억이 없다(이슈 #541). 모델이 저장했다고 말했을 수 있어 화면이 알린다. */
   nothingSaved?: boolean;
+  /** 비슷한 기억이 있어 답변 아래에서 고르게 하는 것(이슈 #617). 끝 프레임과 이력에만 온다. */
+  memoryChoices?: ChatAnswerFrame['memoryChoices'];
   /** 이 AI 답변이 만든 스킬 초안(이슈 #540). 기억과 같은 때 온다. */
   skillDraft?: SkillDraft | null;
   /** 스킬을 만들어 달라고 부탁받았는데 이 답변에서 만든 초안이 없다(이슈 #540). nothingSaved와 같은 까닭으로 알린다. */
@@ -725,6 +727,7 @@ function settleStreamingAnswers(
       citations: item.citations ?? target.citations,
       memories: item.memories ?? target.memories,
       nothingSaved: item.nothingSaved ?? target.nothingSaved,
+      memoryChoices: item.memoryChoices ?? target.memoryChoices,
       skillDraft: item.skillDraft ?? target.skillDraft,
       nothingDrafted: item.nothingDrafted ?? target.nothingDrafted,
       webNotice: item.webNotice ?? target.webNotice,
@@ -823,6 +826,7 @@ function toRoomMessage(item: ThreadMessageItem): RoomMessage {
     handoff: item.handoff ?? null,
     memories: item.memories,
     nothingSaved: item.nothingSaved,
+    memoryChoices: item.memoryChoices,
     skillDraft: item.skillDraft,
     nothingDrafted: item.nothingDrafted,
     webNotice: item.webNotice,
@@ -976,6 +980,7 @@ function extendAnswer(
     | 'createdAt'
     | 'memories'
     | 'nothingSaved'
+    | 'memoryChoices'
     | 'skillDraft'
     | 'nothingDrafted'
     | 'webNotice'
@@ -999,6 +1004,8 @@ function extendAnswer(
       // 이력으로 받은 기억은 그 뒤의 취소까지 담고 있어 끝 프레임으로 되돌리지 않는다.
       memories: target.memories?.length ? target.memories : frame.memories,
       nothingSaved: target.nothingSaved || frame.nothingSaved,
+      // 이력이 비었으면 이미 고른 것이다.
+      memoryChoices: target.memoryChoices ?? frame.memoryChoices,
       skillDraft: target.skillDraft ?? frame.skillDraft,
       nothingDrafted: target.nothingDrafted || frame.nothingDrafted,
       webNotice: target.webNotice ?? frame.webNotice,
@@ -1042,6 +1049,9 @@ function extendAnswer(
     createdAt: target.createdAt ?? frame.createdAt ?? null,
     memories: frame.memories?.length ? frame.memories : target.memories,
     nothingSaved: target.nothingSaved || frame.nothingSaved,
+    memoryChoices: frame.memoryChoices?.length
+      ? frame.memoryChoices
+      : target.memoryChoices,
     skillDraft: frame.skillDraft ?? target.skillDraft,
     nothingDrafted: target.nothingDrafted || frame.nothingDrafted,
     webNotice: frame.webNotice ?? target.webNotice,
@@ -1306,6 +1316,7 @@ export function applyFrame(state: RoomState, frame: WsFrame): RoomState {
         frame.groundingNotice === null &&
         frame.agent === null &&
         !frame.memories?.length &&
+        !frame.memoryChoices?.length &&
         !frame.skillDraft
       ) {
         return answered;

@@ -1,5 +1,6 @@
 package com.onggijonggi.api.chat;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.UUID;
@@ -21,7 +22,7 @@ public record RoomMemoriesView(boolean savable, List<Usable> memories, List<Requ
 
 	/**
 	 * @param nodeId 붙은 노드. 바꿀 때 보고 있던 노드로 다시 보낸다
-	 * @param agent 전문가 표시. common·sol·fin·law
+	 * @param agents 이 기억을 쓰는 전문가 표시. common·sol·fin·law
 	 * @param startsOn 아직 시작하지 않은 사실의 적용 시작일. 이미 적용 중이면 null이다
 	 * @param endsOn 이미 새 기억으로 대체돼 이날부터 쓰이지 않는다. 대체되지 않았으면 null이다
 	 * @param status 바꿀 때 보고 있던 상태로 다시 보낸다
@@ -29,8 +30,14 @@ public record RoomMemoriesView(boolean savable, List<Usable> memories, List<Requ
 	 * @param revives 더 쓰지 않으면 다시 쓰이는 이전 기억의 문장. 바로 거둘 수 있을 때만 있다
 	 * @param objected 내가 남긴 이의 요청이 처리를 기다리는가
 	 */
-	public record Usable(UUID id, UUID nodeId, String agent, String nodeName, String fact, LocalDate savedOn, LocalDate startsOn, LocalDate endsOn, String status,
+	public record Usable(UUID id, UUID nodeId, List<String> agents, String nodeName, String fact, LocalDate savedOn, LocalDate startsOn, LocalDate endsOn, String status,
 			Action action, String revives, boolean objected) {
+
+		/** 배포 전에 열어 둔 화면이 읽는다(MemoryView와 같다). */
+		@JsonProperty(value = "agent", access = JsonProperty.Access.READ_ONLY)
+		String agent() {
+			return agents.get(0);
+		}
 	}
 
 	/**
@@ -38,8 +45,16 @@ public record RoomMemoriesView(boolean savable, List<Usable> memories, List<Requ
 	 * @param status CANDIDATE·CONFIRMED·REJECTED·EXPIRED. fact가 null이면 완전 삭제된 것이다
 	 * @param reason 반려한 이유
 	 * @param expiresOn 승인을 기다리는 기한. 끝났으면 null이다
+	 * @param replaces 승인되면 대체할 이전 기억이 지금 쓰이는가. 그 기억을 쓰던 전문가는 이어서 쓴다
+	 * @param share 다른 전문가의 기억을 함께 쓰게 해 달라는 요청인가(#617). 뜻은 MemoryView와 같다. 대체하지 않으므로 replaces는 false다
 	 */
-	public record Request(UUID id, String agent, String nodeName, String fact, String status, String reason, LocalDate savedOn, LocalDate expiresOn) {
+	public record Request(UUID id, List<String> agents, String nodeName, String fact, String status, String reason, LocalDate savedOn, LocalDate expiresOn,
+			boolean replaces, boolean share) {
+
+		@JsonProperty(value = "agent", access = JsonProperty.Access.READ_ONLY)
+		String agent() {
+			return agents.get(0);
+		}
 	}
 
 	/**

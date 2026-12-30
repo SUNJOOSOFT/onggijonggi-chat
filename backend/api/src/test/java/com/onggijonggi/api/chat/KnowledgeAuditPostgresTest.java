@@ -368,6 +368,21 @@ class KnowledgeAuditPostgresTest {
 		assertThat(seqs(attention())).containsExactly(19L, 18L, 17L, 16L, 15L, 14L, 13L, 9L, 5L, 1L);
 	}
 
+	/** 함께 쓰기를 승인하면 요청과 있던 기억에 하나씩 남는다(#617). 사람이 바꾼 것은 하나다. 직접 전문가를 바꾼 것과 되돌린 것은 센다. */
+	@Test
+	void anApprovedShareCountsOnceAsAChange() {
+		UUID request = UUID.randomUUID();
+		for (int index = 0; index < 5; index++) {
+			record(admin, KnowledgeTargetKind.MEMORY, request, deep, "CONFIRMED", null, Map.of("status", "REPLACED", "sharedWith", UUID.randomUUID().toString()));
+			record(admin, KnowledgeTargetKind.MEMORY, UUID.randomUUID(), deep, "AGENTS_CHANGED", null, Map.of("sharedFrom", request.toString()));
+		}
+		for (int index = 0; index < 4; index++) record(admin, KnowledgeTargetKind.MEMORY, UUID.randomUUID(), deep, "AGENTS_CHANGED", null, null);
+		assertThat(seqs(attention())).isEmpty();
+
+		record(admin, KnowledgeTargetKind.MEMORY, UUID.randomUUID(), deep, "AGENTS_CHANGED", null, Map.of("revertedSeq", 2));
+		assertThat(seqs(attention())).containsExactly(15L, 14L, 13L, 12L, 11L, 9L, 7L, 5L, 3L, 1L);
+	}
+
 	/** 기준은 세 번이다. 이의 요청은 처리하면 신호가 사라진다. */
 	@Test
 	void widelyUsedMemoriesAndOpenObjectionsAreFlagged() {
@@ -647,7 +662,7 @@ class KnowledgeAuditPostgresTest {
 			assertThat(item).extracting(KnowledgeAuditView.RecheckItem::seq, KnowledgeAuditView.RecheckItem::kind, KnowledgeAuditView.RecheckItem::title,
 					KnowledgeAuditView.RecheckItem::nodeId, KnowledgeAuditView.RecheckItem::review)
 					.containsExactly(saved, "MEMORY", null, deep, ReviewState.MANAGER);
-			assertThat(item.memory()).extracting(KnowledgeAuditView.Memory::agent, KnowledgeAuditView.Memory::uses).containsExactly("common", 2);
+			assertThat(item.memory()).extracting(KnowledgeAuditView.Memory::agents, KnowledgeAuditView.Memory::uses).containsExactly(List.of("common"), 2);
 		});
 		assertThat(new JsonMapper().writeValueAsString(due)).doesNotContain("품의");
 		assertThat(service.recheck(tenant, admin, true).block().items()).extracting(KnowledgeAuditView.RecheckItem::review).containsExactly(ReviewState.OWN);
@@ -662,6 +677,16 @@ class KnowledgeAuditPostgresTest {
 		jdbc.update("update knw_mem set status = 'CANCELLED' where id = ?", memory);
 		for (long seq = 1; seq <= 6; seq++) age(seq, Duration.ofDays(400));
 		assertThat(service.recheck(tenant, other, true).block().items()).as("쓰지 않는 기억").isEmpty();
+	}
+
+	@Test
+	void theRecheckListCarriesEveryExpertOfAMemory() {
+		UUID memory = memory(deep);
+		jdbc.update("update knw_mem set agn = '{fin,law}' where id = ?", memory);
+		age(record(admin, KnowledgeTargetKind.MEMORY, memory, deep, "CREATED", null, null), Duration.ofDays(400));
+
+		assertThat(service.recheck(tenant, auditor, false).block().items()).singleElement()
+				.satisfies(item -> assertThat(item.memory().agents()).containsExactly("fin", "law"));
 	}
 
 	/** 확인할 수 없는 줄은 줄지 않는다. 그것이 100자리를 다 채우면 확인할 수 있는 것이 끝내 나오지 않는다. */

@@ -26,6 +26,7 @@ import {
   type MemoryCounts,
   approveMemory,
   cancelMemory,
+  changeMemoryAgents,
   countMemories,
   listConfirmedMemories,
   listEndedMemories,
@@ -38,11 +39,11 @@ import {
   replaceMemory,
 } from '@/lib/api/knowledge-memories';
 import { withoutDisguising } from '@/lib/chat/visible-text';
-import { markLabel, timeOf } from '@/lib/knowledge/documents';
-import { MoveDialog } from './knowledge-document-dialogs';
+import { markLabels, timeOf } from '@/lib/knowledge/documents';
+import { MarksDialog, MoveDialog } from './knowledge-document-dialogs';
 import {
   MemoryDetails,
-  STATUS_LABEL,
+  statusLabel,
   statusOf,
 } from './knowledge-memory-details';
 import {
@@ -194,7 +195,14 @@ const refusal = (reason: unknown) =>
     '반영됐는지 확인하지 못했어요. 연결을 확인하고 다시 시도해 주세요.',
   );
 
-type Action = 'approve' | 'reject' | 'replace' | 'cancel' | 'move' | 'purge';
+type Action =
+  | 'approve'
+  | 'reject'
+  | 'replace'
+  | 'agents'
+  | 'cancel'
+  | 'move'
+  | 'purge';
 interface OpenDialog {
   action: Action;
   memory: KnowledgeMemory;
@@ -271,7 +279,8 @@ function useMemoryList<T>({
             request,
           ),
         done,
-        true,
+        // 전문가만 바꾸면 연 단추가 목록에 남는다.
+        action !== 'agents',
       );
     const common = {
       tenantName: tenant.name,
@@ -296,7 +305,12 @@ function useMemoryList<T>({
             nodes={nodes}
             onApprove={(approval) =>
               submit(
-                '승인했어요. 30초쯤 뒤부터 답변에 쓰입니다.',
+                // 함께 쓰기는 이미 쓰이던 기억에 전문가만 더해 기다릴 것이 없다. 문장을 고치면 새 기억이 생긴다.
+                memory.share &&
+                  approval.fact === null &&
+                  !approval.withoutReplacing
+                  ? '승인했어요. 다음 답변부터 함께 씁니다.'
+                  : '승인했어요. 30초쯤 뒤부터 답변에 쓰입니다.',
                 [approval],
                 (requestId) => approveMemory(key, id, requestId, approval),
               )
@@ -358,6 +372,30 @@ function useMemoryList<T>({
             }
           />
         );
+      case 'agents':
+        return (
+          <MarksDialog
+            {...common}
+            commonAlone
+            share={memory.share && memory.status === 'CANDIDATE'}
+            item={{
+              noun: '기억',
+              title,
+              nodeId: memory.nodeId,
+              agents: memory.agents,
+            }}
+            onChange={(agents) =>
+              submit(
+                memory.status === 'CONFIRMED'
+                  ? '전문가를 바꿨어요. 다음 답변부터 쓰입니다.'
+                  : '전문가를 바꿨어요. 승인하면 쓰입니다.',
+                [memory.agents, agents],
+                (requestId) =>
+                  changeMemoryAgents(key, id, requestId, memory.agents, agents),
+              )
+            }
+          />
+        );
       case 'move':
         return (
           <MoveDialog
@@ -368,7 +406,7 @@ function useMemoryList<T>({
               title,
               nodeId: memory.nodeId,
               place: nodes.length === 0 ? memory.nodeName : undefined,
-              agents: [memory.agent],
+              agents: memory.agents,
             }}
             onMove={(nodeId) =>
               submit(
@@ -697,11 +735,13 @@ function actionsOf(
       return [
         ['approve', '승인'],
         ['reject', '반려'],
+        ['agents', '전문가 바꾸기'],
         ['purge', '완전 삭제'],
       ];
     case 'CONFIRMED':
       return [
         ['replace', '고치기'],
+        ['agents', '전문가 바꾸기'],
         ['move', '옮기기'],
         ['cancel', '취소'],
         ['purge', '완전 삭제'],
@@ -748,11 +788,11 @@ function MemoryItem({
       </div>
       <p className="text-xs text-muted-foreground">
         {[
-          markLabel(memory.agent),
+          markLabels(memory.agents),
           memory.nodeActive
             ? memory.nodeName
             : `${memory.nodeName}(비활성 조직)`,
-          memory.status !== 'CONFIRMED' && STATUS_LABEL[statusOf(memory)],
+          memory.status !== 'CONFIRMED' && statusLabel(memory),
           `${nameOf(memory.userName)} · ${timeOf(memory.createdAt)}`,
           memory.approvedAt !== null &&
             (memory.uses > 0 && memory.lastUsedAt
@@ -784,7 +824,7 @@ function MemoryItem({
       )}
       {memory.status === 'CANDIDATE' && memory.replaces && (
         <p className="text-xs">
-          대체하려는 기억:{' '}
+          {memory.share ? '함께 쓰려는 기억: ' : '대체하려는 기억: '}
           {memory.previousFact === null
             ? '(완전히 삭제된 기억)'
             : withoutDisguising(memory.previousFact)}

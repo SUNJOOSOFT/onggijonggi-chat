@@ -3,7 +3,8 @@
 /********************************************************
  파일명 : room-memories.tsx (components/collab)
  설 명 : 방 기억 목록(이슈 #542). 이 방의 답변에 쓰일 수 있는 기억과, 내가 이 방에서 남긴 저장 요청·이의 요청의 결과를 보인다.
- [이 기억이 틀렸어요]는 서버가 정해 준 대로 바로 바꾸거나 이의 요청을 남긴다. 열 때와 바꾼 뒤에만 읽는다.
+ [이 기억이 틀렸어요]는 서버가 정해 준 대로 바로 바꾸거나 이의 요청을 남긴다. [전문가 바꾸기](이슈 #617)는 조직의 관리자와, 승인을
+ 기다리는 동안 저장한 사람에게만 보인다. 열 때와 바꾼 뒤에만 읽는다.
  *********************************************************/
 
 import { BookMarked } from 'lucide-react';
@@ -18,7 +19,13 @@ import {
 
 import { Source, ownerOf } from '@/components/memory-citations';
 import { Count } from '@/components/permissions/agent-instructions-admin';
-import { ActionDialog } from '@/components/permissions/knowledge-document-dialogs';
+import {
+  ActionDialog,
+  CommonNote,
+  MarksField,
+  ShareNote,
+  sameMarks,
+} from '@/components/permissions/knowledge-document-dialogs';
 import { useResend } from '@/components/permissions/use-resend';
 import { Button } from '@/components/ui/button';
 import {
@@ -30,16 +37,19 @@ import {
   SheetTrigger,
 } from '@/components/ui/sheet';
 import { Textarea } from '@/components/ui/textarea';
+import type { KnowledgeMark } from '@/lib/api/knowledge';
 import {
   type MemoryObjection,
   type MemoryRequest,
   type RoomMemories,
   type RoomMemory,
+  changeThreadMemoryAgents,
   correctThreadMemory,
   fetchRoomMemories,
   objectToThreadMemory,
 } from '@/lib/api/thread-memories';
 import { withoutDisguising } from '@/lib/chat/visible-text';
+import { shareLabel } from './saved-memories';
 
 /** 서버의 ThreadMemoryService.MAX_FACT_CHARS와 같다. */
 const TEXT_LIMIT = 300;
@@ -87,6 +97,7 @@ function RoomMemoryList({ threadId }: { threadId: string }) {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [wrong, setWrong] = useState<RoomMemory | null>(null);
+  const [assigning, setAssigning] = useState<Assigned | null>(null);
   const sequence = useRef(0);
 
   const refresh = useCallback(async () => {
@@ -137,6 +148,10 @@ function RoomMemoryList({ threadId }: { threadId: string }) {
                 setNotice('');
                 setWrong(memory);
               }}
+              onAssign={() => {
+                setNotice('');
+                setAssigning(memory);
+              }}
             />
           ))}
         </ul>
@@ -144,7 +159,14 @@ function RoomMemoryList({ threadId }: { threadId: string }) {
       {list && list.requests.length > 0 && (
         <Mine title="내가 저장을 요청한 기억">
           {list.requests.map((request) => (
-            <RequestLine key={request.id} request={request} />
+            <RequestLine
+              key={request.id}
+              request={request}
+              onAssign={(fact) => {
+                setNotice('');
+                setAssigning({ ...request, fact });
+              }}
+            />
           ))}
         </Mine>
       )}
@@ -169,6 +191,26 @@ function RoomMemoryList({ threadId }: { threadId: string }) {
           }}
         />
       )}
+      {assigning && (
+        <AgentsDialog
+          threadId={threadId}
+          memory={{
+            ...assigning,
+            agents:
+              [...(list?.memories ?? []), ...(list?.requests ?? [])].find(
+                ({ id }) => id === assigning.id,
+              )?.agents ?? assigning.agents,
+          }}
+          onClose={() => setAssigning(null)}
+          onSettled={(done) => {
+            if (done) {
+              setAssigning(null);
+              setNotice(done);
+            }
+            void refresh();
+          }}
+        />
+      )}
     </>
   );
 }
@@ -185,10 +227,12 @@ function MemoryCard({
   threadId,
   memory,
   onWrong,
+  onAssign,
 }: {
   threadId: string;
   memory: RoomMemory;
   onWrong: () => void;
+  onAssign: () => void;
 }) {
   const [expanded, setExpanded] = useState(false);
   const fact = withoutDisguising(memory.fact);
@@ -197,7 +241,7 @@ function MemoryCard({
       <p>{fact}</p>
       <p className="text-xs text-muted-foreground">
         {[
-          ownerOf(memory.agent),
+          ownerOf(memory.agents),
           withoutDisguising(memory.nodeName),
           `저장일 ${memory.savedOn}`,
           memory.startsOn && `${memory.startsOn}부터 적용`,
@@ -238,10 +282,28 @@ function MemoryCard({
             이 기억이 틀렸어요
           </Button>
         )}
+        {memory.action && memory.action !== 'OBJECT' && (
+          <AssignButton fact={fact} onAssign={onAssign} />
+        )}
       </div>
     </li>
   );
 }
+
+const AssignButton = ({
+  fact,
+  onAssign,
+}: { fact: string; onAssign: () => void }) => (
+  <Button
+    size="sm"
+    variant="outline"
+    className="h-7 px-2 text-xs"
+    aria-label={`전문가 바꾸기: ${fact}`}
+    onClick={onAssign}
+  >
+    전문가 바꾸기
+  </Button>
+);
 
 function Mine({ title, children }: { title: string; children: ReactNode }) {
   return (
@@ -258,8 +320,16 @@ const PURGED = '완전히 삭제된 기억이에요';
 const shown = (text: string | null) =>
   text === null ? PURGED : withoutDisguising(text);
 
-function requestStatus({ status, expiresOn, fact }: MemoryRequest): string {
+function requestStatus(request: MemoryRequest): string {
+  const { status, expiresOn, fact } = request;
   if (fact === null) return '삭제됨';
+  if (request.share)
+    return [
+      shareLabel(request.agents, status),
+      status === 'CANDIDATE' && `${expiresOn}까지`,
+    ]
+      .filter(Boolean)
+      .join(' · ');
   switch (status) {
     case 'CANDIDATE':
       return `관리자 승인을 기다려요 · ${expiresOn}까지`;
@@ -274,15 +344,27 @@ function requestStatus({ status, expiresOn, fact }: MemoryRequest): string {
   }
 }
 
-function RequestLine({ request }: { request: MemoryRequest }) {
+function RequestLine({
+  request,
+  onAssign,
+}: { request: MemoryRequest; onAssign: (fact: string) => void }) {
+  const { fact } = request;
   return (
     <li className="[overflow-wrap:anywhere]">
       <p>{shown(request.fact)}</p>
       <p className="text-xs text-muted-foreground">
-        {requestStatus(request)} · {ownerOf(request.agent)} ·{' '}
+        {requestStatus(request)} · {ownerOf(request.agents)} ·{' '}
         {withoutDisguising(request.nodeName)} · 요청일 {request.savedOn}
       </p>
       <Answer text={request.reason} />
+      {request.status === 'CANDIDATE' && fact !== null && (
+        <div className="pt-1">
+          <AssignButton
+            fact={withoutDisguising(fact)}
+            onAssign={() => onAssign(fact)}
+          />
+        </div>
+      )}
     </li>
   );
 }
@@ -456,6 +538,89 @@ function WrongDialog({
           busy={busy}
           onChange={setFact}
         />
+      )}
+    </ActionDialog>
+  );
+}
+
+/** 전문가를 바꿀 기억. 쓰이는 기억과 승인을 기다리는 내 요청이 함께 쓴다. */
+interface Assigned {
+  id: string;
+  fact: string;
+  nodeName: string;
+  agents: KnowledgeMark[];
+  status: string;
+  replaces?: boolean;
+  /** 함께 쓰기 요청이면 agents는 지금 쓰는 전문가가 아니라 더할 전문가다. */
+  share?: boolean;
+}
+
+function AgentsDialog({
+  threadId,
+  memory,
+  onClose,
+  onSettled,
+}: {
+  threadId: string;
+  /** agents는 지금 목록의 것이다. 거절되면 다시 읽은 것과 견준다. */
+  memory: Assigned;
+  onClose: () => void;
+  onSettled: (done: string | null) => void;
+}) {
+  const [marks, setMarks] = useState<KnowledgeMark[]>(memory.agents);
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState('');
+  const send = useResend();
+  const same = sameMarks(marks, memory.agents);
+
+  async function submit() {
+    setBusy(true);
+    setFailure('');
+    try {
+      await send(JSON.stringify([memory.agents, marks]), (requestId) =>
+        changeThreadMemoryAgents(
+          threadId,
+          memory.id,
+          requestId,
+          memory.agents,
+          marks,
+        ),
+      );
+      onSettled(
+        memory.status === 'CANDIDATE'
+          ? '전문가를 바꿨어요. 관리자가 승인하면 쓰입니다.'
+          : '전문가를 바꿨어요. 다음 답변부터 쓰입니다.',
+      );
+    } catch (cause) {
+      setFailure(messageOf(cause));
+      setBusy(false);
+      onSettled(null);
+    }
+  }
+
+  return (
+    <ActionDialog
+      title="전문가 바꾸기"
+      target={[
+        ['기억', withoutDisguising(memory.fact)],
+        ['조직', withoutDisguising(memory.nodeName)],
+        [memory.share ? '더할 전문가' : '지금 전문가', ownerOf(memory.agents)],
+      ]}
+      submitLabel="바꾸기"
+      disabled={marks.length === 0 || same}
+      busy={busy}
+      failure={failure}
+      onClose={onClose}
+      onSubmit={() => void submit()}
+    >
+      <MarksField marks={marks} busy={busy} commonAlone onChange={setMarks} />
+      {!same && <CommonNote marks={marks} />}
+      {memory.share && <ShareNote />}
+      {memory.replaces && (
+        <p className="text-sm text-muted-foreground">
+          승인되면 이전 기억을 대체해요. 이전 기억을 쓰던 전문가는 그대로 함께
+          씁니다.
+        </p>
       )}
     </ActionDialog>
   );

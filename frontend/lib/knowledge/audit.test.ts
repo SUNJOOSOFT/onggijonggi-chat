@@ -188,6 +188,34 @@ describe('바뀐 칸', () => {
     ]);
   });
 
+  it('함께 쓰기의 승인은 어느 기억과 함께 쓰는지 보이고, 그 기억에는 전문가만 보인다', () => {
+    expect(
+      changedFields(
+        {
+          before: { status: 'CANDIDATE' },
+          after: { status: 'REPLACED', sharedWith: '12345678-aaaa' },
+        },
+        options,
+      ),
+    ).toEqual([
+      { field: '상태', label: '승인 대기 → 함께 쓰기로 함' },
+      { field: '함께 쓰는 기억', label: '12345678' },
+    ]);
+    const shared = { replaces: '12345678-aaaa', sharedWith: '12345678-aaaa' };
+    expect(changedFields({ before: null, after: shared }, options)).toEqual([
+      { field: '함께 쓰는 기억', label: '12345678' },
+    ]);
+    expect(
+      changedFields(
+        {
+          before: { agents: ['fin'] },
+          after: { agents: ['fin', 'law'], sharedFrom: '12345678-aaaa' },
+        },
+        options,
+      ),
+    ).toEqual([{ field: '전문가 표시', label: 'FIN → FIN · LAW' }]);
+  });
+
   it('역할 설명을 비우면 기본 설명으로 보인다', () => {
     expect(
       changedFields(

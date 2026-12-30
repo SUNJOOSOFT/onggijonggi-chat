@@ -68,7 +68,7 @@ public class KnowledgeAuditService {
 	/**
 	 * 최근 기록마다의 위험 신호. 거르기 전의 모든 기록으로 세야 하므로 거르는 조건은 바깥에만 붙인다. 짧은 시간의 많은 변경은 이어진
 	 * :burst건이 :window 안에 들면 그 안의 모두에 붙인다 — 뒤늦게 기준을 넘어도 앞의 것까지 표시된다.
-	 * 기억을 고치거나 취소할 때 함께 남는 기록(#542)은 사람이 따로 바꾼 것이 아니라 세지 않는다. 되돌린 기록은 동작이 같아도 사람이 한 것이라 센다.
+	 * 기억을 고치거나 취소하거나 함께 쓰기를 승인할 때(#617) 함께 남는 기록(#542)은 사람이 따로 바꾼 것이 아니라 세지 않는다. 되돌린 기록은 동작이 같아도 사람이 한 것이라 센다.
 	 * 두 시각을 빼지 않고 비교한다. 누가 한 기록의 시각을 infinity로 고쳤으면 빼기가 실패해 목록 전체가 열리지 않는다.
 	 * 지침에는 노드가 없지만 공통 지침은 모든 전문가의 답변에 들어가므로 넓은 변경이다. 옮긴 것은 떠난 노드도 본다 — 그 아래의 방에서
 	 * 한꺼번에 사라진다. 떠난 노드도 글자로 견준다. 고친 기록의 잘못된 id를 uuid로 바꾸다 실패하면 목록 전체가 열리지 않는다.
@@ -83,8 +83,8 @@ public class KnowledgeAuditService {
 			         case when evt_kind = 'NODE_MOVED' then bfr_json ->> 'nodeId' end as left_node,
 			         counted_user, created_at <= lag(created_at, :burst - 1) over (partition by counted_user order by created_at, seq)
 			             + :window * interval '1 second' as closes
-			  from knw_adt cross join lateral (select case when trg_kind = 'MEMORY' and evt_kind in ('OBJECTION_ACCEPTED', 'REPLACED', 'RESTORED')
-			        and aft_json ->> 'revertedSeq' is null
+			  from knw_adt cross join lateral (select case when trg_kind = 'MEMORY' and aft_json ->> 'revertedSeq' is null
+			        and (evt_kind in ('OBJECTION_ACCEPTED', 'REPLACED', 'RESTORED') or aft_json ->> 'sharedFrom' is not null)
 			      then null else act_user_id end as counted_user) counted where tnn_id = :tenant and created_at >= :since and evt_kind <> 'REVIEWED'
 			), widely_used as (
 			  select mem_id from knw_mem_use where mem_id in (select trg_id from recent where trg_kind = 'MEMORY')
@@ -136,7 +136,7 @@ public class KnowledgeAuditService {
 			    where tnn_id = :tenant and trg_id = live.id and trg_kind = live.kind and evt_kind not in ('REVIEWED', 'ROLE_CHANGED', 'OBJECTED', 'OBJECTION_ACCEPTED', 'OBJECTION_REJECTED')
 			    order by act_user_id is null, case when act_user_id is null then seq else -seq end limit 1) base
 			)
-			select checked.*, count(*) over () as total, m.agn[1] as agent, m.created_at as saved_at,
+			select checked.*, count(*) over () as total, m.agn as agents, m.created_at as saved_at,
 			       (select count(*) from knw_mem_use u where u.mem_id = m.id) as uses
 			from checked left join knw_mem m on m.id = checked.id and checked.kind = 'MEMORY'
 			where checked_at < :due
@@ -418,7 +418,7 @@ public class KnowledgeAuditService {
 				.addValue("actor", actor.userId()).addValue("manages", manages),
 				(rs, row) -> new Due(rs.getLong("total"), rs.getLong("seq"), rs.getString("kind"), rs.getString("title"),
 						rs.getObject("node", UUID.class), rs.getTimestamp("checked_at").toInstant(), rs.getObject("act_user_id", UUID.class),
-						rs.getString("src_kind"), rs.getString("agent") == null ? null : new KnowledgeAuditView.Memory(rs.getString("agent"),
+						rs.getString("src_kind"), rs.getArray("agents") == null ? null : new KnowledgeAuditView.Memory(List.of((String[]) rs.getArray("agents").getArray()),
 								rs.getTimestamp("saved_at").toInstant(), rs.getInt("uses")))))
 				.flatMap(due -> names.ofUsers(due.stream().map(Due::changedBy).filter(Objects::nonNull).toList())
 						.map(known -> new KnowledgeAuditView.Recheck(due.isEmpty() ? 0 : due.get(0).total(), due.stream()

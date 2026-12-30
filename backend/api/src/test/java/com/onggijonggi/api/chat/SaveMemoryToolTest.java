@@ -38,6 +38,7 @@ class SaveMemoryToolTest {
 	private final UUID answer = UUID.randomUUID();
 	private final UUID origin = UUID.randomUUID();
 	private final AtomicBoolean ended = new AtomicBoolean();
+	private final List<ThreadMemoryService.Similar> readByModel = new ArrayList<>();
 	private SeenGrade seen = SeenGrade.NONE;
 	private SaveMemoryTool tool;
 
@@ -49,11 +50,11 @@ class SaveMemoryToolTest {
 
 	private SaveMemoryTool tool() {
 		return new SaveMemoryTool(memories, UUID.randomUUID(), new CurrentActor(UUID.randomUUID(), "kc-1", "황정민"), origin, answer, Agent.FIN, ended::get,
-				text -> text == null ? null : text.replace("[[12]]", ""), similar -> { }, () -> seen);
+				text -> text == null ? null : text.replace("[[12]]", ""), readByModel::addAll, () -> seen);
 	}
 
 	private static ThreadMemoryService.Outcome saved(ThreadMemoryService.Save command, String status, boolean checked) {
-		return new ThreadMemoryService.Outcome(new MemoryView(UUID.randomUUID(), command.mark(), "재무팀", command.fact(), status, false, true), List.of(), checked);
+		return new ThreadMemoryService.Outcome(new MemoryView(UUID.randomUUID(), List.of(command.mark()), "재무팀", command.fact(), status, false, true, false), List.of(), checked);
 	}
 
 	@Test
@@ -103,8 +104,8 @@ class SaveMemoryToolTest {
 	void aSimilarMemoryIsShownAndTheUserMustAnswerBeforeReplacing() {
 		UUID old = UUID.randomUUID();
 		doReturn(new ThreadMemoryService.Outcome(null,
-				List.of(new ThreadMemoryService.Similar(old, "기준은 300만 원이다", LocalDate.of(2026, 7, 2), false, Grade.NORMAL),
-						new ThreadMemoryService.Similar(UUID.randomUUID(), "기준은 400만 원이다", LocalDate.of(2026, 7, 3), true, Grade.NORMAL)), true)).when(memories).save(any());
+				List.of(new ThreadMemoryService.Similar(old, "기준은 300만 원이다", LocalDate.of(2026, 7, 2), null, false, Grade.NORMAL, List.of("fin"), false),
+						new ThreadMemoryService.Similar(UUID.randomUUID(), "기준은 400만 원이다", LocalDate.of(2026, 7, 3), null, true, Grade.NORMAL, List.of("fin"), false)), true)).when(memories).save(any());
 
 		assertThat(save("기준은 500만 원이다")).startsWith("비슷한 기억이 있습니다. 저장하지 않았습니다.")
 				.contains("- 기준은 300만 원이다 (2026-07-02 저장)", "2026-07-03 저장, 관리자 승인을 기다리는 중", "대체할지 따로 남길지 사용자에게 묻습니다")
@@ -122,8 +123,8 @@ class SaveMemoryToolTest {
 	/** 앞 답변에서 이미 물었으면 사용자가 답한 뒤다. 모델이 id를 몰라 한 번 더 불러 받아 와도, 같은 턴에서 대체할 수 있다. */
 	@Test
 	void aMemoryAskedAboutInTheLastAnswerCanBeReplacedInThisTurn() {
-		var old = new ThreadMemoryService.Similar(UUID.randomUUID(), "기준은 300만 원이다", LocalDate.of(2026, 7, 2), false, Grade.NORMAL);
-		var other = new ThreadMemoryService.Similar(UUID.randomUUID(), "출장비는 월말에 낸다", LocalDate.of(2026, 7, 2), false, Grade.NORMAL);
+		var old = new ThreadMemoryService.Similar(UUID.randomUUID(), "기준은 300만 원이다", LocalDate.of(2026, 7, 2), null, false, Grade.NORMAL, List.of("fin"), false);
+		var other = new ThreadMemoryService.Similar(UUID.randomUUID(), "출장비는 월말에 낸다", LocalDate.of(2026, 7, 2), null, false, Grade.NORMAL, List.of("fin"), false);
 		doReturn(Map.of(old.id(), old.fact())).when(memories).takeAsked(any());
 		doReturn(new ThreadMemoryService.Outcome(null, List.of(old), true)).doReturn(new ThreadMemoryService.Outcome(null, List.of(other), true))
 				.doAnswer(call -> saved(call.getArgument(0), "CONFIRMED", true)).when(memories).save(any());
@@ -150,10 +151,79 @@ class SaveMemoryToolTest {
 		assertThat(commands().get(1).keepBoth()).isTrue();
 	}
 
+	private static ThreadMemoryService.Similar similar(String fact, boolean hidden, String... agents) {
+		return new ThreadMemoryService.Similar(UUID.randomUUID(), fact, LocalDate.of(2026, 7, 2), null, false, Grade.NORMAL, List.of(agents), hidden);
+	}
+
+	private void found(ThreadMemoryService.Similar... similar) {
+		doReturn(new ThreadMemoryService.Outcome(null, List.of(similar), true)).when(memories).save(any());
+	}
+
+	/** 다른 전문가의 기억이 걸리면 모델에는 누구의 것인지만 가고, 문장과 고를 것은 화면으로만 간다. 함께 걸린 보이는 기억도 화면에서 고른다. */
+	@Test
+	void aHiddenSimilarMemoryIsNamedWithoutItsSentenceOrId() {
+		var law = similar("기준은 300만 원이다", true, "sol", "law");
+		var common = similar("기준은 부서마다 다르다", false, "common");
+		found(law, common);
+
+		String told = tool.saveMemory("기준은 500만 원이다", null, "2026-07-01", null, null, null);
+
+		assertThat(told).startsWith("저장하지 못했습니다. SOL · LAW에게 비슷한 기억이 있습니다.").contains("\"SOL · LAW에게 비슷한 기억이 있어요. 아래에서 어떻게 할지 골라 주세요.\"")
+				.endsWith(SaveMemoryTool.AFTER_ANSWER).doesNotContain("300만", "부서마다", law.id().toString(), common.id().toString());
+		assertThat(readByModel).as("모델이 읽지 않은 문장은 근거와 등급에 세지 않는다").isEmpty();
+		assertThat(tool.saved()).isEmpty();
+		assertThat(tool.choices()).containsExactly(new MemoryChoice(1, "기준은 500만 원이다", List.of("fin"), LocalDate.of(2026, 7, 1), List.of(law.id(), common.id())));
+		assertThat(tool.choiceViews()).containsExactly(new MemoryChoiceView(1, "기준은 500만 원이다", List.of("fin"), LocalDate.of(2026, 7, 1), List.of(
+				new MemoryChoiceView.Memory(law.id(), law.fact(), law.agents(), law.savedOn(), null, List.of("sol", "fin", "law")),
+				new MemoryChoiceView.Memory(common.id(), common.fact(), common.agents(), common.savedOn(), null, List.of("common"))), false, true));
+	}
+
+	/** 다음 메시지에서 말로 따로 남기라고 해도 된다. 같은 턴에서는 사용자가 아직 답하지 않았다. */
+	@Test
+	void sayingKeepBothAfterAHiddenMemorySavesSeparately() {
+		var law = similar("기준은 300만 원이다", true, "law");
+		found(law);
+		save("기준은 500만 원이다");
+		assertThat(tool.saveMemory("기준은 500만 원이다", null, null, null, true, null)).contains("사용자가 아직 답하지 않았습니다");
+		ArgumentCaptor<Map<UUID, String>> asked = ArgumentCaptor.captor();
+		verify(memories).ask(any(), asked.capture());
+
+		doReturn(asked.getValue()).when(memories).takeAsked(any());
+		doAnswer(call -> saved(call.getArgument(0), "CONFIRMED", true)).when(memories).save(any());
+		tool = tool();
+		assertThat(tool.saveMemory("기준은 500만 원이다", null, null, null, true, null)).startsWith("저장했습니다");
+		assertThat(commands().get(1).keepBoth()).isTrue();
+		assertThat(tool.choices()).isEmpty();
+	}
+
+	/** 화면에만 보인 기억은 답변에 적히지 않았다. 함께 걸린 보이는 기억까지 물은 것으로 치면, 말로 바꿔 달라고 했을 때 듣지 못한 기억이 바뀐다. */
+	@Test
+	void replacingByWordAfterACardNeverTakesAMemoryTheAnswerDidNotName() {
+		var law = similar("기준은 300만 원이다", true, "law");
+		var common = similar("기준은 부서마다 다르다", false, "common");
+		found(law, common);
+		save("기준은 500만 원이다");
+		verify(memories).ask(any(), eq(Map.of(law.id(), law.fact())));
+	}
+
+	/** 문장마다 하나씩, 세 개까지만 고르게 한다. 뒤늦게 저장된 문장은 고를 것이 없다. */
+	@Test
+	void choicesAreLimitedAndEndWhenTheSentenceIsSaved() {
+		found(similar("옛 기준", true, "law"));
+		for (String fact : List.of("하나", "둘", "하나", "셋")) assertThat(save(fact)).contains("골라 주세요");
+		assertThat(save("넷")).contains("3개까지만");
+		assertThat(tool.choices()).extracting(MemoryChoice::fact).containsExactlyInAnyOrder("하나", "둘", "셋");
+
+		doAnswer(call -> saved(call.getArgument(0), "CONFIRMED", true)).when(memories).save(any());
+		save("둘");
+		assertThat(tool.choices()).extracting(MemoryChoice::fact).containsExactlyInAnyOrder("하나", "셋");
+		assertThat(tool.choiceViews()).extracting(MemoryChoiceView::fact).containsExactlyInAnyOrder("하나", "셋");
+	}
+
 	@Test
 	void aRequestAlreadyWaitingForApprovalIsNotOfferedForReplacement() {
 		doReturn(new ThreadMemoryService.Outcome(null,
-				List.of(new ThreadMemoryService.Similar(UUID.randomUUID(), "하나", LocalDate.of(2026, 7, 2), true, Grade.NORMAL)), true)).when(memories).save(any());
+				List.of(new ThreadMemoryService.Similar(UUID.randomUUID(), "하나", LocalDate.of(2026, 7, 2), null, true, Grade.NORMAL, List.of("fin"), false)), true)).when(memories).save(any());
 		assertThat(save("하나")).isEqualTo("저장하지 못했습니다. 비슷한 기억이 이미 관리자의 승인을 기다리고 있습니다: 하나" + SaveMemoryTool.AFTER_ANSWER);
 	}
 
@@ -199,7 +269,7 @@ class SaveMemoryToolTest {
 	/** 권한이 없어서가 아니라 기밀 근거 때문에 요청이 됐으면 모델이 그렇게 알리게 한다. */
 	@Test
 	void aSecretCandidateIsExplainedByItsGrounds() {
-		doAnswer(call -> new ThreadMemoryService.Outcome(new MemoryView(UUID.randomUUID(), "fin", "재무팀", "하나", "CANDIDATE", true, true), List.of(), true))
+		doAnswer(call -> new ThreadMemoryService.Outcome(new MemoryView(UUID.randomUUID(), List.of("fin"), "재무팀", "하나", "CANDIDATE", true, true, false), List.of(), true))
 				.when(memories).save(any());
 		assertThat(save("하나")).contains("기밀 근거가 쓰인 대화라");
 		doAnswer(call -> saved(call.getArgument(0), "CANDIDATE", true)).when(memories).save(any());

@@ -8,6 +8,7 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.BiConsumer;
 import java.util.function.Function;
@@ -47,12 +48,16 @@ public class KnowledgeMemoryController {
 		this.names = names;
 	}
 
-	/** fact와 nodeId는 고치거나 옮겨 승인할 때만 있다. withoutReplacing은 대체하려던 기억이 이미 끝난 것을 알고 확정하는 것이다. */
-	public record ApproveRequest(@NotNull UUID requestId, String fact, UUID nodeId, @NotNull Boolean withoutReplacing) { }
+	/**
+	 * fact와 nodeId는 고치거나 옮겨 승인할 때만 있다. withoutReplacing은 대체하려던 기억이 이미 끝난 것을 알고 확정하는 것이다. expectedAgents는 이것이
+	 * 생기기 전에 열어 둔 화면에는 없다.
+	 */
+	public record ApproveRequest(@NotNull UUID requestId, String fact, UUID nodeId, @NotNull Boolean withoutReplacing, Set<@NotNull String> expectedAgents) { }
 	public record RejectRequest(@NotNull UUID requestId, @NotNull String reason) { }
 	public record ReplaceRequest(@NotNull UUID requestId, @NotNull UUID expectedNodeId, @NotNull String fact, UUID objectionId) { }
 	public record CancelRequest(@NotNull UUID requestId, @NotNull UUID expectedNodeId, UUID objectionId) { }
 	public record MoveRequest(@NotNull UUID requestId, @NotNull UUID nodeId, @NotNull UUID expectedNodeId) { }
+	public record AgentsRequest(@NotNull UUID requestId, @NotNull Set<@NotNull String> expectedAgents, @NotNull Set<@NotNull String> agents) { }
 	public record PurgeRequest(@NotNull UUID requestId, @NotNull String expectedStatus) { }
 
 	// ------------------------------------------------------------------ 조회
@@ -129,7 +134,7 @@ public class KnowledgeMemoryController {
 	@ResponseStatus(HttpStatus.NO_CONTENT)
 	public Mono<Void> approve(@PathVariable String tenantKey, @PathVariable UUID memoryId, @Valid @RequestBody ApproveRequest request) {
 		return change(tenantKey, (tenant, actor) -> memories.confirm(tenant, memoryId, request.requestId(), actor,
-				new ThreadMemoryService.Approval(request.fact(), request.nodeId(), request.withoutReplacing())));
+				new ThreadMemoryService.Approval(request.fact(), request.nodeId(), request.withoutReplacing(), request.expectedAgents())));
 	}
 
 	@PostMapping("/{memoryId}/reject")
@@ -163,6 +168,13 @@ public class KnowledgeMemoryController {
 	@ResponseStatus(HttpStatus.NO_CONTENT)
 	public Mono<Void> move(@PathVariable String tenantKey, @PathVariable UUID memoryId, @Valid @RequestBody MoveRequest request) {
 		return change(tenantKey, (tenant, actor) -> memories.move(tenant, memoryId, request.requestId(), actor, request.expectedNodeId(), request.nodeId()));
+	}
+
+	/** 이 기억을 쓰는 전문가를 바꾼다(#617). */
+	@PutMapping("/{memoryId}/agents")
+	@ResponseStatus(HttpStatus.NO_CONTENT)
+	public Mono<Void> changeAgents(@PathVariable String tenantKey, @PathVariable UUID memoryId, @Valid @RequestBody AgentsRequest request) {
+		return change(tenantKey, (tenant, actor) -> memories.changeAgents(tenant, memoryId, request.requestId(), actor, request.expectedAgents(), request.agents()));
 	}
 
 	/** 받아들이는 것은 objectionId를 담은 취소나 고치기다. */

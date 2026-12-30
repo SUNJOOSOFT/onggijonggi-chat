@@ -5195,7 +5195,7 @@ class ThreadMessageDispatcherTest {
 		SkillsRoom room = new SkillsRoom(testSkills(folder), memories, request -> Flux.just("답"));
 
 		assertThat(room.ask("@FIN 올해 최저임금을 웹에서 찾아서 기억해줘").messages().stream().map(ChatMessage::content).collect(Collectors.joining("\n")))
-				.containsSubsequence("saveMemory를 먼저 부르세요", "webSearch를 먼저 부르고", "저장이나 초안도 부탁받았으면 검색한 다음에 하세요");
+				.containsSubsequence("답을 쓰기 전에 saveMemory를 부르세요", "webSearch를 먼저 부르고", "저장이나 초안도 부탁받았으면 검색한 다음에 하세요");
 	}
 
 	/** 웹 도구가 없는 배포에서는 부탁받아도 붙지 않는다. 모델이 스스로 할 수 없다고 말한다. */
@@ -5236,7 +5236,7 @@ class ThreadMessageDispatcherTest {
 		Msg reviewed = numbered(2, agent(Agent.LAW, "2026-12-21T05:06:00Z", "만들었습니다"));
 		Msg claimed = numbered(3, agent(Agent.FIN, "2026-12-21T05:07:00Z", "만들었습니다"));
 		ReflectionTestUtils.setField(claimed, "pylJson",
-				new AnswerTrace(Agent.FIN, null, null, null, Map.of(), null, true, true, null, null).toPylJson(new ObjectMapper()));
+				new AnswerTrace(Agent.FIN, null, null, null, Map.of(), null, true, true, null, null, List.of()).toPylJson(new ObjectMapper()));
 		List<Msg> window = List.of(made, reviewed, claimed);
 		KnowledgeSkillService drafts = mock(KnowledgeSkillService.class);
 		when(drafts.draftsByAnswer(List.of(made.getId(), reviewed.getId(), claimed.getId()))).thenReturn(Map.of(
@@ -5348,7 +5348,7 @@ class ThreadMessageDispatcherTest {
 		when(memories.save(any())).thenAnswer(call -> {
 			ThreadMemoryService.Save command = call.getArgument(0);
 			commands.add(command);
-			return new ThreadMemoryService.Outcome(new MemoryView(command.key(), command.mark(), "재무팀", command.fact(), "CONFIRMED", false, true), List.of(), true);
+			return new ThreadMemoryService.Outcome(new MemoryView(command.key(), List.of(command.mark()), "재무팀", command.fact(), "CONFIRMED", false, true, false), List.of(), true);
 		});
 		List<Flux<String>> endings = List.of(Flux.just("답"), Flux.error(new IllegalStateException("gateway failure")), Flux.never());
 		List<ChatAnswerStatus> statuses = List.of(ChatAnswerStatus.DONE, ChatAnswerStatus.FAILED, ChatAnswerStatus.CANCELLED);
@@ -5404,7 +5404,7 @@ class ThreadMessageDispatcherTest {
 		assertThat(ended(unconfigured).get(0).nothingSaved()).isFalse();
 
 		when(memories.save(any())).thenReturn(new ThreadMemoryService.Outcome(
-				new MemoryView(UUID.randomUUID(), "fin", "재무팀", "기준은 500만 원이다", "CONFIRMED", false, true), List.of(), true));
+				new MemoryView(UUID.randomUUID(), List.of("fin"), "재무팀", "기준은 500만 원이다", "CONFIRMED", false, true, false), List.of(), true));
 		SkillsRoom saving = new SkillsRoom(testSkills(folder), memories, request -> {
 			request.memoryTool().saveMemory("기준은 500만 원이다", null, null, null, null, null);
 			return Flux.just("답");
@@ -5527,6 +5527,33 @@ class ThreadMessageDispatcherTest {
 				.containsExactly(tuple(ChatAnswerStatus.DONE, false)));
 	}
 
+	/** 다른 전문가에게 비슷한 기억이 있으면 고를 것이 끝 프레임과 저장된 기록에 함께 실린다(이슈 #617). 있던 기억의 문장은 기록에 남지 않는다. */
+	@Test
+	void theEndFrameAndHistoryCarryTheChoicesOnlyTheAskerCanMake(@TempDir Path folder) throws Exception {
+		ThreadMemoryService memories = memories(MemoryRecall.NONE);
+		when(memories.enabled()).thenReturn(true);
+		UUID law = UUID.randomUUID();
+		when(memories.save(any())).thenReturn(new ThreadMemoryService.Outcome(null, List.of(new ThreadMemoryService.Similar(law, "기준은 300만 원이다", SAVED, null, false,
+				Grade.SECRET, List.of("law"), true)), true));
+		SkillsRoom room = new SkillsRoom(testSkills(folder), memories, request -> {
+			request.memoryTool().saveMemory("기준은 500만 원이다", null, null, null, null, null);
+			return Flux.just("아래에서 골라 주세요");
+		});
+
+		room.ask("@FIN 기억해줘");
+
+		ChatAnswerFrame end = ended(room).get(0);
+		assertThat(end.memoryChoices()).singleElement().satisfies(choice -> {
+			assertThat(choice.choosable()).isTrue();
+			assertThat(choice.memories()).extracting(MemoryChoiceView.Memory::id, MemoryChoiceView.Memory::fact).containsExactly(tuple(law, "기준은 300만 원이다"));
+		});
+		assertThat(end.forRecipient("subject-someone-else").memoryChoices()).extracting(MemoryChoiceView::choosable).containsExactly(false);
+		assertThat(end.nothingSaved()).isTrue();
+		verify(room.persistence, timeout(1000)).completeBlocking(any(), any(), any(),
+				argThat((String trace) -> trace.contains("\"memoryChoices\":[{\"ordinal\":1") && trace.contains(law.toString()) && !trace.contains("300만")),
+				argThat((String grade) -> !grade.contains(law.toString())));
+	}
+
 	/** 중지하거나 실패한 답변도 화면이 받은 값과 이력에 남는 값이 같다. */
 	@Test
 	void stoppedAndFailedAnswersKeepThatNothingWasSaved(@TempDir Path folder) throws Exception {
@@ -5573,10 +5600,10 @@ class ThreadMessageDispatcherTest {
 		ThreadMemoryService memories = memories(MemoryRecall.NONE);
 		when(memories.enabled()).thenReturn(true);
 		SkillsRoom room = new SkillsRoom(testSkills(folder), memories, request -> Flux.just("답"));
-		String request = "이번 메시지는 저장 부탁입니다. 앞 답변의 문구를 따라 쓰지 말고 saveMemory를 먼저 부르세요.";
+		String request = "이번 메시지는 저장 부탁입니다. 답을 쓰기 전에 saveMemory를 부르세요. 위의 비슷한 부탁과 답은 이미 끝난 일입니다.";
 		String decision = "이번 메시지가 그 답이면 saveMemory를 부르세요.";
 
-		assertThat(systemBeforeLastUser(room.ask("@FIN 기준은 500만 원이야. 기억해줘").messages())).contains(request).doesNotContain(decision);
+		assertThat(systemBeforeLastUser(room.ask("@FIN 기준은 500만 원이야. 기억해줘").messages())).contains(request, "비슷한 기억이 있다고 말하지 마세요").doesNotContain(decision);
 		assertThat(room.ask("@FIN 품의 기준 기억해?").messages()).extracting(ChatMessage::content)
 				.noneMatch(content -> content.contains(request) || content.contains(decision));
 		when(memories.asked(room.room.threadId)).thenReturn(true);
@@ -5589,22 +5616,44 @@ class ThreadMessageDispatcherTest {
 		assertThat(unconfigured.ask("@FIN 기억해줘").messages()).extracting(ChatMessage::content).noneMatch(content -> content.contains(request));
 	}
 
+	/** 앞에서 대체할지 물은 방이어도, 새로 저장해 달라는 말이면 저장 부탁이라고만 알린다. 앞의 물음까지 알리면 도구를 부르지 않고 앞 답을 따라 쓴다. */
+	@Test
+	void aNewRequestToSaveDoesNotBringBackTheEarlierQuestion(@TempDir Path folder) throws Exception {
+		ThreadMemoryService memories = memories(MemoryRecall.NONE);
+		when(memories.enabled()).thenReturn(true);
+		SkillsRoom room = new SkillsRoom(testSkills(folder), memories, request -> Flux.just("답"));
+		when(memories.asked(room.room.threadId)).thenReturn(true);
+		String request = "이번 메시지는 저장 부탁입니다.";
+		String asked = "앞에서 비슷한 기억을 대체할지 따로 남길지 물었습니다.";
+		String decided = "이번 메시지는 그 답으로 보입니다.";
+		String maybe = "이번 메시지가 그 답이면";
+
+		assertThat(systemBeforeLastUser(room.ask("@FIN 기준은 500만 원이야. 기억해줘").messages())).as("부탁만").contains(request).doesNotContain(asked);
+		assertThat(systemBeforeLastUser(room.ask("@FIN 대체해줘").messages())).as("답만").contains(asked, decided).doesNotContain(request, maybe);
+		assertThat(systemBeforeLastUser(room.ask("@FIN 그건 대체하고 이것도 기억해줘").messages())).as("둘 다").contains(request, asked, decided).doesNotContain(maybe);
+		assertThat(systemBeforeLastUser(room.ask("@FIN 응").messages())).as("둘 다 아님").contains(asked, maybe).doesNotContain(request, decided);
+	}
+
 	/** 문맥의 앞 답변에는 도구로 저장한 것이 지금 상태와 함께 붙는다. 말만 저장했다고 한 답변은 저장한 것이 없다고 적는다. */
 	@Test
 	void earlierAnswersShowWhatTheyReallySaved() {
 		Msg saved = numbered(1, agent(Agent.FIN, "2026-12-21T05:05:00Z", "승인 요청을 남겼습니다"));
 		Msg cancelled = numbered(2, agent(Agent.LAW, "2026-12-21T05:06:00Z", "저장했습니다"));
 		Msg claimed = numbered(3, agent(Agent.FIN, "2026-12-21T05:07:00Z", "저장했습니다"));
-		ReflectionTestUtils.setField(claimed, "pylJson", new AnswerTrace(Agent.FIN, null, null, null, Map.of(), null, true, null, null, null).toPylJson(new ObjectMapper()));
+		ReflectionTestUtils.setField(claimed, "pylJson", new AnswerTrace(Agent.FIN, null, null, null, Map.of(), null, true, null, null, null, List.of()).toPylJson(new ObjectMapper()));
 		Msg plain = numbered(4, agent(Agent.FIN, "2026-12-21T05:08:00Z", "그냥 답"));
+		Msg offered = numbered(5, agent(Agent.FIN, "2026-12-21T05:09:00Z", "아래에서 골라 주세요"));
+		ReflectionTestUtils.setField(offered, "pylJson", new AnswerTrace(Agent.FIN, null, null, null, Map.of(), null, true, null, null, null,
+				List.of(new MemoryChoice(1, "기준은 500만 원이다", List.of("fin"), null, List.of(UUID.randomUUID())))).toPylJson(new ObjectMapper()));
 		ThreadMemoryService memories = memories(MemoryRecall.NONE);
-		when(memories.byAnswer(List.of(saved.getId(), cancelled.getId(), claimed.getId(), plain.getId()), null)).thenReturn(Map.of(
-				saved.getId(), List.of(new MemoryView(UUID.randomUUID(), "fin", "재무팀", "기준은 500만 원이다", "CANDIDATE", false, false)),
-				cancelled.getId(), List.of(new MemoryView(UUID.randomUUID(), "law", "법무팀", "틀린 사실", "CANCELLED", false, false))));
-		List<Msg> window = List.of(saved, cancelled, claimed, plain);
+		when(memories.byAnswer(List.of(saved.getId(), cancelled.getId(), claimed.getId(), plain.getId(), offered.getId()), null)).thenReturn(Map.of(
+				saved.getId(), List.of(new MemoryView(UUID.randomUUID(), List.of("fin"), "재무팀", "기준은 500만 원이다", "CANDIDATE", false, false, false)),
+				cancelled.getId(), List.of(new MemoryView(UUID.randomUUID(), List.of("law"), "법무팀", "틀린 사실", "CANCELLED", false, false, false))));
+		List<Msg> window = List.of(saved, cancelled, claimed, plain, offered);
 
 		assertThat(memoryRoom(window, memories).said(0)).containsExactly("[saveMemory로 저장: \"기준은 500만 원이다\" (승인 요청)]\n승인 요청을 남겼습니다",
-				"[saveMemory로 저장: (취소된 기억)]\n저장했습니다", "[saveMemory로 저장한 기억 없음]\n저장했습니다", "그냥 답", "@FIN 정리해줘");
+				"[saveMemory로 저장: (취소된 기억)]\n저장했습니다", "[saveMemory로 저장한 기억 없음]\n저장했습니다", "그냥 답",
+				"[saveMemory로 저장하지 않고 화면에서 고르게 함. 고른 결과는 여기에 없음]\n아래에서 골라 주세요", "@FIN 정리해줘");
 
 		ThreadMemoryService broken = memories(MemoryRecall.NONE);
 		when(broken.byAnswer(any(), any())).thenThrow(new IllegalStateException("db"));
@@ -5623,7 +5672,7 @@ class ThreadMessageDispatcherTest {
 	void theSnapshotOfARunningAnswerCarriesTheMemoriesSavedSoFar(@TempDir Path folder) throws Exception {
 		ThreadMemoryService memories = memories(MemoryRecall.NONE);
 		when(memories.enabled()).thenReturn(true);
-		MemoryView memory = new MemoryView(UUID.randomUUID(), "fin", "재무팀", "기준은 500만 원이다", "CONFIRMED", false, true);
+		MemoryView memory = new MemoryView(UUID.randomUUID(), List.of("fin"), "재무팀", "기준은 500만 원이다", "CONFIRMED", false, true, false);
 		when(memories.save(any())).thenReturn(new ThreadMemoryService.Outcome(memory, List.of(), true));
 		SkillsRoom room = new SkillsRoom(testSkills(folder), memories, request -> {
 			request.memoryTool().saveMemory("기준은 500만 원이다", null, null, null, null, null);
@@ -7074,7 +7123,7 @@ class ThreadMessageDispatcherTest {
 		ThreadMemoryService memories = memories(MemoryRecall.MISSED);
 		when(memories.enabled()).thenReturn(true);
 		when(memories.save(any())).thenReturn(
-				new ThreadMemoryService.Outcome(null, List.of(new ThreadMemoryService.Similar(known, fact, SAVED, false, Grade.INTERNAL)), true));
+				new ThreadMemoryService.Outcome(null, List.of(new ThreadMemoryService.Similar(known, fact, SAVED, null, false, Grade.INTERNAL, List.of("fin"), false)), true));
 		KnowledgeRoom room = new KnowledgeRoom(null, memories, List.of());
 		ChatStreamRequest request = room.ask("@SOL 임원 보수 기준은 세 배야. 기억해줘");
 		ToolCallback web = request.toolExecutions().wrap(new ToolCallback[] { fakeTool("webSearch") })[0];
@@ -7119,7 +7168,7 @@ class ThreadMessageDispatcherTest {
 		room.ask("@FIN 그거 기억해줘").memoryTool().saveMemory("하나", null, null, null, null, null);
 		assertThat(savedGrades(memories)).containsExactly(Grade.SECRET);
 
-		MemoryRecall.Memory secret = new MemoryRecall.Memory(UUID.randomUUID(), "임원 보수 기준", "fin", "재무팀", SAVED, null, 0.8, Grade.SECRET);
+		MemoryRecall.Memory secret = new MemoryRecall.Memory(UUID.randomUUID(), "임원 보수 기준", List.of("fin"), "재무팀", SAVED, null, 0.8, Grade.SECRET);
 		ThreadMemoryService recalling = savingMemories();
 		when(recalling.recall(any(), any(), any(), any())).thenReturn(Mono.just(recalled(secret)));
 		KnowledgeRoom used = new KnowledgeRoom(null, recalling, List.of());
@@ -7133,7 +7182,7 @@ class ThreadMessageDispatcherTest {
 		ThreadMemoryService memories = memories(MemoryRecall.NONE);
 		when(memories.enabled()).thenReturn(true);
 		when(memories.save(any())).thenReturn(new ThreadMemoryService.Outcome(
-				new MemoryView(UUID.randomUUID(), "fin", "재무팀", "하나", "CONFIRMED", false, true), List.of(), true));
+				new MemoryView(UUID.randomUUID(), List.of("fin"), "재무팀", "하나", "CONFIRMED", false, true, false), List.of(), true));
 		return memories;
 	}
 
@@ -7149,7 +7198,7 @@ class ThreadMessageDispatcherTest {
 	}
 
 	private static MemoryRecall.Memory memory(String fact, LocalDate startsOn) {
-		return new MemoryRecall.Memory(UUID.randomUUID(), fact, "fin", "재무팀", SAVED, startsOn, 0.8, Grade.NORMAL);
+		return new MemoryRecall.Memory(UUID.randomUUID(), fact, List.of("fin"), "재무팀", SAVED, startsOn, 0.8, Grade.NORMAL);
 	}
 
 	private static MemoryRecall recalled(MemoryRecall.Memory... memories) {
@@ -7256,7 +7305,7 @@ class ThreadMessageDispatcherTest {
 	private static MsgItem stoppedInHistory(String gradeJson) {
 		Msg msg = Msg.pendingAgent(UUID.randomUUID(), UUID.randomUUID(), 1);
 		msg.cancel("부분", null, gradeJson);
-		return MsgItem.from(msg, null, null, List.of(), null, null, false, null, List.of(), null, new ObjectMapper());
+		return MsgItem.from(msg, null, null, List.of(), null, null, false, null, List.of(), null, List.of(), new ObjectMapper());
 	}
 
 	private static Msg answered(String content, String gradeJson) {

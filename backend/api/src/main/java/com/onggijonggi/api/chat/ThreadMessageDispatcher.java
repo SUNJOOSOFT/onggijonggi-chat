@@ -1062,7 +1062,7 @@ public class ThreadMessageDispatcher {
 				activeTurn.turn.agent(), null, content, null, activeTurn.turn.fromSubject(),
 				activeTurn.turn.askedMsgId(), activeTurn.startedAt, activeTurn.savedMemories(), activeTurn.nothingSaved(),
 				activeTurn.madeDraft(), activeTurn.nothingDrafted(), webNotice(activeTurn), stoppedSecret,
-				activeTurn.minutes != null);
+				activeTurn.minutes != null, activeTurn.memory == null ? List.of() : activeTurn.memory.choiceViews());
 	}
 
 	/**
@@ -1414,19 +1414,22 @@ public class ThreadMessageDispatcher {
 			return prompt;
 		}
 		List<String> guides = new ArrayList<>();
-		if (MemoryRequest.asks(activeTurn.turn.prompt())) {
-			guides.add("이번 메시지는 저장 부탁입니다. 앞 답변의 문구를 따라 쓰지 말고 " + SaveMemoryTool.NAME + "를 먼저 부르세요. "
-					+ "저장할 수 있는지는 도구가 정합니다. 앞에서 거절한 부탁이 있었어도 이번 메시지는 따로 보고, 도구 결과대로만 답하세요.");
+		boolean asks = MemoryRequest.asks(activeTurn.turn.prompt());
+		boolean decides = MemoryRequest.decides(activeTurn.turn.prompt());
+		if (asks) {
+			guides.add("이번 메시지는 저장 부탁입니다. 답을 쓰기 전에 " + SaveMemoryTool.NAME + "를 부르세요. 위의 비슷한 부탁과 답은 이미 끝난 일입니다. "
+					+ "저장할 수 있는지는 도구가 정합니다. 도구 결과대로만 답하세요.");
 		}
-		if (activeTurn.memoryAsked) {
-			guides.add("앞에서 비슷한 기억을 대체할지 따로 남길지 물었습니다. " + (MemoryRequest.decides(activeTurn.turn.prompt())
+		// 새로 저장해 달라는 말에 앞의 물음까지 알리면 도구를 부르지 않고 앞 답을 따라 쓴다.
+		if (activeTurn.memoryAsked && (decides || !asks)) {
+			guides.add("앞에서 비슷한 기억을 대체할지 따로 남길지 물었습니다. " + (decides
 					? "이번 메시지는 그 답으로 보입니다. 앞에서 저장하려던 문장으로 " + SaveMemoryTool.NAME + "를 먼저 부르세요. 대체하라면 replaces에 있던 기억의 문장을, 따로 남기라면 keepBoth에 true를 넣습니다."
 					: "이번 메시지가 그 답이면 " + SaveMemoryTool.NAME + "를 부르세요."));
 		}
 		if (guides.isEmpty()) {
 			return prompt;
 		}
-		guides.add("이번 답변에서 도구 결과를 받지 않았으면 저장했다거나 승인 요청을 남겼다고 말하지 마세요.");
+		guides.add("이번 답변에서 도구 결과를 받지 않았으면 저장했다거나, 승인 요청을 남겼다거나, 비슷한 기억이 있다고 말하지 마세요.");
 		return new TurnPrompt(withSystem(prompt.messages(), String.join(" ", guides)), prompt.documentTool());
 	}
 
@@ -2180,7 +2183,8 @@ public class ThreadMessageDispatcher {
 				messages.add(new ChatMessage("assistant", answer));
 				continue;
 			}
-			String mark = SpeakerLabels.saved(saved.getOrDefault(msg.getId(), List.of()), AnswerTrace.nothingSaved(json, msg.getPylJson()));
+			String mark = SpeakerLabels.saved(saved.getOrDefault(msg.getId(), List.of()), AnswerTrace.nothingSaved(json, msg.getPylJson()),
+					!AnswerTrace.memoryChoices(json, msg.getPylJson()).isEmpty());
 			String draftMark = SpeakerLabels.drafted(drafted.get(msg.getId()), AnswerTrace.nothingDrafted(json, msg.getPylJson()));
 			answer = Stream.of(mark, draftMark, answer).filter(Objects::nonNull).collect(Collectors.joining("\n"));
 			Agent author = Agent.fromPylJson(json, msg.getPylJson());
@@ -2657,7 +2661,8 @@ public class ThreadMessageDispatcher {
 		return new AnswerTrace(agent, modelIdFor(activeTurn.turn), agent == null ? null : agentDefinitions.get(agent).version(),
 				instructions == null ? null : instructions.versions(agent),
 				activeTurn.skills == null ? Map.of() : activeTurn.skills.loaded(), activeTurn.recall.missed() ? true : null,
-				activeTurn.nothingSaved() ? true : null, activeTurn.nothingDrafted() ? true : null, webNotice(activeTurn), activeTurn.minutes).toPylJson(json);
+				activeTurn.nothingSaved() ? true : null, activeTurn.nothingDrafted() ? true : null, webNotice(activeTurn), activeTurn.minutes,
+				activeTurn.memory == null ? List.of() : activeTurn.memory.choices()).toPylJson(json);
 	}
 
 	/** 웹에서 찾아 달라고 부탁받은 답변이 찾지 못했거나 찾지 않았으면 화면에 알릴 값. 웹 도구가 없는 배포에서는 늘 null이다. */

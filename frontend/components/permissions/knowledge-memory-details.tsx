@@ -26,7 +26,7 @@ import {
 } from '@/lib/api/knowledge-memories';
 import type { DocumentGrade, Grade } from '@/lib/api/thread-documents';
 import { withoutDisguising } from '@/lib/chat/visible-text';
-import { markLabel, timeOf } from '@/lib/knowledge/documents';
+import { markLabels, timeOf } from '@/lib/knowledge/documents';
 import { cn } from '@/lib/utils';
 import { nodePath } from './knowledge-node-tree';
 import { messageOf } from './management-controls';
@@ -82,7 +82,7 @@ export function MemoryDetails({
                   <li key={each.id}>
                     <p>{withoutDisguising(each.fact)}</p>
                     <Small>
-                      {markLabel(each.agent)} · {each.nodeName} ·{' '}
+                      {markLabels(each.agents)} · {each.nodeName} ·{' '}
                       {timeOf(each.createdAt)}
                     </Small>
                   </li>
@@ -146,7 +146,7 @@ export function MemoryDetails({
                   >
                     {each.fact === null ? PURGED : withoutDisguising(each.fact)}
                     <Small>
-                      {STATUS_LABEL[statusOf(each)]}
+                      {STATUS_LABEL[statusOf(each)]} · {markLabels(each.agents)}
                       {(each.usable || each.expiresAt) &&
                         ` · ${timeOf(each.startsAt)}${each.endsAt ? ` ~ ${timeOf(each.endsAt)}` : '부터'}`}
                     </Small>
@@ -403,7 +403,7 @@ function Uses({ uses: { total, answers } }: { uses: MemoryUses }) {
   );
 }
 
-export const STATUS_LABEL: Record<MemoryStatus, string> = {
+const STATUS_LABEL: Record<MemoryStatus, string> = {
   CANDIDATE: '승인 대기',
   CONFIRMED: '확정',
   REPLACED: '다른 기억으로 대체됨',
@@ -419,6 +419,13 @@ export const statusOf = ({
 }: Pick<KnowledgeMemory, 'status' | 'expiresAt'>): MemoryStatus =>
   status === 'CANDIDATE' && expiresAt === null ? 'EXPIRED' : status;
 
+export const statusLabel = (
+  memory: Pick<KnowledgeMemory, 'status' | 'expiresAt' | 'share'>,
+): string =>
+  memory.share && memory.status === 'REPLACED'
+    ? '함께 쓰기로 함'
+    : STATUS_LABEL[statusOf(memory)];
+
 function describeEvent(
   { action, before, after }: MemoryEvent,
   nodes: readonly KnowledgeNode[],
@@ -427,6 +434,10 @@ function describeEvent(
   const moved =
     nodes.length > 0 && before?.nodeId && after?.nodeId
       ? `${nodePath(nodes, before.nodeId)} → ${nodePath(nodes, after.nodeId)}`
+      : '';
+  const agents =
+    before?.agents && after?.agents
+      ? `(${markLabels(before.agents)} → ${markLabels(after.agents)})`
       : '';
   switch (action) {
     case 'CREATED':
@@ -437,8 +448,9 @@ function describeEvent(
           : '저장함';
     case 'CONFIRMED':
       return [
-        '승인함',
+        after?.sharedWith ? '함께 쓰기를 승인함' : '승인함',
         after?.nodeId && (moved ? `조직을 바꿈(${moved})` : '조직을 바꿈'),
+        agents && `전문가를 합침${agents}`,
         after?.withoutReplacing && '이전 기억을 대체하지 않음',
       ]
         .filter(Boolean)
@@ -457,6 +469,8 @@ function describeEvent(
         : '다시 확정함';
     case 'NODE_MOVED':
       return moved ? `옮김(${moved})` : '옮김';
+    case 'AGENTS_CHANGED':
+      return `전문가를 바꿈${agents}`;
     case 'DELETED':
       return '문장을 완전히 삭제함';
     case 'OBJECTED':

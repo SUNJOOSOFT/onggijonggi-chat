@@ -11,6 +11,7 @@ import { authFetch } from './http';
 import {
   approveMemory,
   cancelMemory,
+  changeMemoryAgents,
   countMemories,
   listConfirmedMemories,
   listEndedMemories,
@@ -54,11 +55,13 @@ it('바꾸기는 보고 있던 상태와 요청 번호를 함께 보낸다', asy
     fact: null,
     nodeId: 'n2',
     withoutReplacing: true,
+    expectedAgents: ['fin'],
   });
   await rejectMemory('acme', 'm1', 'q', '이유');
   await replaceMemory('acme', 'm1', 'q', 'n1', '글', 'o1');
   await cancelMemory('acme', 'm1', 'q', 'n1', null);
   await moveMemory('acme', 'm1', 'q', 'n2', 'n1');
+  await changeMemoryAgents('acme', 'm1', 'q', ['fin'], ['fin', 'law']);
   await purgeMemory('acme', 'm1', 'q', 'CONFIRMED');
   await rejectObjection('acme', 'o1', 'q', '이유');
   expect(
@@ -71,7 +74,13 @@ it('바꾸기는 보고 있던 상태와 요청 번호를 함께 보낸다', asy
     [
       'POST',
       `${BASE}/m1/approve`,
-      { requestId: 'q', fact: null, nodeId: 'n2', withoutReplacing: true },
+      {
+        requestId: 'q',
+        fact: null,
+        nodeId: 'n2',
+        withoutReplacing: true,
+        expectedAgents: ['fin'],
+      },
     ],
     ['POST', `${BASE}/m1/reject`, { requestId: 'q', reason: '이유' }],
     [
@@ -88,6 +97,11 @@ it('바꾸기는 보고 있던 상태와 요청 번호를 함께 보낸다', asy
       'PUT',
       `${BASE}/m1/node`,
       { requestId: 'q', nodeId: 'n2', expectedNodeId: 'n1' },
+    ],
+    [
+      'PUT',
+      `${BASE}/m1/agents`,
+      { requestId: 'q', expectedAgents: ['fin'], agents: ['fin', 'law'] },
     ],
     [
       'POST',

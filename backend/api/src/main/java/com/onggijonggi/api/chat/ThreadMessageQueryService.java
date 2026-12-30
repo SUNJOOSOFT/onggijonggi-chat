@@ -144,8 +144,17 @@ public class ThreadMessageQueryService implements SpeakerNames {
 		return ascending;
 	}
 
-	/** 답변마다 저장한 기억(이슈 #541)과 만든 스킬 초안(이슈 #540). */
-	private record Saved(Map<UUID, List<MemoryView>> memories, Map<UUID, SkillDraftView> drafts) {
+	/** 답변마다 저장한 기억(이슈 #541), 비슷한 기억을 두고 고를 것(이슈 #617), 만든 스킬 초안(이슈 #540). */
+	private record Saved(Map<UUID, List<MemoryView>> memories, Map<UUID, List<MemoryChoiceView>> choices, Map<UUID, SkillDraftView> drafts) {
+	}
+
+	private Map<UUID, List<MemoryChoiceView>> choices(List<Msg> messages, String requesterSubject) {
+		Map<UUID, List<MemoryChoice>> offered = new HashMap<>();
+		for (Msg msg : messages) {
+			List<MemoryChoice> choices = msg.getAthKind() == AthKind.AGENT ? AnswerTrace.memoryChoices(objectMapper, msg.getPylJson()) : List.of();
+			if (!choices.isEmpty()) offered.put(msg.getId(), choices);
+		}
+		return offered.isEmpty() ? Map.of() : memories.choices(offered, requesterSubject);
 	}
 
 	/**
@@ -162,7 +171,7 @@ public class ThreadMessageQueryService implements SpeakerNames {
 				.zipWith(Mono.fromCallable(() -> askedByAnswer(messages)))
 				.zipWith(Mono.fromCallable(() -> {
 					List<UUID> answers = messages.stream().filter(msg -> msg.getAthKind() == AthKind.AGENT).map(Msg::getId).toList();
-					return new Saved(memories.byAnswer(answers, requesterSubject), skills.draftsByAnswer(answers));
+					return new Saved(memories.byAnswer(answers, requesterSubject), choices(messages, requesterSubject), skills.draftsByAnswer(answers));
 				}))
 				.subscribeOn(Schedulers.boundedElastic())
 				.flatMap(lookups -> {
@@ -196,7 +205,7 @@ public class ThreadMessageQueryService implements SpeakerNames {
 													&& requesterSubject.equals(subjectOf(msg, subjectByThrMbrId)),
 											askedByAnswer.get(msg.getId()),
 											saved.memories().getOrDefault(msg.getId(), List.of()), saved.drafts().get(msg.getId()),
-											objectMapper))
+											saved.choices().getOrDefault(msg.getId(), List.of()), objectMapper))
 									.toList());
 				});
 	}

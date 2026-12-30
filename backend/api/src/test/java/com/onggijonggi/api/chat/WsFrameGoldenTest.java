@@ -73,14 +73,17 @@ class WsFrameGoldenTest {
 						Citation.conversation("10/16 14:03 황정민 대리", "대화 발췌", ORIGIN_MSG_ID),
 						Citation.knowledge(UUID.fromString("99999999-9999-4999-8999-999999999999"), "예산 편성 규정", "서류철 발췌", 0.82,
 								"99999999-9999-4999-8999-999999999999:4:0", "page=4", "재무팀", 3, Grade.INTERNAL),
-						Citation.memory(new MemoryRecall.Memory(FILE_ID, "품의 기준은 500만 원이다", "fin", "재무팀", LocalDate.of(2026, 7, 2), null, 0.74, Grade.SECRET))),
+						Citation.memory(new MemoryRecall.Memory(FILE_ID, "품의 기준은 500만 원이다", List.of("fin", "law"), "재무팀", LocalDate.of(2026, 7, 2), null, 0.74, Grade.SECRET))),
 				false,
 				// offset·mine은 이슈 #413 — 이 조각이 답변의 12번째 글자부터이고, 받는 사람이 요청자다. content(전체 내용)는
 				// 끝 프레임·들어올 때 프레임에만 실려 조각에서는 null이다. 요청자 subject는 직렬화하지 않아 샘플에서 비운다.
 				ChatAnswerStatus.STREAMING, GroundingNotice.NO_EVIDENCE, Agent.FIN, 12, null, true, null, MSG_ID, CREATED_AT,
 				// 실제로는 끝 프레임과 방에 들어올 때 받는 프레임에만 실린다(이슈 #541).
-				List.of(new MemoryView(FILE_ID, "fin", "재무팀", "품의 기준은 500만 원이다", "CONFIRMED", true, true)), false,
-				new SkillDraftView(FILE_ID, "acme", "품의 확인", true), false));
+				List.of(new MemoryView(FILE_ID, List.of("fin", "law"), "재무팀", "품의 기준은 500만 원이다", "CONFIRMED", true, true, false)), false,
+				new SkillDraftView(FILE_ID, "acme", "품의 확인", true), false, null, false, false,
+				// 실제로는 끝 프레임에만 실린다(이슈 #617).
+				List.of(new MemoryChoiceView(1, "교육비 한도는 60만 원이다", List.of("law"), LocalDate.of(2026, 7, 1), List.of(new MemoryChoiceView.Memory(FILE_ID, "교육비 한도는 50만 원이다",
+						List.of("fin"), LocalDate.of(2026, 7, 2), null, List.of("fin", "law"))), false, true))));
 		samples.put("chat.message", new ChatMessageFrame(THREAD_ID, MSG_ID, CLIENT_MSG_ID, TURN_ID, 3L,
 				participant.subject(), participant.displayName(), "@AI 요약해줘",
 				List.of(new MsgFileView(FILE_ID, "보고서.pdf")), true, CREATED_AT, new HandoffRef(ORIGIN_MSG_ID, Agent.FIN)));

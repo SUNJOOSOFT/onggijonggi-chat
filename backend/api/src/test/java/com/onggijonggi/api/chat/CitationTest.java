@@ -94,12 +94,31 @@ class CitationTest {
 	/** 저장된 기억(이슈 #541)은 방 문서로 읽히지 않게 docId를 비우고, 저장했다 읽어도 같다. */
 	@Test
 	void aMemoryKeepsWhatItSaidThenAndIsNotADocument() {
-		var memory = new MemoryRecall.Memory(UUID.randomUUID(), "품의 기준은 500만 원이다", "fin", "재무팀", LocalDate.of(2026, 7, 2), null, 0.7, Grade.SECRET);
+		var memory = new MemoryRecall.Memory(UUID.randomUUID(), "품의 기준은 500만 원이다", List.of("fin"), "재무팀", LocalDate.of(2026, 7, 2), null, 0.7, Grade.SECRET);
 		Citation cited = Citation.memory(memory);
 
 		assertThat(Citation.fromSrcJson(objectMapper, objectMapper.writeValueAsString(List.of(cited)))).containsExactly(cited);
 		assertThat(cited).extracting(Citation::kind, Citation::docId, Citation::chunkId, Citation::snippet, Citation::agent, Citation::node, Citation::savedOn)
 				.containsExactly("MEMORY", null, memory.id().toString(), "품의 기준은 500만 원이다", "fin", "재무팀", "2026-07-02");
 		assertThat(SeenGrade.of(objectMapper, null, objectMapper.writeValueAsString(List.of(cited)))).isEqualTo(SeenGrade.NONE);
+	}
+
+	/** 여럿이 쓰는 기억은 모두 남기고, 옛 앱이 읽는 칸에는 첫 사람을 적는다(이슈 #617). */
+	@Test
+	void aMemoryCitationKeepsEveryExpertAndTheFirstForOlderApps() {
+		Citation cited = Citation.memory(new MemoryRecall.Memory(UUID.randomUUID(), "품의 기준은 500만 원이다", List.of("fin", "law"), "재무팀",
+				LocalDate.of(2026, 7, 2), null, 0.7, Grade.NORMAL));
+
+		assertThat(cited.agents()).containsExactly("fin", "law");
+		assertThat(cited.agent()).isEqualTo("fin");
+		assertThat(Citation.fromSrcJson(objectMapper, objectMapper.writeValueAsString(List.of(cited)))).containsExactly(cited);
+	}
+
+	@Test
+	void aPastMemoryCitationWithOneExpertStillOpens() {
+		String past = "[{\"kind\":\"MEMORY\",\"title\":\"기억\",\"snippet\":\"발췌\",\"score\":0.7,\"agent\":\"law\",\"savedOn\":\"2026-07-02\"}]";
+		assertThat(Citation.fromSrcJson(objectMapper, past)).singleElement().satisfies(cited -> assertThat(cited.agents()).containsExactly("law"));
+		assertThat(Citation.fromSrcJson(objectMapper, "[{\"title\":\"규정.pdf\",\"snippet\":\"발췌\",\"score\":0.9}]")).singleElement()
+				.satisfies(cited -> assertThat(cited.agents()).isNull());
 	}
 }

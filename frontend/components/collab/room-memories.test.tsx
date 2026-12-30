@@ -22,6 +22,7 @@ import { RoomMemoriesButton } from './room-memories';
 const api = vi.hoisted(() => ({
   fetchRoomMemories: vi.fn(),
   fetchMemorySource: vi.fn(),
+  changeThreadMemoryAgents: vi.fn(),
   correctThreadMemory: vi.fn(),
   objectToThreadMemory: vi.fn(),
 }));
@@ -30,7 +31,7 @@ vi.mock('@/lib/api/thread-memories', () => api);
 const memory = (change: Partial<RoomMemory> = {}): RoomMemory => ({
   id: 'mem-1',
   nodeId: 'fin-node',
-  agent: 'fin',
+  agents: ['fin'],
   nodeName: '재무팀',
   fact: '품의 기준은 300만 원이다',
   savedOn: '2026-12-01',
@@ -79,10 +80,14 @@ afterEach(cleanup);
 it('기억의 범위와 적용 기간을 보이고, 바꿀 수 없거나 이미 알린 것에는 버튼이 없다', async () => {
   has({
     memories: [
-      memory({ startsOn: '2027-01-01', objected: true }),
+      memory({
+        agents: ['fin', 'law'],
+        startsOn: '2027-01-01',
+        objected: true,
+      }),
       memory({
         id: 'mem-2',
-        agent: 'common',
+        agents: ['common'],
         fact: '옛 기준',
         endsOn: '2027-01-01',
         action: null,
@@ -92,7 +97,7 @@ it('기억의 범위와 적용 기간을 보이고, 바꿀 수 없거나 이미 
   await open();
   const [first, second] = texts('쓰이는 기억');
   expect(first).toContain(
-    'FIN · 재무팀 · 저장일 2026-12-01 · 2027-01-01부터 적용',
+    'FIN · LAW · 재무팀 · 저장일 2026-12-01 · 2027-01-01부터 적용',
   );
   expect(first).toContain('처리를 기다리고 있어요');
   expect(second).toContain('공통 · 재무팀');
@@ -172,11 +177,13 @@ it('기억을 남길 수 없는 방에서는 저장된다고 하지 않는다', 
 
 it('내가 남긴 요청과 이의 요청의 결과와 관리자의 답을 보인다', async () => {
   const request = {
-    agent: 'fin',
+    agents: memory().agents,
     nodeName: '재무팀',
     reason: null,
     savedOn: '2026-12-01',
     expiresOn: null,
+    replaces: false,
+    share: false,
   };
   const objection = { proposed: null, savedOn: '2026-12-02', answer: null };
   has({
@@ -229,6 +236,41 @@ it('내가 남긴 요청과 이의 요청의 결과와 관리자의 답을 보�
   expect(objections[1]).toContain('받아들여지지 않았어요 ·');
   expect(objections[2]).toContain('받아들여졌어요 ·');
   expect(objections[2]).toContain('내가 적은 글은 완전히 삭제됐어요');
+});
+
+it('함께 쓰기를 요청한 것은 함께 쓰는지로 보인다(이슈 #617)', async () => {
+  const request = {
+    agents: ['law'] as RoomMemory['agents'],
+    nodeName: '재무팀',
+    fact: '품의 기준은 300만 원이다',
+    reason: null,
+    savedOn: '2026-12-01',
+    expiresOn: null,
+    replaces: false,
+    share: true,
+  };
+  has({
+    requests: [
+      {
+        ...request,
+        id: 'r1',
+        status: 'CANDIDATE',
+        expiresOn: '2026-12-31',
+      },
+      { ...request, id: 'r2', status: 'CONFIRMED' },
+      { ...request, id: 'r3', status: 'REJECTED', reason: '맞지 않습니다' },
+      { ...request, id: 'r4', status: 'EXPIRED', agents: ['common'] },
+    ],
+  });
+  await open();
+  const requests = texts('내가 저장을 요청한 기억');
+  expect(requests[0]).toContain(
+    'LAW도 함께 쓰게 해 달라고 요청했어요. 관리자 확인이 필요해요 · 2026-12-31까지',
+  );
+  expect(requests[1]).toContain('LAW도 함께 쓰기로 했어요');
+  expect(requests[2]).toContain('함께 쓰기가 승인되지 않았어요');
+  expect(requests[2]).toContain('관리자의 답: 맞지 않습니다');
+  expect(requests[3]).toContain('함께 쓰기 승인 기간이 지났어요');
 });
 
 it('권한이 없으면 이유를 적어 이의 요청을 남기고 목록을 다시 읽는다', async () => {
@@ -320,6 +362,93 @@ it('실패하면 창과 이유를 두고 목록을 다시 읽으며, 같은 내�
   await screen.findByText('이 기억을 더 쓰지 않아요.');
   const [first, second] = api.correctThreadMemory.mock.calls;
   expect(second[2]).toBe(first[2]);
+});
+
+it('조직의 관리자는 쓰이는 기억의 전문가를 바꾼다', async () => {
+  has({
+    memories: [
+      memory({ action: 'WITHDRAW' }),
+      memory({ id: 'mem-2', fact: '남의 조직 기억' }),
+    ],
+  });
+  await open();
+  fireEvent.click(button(/^전문가 바꾸기/));
+  expect(button('바꾸기').disabled).toBe(true);
+  fireEvent.click(screen.getByLabelText('LAW'));
+  fireEvent.click(button('바꾸기'));
+  await screen.findByText('전문가를 바꿨어요. 다음 답변부터 쓰입니다.');
+  expect(api.changeThreadMemoryAgents).toHaveBeenCalledWith(
+    'room-1',
+    'mem-1',
+    expect.any(String),
+    ['fin'],
+    ['fin', 'law'],
+  );
+  expect(api.fetchRoomMemories).toHaveBeenCalledTimes(2);
+});
+
+it('승인을 기다리는 내 요청의 전문가를 바꾸고, 거절되면 지금 전문가를 보이고 새로 보낸다', async () => {
+  const request = {
+    id: 'r1',
+    agents: ['fin' as const],
+    nodeName: '재무팀',
+    fact: '하나',
+    status: 'CANDIDATE',
+    reason: null,
+    savedOn: '2026-12-01',
+    expiresOn: '2026-12-31',
+    replaces: true,
+    share: false,
+  };
+  has({
+    requests: [
+      request,
+      { ...request, id: 'r2', fact: '둘', status: 'CONFIRMED' },
+    ],
+  });
+  api.changeThreadMemoryAgents.mockRejectedValueOnce(new Error('이미 바뀜'));
+  await open();
+  fireEvent.click(button(/^전문가 바꾸기/));
+  screen.getByText('지금 전문가');
+  screen.getByText(/이전 기억을 쓰던 전문가는 그대로 함께/);
+  fireEvent.click(screen.getByLabelText('공통'));
+  screen.getByText(/공통으로 하면 모든 전문가가/);
+  has({ requests: [{ ...request, agents: ['sol'] }] });
+  fireEvent.click(button('바꾸기'));
+  await screen.findByText('이미 바뀜');
+  await waitFor(() =>
+    expect(screen.getAllByText('SOL').length).toBeGreaterThan(1),
+  );
+  fireEvent.click(button('바꾸기'));
+  await screen.findByText('전문가를 바꿨어요. 관리자가 승인하면 쓰입니다.');
+  const [first, second] = api.changeThreadMemoryAgents.mock.calls;
+  expect(first.slice(3)).toEqual([['fin'], ['common']]);
+  expect(second.slice(3)).toEqual([['sol'], ['common']]);
+  expect(second[2]).not.toBe(first[2]);
+});
+
+it('함께 쓰기 요청의 전문가는 지금 전문가가 아니라 더할 전문가로 보인다', async () => {
+  has({
+    requests: [
+      {
+        id: 'r1',
+        agents: ['law'],
+        nodeName: '재무팀',
+        fact: '하나',
+        status: 'CANDIDATE',
+        reason: null,
+        savedOn: '2026-12-01',
+        expiresOn: '2026-12-31',
+        replaces: false,
+        share: true,
+      },
+    ],
+  });
+  await open();
+  fireEvent.click(button(/^전문가 바꾸기/));
+  screen.getByText('더할 전문가');
+  expect(screen.queryByText('지금 전문가')).toBeNull();
+  screen.getByText('지금 이 기억을 쓰는 전문가는 그대로 함께 씁니다.');
 });
 
 it('누가 남겼는지는 누를 때 묻고, 목록을 못 읽으면 다시 조회할 수 있다', async () => {

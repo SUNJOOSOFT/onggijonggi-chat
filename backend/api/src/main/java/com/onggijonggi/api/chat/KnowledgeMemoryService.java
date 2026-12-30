@@ -53,15 +53,15 @@ public class KnowledgeMemoryService {
 	private static final String LIVE = ThreadMemoryService.LIVE;
 	private static final String WAITING = ThreadMemoryService.WAITING;
 	private static final String OBJECTED = "exists (select 1 from knw_mem_obj o where o.mem_id = m.id and o.status = 'OPEN')";
-	private static final String PREVIOUS_LIVE = LIVE.replace("m.", "p.");
+	private static final String PREVIOUS_LIVE = ThreadMemoryService.PREVIOUS_LIVE;
 	/** 기억과 그 노드·이전 기억·쓰인 수. 뒤에 조건과 순서를 잇는다. */
 	private static final String ITEM = "select m.*, n.name as node_name, n.status = 'ACTIVE' as node_active, " + WAITING
-			+ " as waiting, " + ThreadMemoryService.USABLE + " as usable, m.exp_at <= now() + interval '7 days' as expiring, p.fact as previous_fact, case when "
+			+ " as waiting, " + ThreadMemoryService.USABLE + " as usable, m.exp_at <= now() + interval '7 days' as expiring, p.fact as previous_fact, p.agn as previous_agents, case when "
 			+ PREVIOUS_LIVE + " then p.wrk_node_id end as previous_node_id, " + LIVE
-			+ " and p.wrk_node_id = m.wrk_node_id and p.status = 'REPLACED' and p.fact is not null as revives,"
+			+ " and p.wrk_node_id = m.wrk_node_id and p.status = 'REPLACED' and p.fact is not null as revives, " + ThreadMemoryService.SHARE + " as share,"
 			+ " used.total as uses, used.last_at from knw_mem m join wrk_node n on n.id = m.wrk_node_id left join knw_mem p on p.id = m.prv_id"
 			+ " cross join lateral (select count(*) as total, max(created_at) as last_at from knw_mem_use where mem_id = m.id) used where m.tnn_id = ? and ";
-	private static final List<String> EVENT_VALUES = List.of("status", "nodeId", "replaces", "withoutReplacing", "grade",
+	private static final List<String> EVENT_VALUES = List.of("status", "nodeId", "replaces", "withoutReplacing", "grade", "agents", "sharedWith",
 			KnowledgeRevert.REVERTED_SEQ);
 	private static final String NEWEST = " order by m.created_at desc, m.id desc";
 
@@ -275,20 +275,21 @@ public class KnowledgeMemoryService {
 		return new KnowledgeMemoriesView.Uses(jdbc.queryForObject("select count(*) from knw_mem_use where mem_id = ?", Integer.class, id), answers);
 	}
 
-	/** 대체로 이어진 기억과, 이 기억의 변경 기록. 승인되지 않은 후보는 이어진 것으로 보지 않는다. */
+	/** 대체로 이어진 기억과, 이 기억의 변경 기록. 승인되지 않은 후보와 함께 쓰기 요청은 이어진 것으로 보지 않는다. */
 	KnowledgeMemoriesView.History history(String tenantKey, UUID id) {
 		UUID tenant = tenant(tenantKey);
 		requireMemory(tenant, id);
 		List<KnowledgeMemoriesView.Version> lineage = jdbc.query("""
 				with recursive earlier as (
-					select id, prv_id from knw_mem where id = ?
+					select m.id, case when not %s then m.prv_id end as prv_id from knw_mem m where m.id = ?
 					union all select p.id, p.prv_id from knw_mem p join earlier e on p.id = e.prv_id
 				), later as (
 					select id from knw_mem where id = ?
-					union all select s.id from knw_mem s join later l on s.prv_id = l.id where s.apv_at is not null
+					union all select s.id from knw_mem s join later l on s.prv_id = l.id where s.apv_at is not null and not %s
 				) select m.*, %s as usable, %s as waiting from knw_mem m where m.id in (select id from earlier union select id from later)
-				order by m.created_at, m.id""".formatted(ThreadMemoryService.USABLE, WAITING),
-				(rs, row) -> new KnowledgeMemoriesView.Version(rs.getObject("id", UUID.class), rs.getString("fact"), rs.getString("status"),
+				order by m.created_at, m.id""".formatted(ThreadMemoryService.SHARED, ThreadMemoryService.SHARED.replace("m.", "s."),
+						ThreadMemoryService.USABLE, WAITING),
+				(rs, row) -> new KnowledgeMemoriesView.Version(rs.getObject("id", UUID.class), KnowledgeDocumentService.agents(rs), rs.getString("fact"), rs.getString("status"),
 						rs.getBoolean("usable"), instant(rs, "vld_from"), instant(rs, "vld_unt"),
 						rs.getBoolean("waiting") ? instant(rs, "exp_at") : null), id, id);
 		List<KnowledgeDocumentView.Event> events = jdbc.query("select " + KnowledgeAuditEntry.COLUMNS
@@ -314,12 +315,17 @@ public class KnowledgeMemoryService {
 
 	private List<KnowledgeMemoriesView.Item> items(String where, Object... args) {
 		return jdbc.query(ITEM + where, (rs, row) -> new KnowledgeMemoriesView.Item(rs.getObject("id", UUID.class), rs.getObject("wrk_node_id", UUID.class),
-				rs.getString("node_name"), rs.getBoolean("node_active"), ((String[]) rs.getArray("agn").getArray())[0], rs.getString("fact"),
+				rs.getString("node_name"), rs.getBoolean("node_active"), KnowledgeDocumentService.agents(rs), rs.getString("fact"),
 				rs.getString("status"), rs.getBoolean("usable"), rs.getString("rsn"), rs.getObject("user_id", UUID.class), null, instant(rs, "created_at"), instant(rs, "apv_at"),
 				instant(rs, "vld_from"), instant(rs, "vld_unt"), rs.getBoolean("waiting") ? instant(rs, "exp_at") : null,
 				rs.getBoolean("waiting") && rs.getBoolean("expiring"), rs.getObject("prv_id") != null, rs.getString("previous_fact"),
-				rs.getObject("previous_node_id", UUID.class), rs.getBoolean("revives"),
+				rs.getObject("previous_node_id", UUID.class), together(rs), rs.getBoolean("share"), rs.getBoolean("revives"),
 				rs.getInt("uses"), instant(rs, "last_at"), rs.getString("grd") == null ? null : Grade.valueOf(rs.getString("grd"))), args);
+	}
+
+	private static List<String> together(ResultSet rs) throws SQLException {
+		return rs.getArray("previous_agents") == null ? null : ThreadMemoryService.together(List.of((String[]) rs.getArray("previous_agents").getArray()),
+				KnowledgeDocumentService.agents(rs));
 	}
 
 	/** 다른 회사의 것이거나 완전 삭제됐으면 404다. */

@@ -8,6 +8,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.verify;
@@ -19,6 +20,7 @@ import com.onggijonggi.api.authz.RbacPolicyRefresh;
 import com.onggijonggi.api.authz.RbacStateConflictException;
 import com.onggijonggi.api.authz.WorkspaceAuthorizer;
 import com.onggijonggi.api.authz.WorkspaceManagementService;
+import com.onggijonggi.api.chat.ThreadMemoryService.Choice;
 import com.onggijonggi.api.rag.MemorySearcher;
 import com.onggijonggi.api.rag.RagUnavailableException;
 import com.onggijonggi.common.authz.Tenant;
@@ -50,6 +52,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
@@ -59,6 +62,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -153,7 +157,7 @@ class ThreadMemoryPostgresTest {
 		MemoryView confirmed = save(manager, Agent.FIN, LIMIT_500).saved();
 		MemoryView candidate = save(member, Agent.FIN, "출장비는 월말에 정산한다").saved();
 
-		assertThat(confirmed).isEqualTo(new MemoryView(confirmed.id(), "fin", "재무팀", LIMIT_500, "CONFIRMED", false, true));
+		assertThat(confirmed).isEqualTo(new MemoryView(confirmed.id(), List.of("fin"), "재무팀", LIMIT_500, "CONFIRMED", false, true, false));
 		assertThat(row(confirmed.id())).containsEntry("apv_user_id", manager.userId()).containsEntry("user_id", manager.userId())
 				.containsEntry("call_agn", "fin").containsEntry("exp_at", null).containsEntry("idx_status", "NONE");
 		assertThat(candidate.status()).isEqualTo("CANDIDATE");
@@ -163,10 +167,10 @@ class ThreadMemoryPostgresTest {
 	}
 
 	@Test void theMarkIsTheCalledAgentUnlessCommonWasAskedAndPlainAiIsAlwaysCommon() {
-		assertThat(save(manager, Agent.LAW, "하나").saved().agent()).isEqualTo("law");
-		assertThat(service.save(command(manager, Agent.LAW, "둘", true, null, null, false)).saved().agent()).isEqualTo("common");
+		assertThat(save(manager, Agent.LAW, "하나").saved().agents()).containsExactly("law");
+		assertThat(service.save(command(manager, Agent.LAW, "둘", true, null, null, false)).saved().agents()).containsExactly("common");
 		MemoryView plain = save(manager, null, "셋").saved();
-		assertThat(plain.agent()).isEqualTo("common");
+		assertThat(plain.agents()).containsExactly("common");
 		assertThat(row(plain.id())).containsEntry("call_agn", null);
 	}
 
@@ -292,7 +296,7 @@ class ThreadMemoryPostgresTest {
 		var outcome = save(manager, Agent.FIN, LIMIT_500);
 
 		assertThat(outcome.saved()).isNull();
-		assertThat(outcome.similar()).containsExactly(new ThreadMemoryService.Similar(old, LIMIT_300, LocalDate.now(ZoneId.of("Asia/Seoul")), false, Grade.NORMAL));
+		assertThat(outcome.similar()).containsExactly(new ThreadMemoryService.Similar(old, LIMIT_300, LocalDate.now(ZoneId.of("Asia/Seoul")), null, false, Grade.NORMAL, List.of("fin"), false));
 		assertThat(memories()).isEqualTo(1);
 		assertThat(service.save(command(manager, Agent.FIN, LIMIT_500, false, null, null, true)).saved()).as("따로 남기기").isNotNull();
 	}
@@ -316,18 +320,61 @@ class ThreadMemoryPostgresTest {
 		assertThat(jdbc.queryForObject("select status from knw_mem where id = ?", String.class, old)).isEqualTo("REPLACED");
 	}
 
-	/** 다른 표시·다른 노드·끝난 기억은 비교하지 않는다. 비교할 것이 없으면 색인을 부르지 않는다. */
-	@Test void onlyLiveMemoriesOfTheSameNodeAndMarkAreCompared() {
-		indexed(save(manager, Agent.LAW, LIMIT_300).saved().id());
+	/** 다른 노드·끝난 기억은 비교하지 않는다. 비교할 것이 없으면 색인을 부르지 않는다. 확정된 기억은 누가 쓰든 비교하고, 다른 전문가의 대기 중 후보는 비교하지 않는다. */
+	@Test void liveMemoriesOfTheSameNodeAreComparedWhoeverUsesThem() {
 		UUID cancelled = indexed(save(manager, Agent.FIN, LIMIT_300).saved().id());
 		service.cancel(room, cancelled, UUID.randomUUID(), manager, "CONFIRMED");
 		UUID here = room;
 		room = room(node("다른 팀"));
 		indexed(save(manager, Agent.FIN, LIMIT_300).saved().id());
 		room = here;
+		save(member, Agent.LAW, LIMIT_300);
 
-		assertThat(save(manager, Agent.FIN, LIMIT_300).saved()).isNotNull();
+		UUID saved = save(manager, Agent.FIN, LIMIT_300).saved().id();
 		verify(searcher, never()).similar(any(), any(), any());
+
+		assertThat(save(manager, Agent.SOL, LIMIT_300).similar()).extracting(ThreadMemoryService.Similar::id).containsExactly(saved);
+	}
+
+	/** 다른 전문가의 것은 걸리되 숨긴다고 표시한다. 공통과 부른 전문가의 것은 모델이 원래 읽는다. 같은 부탁이 이미 승인을 기다리면 다시 고르게 하지 않는다. */
+	@Test void aSimilarMemoryOfAnotherExpertIsFoundAndHidden() {
+		UUID law = indexed(sharedBy(save(manager, Agent.LAW, LIMIT_300).saved().id(), "sol", "law"));
+		UUID common = indexed(save(manager, null, "품의 기준은 400만 원이다").saved().id());
+		when(searcher.similar(any(), any(), eq(LIMIT_500))).thenReturn(List.of(law, common));
+
+		var outcome = save(manager, Agent.FIN, LIMIT_500);
+		assertThat(outcome.saved()).isNull();
+		assertThat(outcome.similar()).extracting(ThreadMemoryService.Similar::id, ThreadMemoryService.Similar::hidden, ThreadMemoryService.Similar::agents)
+				.containsExactly(tuple(law, true, List.of("sol", "law")), tuple(common, false, List.of("common")));
+		assertThat(save(manager, null, LIMIT_500).similar()).as("@AI는 공통만 읽는다").extracting(ThreadMemoryService.Similar::hidden).containsExactly(true, false);
+
+		UUID waiting = service.save(command(member, Agent.FIN, LIMIT_500, false, null, null, true)).saved().id();
+		assertThat(save(manager, Agent.FIN, LIMIT_500).similar()).extracting(ThreadMemoryService.Similar::id).containsExactly(common, waiting);
+	}
+
+	/** 색인은 가까운 몇 개만 준다. 다른 전문가의 기억이 아무리 가까워도 부른 전문가의 것은 따로 찾는다. */
+	@Test void memoriesOfOthersDoNotPushOutTheExpertsOwn() {
+		UUID own = indexed(save(manager, Agent.FIN, LIMIT_300).saved().id());
+		UUID others = savedAt(finance, Agent.LAW, "품의 기준은 400만 원이다");
+		when(searcher.similar(any(), any(), eq(LIMIT_500))).thenAnswer(call -> {
+			List<UUID> asked = List.copyOf(call.<Collection<UUID>>getArgument(1));
+			return asked.contains(others) ? List.of(others) : asked;
+		});
+		assertThat(save(manager, Agent.FIN, LIMIT_500).similar()).extracting(ThreadMemoryService.Similar::id).containsExactly(own, others);
+	}
+
+	/** 화면에만 보인 것은 말로 바꾸지 못한다. 함께 걸린 공통 기억이 볼 수 있는 것 가운데 하나뿐이어도, 답변이 그 문장을 말한 적이 없으면 먼저 묻는다. */
+	@Test void replacingByWordAfterACardNeverTakesAMemoryTheAnswerDidNotName() {
+		UUID law = savedAt(finance, Agent.LAW, LIMIT_300);
+		UUID shared = savedAt(finance, null, "품의 기준은 400만 원이다");
+		when(searcher.similar(any(), any(), eq(LIMIT_500))).thenReturn(List.of(law, shared));
+
+		var outcome = service.save(new ThreadMemoryService.Save(room, manager, UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), Agent.FIN, false,
+				LIMIT_500, null, "아까 그 기억", false, law::equals, () -> false, SeenGrade.NONE));
+
+		assertThat(outcome.saved()).isNull();
+		assertThat(outcome.similar()).extracting(ThreadMemoryService.Similar::id, ThreadMemoryService.Similar::hidden).containsExactly(tuple(shared, false));
+		for (UUID memory : List.of(law, shared)) assertThat(row(memory)).containsEntry("status", "CONFIRMED");
 	}
 
 	/** 색인이 아직 따라오지 않아도 같은 문장은 DB에서 걸린다. 대기 중인 후보도 본다. */
@@ -350,7 +397,7 @@ class ThreadMemoryPostgresTest {
 			assertThat(outcome.saved()).isNotNull();
 			assertThat(outcome.similarityChecked()).isFalse();
 		});
-		assertThat(save(manager, Agent.LAW, LIMIT_500).similarityChecked()).as("비교하지 않는 표시는 보지 않는다").isTrue();
+		assertThat(save(manager, Agent.LAW, "회의비는 월초에 낸다").similarityChecked()).as("다른 전문가의 기억도 비교하므로 센다").isFalse();
 		indexed(missing);
 		assertThat(save(manager, Agent.FIN, "둘").similarityChecked()).isTrue();
 		jdbc.update("update knw_mem set emb_mdl = 'old-model' where id = ?", missing);
@@ -450,6 +497,20 @@ class ThreadMemoryPostgresTest {
 		assertThat(replace(manager, LIMIT_500, shared.toString()).saved()).as("공통은 모든 전문가가 본다").isNotNull();
 	}
 
+	@Test void replacingACommonMemoryWithAnExpertStaysCommon() {
+		UUID old = save(manager, null, LIMIT_300).saved().id();
+		assertThat(replace(manager, LIMIT_500, old.toString()).saved().agents()).containsExactly("common");
+	}
+
+	@Test void replacingAMemoryOfTwoExpertsKeepsTheOther() {
+		UUID old = sharedBy(save(manager, Agent.FIN, LIMIT_300).saved().id(), "fin", "law");
+		UUID next = replace(manager, LIMIT_500, old.toString()).saved().id();
+
+		assertThat(agents(next)).containsExactly("fin", "law");
+		indexed(next);
+		assertThat(candidates(Agent.LAW)).as("LAW도 새 글을 쓴다").containsExactly(next);
+	}
+
 	@Test void aCandidateReplacesOnlyWhenItIsConfirmed() {
 		UUID old = save(manager, Agent.FIN, LIMIT_300).saved().id();
 		UUID candidate = replace(member, LIMIT_500, old.toString()).saved().id();
@@ -501,6 +562,57 @@ class ThreadMemoryPostgresTest {
 		assertThat(row(mine)).containsEntry("status", "CANCELLED");
 		assertThat(audits(mine)).extracting(audit -> audit.get("evt_kind")).containsExactly("CREATED", "CANCELLED");
 		conflict(() -> service.cancel(room, mine, UUID.randomUUID(), member, "CANDIDATE"));
+	}
+
+	// ------------------------------------------------------------------ 전문가 바꾸기
+
+	@Test void onlyManagersChangeTheExpertsOfAConfirmedMemory() {
+		UUID memory = save(manager, Agent.FIN, LIMIT_500).saved().id();
+		status(HttpStatus.FORBIDDEN, () -> change(member, memory, "fin", "law"));
+		status(HttpStatus.NOT_FOUND, () -> change(actor(), memory, "fin", "law"));
+
+		change(manager, memory, "fin", "law");
+		assertThat(agents(memory)).containsExactly("law");
+
+		// 이 방에서 쓰이는 기억이면 어느 방에서 저장했든 바꾼다.
+		UUID here = room;
+		room = room(finance);
+		change(manager, memory, "law", "common");
+		room = room(node("다른 팀"));
+		status(HttpStatus.NOT_FOUND, () -> change(manager, memory, "common", "fin"));
+		room = here;
+		assertThat(agents(memory)).containsExactly("common");
+	}
+
+	@Test void theSaverChangesTheExpertsOnlyWhileWaiting() {
+		UUID memory = save(member, Agent.FIN, LIMIT_500).saved().id();
+		change(member, memory, "fin", "sol");
+		assertThat(agents(memory)).containsExactly("sol");
+		assertThat(row(memory)).as("바꿔도 승인을 기다린다").containsEntry("status", "CANDIDATE");
+
+		service.confirm(tenant, memory, UUID.randomUUID(), manager, ThreadMemoryService.Approval.AS_IS);
+		status(HttpStatus.FORBIDDEN, () -> change(member, memory, "sol", "fin"));
+		// 다른 조직으로 옮겨져 이 방에서 쓰이지 않는 기억은 저장한 사람이라도 바꾸지 못한다.
+		service.move(tenant, memory, UUID.randomUUID(), manager, finance, node("다른 팀"));
+		status(HttpStatus.NOT_FOUND, () -> change(member, memory, "sol", "fin"));
+		assertThat(agents(memory)).containsExactly("sol");
+	}
+
+	@Test void aManagerChangesTheExpertsOfAnotherPersonsRequestInItsRoom() {
+		UUID memory = save(member, Agent.FIN, LIMIT_500).saved().id();
+		change(manager, memory, "fin", "law");
+		assertThat(agents(memory)).containsExactly("law");
+		assertThat(row(memory)).containsEntry("status", "CANDIDATE").containsEntry("user_id", member.userId());
+	}
+
+	/** 관리 권한이 없는 참여자와 다른 방에는 있는지도 알리지 않는다. */
+	@Test void anotherPersonsRequestIsNotRevealed() {
+		UUID memory = save(member, Agent.FIN, LIMIT_500).saved().id();
+		CurrentActor other = join(actor());
+		status(HttpStatus.NOT_FOUND, () -> change(other, memory, "fin", "law"));
+		room = room(finance);
+		for (CurrentActor actor : List.of(member, manager)) status(HttpStatus.NOT_FOUND, () -> change(actor, memory, "fin", "law"));
+		assertThat(agents(memory)).containsExactly("fin");
 	}
 
 	@Test void aMemoryOfAnotherRoomIsNotFound() {
@@ -586,7 +698,7 @@ class ThreadMemoryPostgresTest {
 		service.cancel(room, first.id(), UUID.randomUUID(), member, "CANDIDATE");
 
 		assertThat(service.byAnswer(List.of(answer, UUID.randomUUID()), member.subject())).containsOnlyKeys(answer).extractingByKey(answer)
-				.isEqualTo(List.of(new MemoryView(first.id(), "fin", "재무팀", "하나", "CANCELLED", false, false), second));
+				.isEqualTo(List.of(new MemoryView(first.id(), List.of("fin"), "재무팀", "하나", "CANCELLED", false, false, false), second));
 		assertThat(service.byAnswer(List.of(answer), manager.subject()).get(answer).get(1).cancellable()).isTrue();
 		assertThat(service.byAnswer(List.of(answer), "someone").get(answer).get(1).cancellable()).isFalse();
 		assertThat(service.byAnswer(List.of(answer), null).get(answer).get(1).cancellable()).isFalse();
@@ -618,6 +730,366 @@ class ThreadMemoryPostgresTest {
 		assertThat(service.asked(UUID.randomUUID())).isFalse();
 		assertThat(service.takeAsked(room)).containsOnlyKeys(memory);
 		assertThat(service.asked(room)).isFalse();
+	}
+
+	// ------------------------------------------------------------------ 여러 전문가(#617)
+
+	@Test void aMemoryOfTwoExpertsIsUsedByBothAndNotByPlainAi() {
+		UUID both = sharedBy(savedAt(finance, Agent.FIN, LIMIT_500), "fin", "law");
+
+		assertThat(candidates(Agent.FIN)).containsExactly(both);
+		assertThat(candidates(Agent.LAW)).containsExactly(both);
+		assertThat(recall(Agent.SOL)).isEqualTo(MemoryRecall.NONE);
+		assertThat(recall(null)).isEqualTo(MemoryRecall.NONE);
+		doReturn(List.of(new MemorySearcher.Relevant(both, 0.8))).when(searcher).relevant(any(), any(), any());
+		assertThat(recall(Agent.LAW).memories()).singleElement().satisfies(used -> assertThat(used.agents()).containsExactly("fin", "law"));
+	}
+
+	@Test void theRoomListRequestsAndSavedMarksCarryEveryExpert() {
+		UUID answer = UUID.randomUUID();
+		UUID waiting = sharedBy(service.save(command(member, answer, LIMIT_300)).saved().id(), "sol", "law");
+		sharedBy(save(manager, Agent.FIN, LIMIT_500).saved().id(), "fin", "law");
+
+		RoomMemoriesView list = service.inRoom(room, member);
+		assertThat(list.memories()).singleElement().satisfies(memory -> assertThat(memory.agents()).containsExactly("fin", "law"));
+		assertThat(list.requests()).singleElement().satisfies(request -> {
+			assertThat(request.id()).isEqualTo(waiting);
+			assertThat(request.agents()).containsExactly("sol", "law");
+		});
+		assertThat(service.byAnswer(List.of(answer), member.subject()).get(answer)).singleElement()
+				.satisfies(memory -> assertThat(memory.agents()).containsExactly("sol", "law"));
+	}
+
+	// ------------------------------------------------------------------ 비슷한 기억을 두고 고르기(#617)
+
+	/** 관리 권한이 있으면 있던 기억에 바로 더한다. 글도 쓰인 기록도 새로 생기지 않고, 다음 답변부터 둘 다 쓴다. */
+	@Test void sharingByAManagerAddsTheExpertInPlace() {
+		UUID old = savedAt(finance, Agent.FIN, LIMIT_300);
+		UUID answer = offered(manager, Agent.LAW, LIMIT_500, old);
+		assertThat(choices(answer, manager)).singleElement().satisfies(choice -> {
+			assertThat(choice.choosable()).isTrue();
+			assertThat(choice.memories()).singleElement().satisfies(memory -> {
+				assertThat(memory.fact()).isEqualTo(LIMIT_300);
+				assertThat(memory.together()).containsExactly("fin", "law");
+			});
+		});
+		service.ask(room, Map.of(old, LIMIT_300));
+
+		assertThat(choose(manager, answer, Choice.SHARE, old)).isNull();
+		assertThat(choose(manager, answer, Choice.SHARE, old)).as("다시 눌러도 같다").isNull();
+
+		assertThat(agents(old)).containsExactly("fin", "law");
+		assertThat(memories()).isEqualTo(1);
+		assertThat(audits(old)).extracting(audit -> audit.get("evt_kind")).containsExactly("CREATED", "AGENTS_CHANGED");
+		assertThat(candidates(Agent.LAW)).containsExactly(old);
+		assertThat(service.asked(room)).as("골랐으므로 다음 메시지는 답이 아니다").isFalse();
+		assertThat(choices(answer, manager)).containsExactly(new MemoryChoiceView(1, LIMIT_500, List.of("law"), LocalDate.of(2026, 7, 1), List.of(), true, false));
+		assertThatThrownBy(() -> choose(manager, answer, Choice.KEEP, null)).isInstanceOf(KnowledgeRequestConflictException.class);
+	}
+
+	/** 권한이 없으면 더할 전문가만 담은 요청이 승인을 기다린다. 그동안 있던 기억은 그대로이고, 방의 목록과 답변 아래에 요청으로 보인다. */
+	@Test void sharingByOthersWaitsForApproval() {
+		UUID old = savedAt(finance, Agent.FIN, LIMIT_300);
+		UUID answer = offered(member, Agent.LAW, LIMIT_500, old);
+
+		MemoryView waiting = choose(member, answer, Choice.SHARE, old);
+
+		assertThat(waiting).isEqualTo(new MemoryView(waiting.id(), List.of("law"), "재무팀", LIMIT_300, "CANDIDATE", false, true, true));
+		assertThat(choose(member, answer, Choice.SHARE, old)).isEqualTo(waiting);
+		assertThat(row(waiting.id())).containsEntry("prv_id", old).containsEntry("ans_msg_id", answer).containsEntry("call_agn", "law").containsEntry("grd", "NORMAL");
+		assertThat(agents(old)).containsExactly("fin");
+		assertThat(candidates(Agent.FIN)).containsExactly(old);
+		assertThat(service.byAnswer(List.of(answer), member.subject()).get(answer)).containsExactly(waiting);
+		assertThat(choices(answer, member)).as("요청이 답변 아래에 보인다").isEmpty();
+		assertThat(service.inRoom(room, member).requests()).singleElement().satisfies(request -> {
+			assertThat(request.share()).isTrue();
+			assertThat(request.replaces()).as("대체하지 않는다").isFalse();
+		});
+
+		refused("MEMORY_SHARE_WAITING", () -> choose(member, offered(member, Agent.LAW, "다른 답변에서 또", old), Choice.SHARE, old));
+		service.cancel(room, waiting.id(), UUID.randomUUID(), member, "CANDIDATE");
+		assertThat(row(old)).containsEntry("status", "CONFIRMED");
+		assertThat(choose(member, offered(member, Agent.LAW, "거둔 뒤에 다시", old), Choice.SHARE, old).status()).isEqualTo("CANDIDATE");
+	}
+
+	/** 다른 사람의 요청이 기다려도 관리 권한이 있으면 바로 더한다. 남은 요청은 승인할 때 닫히기만 한다. */
+	@Test void aManagerSharesWhileAnotherRequestWaits() {
+		UUID old = savedAt(finance, Agent.FIN, LIMIT_300);
+		UUID waiting = choose(member, offered(member, Agent.LAW, LIMIT_500, old), Choice.SHARE, old).id();
+
+		assertThat(choose(manager, offered(manager, Agent.LAW, LIMIT_500, old), Choice.SHARE, old)).isNull();
+		assertThat(agents(old)).containsExactly("fin", "law");
+
+		service.confirm(tenant, waiting, UUID.randomUUID(), manager, ThreadMemoryService.Approval.AS_IS);
+		assertThat(row(waiting)).containsEntry("status", "REPLACED");
+		assertThat(agents(old)).containsExactly("fin", "law");
+		assertThat(audits(old)).extracting(audit -> audit.get("evt_kind")).containsExactly("CREATED", "AGENTS_CHANGED");
+	}
+
+	/** 둘이 함께 쓸 문장이면 일부만 쓰는 기억은 아직 함께 쓰는 것이 아니다. 요청에는 빠진 전문가만 담는다. */
+	@Test void sharingForTwoExpertsAddsTheMissingOne() {
+		UUID old = savedAt(finance, Agent.FIN, LIMIT_300);
+		UUID asked = offered(member, List.of("fin", "law"), LIMIT_500, old);
+		assertThat(choices(asked, member)).singleElement().satisfies(choice -> {
+			assertThat(choice.marks()).containsExactly("fin", "law");
+			assertThat(choice.memories()).singleElement().satisfies(memory -> assertThat(memory.together()).containsExactly("fin", "law"));
+		});
+		assertThat(choose(member, asked, Choice.SHARE, old)).extracting(MemoryView::status, MemoryView::agents).containsExactly("CANDIDATE", List.of("law"));
+		refused("MEMORY_SHARE_WAITING", () -> choose(member, offered(member, List.of("fin", "law"), LIMIT_500, old), Choice.SHARE, old));
+		// 기다리는 요청이 일부만 담았으면 나머지까지 새로 부탁할 수 있다.
+		assertThat(choose(member, offered(member, List.of("sol", "law"), LIMIT_500, old), Choice.SHARE, old).agents()).containsExactly("sol", "law");
+
+		UUID direct = offered(manager, List.of("fin", "law"), LIMIT_500, old);
+		assertThat(choose(manager, direct, Choice.SHARE, old)).isNull();
+		assertThat(agents(old)).containsExactly("fin", "law");
+		assertThat(choices(direct, manager)).singleElement().satisfies(choice -> assertThat(choice.shared()).isTrue());
+		change(manager, old, Set.of("fin", "law"), Set.of("fin"));
+		assertThat(choices(direct, manager)).as("한 명이 빠지면 함께 쓰는 것이 아니다").isEmpty();
+	}
+
+	@Test void keepingSeparatelyWorksWhenOnlyOneOfTwoHasTheSentence() {
+		UUID old = savedAt(finance, Agent.SOL, LIMIT_300);
+		savedAt(finance, Agent.FIN, LIMIT_500);
+		UUID answer = offered(manager, List.of("fin", "law"), LIMIT_500, old);
+		assertThat(choices(answer, manager)).hasSize(1);
+
+		assertThat(choose(manager, answer, Choice.KEEP, null).agents()).containsExactly("fin", "law");
+
+		UUID again = offered(manager, List.of("fin", "law"), LIMIT_500, old);
+		assertThat(choices(again, manager)).as("이제 둘 다 쓴다").isEmpty();
+		conflict(() -> choose(manager, again, Choice.KEEP, null));
+	}
+
+	/** 그 전문가나 공통이 이미 쓰는 문장이면 고를 것이 없다. 카드를 내면 따로 남기기와 바꾸기가 늘 거절된다. */
+	@Test void aSentenceTheExpertAlreadyUsesOffersNoChoice() {
+		UUID own = savedAt(finance, Agent.LAW, LIMIT_500);
+		UUID others = savedAt(finance, Agent.FIN, LIMIT_300);
+		when(searcher.similar(any(), any(), eq(LIMIT_500))).thenAnswer(call -> List.copyOf(call.<Collection<UUID>>getArgument(1)));
+
+		assertThat(save(manager, Agent.LAW, LIMIT_500).similar()).extracting(ThreadMemoryService.Similar::id, ThreadMemoryService.Similar::hidden)
+				.containsExactly(tuple(own, false));
+		assertThat(service.save(command(manager, Agent.LAW, LIMIT_500, true, null, null, false)).similar())
+				.as("모두가 쓰게 해 달라는 부탁은 LAW만 쓰는 것으로 끝나지 않는다").extracting(ThreadMemoryService.Similar::id).containsExactly(own, others);
+
+		service.cancel(room, own, UUID.randomUUID(), manager, "CONFIRMED");
+		UUID asked = service.save(command(member, null, LIMIT_500, false, null, null, true)).saved().id();
+		assertThat(save(member, Agent.LAW, LIMIT_500)).as("공통으로 부탁해 둔 문장은 하나 더 남기지 않는다").satisfies(outcome -> {
+			assertThat(outcome.saved()).isNull();
+			assertThat(outcome.similar()).extracting(ThreadMemoryService.Similar::id, ThreadMemoryService.Similar::waiting).containsExactly(tuple(asked, true));
+		});
+	}
+
+	/** 다른 사람이 공통으로 부탁해 둔 문장이라도 바로 확정할 수 있는 저장은 막지 않는다. 승인을 거칠 저장이면 이미 기다린다고 알린다. */
+	@Test void aWaitingCommonRequestDoesNotBlockADirectSave() {
+		UUID asked = service.save(command(member, null, LIMIT_500, false, null, null, true)).saved().id();
+		SeenGrade secret = SeenGrade.knowledge(Map.of(UUID.randomUUID(), Grade.SECRET));
+		for (var waits : List.of(save(member, Agent.LAW, LIMIT_500), save(manager, LIMIT_500, null, secret))) {
+			assertThat(waits.saved()).isNull();
+			assertThat(waits.similar()).extracting(ThreadMemoryService.Similar::id, ThreadMemoryService.Similar::waiting).containsExactly(tuple(asked, true));
+		}
+		assertThat(save(manager, Agent.LAW, LIMIT_500).saved()).extracting(MemoryView::status, MemoryView::agents).containsExactly("CONFIRMED", List.of("law"));
+	}
+
+	/** 다른 전문가의 비슷한 기억이 있으면 바로 저장하지 않고 고르게 한다. 그 카드는 새로고침해도 남고, 고르면 된다. */
+	@Test void aWaitingCommonRequestStillLetsAManagerChoose() {
+		UUID others = savedAt(finance, Agent.FIN, LIMIT_300);
+		service.save(command(member, null, LIMIT_500, false, null, null, true));
+		when(searcher.similar(any(), any(), eq(LIMIT_500))).thenAnswer(call -> List.copyOf(call.<Collection<UUID>>getArgument(1)));
+
+		assertThat(save(manager, Agent.LAW, LIMIT_500)).satisfies(outcome -> {
+			assertThat(outcome.saved()).isNull();
+			assertThat(outcome.similar()).extracting(ThreadMemoryService.Similar::id, ThreadMemoryService.Similar::hidden).containsExactly(tuple(others, true));
+		});
+		UUID byMember = offered(member, Agent.LAW, LIMIT_500, others);
+		UUID secret = stored(answering(manager, Agent.LAW, LIMIT_500, others), "{\"grade\":\"SECRET\",\"docs\":{}}");
+		for (UUID waits : List.of(byMember, secret)) assertThat(choices(waits, manager)).isEmpty();
+		conflict(() -> choose(member, byMember, Choice.KEEP, null));
+		conflict(() -> choose(manager, secret, Choice.KEEP, null));
+
+		UUID answer = offered(manager, Agent.LAW, LIMIT_500, others);
+		assertThat(choices(answer, manager)).singleElement().satisfies(choice -> assertThat(choice.choosable()).isTrue());
+		assertThat(choose(manager, answer, Choice.KEEP, null)).extracting(MemoryView::status, MemoryView::agents).containsExactly("CONFIRMED", List.of("law"));
+	}
+
+	/** 방마다 물음을 하나로 기억하지만, 고른 카드와 상관없는 물음은 답을 기다린다. */
+	@Test void choosingLeavesTheOtherQuestionsOfTheRoom() {
+		UUID old = savedAt(finance, Agent.FIN, LIMIT_300);
+		UUID other = UUID.randomUUID();
+		service.ask(room, Map.of(old, LIMIT_300, other, "출장비는 월말에 정산한다"));
+		UUID answer = offered(manager, Agent.LAW, LIMIT_500, old);
+		for (int sent = 0; sent < 2; sent++) choose(manager, answer, Choice.SHARE, old);
+		assertThat(service.asked(room)).isTrue();
+		assertThat(service.takeAsked(room)).containsOnlyKeys(other);
+	}
+
+	/** 시작일이 다르면 함께 쓰는 것이 말한 것과 다를 수 있어 보인다. 이미 시작한 기억은 알릴 것이 없다. */
+	@Test void aChoiceShowsWhenTheMemoryStarts() {
+		LocalDate march = LocalDate.of(2099, 3, 1);
+		UUID later = service.save(command(manager, Agent.FIN, LIMIT_300, false, march, null, true)).saved().id();
+		UUID started = savedAt(finance, Agent.FIN, "품의 기준은 400만 원이다");
+		assertThat(choices(offered(manager, Agent.LAW, LIMIT_500, later, started), manager)).singleElement().satisfies(choice -> {
+			assertThat(choice.startsOn()).isEqualTo(LocalDate.of(2026, 7, 1));
+			assertThat(choice.memories()).extracting(MemoryChoiceView.Memory::startsOn).containsExactly(march, null);
+		});
+		assertThat(save(manager, Agent.LAW, LIMIT_300).similar()).extracting(ThreadMemoryService.Similar::startsOn).containsExactly(march);
+	}
+
+	/** 골라 저장한 기억을 관리자가 고쳐 승인하면 답변 아래에서 빠진다. 그래도 저장한 것이 없다고 하지 않는다. */
+	@Test void aChosenMemoryEditedOnApprovalDoesNotReadAsNothingSaved() {
+		UUID old = savedAt(finance, Agent.FIN, LIMIT_300);
+		UUID answer = offered(member, Agent.LAW, LIMIT_500, old);
+		UUID kept = choose(member, answer, Choice.KEEP, null).id();
+		service.confirm(tenant, kept, UUID.randomUUID(), manager, new ThreadMemoryService.Approval("품의 기준은 600만 원이다", null, false, null));
+
+		var item = history.listMessagesForParticipant(room, null, true, member.subject()).collectList().block().stream()
+				.filter(each -> each.id().equals(answer)).findFirst().orElseThrow();
+		assertThat(item.memories()).isEmpty();
+		assertThat(item.memoryChoices()).isEmpty();
+		assertThat(item.nothingSaved()).isFalse();
+	}
+
+	/** 화면에서 고른 기억은 부른 전문가가 쓰지 않던 것이어도 바뀐다. 말로 물은 적이 없어도 된다. */
+	@Test void choosingReplaceLetsBothExpertsUseTheNewSentence() {
+		UUID old = savedAt(finance, Agent.FIN, LIMIT_300);
+		MemoryView next = choose(manager, offered(manager, Agent.LAW, LIMIT_500, old), Choice.REPLACE, old);
+
+		assertThat(next).extracting(MemoryView::status, MemoryView::agents, MemoryView::fact, MemoryView::share)
+				.containsExactly("CONFIRMED", List.of("fin", "law"), LIMIT_500, false);
+		assertThat(row(old)).containsEntry("status", "REPLACED");
+
+		UUID answer = offered(member, Agent.SOL, LIMIT_300, next.id());
+		MemoryView waiting = choose(member, answer, Choice.REPLACE, next.id());
+		assertThat(waiting).extracting(MemoryView::status, MemoryView::agents).containsExactly("CANDIDATE", List.of("sol"));
+		assertThat(choose(member, answer, Choice.REPLACE, next.id())).isEqualTo(waiting);
+	}
+
+	@Test void choosingKeepSavesAnotherMemory() {
+		UUID old = savedAt(finance, Agent.FIN, LIMIT_300);
+		UUID answer = offered(manager, Agent.LAW, LIMIT_500, old);
+		MemoryView kept = choose(manager, answer, Choice.KEEP, null);
+
+		assertThat(kept).extracting(MemoryView::status, MemoryView::agents, MemoryView::fact).containsExactly("CONFIRMED", List.of("law"), LIMIT_500);
+		assertThat(time(kept.id(), "vld_from")).as("말한 시작일을 지킨다").isEqualTo(Instant.parse("2026-06-30T15:00:00Z"));
+		assertThat(choose(manager, answer, Choice.KEEP, null)).isEqualTo(kept);
+		assertThat(row(old)).containsEntry("status", "CONFIRMED");
+		assertThat(agents(old)).containsExactly("fin");
+		assertThat(choices(answer, manager)).isEmpty();
+	}
+
+	/** 카드가 뜬 뒤 말로 저장했으면 남은 단추가 같은 문장을 하나 더 만들지 않는다. */
+	@Test void choosingKeepAfterSayingKeepIsRefused() {
+		UUID old = savedAt(finance, Agent.FIN, LIMIT_300);
+		UUID answer = offered(manager, Agent.LAW, LIMIT_500, old);
+		service.save(command(manager, Agent.LAW, LIMIT_500, false, null, null, true));
+
+		conflict(() -> choose(manager, answer, Choice.KEEP, null));
+		conflict(() -> choose(manager, answer, Choice.REPLACE, old));
+		assertThat(memories()).isEqualTo(2);
+		assertThat(choices(answer, manager)).as("새로고침하면 고를 것이 없다").isEmpty();
+	}
+
+	/** 보고 있는 사이 있던 기억이 옮겨졌거나 끝났으면 이 방의 결정으로 바꾸지 않는다. 문장이 같으면 바꿀 것이 없다. */
+	@Test void sharingAMemoryThatMovedAwayIsRefused() {
+		UUID moved = savedAt(finance, Agent.FIN, LIMIT_300);
+		UUID ended = savedAt(finance, Agent.FIN, "품의 기준은 400만 원이다");
+		UUID answer = offered(manager, Agent.LAW, LIMIT_500, moved, ended);
+		service.move(tenant, moved, UUID.randomUUID(), manager, finance, node("다른 팀"));
+		service.cancel(room, ended, UUID.randomUUID(), manager, "CONFIRMED");
+
+		for (UUID memory : List.of(moved, ended)) for (Choice choice : List.of(Choice.SHARE, Choice.REPLACE)) conflict(() -> choose(manager, answer, choice, memory));
+		assertThat(agents(moved)).containsExactly("fin");
+		assertThat(choices(answer, manager)).isEmpty();
+
+		UUID same = savedAt(finance, Agent.FIN, LIMIT_500);
+		conflict(() -> choose(manager, offered(manager, Agent.LAW, LIMIT_500, same), Choice.REPLACE, same));
+		conflict(() -> choose(manager, offered(manager, Agent.FIN, LIMIT_300, same), Choice.SHARE, same));
+	}
+
+	@Test void onlyTheAskerChoosesAndOnlyAmongTheOffered() {
+		UUID old = savedAt(finance, Agent.FIN, LIMIT_300);
+		UUID other = savedAt(finance, Agent.FIN, "출장비는 월말에 정산한다");
+		UUID answer = offered(member, Agent.LAW, LIMIT_500, old);
+
+		status(HttpStatus.FORBIDDEN, () -> choose(manager, answer, Choice.SHARE, old));
+		status(HttpStatus.NOT_FOUND, () -> choose(actor(), answer, Choice.SHARE, old));
+		for (UUID target : new UUID[] { other, UUID.randomUUID(), null }) for (Choice choice : List.of(Choice.SHARE, Choice.REPLACE))
+			status(HttpStatus.NOT_FOUND, () -> choose(member, answer, choice, target));
+		status(HttpStatus.NOT_FOUND, () -> choose(member, answer, Choice.KEEP, old));
+		status(HttpStatus.NOT_FOUND, () -> service.choose(room, answer, 2, Choice.SHARE, old, member));
+		status(HttpStatus.NOT_FOUND, () -> choose(member, UUID.randomUUID(), Choice.SHARE, old));
+		UUID elsewhere = room(finance);
+		status(HttpStatus.NOT_FOUND, () -> service.choose(elsewhere, answer, 1, Choice.SHARE, old, member));
+		assertThat(memories()).isEqualTo(2);
+		assertThat(choices(answer, manager)).extracting(MemoryChoiceView::choosable).containsExactly(false);
+		assertThat(choices(answer, null)).extracting(MemoryChoiceView::choosable).containsExactly(false);
+	}
+
+	/** 끝 프레임은 답변을 저장하기 전에 나간다. 그사이 누르면 화면이 다시 보낼 수 있게 따로 알린다. */
+	@Test void choosingBeforeTheAnswerIsStoredIsRefused() {
+		UUID old = savedAt(finance, Agent.FIN, LIMIT_300);
+		UUID answer = answering(manager, Agent.LAW, LIMIT_500, old);
+		refused("MEMORY_ANSWER_PENDING", () -> choose(manager, answer, Choice.SHARE, old));
+		assertThat(agents(old)).containsExactly("fin");
+	}
+
+	/** 새 문장은 답변의 등급을 물려받는다. 남긴 등급이 없으면 기밀로 다룬다. 있던 기억을 함께 쓰는 것은 새 문장이 아니라 바로 된다. */
+	@Test void aChoiceUnderASecretAnswerWaitsForApproval() {
+		UUID old = savedAt(finance, Agent.FIN, LIMIT_300);
+		for (String grade : new String[] { "{\"grade\":\"SECRET\",\"docs\":{}}", null }) {
+			UUID answer = stored(answering(manager, Agent.LAW, "문장 " + grade, old), grade);
+			assertThat(choose(manager, answer, Choice.KEEP, null)).extracting(MemoryView::status, MemoryView::secret).containsExactly("CANDIDATE", true);
+		}
+		UUID answer = stored(answering(manager, Agent.LAW, LIMIT_500, old), null);
+		assertThat(choose(manager, answer, Choice.SHARE, old)).isNull();
+		assertThat(agents(old)).containsExactly("fin", "law");
+	}
+
+	@Test void aClosedWorkspaceTakesNoChoice() {
+		UUID old = savedAt(finance, Agent.FIN, LIMIT_300);
+		UUID answer = offered(manager, Agent.LAW, LIMIT_500, old);
+		jdbc.update("update knw_mem set status = 'CANCELLED' where id = ?", old);
+		jdbc.update("update thr set wrk_node_id = ? where id = ?", common, room);
+		refused("MEMORY_NODE_NOT_ATTACHABLE", () -> choose(manager, answer, Choice.KEEP, null));
+	}
+
+	/** 문장이 똑같으면 함께 쓴 뒤 그 문장을 이미 쓰는 것이 된다. 그래도 고른 결과가 남아야 "저장한 기억은 없어요"로 바뀌지 않는다. */
+	@Test void sharingTheSameSentenceStillSaysSoAfterReload() {
+		UUID old = savedAt(finance, Agent.FIN, LIMIT_500);
+		UUID answer = offered(manager, Agent.LAW, LIMIT_500, old);
+		choose(manager, answer, Choice.SHARE, old);
+
+		var item = history.listMessagesForParticipant(room, null, true, manager.subject()).collectList().block().stream()
+				.filter(each -> each.id().equals(answer)).findFirst().orElseThrow();
+		assertThat(item.memoryChoices()).singleElement().satisfies(choice -> assertThat(choice.shared()).isTrue());
+	}
+
+	/** 함께 쓰는 중인지는 그 기억의 지금 상태로 정한다. */
+	@Test void anEndedOrUndoneShareNoLongerSaysItIsShared() {
+		List<Consumer<UUID>> endings = List.of(old -> service.cancel(room, old, UUID.randomUUID(), manager, "CONFIRMED"),
+				old -> replace(manager, "대체한 문장 " + old, old.toString()),
+				old -> service.changeAgents(tenant, old, UUID.randomUUID(), manager, Set.of("fin", "law"), Set.of("fin")));
+		for (Consumer<UUID> ending : endings) {
+			UUID old = savedAt(finance, Agent.FIN, LIMIT_300 + UUID.randomUUID());
+			UUID direct = offered(manager, Agent.LAW, LIMIT_500, old);
+			UUID asked = offered(member, Agent.LAW, LIMIT_500, old);
+			UUID request = choose(member, asked, Choice.SHARE, old).id();
+			service.confirm(tenant, request, UUID.randomUUID(), manager, ThreadMemoryService.Approval.AS_IS);
+			service.changeAgents(tenant, old, UUID.randomUUID(), manager, Set.of("fin", "law"), Set.of("fin"));
+			choose(manager, direct, Choice.SHARE, old);
+			assertThat(service.byAnswer(List.of(asked), member.subject()).get(asked)).singleElement().satisfies(shared -> {
+				assertThat(shared.status()).isEqualTo("CONFIRMED");
+				assertThat(shared.share()).isTrue();
+				assertThat(shared.cancellable()).as("승인된 뒤에는 관리자가 바꾼다").isFalse();
+			});
+			assertThat(service.inRoom(room, member).requests()).extracting(RoomMemoriesView.Request::id, RoomMemoriesView.Request::status)
+					.containsExactly(tuple(request, "CONFIRMED"));
+
+			ending.accept(old);
+
+			assertThat(service.byAnswer(List.of(asked), member.subject()).get(asked)).extracting(MemoryView::status).containsExactly("CANCELLED");
+			assertThat(choices(direct, manager)).isEmpty();
+			assertThat(service.inRoom(room, member).requests()).isEmpty();
+		}
 	}
 
 	// ------------------------------------------------------------------ 답변에 쓰기
@@ -737,8 +1209,8 @@ class ThreadMemoryPostgresTest {
 				new MemorySearcher.Relevant(UUID.randomUUID(), 0.7), new MemorySearcher.Relevant(now, 0)));
 
 		assertThat(recall(Agent.FIN)).isEqualTo(new MemoryRecall(List.of(
-				new MemoryRecall.Memory(later, LIMIT_500, "common", "재무팀", today, today.plusMonths(1), 0.8, Grade.NORMAL),
-				new MemoryRecall.Memory(now, LIMIT_300, "fin", "재무팀", today, null, 0, Grade.NORMAL)), false));
+				new MemoryRecall.Memory(later, LIMIT_500, List.of("common"), "재무팀", today, today.plusMonths(1), 0.8, Grade.NORMAL),
+				new MemoryRecall.Memory(now, LIMIT_300, List.of("fin"), "재무팀", today, null, 0, Grade.NORMAL)), false));
 	}
 
 	/** 찾다가 늦거나 실패하거나 방에 들어올 수 없으면 기억 없이 답하고 빠졌다고 남긴다. 늦게 끝난 결과는 버린다. */
@@ -857,6 +1329,21 @@ class ThreadMemoryPostgresTest {
 	@Test void theSameSentenceFromTwoAnswersAtOnceSavesOne() throws Exception {
 		together(() -> save(manager, Agent.FIN, LIMIT_500), () -> save(manager, Agent.FIN, LIMIT_500));
 		assertThat(memories()).isEqualTo(1);
+	}
+
+	/** 두 번 누르거나 두 탭에서 눌러도 하나만 되고, 둘 다 같은 답을 받는다. */
+	@Test void choosingShareTwiceAtOnceLeavesOneRequest() throws Exception {
+		for (CurrentActor asker : List.of(manager, member)) {
+			UUID old = savedAt(finance, Agent.FIN, "기준 " + asker.subject());
+			UUID answer = offered(asker, Agent.LAW, LIMIT_500, old);
+			List<Object> results = together(() -> choose(asker, answer, Choice.SHARE, old), () -> choose(asker, answer, Choice.SHARE, old));
+
+			assertThat(results).noneMatch(Throwable.class::isInstance);
+			assertThat(results.get(0)).isEqualTo(results.get(1));
+			assertThat(results.get(0) == null).as("관리 권한이 있으면 바로 된다").isEqualTo(asker.equals(manager));
+			assertThat(jdbc.queryForObject("select count(*) from knw_mem where prv_id = ?", Integer.class, old)).isEqualTo(asker.equals(manager) ? 0 : 1);
+			assertThat(audits(old)).hasSize(asker.equals(manager) ? 2 : 1);
+		}
 	}
 
 	@Test void twoReplacementsOfTheSameMemoryAtOnceLetOneWin() throws Exception {
@@ -1003,6 +1490,67 @@ class ThreadMemoryPostgresTest {
 		return id;
 	}
 
+	/** asker의 부탁에 답하면서 similar를 두고 고르게 한 답변. 7월 1일부터라고 말했다. */
+	private UUID offered(CurrentActor asker, Agent called, String fact, UUID... similar) {
+		return stored(answering(asker, called, fact, similar), SeenGrade.NONE.toJson(new ObjectMapper()));
+	}
+
+	/** 답변을 이 등급으로 저장한다. */
+	private UUID stored(UUID answer, String grade) {
+		jdbc.update("update msg set status = 'COMPLETE', completed_at = now(), grd_json = ?::jsonb where id = ?", grade, answer);
+		return answer;
+	}
+
+	/** 아직 저장되지 않은 그 답변. */
+	private UUID answering(CurrentActor asker, Agent called, String fact, UUID... similar) {
+		return answering(asker, called, List.of(called.key()), fact, similar);
+	}
+
+	/** LAW를 불러 marks의 전문가가 함께 쓰게 해 달라고 한 답변. */
+	private UUID offered(CurrentActor asker, List<String> marks, String fact, UUID... similar) {
+		return stored(answering(asker, Agent.LAW, marks, fact, similar), SeenGrade.NONE.toJson(new ObjectMapper()));
+	}
+
+	private UUID answering(CurrentActor asker, Agent called, List<String> marks, String fact, UUID... similar) {
+		int seq = jdbc.queryForObject("select coalesce(max(seq), 0) from msg where thr_id = ?", Integer.class, room);
+		UUID question = message(seq + 1, "HUMAN", jdbc.queryForObject("select id from thr_mbr where thr_id = ? and user_id = ?", UUID.class, room, asker.userId()));
+		UUID answer = UUID.randomUUID();
+		String trace = new AnswerTrace(called, "m", null, null, Map.of(), null, true, null, null, null,
+				List.of(new MemoryChoice(1, fact, marks, LocalDate.of(2026, 7, 1), List.of(similar)))).toPylJson(new ObjectMapper());
+		jdbc.update("insert into msg(id, thr_id, seq, ath_kind, status, content, rpl_msg_id, pyl_json) values (?, ?, ?, 'AGENT', 'PENDING', '글', ?, ?::jsonb)",
+				answer, room, seq + 2, question, trace);
+		return answer;
+	}
+
+	private MemoryView choose(CurrentActor actor, UUID answer, Choice choice, UUID target) {
+		return service.choose(room, answer, 1, choice, target, actor);
+	}
+
+	/** 그 답변 아래에서 이 사람에게 보이는 것. */
+	private List<MemoryChoiceView> choices(UUID answer, CurrentActor viewer) {
+		String trace = jdbc.queryForObject("select pyl_json::text from msg where id = ?", String.class, answer);
+		return service.choices(Map.of(answer, AnswerTrace.memoryChoices(new ObjectMapper(), trace)), viewer == null ? null : viewer.subject())
+				.getOrDefault(answer, List.of());
+	}
+
+	private void change(CurrentActor actor, UUID memory, String expected, String agent) {
+		change(actor, memory, Set.of(expected), Set.of(agent));
+	}
+
+	private void change(CurrentActor actor, UUID memory, Set<String> expected, Set<String> agents) {
+		service.changeRoomAgents(room, memory, UUID.randomUUID(), actor, expected, agents);
+	}
+
+	private List<String> agents(UUID memory) {
+		return jdbc.queryForObject("select * from knw_mem where id = ?", (rs, row) -> KnowledgeDocumentService.agents(rs), memory);
+	}
+
+	/** 이 기억을 쓰는 전문가를 이미 정해 둔 것으로 흉내 낸다. */
+	private UUID sharedBy(UUID memory, String... agents) {
+		jdbc.update("update knw_mem set agn = ? where id = ?", agents, memory);
+		return memory;
+	}
+
 	/** ETL이 색인한 것을 흉내 낸다. */
 	private UUID indexed(UUID memory) {
 		jdbc.update("update knw_mem set idx_status = 'DONE', emb_mdl = 'model' where id = ?", memory);
@@ -1043,7 +1591,7 @@ class ThreadMemoryPostgresTest {
 	}
 
 	private static Citation cited(UUID memory) {
-		return Citation.memory(new MemoryRecall.Memory(memory, LIMIT_500, "fin", "재무팀", LocalDate.of(2026, 7, 2), null, 0.8, Grade.NORMAL));
+		return Citation.memory(new MemoryRecall.Memory(memory, LIMIT_500, List.of("fin"), "재무팀", LocalDate.of(2026, 7, 2), null, 0.8, Grade.NORMAL));
 	}
 
 	private UUID pending(UUID room, int seq) {

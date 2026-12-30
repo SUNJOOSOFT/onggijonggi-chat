@@ -106,6 +106,18 @@ describe('서버 → 클라이언트 골든 파일', () => {
     expect(parseFrame(json)).toEqual(json);
   });
 
+  it('비슷한 기억을 고르게 하는 것과 함께 쓰기 표시가 파싱 뒤에도 남는다(이슈 #617)', () => {
+    const json = files.find((file) => file.type === 'chat.answer')?.json;
+    const answer = parseFrame(json);
+    if (answer?.type !== 'chat.answer') throw new Error('chat.answer가 아님');
+    expect(answer.memoryChoices?.[0]).toMatchObject({
+      marks: ['law'],
+      startsOn: '2026-07-01',
+      memories: [{ agents: ['fin'], startsOn: null, together: ['fin', 'law'] }],
+    });
+    expect(answer.memories?.[0].share).toBe(false);
+  });
+
   it('chat.answer 근거 종류가 화면이 나누는 종류와 같다(이슈 #401)', () => {
     // kind는 string으로 받아 파싱만으로는 이름이 바뀐 걸 모른다 — 모르는 종류는 화면에서 조용히 사라진다.
     const answer = files.find((file) => file.type === 'chat.answer')?.json;

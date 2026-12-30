@@ -128,4 +128,16 @@ describe('MemoryCitations', () => {
     fireEvent.click(toggle());
     expect(await screen.findByText('요청자 알 수 없음')).toBeTruthy();
   });
+
+  it('함께 쓰는 전문가를 모두 보인다', () => {
+    open([{ ...MEMORY, agents: ['fin', 'law'] }]);
+    expect(toggle().textContent).toBe(
+      '📝 FIN · LAW 기억 · 재무팀 · 2026-07-02',
+    );
+  });
+
+  it('agents가 없는 옛 근거도 연다', () => {
+    open([{ ...MEMORY, agents: null }]);
+    expect(toggle().textContent).toBe('📝 FIN 기억 · 재무팀 · 2026-07-02');
+  });
 });

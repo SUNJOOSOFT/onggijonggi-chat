@@ -1,7 +1,7 @@
 /********************************************************
  파일명 : knowledge-memory-dialogs.tsx (components/permissions)
  설 명 : 기억을 바꾸는 창(이슈 #542) — 승인(고치거나 옮겨서도), 반려, 고치기, 취소, 완전 삭제. 실패하면 창과 입력을 그대로 두어 다시
- 보낼 수 있다. 옮기기는 서류철의 창(knowledge-document-dialogs.tsx)을 쓴다.
+ 보낼 수 있다. 옮기기와 전문가 바꾸기는 서류철의 창(knowledge-document-dialogs.tsx)을 쓴다.
  *********************************************************/
 
 import { type ReactNode, useState } from 'react';
@@ -13,7 +13,7 @@ import type {
   MemoryApproval,
 } from '@/lib/api/knowledge-memories';
 import { withoutDisguising } from '@/lib/chat/visible-text';
-import { timeOf } from '@/lib/knowledge/documents';
+import { markLabels, timeOf, whoUses } from '@/lib/knowledge/documents';
 
 import { ActionDialog } from './knowledge-document-dialogs';
 import { NodeTree } from './knowledge-node-tree';
@@ -63,6 +63,8 @@ export function ApproveDialog({
   const moved = nodeId !== memory.nodeId;
   const replaced = memory.replaces && memory.previousNodeId === nodeId;
   const gone = memory.replaces && !replaced;
+  /** 문장을 고치면 함께 쓰지 않고 새 문장으로 대체한다. */
+  const sharing = memory.share && oneLine(fact) === memory.fact;
   const previous =
     memory.previousFact === null
       ? '(완전히 삭제된 기억)'
@@ -71,7 +73,7 @@ export function ApproveDialog({
     <ActionDialog
       {...dialog}
       title="기억 승인"
-      target={targetOf(dialog)}
+      target={[...targetOf(dialog), ['전문가', markLabels(memory.agents)]]}
       submitLabel="승인"
       disabled={
         !fits(fact) || (!memory.nodeActive && !moved) || (gone && !accepted)
@@ -81,6 +83,7 @@ export function ApproveDialog({
           fact: oneLine(fact) === memory.fact ? null : oneLine(fact),
           nodeId: moved ? nodeId : null,
           withoutReplacing: gone,
+          expectedAgents: memory.agents,
         })
       }
     >
@@ -110,10 +113,21 @@ export function ApproveDialog({
       {startsLater(memory) && (
         <p className="text-sm">
           {timeOf(memory.startsAt)}부터 적용되는 사실입니다.
-          {replaced && ' 그때까지는 이전 기억도 함께 쓰입니다.'}
+          {replaced && !sharing && ' 그때까지는 이전 기억도 함께 쓰입니다.'}
         </p>
       )}
-      {replaced && <Note>승인하면 이전 기억 {previous}을(를) 대체합니다.</Note>}
+      {replaced && sharing && (
+        <Note>
+          승인하면 이 기억을 {whoUses(memory.together ?? memory.agents)} 글과
+          쓰인 기록은 그대로입니다.
+        </Note>
+      )}
+      {replaced && !sharing && (
+        <Note>
+          승인하면 이전 기억 {previous}을(를) 대체합니다.{' '}
+          {whoUses(memory.together ?? memory.agents)}
+        </Note>
+      )}
       {gone && (
         <label className="flex items-start gap-2 text-sm">
           <input
@@ -124,8 +138,10 @@ export function ApproveDialog({
             onChange={(event) => setAccepted(event.target.checked)}
           />
           <span>
-            대체하려던 기억 {previous}이(가) 이미 끝났거나 다른 조직에 있습니다.
-            아무것도 대체하지 않고 확정합니다.
+            {memory.share
+              ? '함께 쓰려던 기억이 이미 끝났거나 다른 조직에 있습니다. 틀려서 끝났을 수 있으니 확인해 주세요. 새 기억으로 따로 확정합니다. '
+              : `대체하려던 기억 ${previous}이(가) 이미 끝났거나 다른 조직에 있습니다. 아무것도 대체하지 않고 확정합니다. `}
+            부탁한 대로 {whoUses(memory.agents)}
           </span>
         </label>
       )}

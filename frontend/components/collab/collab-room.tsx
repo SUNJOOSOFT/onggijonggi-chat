@@ -114,6 +114,7 @@ import {
 import { ParticipantActionDialog } from './participant-action-dialog';
 import { PresenceAvatars } from './presence-avatars';
 import { RoomMemoriesButton } from './room-memories';
+import { MemoryChoices } from './memory-choice';
 import { SavedMemories } from './saved-memories';
 import { SkillDraftNote } from './skill-draft-note';
 import { extendSpeakerOrder, speakerColor } from './speaker-color';
@@ -334,11 +335,21 @@ function MessageRow({
             {message.memories !== undefined && message.memories.length > 0 && (
               <SavedMemories threadId={threadId} memories={message.memories} />
             )}
-            {message.nothingSaved && !message.memories?.length && (
-              <p className="mt-1 text-xs text-muted-foreground">
-                이 답변에서 저장한 기억은 없어요.
-              </p>
-            )}
+            {message.memoryChoices !== undefined &&
+              message.memoryChoices.length > 0 && (
+                <MemoryChoices
+                  threadId={threadId}
+                  messageId={message.id}
+                  choices={message.memoryChoices}
+                />
+              )}
+            {message.nothingSaved &&
+              !message.memories?.length &&
+              !message.memoryChoices?.length && (
+                <p className="mt-1 text-xs text-muted-foreground">
+                  이 답변에서 저장한 기억은 없어요.
+                </p>
+              )}
             {message.skillDraft && (
               <SkillDraftNote draft={message.skillDraft} />
             )}

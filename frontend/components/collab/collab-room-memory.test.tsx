@@ -121,7 +121,8 @@ const skillDraft: SkillDraft = {
   waiting: true,
 };
 const line = () => screen.getByRole('list', { name: '저장한 기억' });
-const cancelButton = () => screen.queryByRole('button', { name: /^기억 취소/ });
+const cancelButton = () =>
+  screen.queryByRole('button', { name: /^(기억|함께 쓰기 요청) 취소: / });
 
 beforeEach(() => {
   vi.mocked(fetchCollabThreads).mockResolvedValue([]);
@@ -136,7 +137,7 @@ afterEach(() => {
 describe('CollabRoom — 저장한 기억(이슈 #541)', () => {
   it('상태마다 정해진 문구를 보이고, 서버가 허용한 것에만 취소를 단다', () => {
     open([
-      memory(),
+      memory({ agents: ['fin', 'law'] }),
       memory({ id: 'mem-2', agent: 'common', cancellable: false }),
       memory({ id: 'mem-3', status: 'CANDIDATE', cancellable: false }),
       memory({ id: 'mem-4', status: 'CANCELLED', cancellable: false }),
@@ -151,13 +152,64 @@ describe('CollabRoom — 저장한 기억(이슈 #541)', () => {
 
     const items = [...line().children].map((item) => item.textContent);
     expect(items).toEqual([
-      "📝 FIN 기억 · 재무팀 범위로 저장했어요: '품의 기준은 500만 원이다'취소",
+      "📝 FIN · LAW 기억 · 재무팀 범위로 저장했어요: '품의 기준은 500만 원이다'취소",
       "📝 공통 기억 · 재무팀 범위로 저장했어요: '품의 기준은 500만 원이다'",
       "관리자 확인이 필요해요. 요청을 남겼어요: '품의 기준은 500만 원이다'",
       "취소한 기억이에요: '품의 기준은 500만 원이다'",
       "지금은 쓰지 않는 기억이에요: '품의 기준은 500만 원이다'",
       "기밀 근거가 쓰인 대화라 관리자 확인이 필요해요. 요청을 남겼어요: '품의 기준은 500만 원이다'",
     ]);
+  });
+
+  it('함께 쓰기는 함께 쓰는지로 보이고, 거두면 거두었다고 보인다(이슈 #617)', async () => {
+    const share = { share: true, agents: ['law'], cancellable: false };
+    open([
+      memory({ ...share }),
+      memory({ ...share, id: 'mem-2', agents: ['common'] }),
+      memory({ ...share, id: 'mem-3', status: 'CANCELLED' }),
+      memory({
+        ...share,
+        id: 'mem-4',
+        status: 'CANDIDATE',
+        cancellable: true,
+      }),
+    ]);
+    const labels = () =>
+      [...line().children].map((item) => item.textContent?.split(':')[0]);
+    expect(labels()).toEqual([
+      'LAW도 함께 쓰기로 했어요',
+      '공통으로 함께 쓰기로 했어요',
+      '지금은 함께 쓰지 않아요',
+      'LAW도 함께 쓰게 해 달라고 요청했어요. 관리자 확인이 필요해요',
+    ]);
+    cancelMemory.mockResolvedValue();
+    // 문장이 다른 전문가의 기억이라, 그 기억을 취소하는 것으로 들리지 않게 한다.
+    expect(cancelButton()?.getAttribute('aria-label')).toBe(
+      '함께 쓰기 요청 취소: 품의 기준은 500만 원이다',
+    );
+    fireEvent.click(cancelButton() as HTMLElement);
+    await waitFor(() =>
+      expect(labels()[3]).toBe('함께 쓰기 요청을 거두었어요'),
+    );
+  });
+
+  it('고를 것이 있으면 카드를 붙이고, 저장한 기억이 없다고 하지 않는다(이슈 #617)', () => {
+    open([], {
+      nothingSaved: true,
+      memoryChoices: [
+        {
+          ordinal: 1,
+          fact: '교육비 한도는 60만 원이다',
+          marks: ['law'],
+          startsOn: null,
+          memories: [],
+          shared: true,
+          choosable: false,
+        },
+      ],
+    });
+    screen.getByText('LAW도 함께 쓰기로 했어요');
+    expect(screen.queryByText('이 답변에서 저장한 기억은 없어요.')).toBeNull();
   });
 
   it('취소하면 버튼이 사라지고 취소했다고 보인다', async () => {

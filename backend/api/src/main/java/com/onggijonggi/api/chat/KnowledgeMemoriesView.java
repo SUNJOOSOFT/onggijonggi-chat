@@ -1,5 +1,6 @@
 package com.onggijonggi.api.chat;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
 import com.onggijonggi.common.document.Grade;
 import java.time.Instant;
 import java.util.List;
@@ -19,6 +20,7 @@ public final class KnowledgeMemoriesView {
 	 * 기억 한 건.
 	 *
 	 * @param nodeActive 꺼진 노드면 false다. 그 노드로는 승인할 수 없다
+	 * @param agents 이 기억을 쓰는 전문가 표시. common·sol·fin·law
 	 * @param status DB의 상태 그대로다. 기한이 지난 후보는 배경 작업이 EXPIRED로 바꾸기 전까지 CANDIDATE다
 	 * @param usable 지금 답변에 쓰일 수 있는가. 대체됐어도 endsAt까지는 쓰인다
 	 * @param reason 반려한 이유
@@ -30,17 +32,25 @@ public final class KnowledgeMemoriesView {
 	 * @param replaces 대체했거나(후보면 대체하려는) 이전 기억이 있는가
 	 * @param previousFact 그 문장. 완전 삭제됐으면 null이다
 	 * @param previousNodeId 그 기억이 아직 쓰이면 붙어 있는 노드. 같은 노드로 확정해야 대체된다
+	 * @param together 후보가 그 기억을 대체하면 이 기억을 쓸 전문가. 이전 기억이 없으면 null이다
+	 * @param share 이전 기억을 대체하지 않고 함께 쓰게 해 달라는 요청인가(#617). 승인되면 이전 기억을 together가 쓰고 이 행은 REPLACED로 끝난다
 	 * @param revives 취소하면 대체했던 기억이 다시 쓰이는가
 	 * @param uses 쓰인 답변 수
 	 * @param grade 저장할 때 정한 보안 등급(#545). 등급이 생기기 전에 저장했으면 null이다
 	 */
-	public record Item(UUID id, UUID nodeId, String nodeName, boolean nodeActive, String agent, String fact, String status, boolean usable, String reason,
+	public record Item(UUID id, UUID nodeId, String nodeName, boolean nodeActive, List<String> agents, String fact, String status, boolean usable, String reason,
 			UUID userId, String userName, Instant createdAt, Instant approvedAt, Instant startsAt, Instant endsAt, Instant expiresAt, boolean expiring,
-			boolean replaces, String previousFact, UUID previousNodeId, boolean revives, int uses, Instant lastUsedAt, Grade grade) {
+			boolean replaces, String previousFact, UUID previousNodeId, List<String> together, boolean share, boolean revives, int uses, Instant lastUsedAt, Grade grade) {
+
+		/** 배포 전에 열어 둔 화면은 이 칸이 없으면 통째로 멈춘다. */
+		@JsonProperty(value = "agent", access = JsonProperty.Access.READ_ONLY)
+		String agent() {
+			return agents.get(0);
+		}
 
 		Item withUserName(String name) {
-			return new Item(id, nodeId, nodeName, nodeActive, agent, fact, status, usable, reason, userId, name, createdAt, approvedAt, startsAt, endsAt, expiresAt,
-					expiring, replaces, previousFact, previousNodeId, revives, uses, lastUsedAt, grade);
+			return new Item(id, nodeId, nodeName, nodeActive, agents, fact, status, usable, reason, userId, name, createdAt, approvedAt, startsAt, endsAt, expiresAt,
+					expiring, replaces, previousFact, previousNodeId, together, share, revives, uses, lastUsedAt, grade);
 		}
 	}
 
@@ -128,6 +138,6 @@ public final class KnowledgeMemoriesView {
 	}
 
 	/** 값의 뜻은 Item과 같다. */
-	public record Version(UUID id, String fact, String status, boolean usable, Instant startsAt, Instant endsAt, Instant expiresAt) {
+	public record Version(UUID id, List<String> agents, String fact, String status, boolean usable, Instant startsAt, Instant endsAt, Instant expiresAt) {
 	}
 }

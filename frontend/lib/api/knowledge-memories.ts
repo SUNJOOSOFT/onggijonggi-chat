@@ -27,7 +27,7 @@ export interface KnowledgeMemory {
   nodeName: string;
   /** 꺼진 조직이면 그 조직으로는 승인할 수 없다. */
   nodeActive: boolean;
-  agent: KnowledgeMark;
+  agents: KnowledgeMark[];
   fact: string;
   status: MemoryStatus;
   /** 지금 답변에 쓰일 수 있다. 대체됐어도 endsAt까지는 쓰인다. */
@@ -49,6 +49,10 @@ export interface KnowledgeMemory {
   previousFact: string | null;
   /** 이전 기억이 아직 쓰이면 그 조직. 같은 조직으로 확정해야 대체된다. */
   previousNodeId: string | null;
+  /** 승인해서 이전 기억을 대체하면 이 기억을 쓸 전문가. 이전 기억이 없으면 null이다. */
+  together: KnowledgeMark[] | null;
+  /** 이전 기억을 대체하지 않고 agents도 함께 쓰게 해 달라는 요청이다. 승인되면 이전 기억을 together가 쓰고 이 기억은 끝난다. */
+  share: boolean;
   /** 취소하면 이전 기억이 다시 쓰인다. */
   revives: boolean;
   /** 쓰인 답변 수. */
@@ -150,7 +154,11 @@ export interface MemoryEventValues {
   nodeId?: string;
   replaces?: string;
   withoutReplacing?: boolean;
+  /** 함께 쓰기로 승인된 요청이면 함께 쓰는 기억. */
+  sharedWith?: string;
   grade?: Grade;
+  /** 이 기억을 쓰는 전문가. */
+  agents?: KnowledgeMark[];
   /** 지식 감사 화면에서 되돌린 기록의 순번(이슈 #546). */
   revertedSeq?: number;
 }
@@ -159,6 +167,7 @@ export interface MemoryHistory {
   /** 대체로 이어진 기억. 오래된 것부터다. */
   lineage: {
     id: string;
+    agents: KnowledgeMark[];
     fact: string | null;
     status: MemoryStatus;
     usable: boolean;
@@ -212,6 +221,8 @@ export interface MemoryApproval {
   nodeId: string | null;
   /** 대체하려던 기억이 이미 끝난 것을 알고 확정한다. */
   withoutReplacing: boolean;
+  /** 보고 있던 전문가. 그사이 바뀌었으면 거절된다. */
+  expectedAgents: KnowledgeMark[];
 }
 export const approveMemory = (
   tenantKey: string,
@@ -275,6 +286,20 @@ export const moveMemory = (
     requestId,
     nodeId,
     expectedNodeId,
+  });
+
+/** 이 기억을 쓰는 전문가를 바꾼다. expectedAgents는 보고 있던 전문가다. */
+export const changeMemoryAgents = (
+  tenantKey: string,
+  id: string,
+  requestId: string,
+  expectedAgents: readonly KnowledgeMark[],
+  agents: readonly KnowledgeMark[],
+) =>
+  rbacRequest<void>(`${memoryPath(tenantKey, id)}/agents`, 'PUT', {
+    requestId,
+    expectedAgents,
+    agents,
   });
 
 /** 문장까지 지운다. 되돌릴 수 없다. */

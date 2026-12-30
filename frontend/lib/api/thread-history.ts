@@ -80,6 +80,8 @@ export interface ThreadMessageItem {
   memories?: SavedMemory[];
   /** 기억을 저장해 달라는 부탁에 답했는데 저장한 것이 없으면 true(이슈 #541). 옛 서버의 응답에는 칸이 없다. */
   nothingSaved?: boolean;
+  /** 비슷한 기억이 있어 아직 저장하지 않은 것(이슈 #617). 고를 것이 남은 것과 이미 함께 쓰기로 한 것만 온다. 옛 서버의 응답에는 칸이 없다. */
+  memoryChoices?: ChatAnswerFrame['memoryChoices'];
   /** AGENT 답변이 만든 스킬 초안(이슈 #540). 없으면 null이고, 옛 서버의 응답에는 칸이 없다. */
   skillDraft?: SkillDraft | null;
   /** 스킬을 만들어 달라는 부탁에 답했는데 만든 초안이 없으면 true(이슈 #540). 옛 서버의 응답에는 칸이 없다. */

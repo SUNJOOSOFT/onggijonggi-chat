@@ -30,12 +30,13 @@ import tools.jackson.databind.ObjectMapper;
  *        근거, 이 필드가 없던 과거 근거는 null이다. 방 문서가 null이거나 PENDING이면 화면이 방 문서 목록에서 지금 등급을 찾는다
  * @param node 답할 때 서류철이나 기억이 붙어 있던 노드의 이름. 다른 종류는 null이다
  * @param version 답할 때 서류철의 버전 번호. 다른 종류는 null이다
- * @param agent 기억의 전문가 표시(이슈 #541) — common·sol·fin·law. 다른 종류는 null이다
+ * @param agent 기억의 전문가 표시(이슈 #541) — common·sol·fin·law. 여럿이면 첫 사람이고, 되돌린 옛 앱이 읽는다. 다른 종류는 null이다
  * @param savedOn 기억을 저장한 날(`2026-07-02`). 다른 종류는 null이다
+ * @param agents 이 기억을 쓰는 전문가 표시 모두(이슈 #617). 이 필드가 없던 과거 근거는 agent 하나로 채운다. 다른 종류는 null이다
  */
 public record Citation(String kind, String docId, String title, String snippet, double score, String chunkId,
 		String loc, String url, String query, Boolean read, String msgId, String grade, String node, Integer version,
-		String agent, String savedOn) {
+		String agent, String savedOn, List<String> agents) {
 
 	public static final String DOCUMENT = "DOCUMENT";
 	public static final String WEB = "WEB";
@@ -48,27 +49,28 @@ public record Citation(String kind, String docId, String title, String snippet, 
 	public Citation {
 		if (kind == null) kind = DOCUMENT;
 		if (read == null) read = false;
+		if (agents == null && agent != null) agents = List.of(agent);
 	}
 
 	/** 방 문서 근거. */
 	public Citation(String docId, String title, String snippet, double score, String chunkId, String loc, String grade) {
-		this(DOCUMENT, docId, title, snippet, score, chunkId, loc, null, null, false, null, grade, null, null, null, null);
+		this(DOCUMENT, docId, title, snippet, score, chunkId, loc, null, null, false, null, grade, null, null, null, null, null);
 	}
 
 	/** 웹 출처(이슈 #401). */
 	static Citation web(String url, String title, String snippet, String query, boolean read) {
-		return new Citation(WEB, null, title, snippet, 0.0, null, null, url, query, read, null, null, null, null, null, null);
+		return new Citation(WEB, null, title, snippet, 0.0, null, null, url, query, read, null, null, null, null, null, null, null);
 	}
 
 	/** 방 대화 출처(이슈 #531). title은 누가 언제 한 말인지(`12/21 14:03 황정민 대리`)다. */
 	static Citation conversation(String title, String snippet, UUID msgId) {
-		return new Citation(CONVERSATION, null, title, snippet, 0.0, null, null, null, null, false, msgId.toString(), null, null, null, null, null);
+		return new Citation(CONVERSATION, null, title, snippet, 0.0, null, null, null, null, false, msgId.toString(), null, null, null, null, null, null);
 	}
 
 	/** 서류철 근거(이슈 #537). 이름·노드·버전·등급은 그때의 값이라, 뒤에 바뀌거나 지워져도 그대로 보인다. */
 	static Citation knowledge(UUID docId, String title, String snippet, double score, String chunkId, String loc, String node, int version,
 			Grade grade) {
-		return new Citation(KNOWLEDGE, docId.toString(), title, snippet, score, chunkId, loc, null, null, false, null, grade.name(), node, version, null, null);
+		return new Citation(KNOWLEDGE, docId.toString(), title, snippet, score, chunkId, loc, null, null, false, null, grade.name(), node, version, null, null, null);
 	}
 
 	/** 저장된 기억(이슈 #541). 문장과 노드·저장일·등급은 그때의 값이라, 뒤에 취소되거나 대체돼도 그대로 보인다.
@@ -76,7 +78,7 @@ public record Citation(String kind, String docId, String title, String snippet, 
 	static Citation memory(MemoryRecall.Memory memory) {
 		return new Citation(MEMORY, null, "기억", memory.fact(), memory.score(), memory.id().toString(), null, null, null, false, null,
 				memory.grade() == null ? null : memory.grade().name(),
-				memory.node(), null, memory.agent(), memory.savedOn().toString());
+				memory.node(), null, memory.agents().get(0), memory.savedOn().toString(), memory.agents());
 	}
 
 	/**

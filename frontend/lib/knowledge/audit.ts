@@ -201,6 +201,7 @@ const FIELDS: Readonly<Record<string, string>> = {
   validUntil: '유효 종료',
   replaces: '대체한 기억',
   replacedBy: '대신하는 기억',
+  sharedWith: '함께 쓰는 기억',
   withoutReplacing: '이전 기억',
   purged: '기억의 글',
   proposed: '제안한 문장',
@@ -213,6 +214,7 @@ const HIDDEN = [
   'objection',
   'objectionId',
   'reasonHash',
+  'sharedFrom',
 ];
 /** 참과 거짓으로 남는 칸의 말. */
 const FLAGS: Readonly<Record<string, readonly [yes: string, no: string]>> = {
@@ -239,6 +241,7 @@ function valueLabel(
       case 'baseVersion':
       case 'replaces':
       case 'replacedBy':
+      case 'sharedWith':
         return value.slice(0, 8);
       case 'status':
         return known(STATUSES, value);
@@ -282,12 +285,17 @@ export function changedFields(
     ...Object.keys(before ?? {}),
     ...Object.keys(after ?? {}),
   ]);
+  /** 함께 쓰기는 아무 기억도 대체하지 않는다. */
+  const share = after?.sharedWith !== undefined;
   return [...fields]
     .filter((field) => !HIDDEN.includes(field))
+    .filter((field) => !(share && field === 'replaces'))
     .flatMap((field) => {
       const [old, now] = [before, after].map((values) =>
         values && Object.hasOwn(values, field)
-          ? valueLabel(field, values[field], options)
+          ? share && field === 'status' && values[field] === 'REPLACED'
+            ? '함께 쓰기로 함'
+            : valueLabel(field, values[field], options)
           : undefined,
       );
       if (old === now) return [];

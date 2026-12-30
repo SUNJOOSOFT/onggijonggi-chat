@@ -63,6 +63,8 @@ export type BffErrorCode =
   | 'MEMORY_REPLACEMENT_GONE' // 409 CORE — 후보가 대체하려던 기억이 이미 끝났거나 다른 조직에 있음(#542)
   | 'MEMORY_OBJECTION_OPEN' // 409 CORE — 같은 기억에 내가 남긴 이의 요청이 아직 열려 있음(#542)
   | 'MEMORY_TEXT_INVALID' // 400 CORE — 기억의 문장이나 이유가 비었거나 길거나 쓸 수 없는 문자가 있음(#542)
+  | 'MEMORY_ANSWER_PENDING' // 409 CORE — 비슷한 기억을 어떻게 할지 고른 답변이 아직 저장되는 중임(#617)
+  | 'MEMORY_SHARE_WAITING' // 409 CORE — 같은 기억을 함께 쓰게 해 달라는 요청이 이미 승인을 기다림(#617)
   | 'MEETING_STATE_CONFLICT' // 409 CORE — 회의 기록이 그사이 바뀜(#620)
   | 'MEETING_ROOM_CLOSED' // 409 CORE — 잠기거나 보관된 방의 회의 기록(#620)
   | 'MEETING_NOT_MINUTES' // 409 CORE — 회의 기록을 만들 수 있는 회의록 답변이 아님(#620)
@@ -166,11 +168,15 @@ const FRIENDLY_BY_CODE: Record<string, string> = {
   MEMORY_NODE_NOT_ATTACHABLE:
     '비활성이거나 모든 협업방에서 쓰이는 조직에는 기억을 둘 수 없어요. 다른 조직을 골라 주세요.',
   MEMORY_REPLACEMENT_GONE:
-    '대체하려던 기억이 이미 끝났거나 다른 조직에 있어요. 그래도 확정할지 골라 주세요.',
+    '대체하거나 함께 쓰려던 기억이 이미 끝났거나 다른 조직에 있어요. 그래도 확정할지 골라 주세요.',
   MEMORY_OBJECTION_OPEN:
     '이 기억에 남긴 이의 요청이 아직 처리를 기다리고 있어요.',
   MEMORY_TEXT_INVALID:
     '글자나 숫자를 넣어 한 줄, 300자 안에서 적어 주세요. 보이지 않는 문자가 섞여 있으면 지워 주세요.',
+  MEMORY_ANSWER_PENDING: '답변을 저장하는 중이에요. 잠시 뒤 다시 눌러 주세요.',
+  // 다시 시도해도 같다 — 관리자가 그 요청을 처리해야 풀린다.
+  MEMORY_SHARE_WAITING:
+    '이미 함께 쓰기를 요청해 관리자 확인을 기다려요. 승인되면 함께 쓰여요.',
   MEETING_STATE_CONFLICT:
     '회의 기록이 그사이 바뀌었어요. 지금 기록을 확인한 뒤 다시 해 주세요.',
   MEETING_ROOM_CLOSED: '잠기거나 보관된 방이라 회의 기록을 바꿀 수 없어요.',
