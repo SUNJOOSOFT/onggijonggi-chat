@@ -85,10 +85,12 @@ public class MeetingController {
 				.subscribeOn(Schedulers.boundedElastic()));
 	}
 
-	/** 만드는 중인 초안이면 만들게 한다. 이미 만들고 있으면 아무 일도 하지 않는다. */
+	/** 만드는 중인 초안이면 만들게 한다. 이미 만들고 있으면 아무 일도 하지 않는다. 화면이 그사이 닫혀도 만들도록, 읽은 자리에서 바로 건다. */
 	private Mono<MeetingView> drafting(Function<CurrentActor, MeetingView> call) {
-		return one(call).doOnNext(view -> {
+		return one(actor -> {
+			MeetingView view = call.apply(actor);
 			if (MeetingService.DRAFTING.equals(view.status())) drafter.resume(view.id());
+			return view;
 		});
 	}
 

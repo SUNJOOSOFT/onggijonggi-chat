@@ -91,6 +91,14 @@ class MeetingHttpTest {
 		verify(drafter, times(3)).resume(meeting);
 	}
 
+	/** 이름을 읽기 전에 건다. 그사이 화면이 닫혀도 만든다. */
+	@Test void aDraftIsStartedBeforeAnythingElse() {
+		when(meetings.get(eq(thread), eq(meeting), any())).thenReturn(view("DRAFTING", "saver", List.of(), List.of()));
+		when(names.displayName(any())).thenReturn(Mono.error(new IllegalStateException("끊김")));
+		call(HttpMethod.GET, "/" + meeting, null).expectStatus().is5xxServerError();
+		verify(drafter).resume(meeting);
+	}
+
 	@Test void peopleGoOutByName() {
 		when(meetings.list(eq(thread), any())).thenReturn(List.of(view("SAVED", "saver", List.of(), List.of(new MeetingView.Line(line, DECIDED,
 				LocalDate.of(2026, 12, 29), false, false, null, null, new MeetingView.Closed("gone", AT))))));

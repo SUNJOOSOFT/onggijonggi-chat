@@ -49,6 +49,7 @@ class LlmMeetingDraftModelTest {
 	@Test void asksTheGivenModelForTheGivenShape() {
 		assertThat(write()).isEqualTo("결과");
 		JsonNode sent = new ObjectMapper().readTree(received.get());
+		assertThat(sent.path("stop").valueStream().map(JsonNode::asString)).as("빈 줄만 끝없이 쓰지 않게").containsExactly("\n\n", "\n \n", "\n  \n", "\n    \n");
 		JsonNode format = sent.path("response_format");
 		assertThat(format.path("type").asString()).isEqualTo("json_schema");
 		assertThat(format.path("json_schema").path("strict").asBoolean()).isTrue();

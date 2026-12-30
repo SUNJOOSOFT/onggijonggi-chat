@@ -2,6 +2,7 @@ package com.onggijonggi.api.chat;
 
 import com.onggijonggi.api.chat.MeetingDraftPrompt.Before;
 import com.onggijonggi.api.chat.MeetingDraftPrompt.Found;
+import com.onggijonggi.api.chat.MeetingDraftPrompt.Parsed;
 import com.onggijonggi.api.chat.MeetingDraftPrompt.Shown;
 import com.onggijonggi.api.chat.MeetingLines.DraftLine;
 import com.onggijonggi.api.chat.MeetingLines.Kind;
@@ -11,6 +12,7 @@ import com.onggijonggi.api.chat.MeetingService.Meeting;
 import com.onggijonggi.api.chat.MeetingService.Visible;
 import com.onggijonggi.api.chat.ThreadConversationReader.Entry;
 import com.onggijonggi.api.chat.ThreadConversationReader.Range;
+import com.onggijonggi.api.chat.ThreadSummarizer.BadOutput;
 import com.onggijonggi.common.chat.domain.AthKind;
 import com.onggijonggi.common.chat.domain.Msg;
 import com.onggijonggi.common.chat.persistence.MsgRepository;
@@ -29,7 +31,10 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -57,7 +62,7 @@ class MeetingDrafter {
 
 	/** 서버 전체에서 함께 만드는 초안의 수. 답변과 같은 모델을 나눠 쓴다. */
 	private static final int AT_ONCE = 2;
-	private static final int WAITING = 200;
+	private static final int WAITING = 400;
 
 	/** 한 조각의 메시지 수와 글자 수. 크게 나누면 회의록을 통째로 옮겨 적거나 출력 한도에서 잘린다. */
 	static final int PART_MESSAGES = 25;
@@ -80,7 +85,13 @@ class MeetingDrafter {
 	private final ObjectMapper json;
 	private final ZoneId zone;
 	private final String defaultModel;
-	private final Scheduler workers = Schedulers.newBoundedElastic(AT_ONCE, WAITING, "meeting-draft");
+	/** 줄 하나를 함께 꺼내 쓴다. boundedElastic은 맡길 때 스레드를 정해, 다른 자리가 비어도 옮겨 가지 못한다. */
+	private final Scheduler workers = Schedulers.fromExecutorService(new ThreadPoolExecutor(AT_ONCE, AT_ONCE, 0, TimeUnit.SECONDS,
+			new LinkedBlockingQueue<>(WAITING), work -> {
+				Thread thread = new Thread(work, "meeting-draft");
+				thread.setDaemon(true);
+				return thread;
+			}));
 	private final Set<UUID> running = ConcurrentHashMap.newKeySet();
 
 	MeetingDrafter(JdbcTemplate jdbc, MeetingService meetings, MsgRepository messages, ThreadConversationReader reader, DocumentGrades grades,
@@ -162,49 +173,59 @@ class MeetingDrafter {
 		Entry request = asked == null ? null : reader.entries(List.of(asked), labels).get(asked.getId());
 		List<List<Shown>> parts = parts(conversation(attempt.thread(), meeting.spans(), asked, labels));
 		int dropped = Math.max(0, parts.size() - MAX_PARTS);
-		int skipped = parts.subList(0, dropped).stream().mapToInt(List::size).sum();
+		int skipped = (int) parts.subList(0, dropped).stream().flatMap(List::stream).map(shown -> shown.entry().seq()).distinct().count();
 		parts = parts.subList(dropped, parts.size());
 
 		boolean going = meeting.draft().total() == parts.size() && meeting.draft().skipped() == skipped;
-		Draft draft = going ? meeting.draft() : new Draft(0, parts.size(), skipped, List.of());
+		Draft draft = going ? meeting.draft() : new Draft(0, parts.size(), skipped, false, List.of());
+		// 첫 조각을 읽는 동안에도 몇 조각인지 보이게 먼저 적는다.
+		if (!going && !record(meeting, attempt, draft, false)) return;
 		List<Before> earlier = before(attempt.thread(), meeting);
 		String minutes = ModelOutputFilter.forPrompt(answer.getContent());
 		String answered = AnswerTrace.model(json, answer.getPylJson());
 		String name = answered == null ? defaultModel : answered;
 		for (int at = draft.done(); at < parts.size(); at++) {
 			boolean last = at == parts.size() - 1;
-			Map<Long, Instant> times = parts.get(at).stream().filter(Shown::evidence).map(Shown::entry).collect(Collectors.toMap(Entry::seq, Entry::at));
+			Map<Long, Instant> times = parts.get(at).stream().filter(Shown::evidence).map(Shown::entry)
+					.collect(Collectors.toMap(Entry::seq, Entry::at, (one, same) -> one));
 			List<Before> before = new ArrayList<>(earlier);
 			draft.lines().stream().filter(line -> line.line().kind() != Kind.TODO).forEach(line -> before.add(new Before(null, line.key(), day(line.at()), line.line())));
 			// 사람이 말한 것이 없으면 근거로 댈 것도 없다.
-			List<Found> found = times.isEmpty() ? List.of() : linked(name, MeetingDraftPrompt.parse(model.write(name, MeetingDraftPrompt.DRAFT,
-					MeetingDraftPrompt.user(day(Instant.now()), request, before, parts.get(at),
-					minutes == null ? "" : minutes)), times.keySet(), before));
-			draft = new Draft(at + 1, parts.size(), skipped, merged(draft.lines(), found, times));
-			// 방이 지워졌거나 뒤에 다시 시작한 것이 있으면 적지 않고 그만둔다.
-			if (jdbc.update("update thr_mtn set drf_json = ?::jsonb" + (last ? ", status = 'DRAFTED', ver = ver + 1" : "")
-					+ " where id = ? and status = 'DRAFTING' and att_cnt = ?", json.writeValueAsString(draft), meeting.id(), attempt.number()) == 0) return;
+			Parsed parsed = times.isEmpty() ? new Parsed(List.of(), false) : MeetingDraftPrompt.parse(model.write(name, MeetingDraftPrompt.DRAFT,
+					MeetingDraftPrompt.user(day(Instant.now()), request, before, parts.get(at), minutes == null ? "" : minutes)), times.keySet(), before);
+			draft = new Draft(at + 1, parts.size(), skipped, draft.dropped() || parsed.dropped(), merged(draft.lines(), linked(name, parsed.lines()), times));
+			// 한 조각에 쓸 줄이 없는 것은 넘기고, 끝까지 하나도 없을 때만 실패로 본다.
+			if (last && draft.dropped() && draft.lines().isEmpty()) throw new BadOutput("쓸 수 있는 줄이 없다");
+			if (!record(meeting, attempt, draft, last)) return;
 		}
 	}
 
+	/** 방이 지워졌거나 뒤에 다시 시작한 것이 있으면 적지 않고 false다. */
+	private boolean record(Meeting meeting, Attempt attempt, Draft draft, boolean last) {
+		return jdbc.update("update thr_mtn set drf_json = ?::jsonb" + (last ? ", status = 'DRAFTED', ver = ver + 1" : "")
+				+ " where id = ? and status = 'DRAFTING' and att_cnt = ?", json.writeValueAsString(draft), meeting.id(), attempt.number()) > 0;
+	}
+
 	/**
-	 * 앞의 줄에 이은 것을 한 번 더 확인해, 다른 이야기면 잇지 않는다. 확인하지 못한 것은 이은 채로 둔다 — 사람이 화면에서 풀 수 있다.
+	 * 앞의 줄에 이은 것을 한 번 더 확인해, 다른 이야기면 잇지 않는다. 확인하지 못했으면 남긴 줄에는 이은 채로 두고(사람이 화면에서 풀 수 있다), 같은 초안의
+	 * 앞 조각 줄에는 잇지 않는다(이으면 앞의 글이 없어진다).
 	 */
 	private List<Found> linked(String name, List<Found> found) {
 		List<Found> checked = new ArrayList<>(found);
 		List<Integer> linked = IntStream.range(0, found.size()).filter(at -> found.get(at).before() != null).boxed().toList();
 		for (int from = 0; from < linked.size(); from += MeetingDraftPrompt.MAX_PAIRS) {
 			List<Integer> asked = linked.subList(from, Math.min(linked.size(), from + MeetingDraftPrompt.MAX_PAIRS));
+			Map<Long, Boolean> continued = Map.of();
 			try {
-				Set<Long> apart = MeetingDraftPrompt.apart(model.write(name, MeetingDraftPrompt.LINK, MeetingDraftPrompt.pairs(asked.stream().map(found::get).toList())));
-				for (int at = 0; at < asked.size(); at++) {
-					Found each = found.get(asked.get(at));
-					if (apart.contains(at + 1L)) checked.set(asked.get(at), new Found(each.line(), each.messages(), null));
-				}
+				continued = MeetingDraftPrompt.continued(model.write(name, MeetingDraftPrompt.LINK, MeetingDraftPrompt.pairs(asked.stream().map(found::get).toList())));
 			} catch (RuntimeException error) {
 				// 서버가 꺼지는 중이면 이 조각을 적지 않고, 다시 뜬 뒤에 처음부터 읽는다.
 				if (workers.isDisposed()) throw error;
-				log.warn("이은 줄을 확인하지 못해 그대로 둔다: {}", error.getClass().getSimpleName());
+				log.warn("이은 줄을 확인하지 못했다: {}", error.getClass().getSimpleName());
+			}
+			for (int at = 0; at < asked.size(); at++) {
+				Found each = found.get(asked.get(at));
+				if (!continued.getOrDefault(at + 1L, each.before().saved() != null)) checked.set(asked.get(at), new Found(each.line(), each.messages(), null));
 			}
 		}
 		return checked;
@@ -227,13 +248,28 @@ class MeetingDrafter {
 				for (Msg msg : found) {
 					Entry entry = entries.get(msg.getId());
 					if (entry == null || minutes.contains(msg.getId())) continue;
-					shown.add(new Shown(entry.body().length() > PART_CHARS ? ThreadConversationReader.shortened(entry, PART_CHARS) : entry,
-							msg.getAthKind() == AthKind.HUMAN));
+					if (msg.getAthKind() == AthKind.HUMAN) split(entry).forEach(each -> shown.add(new Shown(each, true)));
+					else shown.add(new Shown(entry.body().length() > PART_CHARS ? ThreadConversationReader.shortened(entry, PART_CHARS) : entry, false));
 				}
 				if (!found.isEmpty()) from = found.get(found.size() - 1).getSeq() + 1;
 			} while (found.size() == ThreadConversationReader.MAX_ROWS);
 		}
 		return shown;
+	}
+
+	/** 사람이 쓴 긴 메시지는 같은 번호로 나누어 끝까지 보인다. 되도록 빈칸에서 나눈다. */
+	private static List<Entry> split(Entry entry) {
+		List<Entry> split = new ArrayList<>();
+		String rest = entry.body();
+		while (rest.length() > PART_CHARS) {
+			int end = PART_CHARS;
+			while (end > PART_CHARS / 2 && !Character.isWhitespace(rest.charAt(end - 1))) end--;
+			if (end == PART_CHARS / 2) end = Character.isHighSurrogate(rest.charAt(PART_CHARS - 1)) ? PART_CHARS - 1 : PART_CHARS;
+			split.add(new Entry(entry.seq(), entry.msgId(), entry.at(), entry.label(), rest.substring(0, end), true, entry.seen()));
+			rest = rest.substring(end);
+		}
+		split.add(new Entry(entry.seq(), entry.msgId(), entry.at(), entry.label(), rest, !split.isEmpty(), entry.seen()));
+		return split;
 	}
 
 	/** 앞서 쓴 회의록 답변. 범위를 남기기 전의 것은 대화를 읽고 썼거나 회의록을 부탁받은 것으로 가린다(ThreadSummarySource와 같다). */
@@ -269,14 +305,15 @@ class MeetingDrafter {
 		return parts;
 	}
 
-	/** 지금 쓰이는, 정한 것과 안 정한 것. */
+	/** 이 회의까지 나온 것 가운데 지금 쓰이는, 정한 것과 안 정한 것. */
 	private List<Before> before(UUID thread, Meeting meeting) {
 		Visible visible = meetings.visible(thread);
-		Grade mine = grades.resolve(meeting.grade()).known();
+		Grade mine = meeting.grade().known();
 		Set<UUID> readable = visible.meetings().stream().filter(past -> grades.resolve(past.grade()).effective().compareTo(mine) <= 0).map(Meeting::id)
 				.collect(Collectors.toSet());
 		List<SavedLine> lines = visible.lines().stream()
-				.filter(line -> !line.deleted() && line.kind() != Kind.TODO && readable.contains(line.meeting()) && visible.standing().get(line.id()).current())
+				.filter(line -> !line.deleted() && line.kind() != Kind.TODO && !line.at().isAfter(meeting.lastAt())
+						&& readable.contains(line.meeting()) && visible.standing().get(line.id()).current())
 				.sorted(Comparator.comparing(SavedLine::at)).toList();
 		return lines.subList(Math.max(0, lines.size() - BEFORE_LINES), lines.size()).stream()
 				.map(line -> new Before(line.id(), null, day(line.at()), line.line())).toList();
@@ -298,7 +335,8 @@ class MeetingDrafter {
 				DraftLine past = merged.get(index);
 				Set<Long> messages = new TreeSet<>(past.messages());
 				messages.addAll(each.messages());
-				merged.set(index, new DraftLine(key, each.line(), messages, at.isAfter(past.at()) ? at : past.at(), past.before()));
+				merged.set(index, new DraftLine(key, MeetingLines.inherited(each.line(), past.line(), MeetingDraftPrompt.MAX_REJECTED), messages,
+						at.isAfter(past.at()) ? at : past.at(), past.before()));
 			} else {
 				merged.add(new DraftLine("d" + next++, each.line(), each.messages(), at, each.before() == null ? null : each.before().saved()));
 			}

@@ -6,6 +6,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -78,14 +79,17 @@ final class MeetingLines {
 	private static final Pattern IGNORED = Pattern.compile(
 			"(?<=\\p{N}),(?=\\p{N})|(?<!\\p{N})[\\s\\p{Z}\\p{P}&&[^%]]+|[\\s\\p{Z}\\p{P}&&[^%]]+(?!\\p{N})");
 
+	private static final Pattern NUMBER = Pattern.compile("\\p{N}+(?:[.,]\\p{N}+)*");
+
 	private MeetingLines() {
 	}
 
 	/**
 	 * @param saved 볼 수 있는 기록의 줄 모두. 이어짐이 지운 줄을 지나가므로 지운 줄도 넣는다
 	 * @param covered 이미 남긴 기록들이 본 대화
+	 * @param until 이 회의의 마지막 메시지의 때. 그 뒤에 나온 줄에는 잇지 않는다 — 옛 회의를 나중에 남겨도 새 결정을 대신하지 않는다
 	 */
-	static List<Compared> compare(List<DraftLine> draft, List<SavedLine> saved, SeqSpans covered) {
+	static List<Compared> compare(List<DraftLine> draft, List<SavedLine> saved, SeqSpans covered, Instant until) {
 		Map<UUID, Standing> standing = standing(saved);
 		List<SavedLine> live = saved.stream().filter(line -> !line.deleted()).toList();
 		Map<DraftLine, SavedLine> pairs = pairs(draft, live, covered, (line, past) -> line.kind() == past.kind());
@@ -102,12 +106,14 @@ final class MeetingLines {
 				continue;
 			}
 			if (past == null) past = across.get(line);
-			if (past == null && line.before() != null && line.line().kind() != Kind.TODO) {
-				past = live.stream().filter(each -> each.id().equals(line.before()) && each.kind() != Kind.TODO && standing.get(each.id()).current())
-						.findFirst().orElse(null);
-			}
-			if (past != null) {
-				SavedLine last = lastOf(past, saved, standing);
+			boolean named = past == null && line.before() != null && line.line().kind() != Kind.TODO;
+			if (named) past = live.stream().filter(each -> each.id().equals(line.before()) && each.kind() != Kind.TODO).findFirst().orElse(null);
+			SavedLine last = past == null ? null : lastOf(past, saved, standing);
+			// 모델이 댄 줄은 사람이 닫았으면 잇지 않는다.
+			if (last != null && (last.at().isAfter(until) || named && !standing.get(last.id()).current())) last = null;
+			if (last != null && repeats(line.line(), last.line())) {
+				compared.add(new Compared(line, last, false, null, null));
+			} else if (last != null) {
 				compared.add(new Compared(line, null, false, new Link(last, relation(last.kind(), line.line().kind()), overlap(last.messages(), line.messages())),
 						null));
 			} else {
@@ -152,6 +158,38 @@ final class MeetingLines {
 		if (line.messages().stream().allMatch(covered::contains) || line.line().kind() == Kind.TODO) return true;
 		return words(line.line().text()).equals(words(past.line().text()))
 				&& (line.line().kind() != Kind.DECIDED || Objects.equals(line.line().since(), past.line().since()));
+	}
+
+	/** 지난 결정을 바꾸지 않고 그대로 다시 말했는가. */
+	private static boolean repeats(Text line, Text past) {
+		if (line.kind() != Kind.DECIDED || past.kind() != Kind.DECIDED || line.since() != null && !line.since().equals(past.since())) return false;
+		return within(words(line.text()), words(past.text()));
+	}
+
+	/** 글 안에 그대로 들어 있는가. 숫자의 일부만 같은 것은 다른 값이다. */
+	private static boolean within(String part, String whole) {
+		return !part.isEmpty() && Pattern.compile((Character.isDigit(part.charAt(0)) ? "(?<![\\p{N}\\p{P}\\p{S}])" : "") + Pattern.quote(part)
+				+ (Character.isDigit(part.charAt(part.length() - 1)) ? "(?![\\p{N}\\p{P}\\p{S}])" : "")).matcher(whole).find();
+	}
+
+	/**
+	 * 같은 초안의 뒤 조각에서 다시 적은 줄에, 앞 조각에서만 나온 것을 물려준다. 까닭과 시작일은 숫자가 바뀌지 않았을 때만 맞는 것으로 본다.
+	 */
+	static Text inherited(Text line, Text past, int maxRejected) {
+		String words = words(line.text());
+		Map<String, Rejected> rejected = new LinkedHashMap<>();
+		line.rejected().forEach(each -> rejected.putIfAbsent(words(each.text()), each));
+		// 앞에서 고르지 않았다가 뒤에 고른 안은 뺀다.
+		past.rejected().stream().filter(each -> !within(words(each.text()), words)).forEach(each -> rejected.putIfAbsent(words(each.text()), each));
+		boolean same = numbers(line.text()).containsAll(numbers(past.text()));
+		return new Text(line.topic(), line.kind(), line.text(), line.reason() == null && same ? past.reason() : line.reason(),
+				rejected.values().stream().limit(maxRejected).toList(),
+				line.since() == null && same && line.kind() == Kind.DECIDED ? past.since() : line.since(), line.owner(), line.due(),
+				line.agents() == null || line.agents().isEmpty() ? past.agents() : line.agents());
+	}
+
+	private static Set<String> numbers(String text) {
+		return NUMBER.matcher(text).results().map(found -> found.group().replace(",", "")).collect(Collectors.toSet());
 	}
 
 	private static boolean changed(Text line, Text past) {

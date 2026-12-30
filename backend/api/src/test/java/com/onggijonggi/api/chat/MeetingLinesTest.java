@@ -12,6 +12,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.onggijonggi.api.chat.MeetingLines.Compared;
 import com.onggijonggi.api.chat.MeetingLines.DraftLine;
 import com.onggijonggi.api.chat.MeetingLines.Kind;
+import com.onggijonggi.api.chat.MeetingLines.Rejected;
 import com.onggijonggi.api.chat.MeetingLines.Relation;
 import com.onggijonggi.api.chat.MeetingLines.SavedLine;
 import com.onggijonggi.api.chat.MeetingLines.Text;
@@ -143,6 +144,75 @@ class MeetingLinesTest {
 		assertThat(only(compare(FIRST, List.of(closed(past)), before(draft("d1", DECIDED, "3,000만 원", 40), past))).previous()).as("닫힌 줄").isNull();
 	}
 
+	/** 옛 회의를 나중에 남겨도, 그 뒤에 나온 결정을 대신하지 않는다. */
+	@Test void aLineIsNotLinkedToWhatWasSaidAfterTheMeeting() {
+		Instant until = Instant.EPOCH.plusSeconds(23);
+		SavedLine later = saved(DECIDED, "3,000만 원부터 승인", 40);
+		DraftLine named = before(draft("d1", DECIDED, "2,000만 원부터 승인", 20), later);
+		assertThat(only(MeetingLines.compare(List.of(named), List.of(later), SeqSpans.of(40, 60), until)).previous()).as("모델이 댄 줄").isNull();
+		SavedLine open = saved(OPEN, "승인 기준", 20, 21);
+		SavedLine settled = after(open, later);
+		Compared moved = only(MeetingLines.compare(List.of(draft("d1", DECIDED, "2,000만 원부터 승인", 20, 21)), List.of(open, settled), FIRST, until));
+		assertThat(moved.saved()).isNull();
+		assertThat(moved.previous()).as("번호로 찾아 옮긴 줄").isNull();
+	}
+
+	/** 두 초안이 같은 지난 줄을 댔고 하나를 먼저 남겼으면, 나머지는 먼저 남긴 줄에 잇는다. */
+	@Test void theLineTheModelNamedIsMovedToTheOneInUseNow() {
+		SavedLine first = saved(DECIDED, "2,000만 원", 20);
+		SavedLine morning = after(first, saved(DECIDED, "2,500만 원", 30));
+		DraftLine afternoon = before(draft("d1", DECIDED, "3,000만 원", 50), first);
+		linked(only(compare(SeqSpans.of(1, 30), List.of(first, morning), afternoon)), morning, CHANGED, false);
+		assertThat(only(compare(SeqSpans.of(1, 30), List.of(first, closed(morning)), afternoon)).previous()).as("대신한 줄이 닫힘").isNull();
+	}
+
+	/** 지난 결정을 그대로 다시 말했으면 바뀐 것이 아니다. */
+	@Test void aDecisionSaidAgainIsAlreadySaved() {
+		SavedLine past = saved(decidedFrom("광고는 유튜브로 한다", "2027-01-01"), 20);
+		for (Text again : List.of(decidedFrom("광고는 유튜브로 한다.", null), decidedFrom("유튜브로 한다", null), decidedFrom("유튜브로 한다", "2027-01-01"))) {
+			Compared same = only(compare(FIRST, List.of(past), before(draft("d1", again, 40), past)));
+			assertThat(same.saved()).as(again.text()).isEqualTo(past);
+			assertThat(same.changed()).isFalse();
+			assertThat(same.previous()).isNull();
+		}
+		for (Text other : List.of(decidedFrom("유튜브로 한다", "2027-03-01"), decidedFrom("광고는 유튜브로 하고 예산은 300만 원으로 한다", null), decidedFrom("인스타로 한다", null)))
+			linked(only(compare(FIRST, List.of(past), before(draft("d1", other, 40), past))), past, CHANGED, false);
+		linked(only(compare(FIRST, List.of(past), before(draft("d1", OPEN, "유튜브로 한다", 40), past))), past, REOPENED, false);
+		SavedLine open = saved(OPEN, "유튜브로 한다", 20);
+		linked(only(compare(FIRST, List.of(open), before(draft("d1", DECIDED, "유튜브로 한다", 40), open))), open, SETTLED, false);
+	}
+
+	@Test void partOfANumberIsAnotherValue() {
+		for (String[] pair : new String[][] { { "13,000만 원", "3,000만 원" }, { "2.5%로 한다", "5%로 한다" }, { "3~5년 치", "5년 치" }, { "제출은 1.5", "제출은 1" } }) {
+			SavedLine past = saved(DECIDED, pair[0], 20);
+			linked(only(compare(FIRST, List.of(past), before(draft("d1", DECIDED, pair[1], 40), past))), past, CHANGED, false);
+		}
+	}
+
+	// ------------------------------------------------------------------ 앞 조각에서 물려받는 것
+
+	@Test void aLineWrittenAgainKeepsWhatOnlyTheEarlierPartSaid() {
+		Text past = new Text("ERP", DECIDED, "A사로 한다", "3월 전에 되는 곳이 A사뿐", List.of(new Rejected("B사", "석 달 걸림"), new Rejected("C사", null)),
+				LocalDate.of(2027, 1, 1), null, null, List.of("fin"));
+		Text line = new Text("ERP", DECIDED, "A사로 하고 1월에 계약한다", null, List.of(new Rejected("C사", "비쌈")), null, null, null, null);
+		assertThat(MeetingLines.inherited(line, past, 10)).isEqualTo(new Text("ERP", DECIDED, line.text(), past.reason(),
+				List.of(new Rejected("C사", "비쌈"), new Rejected("B사", "석 달 걸림")), past.since(), null, null, List.of("fin")));
+		assertThat(MeetingLines.inherited(line, past, 1).rejected()).hasSize(1);
+		Text own = new Text("ERP", DECIDED, "A사로 한다", "싸다", List.of(), LocalDate.of(2027, 2, 1), null, null, List.of("law"));
+		assertThat(MeetingLines.inherited(own, past, 10)).extracting(Text::reason, Text::since, Text::agents)
+				.containsExactly("싸다", LocalDate.of(2027, 2, 1), List.of("law"));
+	}
+
+	/** 값이 바뀌었으면 옛 까닭과 시작일은 맞지 않는다. 앞에서 고르지 않았다가 뒤에 고른 안도 뺀다. */
+	@Test void aChangedValueDoesNotKeepTheOldReason() {
+		Text past = new Text("기준", DECIDED, "2,000만 원부터", "건수가 적다", List.of(new Rejected("3,000만 원", "너무 크다"), new Rejected("00만 원", "숫자의 일부")), LocalDate.of(2027, 1, 1), null, null,
+				List.of("fin"));
+		assertThat(MeetingLines.inherited(text(DECIDED, "3,000만 원부터 승인"), past, 10)).isEqualTo(new Text("안건", DECIDED, "3,000만 원부터 승인", null,
+				List.of(new Rejected("00만 원", "숫자의 일부")), null,
+				null, null, List.of("fin")));
+		assertThat(MeetingLines.inherited(text(DECIDED, "2000만 원부터 승인"), past, 10).reason()).isEqualTo("건수가 적다");
+	}
+
 	/** 지난 줄을 이미 대신한 줄이 있으면 그 줄에 잇는다. 그러지 않으면 둘이 함께 지금 것이 된다. */
 	@Test void aLineIsLinkedToTheOneInUseNow() {
 		SavedLine first = saved(OPEN, "승인 기준", 20, 21);
@@ -209,7 +279,7 @@ class MeetingLinesTest {
 	// ------------------------------------------------------------------ 도우미
 
 	private static List<Compared> compare(SeqSpans covered, List<SavedLine> saved, DraftLine... draft) {
-		return MeetingLines.compare(List.of(draft), saved, covered);
+		return MeetingLines.compare(List.of(draft), saved, covered, Instant.MAX);
 	}
 
 	private static Compared only(List<Compared> compared) {

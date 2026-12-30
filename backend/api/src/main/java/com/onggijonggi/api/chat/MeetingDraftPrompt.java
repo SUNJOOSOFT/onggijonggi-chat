@@ -12,7 +12,9 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
@@ -35,7 +37,7 @@ final class MeetingDraftPrompt {
 
 	private static final int MAX_NAME = 60;
 	private static final int MAX_TEXT = 300;
-	private static final int MAX_REJECTED = 10;
+	static final int MAX_REJECTED = 10;
 	/** 날짜로 읽지 못해 글 뒤에 붙이는 말의 길이. */
 	private static final int MAX_SAID = 40;
 
@@ -58,7 +60,7 @@ final class MeetingDraftPrompt {
 			- decided: 참여자들이 그렇게 하기로 한 것. 하지 않기로 한 것과 따로 하기로 한 것도 여기에 적는다. 정한 금액, 수량, 날짜, 장소를 빠뜨리지 않고, 서로 다른 것을 정했으면 줄을 나눈다. 같은 회의에서 바뀌었으면 마지막 것만 적는다. since는 언제부터인지 대화에 있을 때만 적는다. reason은 왜 바꾸거나 정했는지이고, 대화에 있을 때만 적는다.
 			- rejected: 이야기했지만 고르지 않은 안과 그 까닭.
 			- open: 이야기했지만 아직 정하지 않은 것. "보고 나서 정하자", "의견을 모아 보자", "확인하고 정하자"는 정한 것이 아니므로 여기에 적는다. 한 물음에 의견이 갈리면 한 줄에 의견과 값을 함께 적는다. 한 사람의 의견을 정해진 것으로 적지 않는다.
-			- todo: 누가 무엇을 언제까지. "내일" 같은 말은 날짜로 바꾼다.
+			- todo: 누가 무엇을 언제까지. due는 말한 날짜를 그대로 적고, "내일" 같은 말은 오늘 날짜에서 세어 바꾼다. 언제까지인지 말하지 않았으면 ""로 둔다. 할 일이 없으면 todo는 []이다.
 			- before: <before>의 어느 한 줄과 똑같은 것을 두고 이번에 정했거나 바꿨거나 다시 이야기했을 때만 그 줄의 번호("P1"). 안건 이름이 같아도 다른 것을 이야기했으면 빈 문자열이다. 예를 들어 앞의 줄이 "주차장 / 요금은 한 달 5만 원"인데 이번에 "주차장은 밤 10시에 닫는다"고 정했으면 빈 문자열이다.
 			- experts: 이 사실을 알아야 자기 일을 할 수 있는 전문가를 모두. FIN은 비용, 예산, 급여 계산, 재무 리스크이고, 돈이 들거나 줄면 넣는다. LAW는 계약, 노무, 취업규칙, 사내 규정, 개인정보이고, 계약을 맺거나 일하는 조건이 바뀌면 넣는다. 어느 쪽 일도 아니면 빈 배열.
 			- messages: 그 내용이 나온 메시지의 번호만. 대화에 없는 말은 보태지 않는다. text와 reason은 100자 이내.
@@ -99,6 +101,9 @@ final class MeetingDraftPrompt {
 	/** 응답의 줄 하나. */
 	record Found(Text line, Set<Long> messages, Before before) { }
 
+	/** 응답에서 받은 줄. dropped는 줄이 있었지만 쓸 수 있는 것이 하나도 없었는지다. */
+	record Parsed(List<Found> lines, boolean dropped) { }
+
 	/** @param request 회의록을 부탁한 메시지. 번호를 붙이지 않는다 — 회의록을 그대로 옮겨 적고 이 번호를 근거로 대는 일이 있었다. 없으면 null이다 */
 	static String user(LocalDate today, Entry request, List<Before> before, List<Shown> conversation, String minutes) {
 		StringBuilder text = new StringBuilder("오늘은 ").append(today).append("이다. 이름표에 연도가 없으면 올해다.\n");
@@ -133,14 +138,15 @@ final class MeetingDraftPrompt {
 		return text.toString();
 	}
 
-	/** 따로라고 답한 짝의 번호. 답에 없는 짝은 이어진 것으로 둔다. */
-	static Set<Long> apart(String output) {
-		Set<Long> apart = new TreeSet<>();
+	/** 짝의 번호마다 이어진 것인지. 답에 없거나 알 수 없는 짝은 빠진다. */
+	static Map<Long, Boolean> continued(String output) {
+		Map<Long, Boolean> continued = new HashMap<>();
 		for (JsonNode pair : ThreadSummaryPrompt.itemsOf(output, "pairs")) {
 			Long number = ThreadSummaryPrompt.number(pair.path("no"));
-			if (number != null && pair.path("relation").asString("").strip().equals("따로")) apart.add(number);
+			String relation = pair.path("relation").asString("").strip();
+			if (number != null && (relation.equals("이어짐") || relation.equals("따로"))) continued.put(number, relation.equals("이어짐"));
 		}
-		return apart;
+		return continued;
 	}
 
 	private static String line(Shown shown) {
@@ -148,20 +154,47 @@ final class MeetingDraftPrompt {
 	}
 
 	/**
-	 * 응답을 줄로 바꾼다. 적은 줄이 없으면 비어 있고, 줄은 있는데 쓸 수 있는 것이 없으면 BadOutput을 던진다.
+	 * 응답을 줄로 바꾼다. JSON이 아니면 BadOutput을 던진다.
 	 *
 	 * @param shown 이 조각에서 번호를 붙여 보인 메시지. 그 밖의 번호만 댄 줄은 근거가 없어 버린다
 	 */
-	static List<Found> parse(String output, Set<Long> shown, List<Before> before) {
+	static Parsed parse(String output, Set<Long> shown, List<Before> before) {
 		List<Found> found = new ArrayList<>();
-		JsonNode topics = ThreadSummaryPrompt.itemsOf(output, "topics");
+		JsonNode topics = topics(output);
 		for (JsonNode topic : topics) found.addAll(topic(topic, shown, before));
-		if (found.isEmpty() && StreamSupport.stream(topics.spliterator(), false).anyMatch(MeetingDraftPrompt::written)) throw new BadOutput("쓸 수 있는 줄이 없다");
-		return found.size() > MAX_LINES ? List.copyOf(found.subList(0, MAX_LINES)) : found;
+		boolean dropped = found.isEmpty() && StreamSupport.stream(topics.spliterator(), false).anyMatch(topic -> written(topic, shown));
+		return new Parsed(found.size() > MAX_LINES ? List.copyOf(found.subList(0, MAX_LINES)) : found, dropped);
 	}
 
-	private static boolean written(JsonNode topic) {
-		return Stream.of("decided", "rejected", "open", "todo").anyMatch(kind -> !topic.path(kind).isEmpty());
+	private static JsonNode topics(String output) {
+		try {
+			return ThreadSummaryPrompt.itemsOf(output, "topics");
+		} catch (BadOutput unfinished) {
+			return ThreadSummaryPrompt.itemsOf(closed(output), "topics");
+		}
+	}
+
+	/** 다 쓰고 괄호만 닫지 못한 답에 괄호를 채운다. 글(문자열) 가운데서 끝났으면 그대로 둔다. */
+	private static String closed(String output) {
+		StringBuilder closers = new StringBuilder();
+		boolean quoted = false;
+		for (int at = Math.max(0, output.indexOf('{')); at < output.length(); at++) {
+			char each = output.charAt(at);
+			if (quoted && each == '\\') at++;
+			else if (each == '"') quoted = !quoted;
+			else if (!quoted && (each == '{' || each == '[')) closers.insert(0, each == '{' ? '}' : ']');
+			else if (!quoted && (each == '}' || each == ']') && !closers.isEmpty()) closers.deleteCharAt(0);
+		}
+		String text = output.strip();
+		if (quoted) return text;
+		if (text.endsWith(",")) text = text.substring(0, text.length() - 1);
+		return text + (text.endsWith(":") ? "null" : "") + closers;
+	}
+
+	/** 번호를 맞게 댄 고르지 않은 안은 붙일 줄이 없어 쓰지 못한 것이라, 잘못 적은 줄로 보지 않는다. */
+	private static boolean written(JsonNode topic, Set<Long> shown) {
+		return Stream.of("decided", "open", "todo").anyMatch(kind -> !topic.path(kind).isEmpty())
+				|| StreamSupport.stream(topic.path("rejected").spliterator(), false).anyMatch(node -> messages(node, shown).isEmpty());
 	}
 
 	private static List<Found> topic(JsonNode topic, Set<Long> shown, List<Before> before) {

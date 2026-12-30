@@ -14,6 +14,7 @@ import com.onggijonggi.api.chat.ThreadSummarizer.BadOutput;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -67,8 +68,24 @@ class MeetingDraftPromptTest {
 	@Test void nothingToWriteIsNotAFailure() {
 		assertThat(parse("{\"topics\":[]}")).isEmpty();
 		assertThat(parse(topic("\"decided\":[],\"rejected\":[],\"open\":[],\"todo\":[]"))).isEmpty();
-		for (String broken : List.of("회의 내용이 없습니다.", "{\"topics\":[{\"name\":\"가", topic("\"decided\":[{\"text\":\"색\",\"messages\":[99]}]")))
+		for (String broken : List.of("회의 내용이 없습니다.", "{\"topics\":[{\"name\":\"가"))
 			assertThatThrownBy(() -> parse(broken)).isInstanceOf(BadOutput.class);
+	}
+
+	/** 쓸 줄이 없는 까닭을 가른다. 번호를 맞게 댄 고르지 않은 안만 있는 것은 제대로 된 답이다. */
+	@Test void unusableLinesAreReported() {
+		assertThat(dropped("\"decided\":[{\"text\":\"색\",\"messages\":[99]}]")).isTrue();
+		assertThat(dropped("\"rejected\":[{\"text\":\"B사\",\"messages\":[99]}]")).isTrue();
+		assertThat(dropped("\"decided\":[],\"rejected\":[{\"text\":\"B사\",\"messages\":[13]}]")).isFalse();
+		assertThat(dropped("\"decided\":[{\"text\":\"색\",\"messages\":[99]},{\"text\":\"A사\",\"messages\":[1]}]")).as("쓸 줄이 있다").isFalse();
+	}
+
+	/** 할 일이 없으면 모델이 칸을 비워 두고 끝내려다 멈춘다. 다 쓴 줄은 살린다. */
+	@Test void anUnfinishedAnswerIsClosed() {
+		String line = "{\"topics\":[{\"name\":\"안건\",\"decided\":[{\"text\":\"괄호 { 와 \\\"따옴표\\\"\",\"messages\":[1]}]";
+		for (String end : List.of("", ",\n  ", ",\"open\":[]", ",\"open\":[],\"todo\":", "}", "}]"))
+			assertThat(parse(line + end)).as(end).extracting(found -> found.line().text()).containsExactly("괄호 { 와 \"따옴표\"");
+		assertThatThrownBy(() -> parse(line + ",\"open\":[{\"text\":\"글 가운데")).isInstanceOf(BadOutput.class);
 	}
 
 	@Test void anUnreadableDateMovesIntoTheText() {
@@ -97,7 +114,7 @@ class MeetingDraftPromptTest {
 	@Test void onlyShownLinesCanBeContinued() {
 		Before past = new Before(UUID.randomUUID(), null, LocalDate.of(2026, 12, 22), text(Kind.DECIDED, "2,000만 원"));
 		List<Found> found = MeetingDraftPrompt.parse(topic("\"decided\":[{\"text\":\"가\",\"before\":\"P1\",\"messages\":[1]},{\"text\":\"나\",\"before\":\"P2\","
-				+ "\"messages\":[1]}],\"todo\":[{\"what\":\"다\",\"before\":\"P1\",\"messages\":[1]}]"), SHOWN, List.of(past));
+				+ "\"messages\":[1]}],\"todo\":[{\"what\":\"다\",\"before\":\"P1\",\"messages\":[1]}]"), SHOWN, List.of(past)).lines();
 		assertThat(found).extracting(Found::before).containsExactly(past, null, null);
 	}
 
@@ -110,8 +127,13 @@ class MeetingDraftPromptTest {
 						2. 앞: 안건 / 아직 안 정함: 한도를 정하지 못함
 						   뒤: 안건 / 아직 안 정함: ‹before> 분실
 						""");
-		assertThat(MeetingDraftPrompt.apart("```json\n{\"pairs\":[{\"no\":1,\"relation\":\"이어짐\"},{\"no\":2,\"relation\":\"따로\"},{\"relation\":\"따로\"}]}\n```")).containsExactly(2L);
-		assertThatThrownBy(() -> MeetingDraftPrompt.apart("모르겠습니다")).isInstanceOf(BadOutput.class);
+		assertThat(MeetingDraftPrompt.continued("```json\n{\"pairs\":[{\"no\":1,\"relation\":\"이어짐\"},{\"no\":2,\"relation\":\"따로\"},{\"relation\":\"따로\"}]}\n```")).isEqualTo(Map.of(1L, true, 2L, false));
+		assertThatThrownBy(() -> MeetingDraftPrompt.continued("모르겠습니다")).isInstanceOf(BadOutput.class);
+	}
+
+	/** 말하지 않은 기한에 오늘 날짜를 붙이거나, 할 일이 없을 때 끝내지 못하는 일이 있었다. */
+	@Test void theModelIsToldWhatToDoWithoutADueDate() {
+		assertThat(MeetingDraftPrompt.DRAFT.system()).contains("언제까지인지 말하지 않았으면 \"\"로 둔다. 할 일이 없으면 todo는 []이다.");
 	}
 
 	@Test void aRunawayAnswerIsCut() {
@@ -123,8 +145,12 @@ class MeetingDraftPromptTest {
 		return "{\"topics\":[{\"name\":\"안건\"," + body + "}]}";
 	}
 
+	private static boolean dropped(String body) {
+		return MeetingDraftPrompt.parse(topic(body), SHOWN, List.of()).dropped();
+	}
+
 	private static List<Found> parse(String output) {
-		return MeetingDraftPrompt.parse(output, SHOWN, List.of());
+		return MeetingDraftPrompt.parse(output, SHOWN, List.of()).lines();
 	}
 
 	private static Text text(Kind kind, String text) {

@@ -41,6 +41,7 @@ import com.onggijonggi.common.chat.persistence.MsgRepository;
 import com.onggijonggi.common.chat.persistence.ThrMbrRepository;
 import com.onggijonggi.common.chat.persistence.ThrRepository;
 import com.onggijonggi.common.document.Grade;
+import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
@@ -63,6 +64,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -597,9 +599,10 @@ class MeetingPostgresTest {
 		room = room();
 		UUID id = start(member, minutes(1, 45)).id();
 		jdbc.update("update thr_mtn set drf_json = ?::jsonb where id = ?",
-				json.writeValueAsString(new MeetingService.Draft(1, 2, 0, List.of(line("d1", DECIDED, "A사로 한다", 3)))), id);
+				json.writeValueAsString(new MeetingService.Draft(1, 2, 0, false, List.of(line("d1", DECIDED, "A사로 한다", 3)))), id);
 		answers(topics("ERP", decided("B사로 바꾼다", "P1", 40), open("기간", "", 41)));
 
+		continued();
 		drafter.resumeAll();
 		await(() -> status(id).equals("DRAFTED"));
 
@@ -616,6 +619,7 @@ class MeetingPostgresTest {
 		UUID id = start(member, minutes(1, 70)).id();
 		answers(topics("ERP", decided("A사로 한다", "", 3), open("기간", "", 4)), topics("ERP", open("A사를 다시 볼지", "P1", 40), open("3년", "P2", 41), decided("5년", "P2", 42)),
 				topics("ERP", decided("자료는 따로 둔다", "", 65)));
+		continued();
 		drafter.draft(id);
 		assertThat(service.get(room, id, member).draft()).extracting(line -> line.key() + " " + line.line().text())
 				.containsExactly("d1 A사로 한다", "d2 5년", "d3 A사를 다시 볼지", "d4 3년", "d5 자료는 따로 둔다");
@@ -797,6 +801,149 @@ class MeetingPostgresTest {
 		assertThat(asked()).extracting(user -> Pattern.compile("(?m)^#\\d+ \\[").matcher(user).results().count()).containsExactly(17L, 17L, 17L);
 	}
 
+	/** 긴 메시지는 같은 번호로 나누어 끝까지 읽는다. 앞뒤 대화의 순서는 그대로다. */
+	@Test void aLongMessageIsReadToTheEnd() {
+		room = room();
+		say(1, "먼저 한 말");
+		say(2, "가".repeat(5_990) + " 가운데 " + "나".repeat(8_000) + " 끝에서 정한 말");
+		say(3, "나중에 한 말");
+		answers(topics("녹취", decided("끝에서 정한 말", "", 2)));
+		UUID id = start(member, minutes(1, 3)).id();
+		drafter.draft(id);
+		String all = String.join("\n", asked());
+		assertThat(all).containsSubsequence("먼저 한 말", "#2 [", "가운데", "#2 [", "끝에서 정한 말", "나중에 한 말");
+		assertThat(asked()).allSatisfy(user -> assertThat(user.length()).isLessThan(MeetingDrafter.PART_CHARS + 500));
+		MeetingView draft = service.get(room, id, member);
+		assertThat(draft.status()).isEqualTo("DRAFTED");
+		assertThat(draft.draft().get(0).line().text()).isEqualTo("끝에서 정한 말");
+	}
+
+	/** 한 조각에 같은 메시지의 토막이 둘 있어도 읽고, 담지 못한 것은 토막이 아니라 메시지로 센다. */
+	@Test void piecesOfOneMessageCountAsOne() {
+		room = room();
+		say(1, "가".repeat(3_001) + " " + "나".repeat(2_990) + "다".repeat(100));
+		UUID id = start(member, minutes(1, 1)).id();
+		answers("{\"topics\":[]}");
+		drafter.draft(id);
+		assertThat(status(id)).isEqualTo("DRAFTED");
+		room = room();
+		say(1, "다".repeat(6_000 * 3));
+		for (int seq = 2; seq <= 20; seq++) say(seq, "라".repeat(5_900));
+		UUID full = start(member, minutes(1, 20)).id();
+		drafter.draft(full);
+		assertThat(service.get(room, full, member).skipped()).isEqualTo(1);
+	}
+
+	/** 잘 읽은 다른 조각까지 버리지 않는다. 끝까지 쓸 줄이 하나도 없을 때만 실패다. */
+	@Test void aPartWithNothingUsableIsPassedOver() {
+		room = room();
+		UUID id = start(member, minutes(1, 70)).id();
+		answers(topics("ERP", decided("A사로 한다", "", 3)), "{\"topics\":[{\"name\":\"ERP\",\"rejected\":[{\"text\":\"B사\",\"messages\":[30]}]}]}",
+				topics("ERP", decided("지어낸 줄", "", 9_999)));
+		drafter.draft(id);
+		assertThat(service.get(room, id, member)).extracting(MeetingView::status, view -> view.draft().size()).containsExactly("DRAFTED", 1);
+
+		UUID nothing = start(member, minutes(1, 70)).id();
+		answers(topics("ERP", decided("지어낸 줄", "", 9_999)), "{\"topics\":[]}");
+		drafter.draft(nothing);
+		assertThat(status(nothing)).isEqualTo("FAILED");
+	}
+
+	/** 확인하지 못했는데 이으면 앞 조각의 글이 흔적 없이 없어진다. 둘 다 두고 사람이 뺀다. */
+	@Test void anUncheckedLinkDoesNotEraseTheEarlierPart() {
+		for (String said : new String[] { null, "모르겠습니다", "{\"pairs\":[]}" }) {
+			room = room();
+			UUID id = start(member, minutes(1, 45)).id();
+			answers(topics("카드", decided("한도는 300만 원", "", 3)), topics("카드", decided("분실하면 그날 알린다", "P1", 40)));
+			when(model.write(anyString(), eq(MeetingDraftPrompt.LINK), anyString())).thenReturn(said);
+			drafter.draft(id);
+			assertThat(service.get(room, id, member).draft()).extracting(line -> line.line().text()).containsExactly("한도는 300만 원", "분실하면 그날 알린다");
+		}
+	}
+
+	/** 뒤 조각이 같은 결정을 다시 적어도 앞에서 말한 까닭과 고르지 않은 안이 남는다. */
+	@Test void aDecisionOverTwoPartsKeepsItsReason() {
+		room = room();
+		UUID id = start(member, minutes(1, 45)).id();
+		answers("{\"topics\":[{\"name\":\"ERP\",\"decided\":[{\"text\":\"A사로 한다\",\"reason\":\"3월 전에 된다\",\"experts\":[\"FIN\"],\"messages\":[3]}],"
+				+ "\"rejected\":[{\"text\":\"B사\",\"reason\":\"석 달 걸림\",\"messages\":[4]}]}]}", topics("ERP", decided("A사로 하고 1월에 계약한다", "P1", 40)));
+		continued();
+		drafter.draft(id);
+		assertThat(service.get(room, id, member).draft()).singleElement().extracting(MeetingView.Draft::line).isEqualTo(new Text("ERP", DECIDED,
+				"A사로 하고 1월에 계약한다", "3월 전에 된다", List.of(new MeetingLines.Rejected("B사", "석 달 걸림")), null, null, null, List.of("fin")));
+	}
+
+	/** 옛 회의를 나중에 남겨도 새 결정이 그대로 쓰인다. 모델에도 뒤의 줄을 보이지 않는다. */
+	@Test void savingAnOlderMeetingLaterKeepsTheNewDecision() {
+		UUID older = answer;
+		for (int seq = 30; seq <= 45; seq++) say(seq, "말 " + seq);
+		MeetingView newer = keep(member, minutes(30, 45), line("d1", DECIDED, "3,000만 원부터 승인", 40));
+		UUID id = start(member, older).id();
+		answers(topics("승인 기준", decided("2,000만 원부터 승인", "P1", 20)));
+		drafter.draft(id);
+		assertThat(asked().get(0)).doesNotContain("3,000만 원부터 승인");
+		// 앞서 만들어 둔 초안이 뒤의 줄을 대고 있어도 잇지 않는다.
+		jdbc.update("update thr_mtn set drf_json = jsonb_set(drf_json, '{lines,0,before}', to_jsonb(?::text)) where id = ?", newer.lines().get(0).id().toString(), id);
+		MeetingView draft = service.get(room, id, member);
+		assertThat(relation(draft.draft().get(0))).isEqualTo("NEW");
+		service.save(room, id, member, new SaveRequest(draft.version(), draft.basis(), List.of(pick("d1", DECIDED, "2,000만 원부터 승인")), null));
+		assertThat(service.get(room, newer.id(), member).lines()).extracting(MeetingView.Line::current).containsExactly(true);
+	}
+
+	@Test void theDraftIsShownLinesByTheSavedGrade() {
+		keep(member, minutes(1, 23, SeenGrade.knowledge(Map.of(UUID.randomUUID(), Grade.SECRET))), line("d1", DECIDED, "기밀 줄", 5));
+		UUID file = UUID.randomUUID();
+		jdbc.update("insert into msg_file(id, user_id, msg_id, file_name, file_text) select ?, ?, id, '표.xlsx', '글' from msg where thr_id = ? and seq = 5",
+				file, member.userId(), room);
+		jdbc.update("insert into thr_doc(id, tnn_id, thr_id, user_id, file_name, file_size, src_key, src_att_id, status, hmn_grd, hmn_grd_user_id)"
+				+ " values (?, ?, ?, ?, '표.xlsx', 1, ?, ?, 'READY', 'SECRET', ?)", file, tenant, room, manager.userId(),
+				ThreadDocumentService.digest(file.toString().getBytes(StandardCharsets.UTF_8)), UUID.randomUUID(), manager.userId());
+		UUID id = start(member, answer).id();
+		assertThat(service.get(room, id, member).grade()).isEqualTo("SECRET");
+		answers("{\"topics\":[]}");
+		drafter.draft(id);
+		assertThat(asked().get(0)).doesNotContain("기밀 줄");
+	}
+
+	/** 조각이 하나면 읽는 내내 기다리는 것으로 보이지 않게, 읽기 전에 조각 수를 적는다. */
+	@Test void theNumberOfPartsIsKnownBeforeTheFirstOneIsRead() {
+		UUID id = start(member, answer).id();
+		List<MeetingView.Progress> seen = new ArrayList<>();
+		when(model.write(anyString(), eq(MeetingDraftPrompt.DRAFT), anyString())).thenAnswer(call -> {
+			seen.add(service.get(room, id, member).progress());
+			return "{\"topics\":[]}";
+		});
+		drafter.draft(id);
+		assertThat(seen).containsExactly(new MeetingView.Progress(0, 1));
+	}
+
+	/** 긴 초안 하나가 한 자리를 오래 써도, 기다리던 것은 다른 자리가 비는 대로 만든다. */
+	@Test void waitingDraftsTakeWhicheverPlaceIsFree() throws Exception {
+		List<UUID> ids = new ArrayList<>();
+		for (int each = 0; each < 4; each++) ids.add(start(member, minutes(1, 23)).id());
+		CountDownLatch both = new CountDownLatch(2);
+		CountDownLatch second = new CountDownLatch(1);
+		CountDownLatch end = new CountDownLatch(1);
+		AtomicInteger order = new AtomicInteger();
+		when(model.write(anyString(), eq(MeetingDraftPrompt.DRAFT), anyString())).thenAnswer(call -> {
+			int turn = order.incrementAndGet();
+			if (turn <= 2) {
+				both.countDown();
+				(turn == 1 ? end : second).await(30, TimeUnit.SECONDS);
+			}
+			return "{\"topics\":[]}";
+		});
+		try {
+			ids.forEach(drafter::resume);
+			assertThat(both.await(20, TimeUnit.SECONDS)).isTrue();
+			second.countDown();
+			await(() -> ids.stream().filter(id -> status(id).equals("DRAFTED")).count() == 3);
+		} finally {
+			end.countDown();
+		}
+		await(() -> ids.stream().allMatch(id -> status(id).equals("DRAFTED")));
+	}
+
 	/** 긴 메시지가 있으면 글자 수로 먼저 끊는다. */
 	@Test void longMessagesFillAPartEarlier() {
 		room = room();
@@ -850,6 +997,12 @@ class MeetingPostgresTest {
 
 	private void answers(String first, String... rest) {
 		when(model.write(anyString(), eq(MeetingDraftPrompt.DRAFT), anyString())).thenReturn(first, rest);
+	}
+
+	/** 이은 줄을 물으면 모두 이어진다고 답한다. */
+	private void continued() {
+		when(model.write(anyString(), eq(MeetingDraftPrompt.LINK), anyString())).thenReturn("{\"pairs\":[" + IntStream.rangeClosed(1, 10)
+				.mapToObj(no -> "{\"no\":" + no + ",\"relation\":\"이어짐\"}").collect(Collectors.joining(",")) + "]}");
 	}
 
 	/** 모델이 받은 글. */
@@ -917,13 +1070,13 @@ class MeetingPostgresTest {
 	private UUID drafted(UUID answer, DraftLine... lines) {
 		UUID id = start(member, answer).id();
 		jdbc.update("update thr_mtn set status = 'DRAFTED', ver = ver + 1, drf_json = ?::jsonb where id = ?",
-				json.writeValueAsString(new MeetingService.Draft(1, 1, 0, List.of(lines))), id);
+				json.writeValueAsString(new MeetingService.Draft(1, 1, 0, false, List.of(lines))), id);
 		return id;
 	}
 
 	private void failed(UUID id) {
 		jdbc.update("update thr_mtn set status = 'FAILED', ver = ver + 1, drf_json = ?::jsonb where id = ?",
-				json.writeValueAsString(new MeetingService.Draft(1, 2, 0, List.of(line("d1", DECIDED, "앞 조각의 줄", 3)))), id);
+				json.writeValueAsString(new MeetingService.Draft(1, 2, 0, false, List.of(line("d1", DECIDED, "앞 조각의 줄", 3)))), id);
 	}
 
 	private static DraftLine line(String key, Kind kind, String text, long... messages) {

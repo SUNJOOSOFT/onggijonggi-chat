@@ -117,9 +117,12 @@ public class MeetingService {
 
 	public record SaveRequest(Integer version, Integer basis, List<LineRequest> lines, List<LineRequest> replacements) { }
 
-	/** @param skipped 너무 길어 담지 못한 앞부분의 메시지 수 */
-	record Draft(int done, int total, int skipped, List<DraftLine> lines) {
-		static final Draft EMPTY = new Draft(0, 0, 0, List.of());
+	/**
+	 * @param skipped 너무 길어 담지 못한 앞부분의 메시지 수
+	 * @param dropped 쓸 수 있는 줄이 하나도 없는 조각이 있었다
+	 */
+	record Draft(int done, int total, int skipped, boolean dropped, List<DraftLine> lines) {
+		static final Draft EMPTY = new Draft(0, 0, 0, false, List.of());
 	}
 
 	record Meeting(UUID id, UUID answer, String status, SeqSpans spans, int messages, Instant firstAt, Instant lastAt, SeenGrade grade, int version,
@@ -276,7 +279,7 @@ public class MeetingService {
 		SeenGrade seen = grades.resolve(meeting.grade());
 		String grade = !seen.waiting() || seen.known() == Grade.SECRET ? seen.effective().name() : DocumentGrade.PENDING;
 		List<MeetingView.Draft> draft = !meeting.is(DRAFTED) ? List.of()
-				: MeetingLines.compare(meeting.draft().lines(), visible.lines(), visible.covered()).stream().map(this::draftLine).toList();
+				: MeetingLines.compare(meeting.draft().lines(), visible.lines(), visible.covered(), meeting.lastAt()).stream().map(this::draftLine).toList();
 		return new MeetingView(meeting.id(), meeting.answer(), meeting.status(), meeting.version(), visible.basis(),
 				meeting.is(DRAFTING) ? new MeetingView.Progress(meeting.draft().done(), meeting.draft().total()) : null,
 				meeting.is(DRAFTED) ? meeting.draft().skipped() : 0,
@@ -332,7 +335,7 @@ public class MeetingService {
 		lockLines(threadId, replacements);
 		Visible visible = visible(threadId);
 		if (visible.basis() != basis) throw ThreadDocumentException.meetingConflict();
-		Map<String, Compared> draft = (meeting.is(DRAFTED) ? MeetingLines.compare(meeting.draft().lines(), visible.lines(), visible.covered())
+		Map<String, Compared> draft = (meeting.is(DRAFTED) ? MeetingLines.compare(meeting.draft().lines(), visible.lines(), visible.covered(), meeting.lastAt())
 				: List.<Compared>of()).stream().collect(Collectors.toMap(line -> line.draft().key(), Function.identity()));
 		Set<String> used = new HashSet<>();
 
