@@ -2,6 +2,8 @@ package com.onggijonggi.api.chat;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -48,6 +50,7 @@ class MeetingHttpTest {
 
 	@LocalServerPort private int port;
 	@MockitoBean private MeetingService meetings;
+	@MockitoBean private MeetingDrafter drafter;
 	@MockitoBean private RankedDisplayNames names;
 
 	private RestTestClient client;
@@ -73,6 +76,19 @@ class MeetingHttpTest {
 				"draft":[{"key":"d1",%s,"match":"NEW","changed":false,"saved":null,"near":null,
 				"previous":{"lineId":"%s","date":"2026-12-22",%s,"relation":"CHANGED","overlap":true}}]}""".formatted(meeting, answer, DECIDED_JSON, line, DECIDED_JSON),
 				JsonCompareMode.STRICT);
+	}
+
+	/** 창을 다시 열거나 서버가 다시 떠서 멈춘 초안은, 읽을 때 이어 만든다. 다 만든 것은 건드리지 않는다. */
+	@Test void readingADraftingMeetingResumesIt() {
+		when(meetings.get(eq(thread), eq(meeting), any())).thenReturn(view("DRAFTED", null, List.of(), List.of()), view("DRAFTING", null, List.of(), List.of()));
+		call(HttpMethod.GET, "/" + meeting, null).expectStatus().isOk();
+		verify(drafter, never()).resume(any());
+		call(HttpMethod.GET, "/" + meeting, null).expectStatus().isOk();
+		when(meetings.start(eq(thread), eq(answer), any())).thenReturn(view("DRAFTING", null, List.of(), List.of()));
+		when(meetings.retry(eq(thread), eq(meeting), any())).thenReturn(view("DRAFTING", null, List.of(), List.of()));
+		call(HttpMethod.POST, "", "{\"answerId\":\"" + answer + "\"}").expectStatus().isOk();
+		call(HttpMethod.POST, "/" + meeting + "/draft", null).expectStatus().isOk();
+		verify(drafter, times(3)).resume(meeting);
 	}
 
 	@Test void peopleGoOutByName() {

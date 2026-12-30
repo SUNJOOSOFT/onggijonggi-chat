@@ -73,7 +73,8 @@ public class MeetingService {
 	private static final int MAX_NAME = 60;
 	private static final int MAX_TEXT = 300;
 	private static final int MAX_REJECTED = 10;
-	private static final int MAX_LINES = 100;
+	/** 초안이 만들 수 있는 가장 많은 줄. 이보다 적으면 초안을 그대로 남기지 못한다. */
+	private static final int MAX_LINES = MeetingDrafter.MAX_PARTS * MeetingDraftPrompt.MAX_LINES;
 
 	private static final String CLEARED = "tpc = null, content = null, rsn = null, opt_json = null, own = null, deleted_at = now()";
 	private static final String SELECT = "select t.*, a.pyl_json, s.keycloak_subj as saver, u.keycloak_subj as updater, d.keycloak_subj as deleter"

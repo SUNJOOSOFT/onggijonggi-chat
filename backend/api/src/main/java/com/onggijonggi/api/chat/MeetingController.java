@@ -34,11 +34,13 @@ public class MeetingController {
 
 	private final CurrentActorProvider actors;
 	private final MeetingService meetings;
+	private final MeetingDrafter drafter;
 	private final RankedDisplayNames names;
 
-	public MeetingController(CurrentActorProvider actors, MeetingService meetings, RankedDisplayNames names) {
+	public MeetingController(CurrentActorProvider actors, MeetingService meetings, MeetingDrafter drafter, RankedDisplayNames names) {
 		this.actors = actors;
 		this.meetings = meetings;
+		this.drafter = drafter;
 		this.names = names;
 	}
 
@@ -51,7 +53,7 @@ public class MeetingController {
 	/** 이미 있으면 있는 것을 돌려준다. */
 	@PostMapping
 	public Mono<MeetingView> start(@PathVariable UUID threadId, @Valid @RequestBody StartRequest request) {
-		return one(actor -> meetings.start(threadId, request.answerId(), actor));
+		return drafting(actor -> meetings.start(threadId, request.answerId(), actor));
 	}
 
 	@GetMapping
@@ -61,13 +63,13 @@ public class MeetingController {
 
 	@GetMapping("/{id}")
 	public Mono<MeetingView> get(@PathVariable UUID threadId, @PathVariable UUID id) {
-		return one(actor -> meetings.get(threadId, id, actor));
+		return drafting(actor -> meetings.get(threadId, id, actor));
 	}
 
 	/** 만들지 못한 초안을 처음부터 다시 만든다. */
 	@PostMapping("/{id}/draft")
 	public Mono<MeetingView> retry(@PathVariable UUID threadId, @PathVariable UUID id) {
-		return one(actor -> meetings.retry(threadId, id, actor));
+		return drafting(actor -> meetings.retry(threadId, id, actor));
 	}
 
 	/** 초안을 남기거나 남긴 기록을 고친다. */
@@ -81,6 +83,13 @@ public class MeetingController {
 	public Mono<Void> delete(@PathVariable UUID threadId, @PathVariable UUID id, @RequestParam int version) {
 		return actors.currentActor().flatMap(actor -> Mono.<Void>fromRunnable(() -> meetings.delete(threadId, id, actor, version))
 				.subscribeOn(Schedulers.boundedElastic()));
+	}
+
+	/** 만드는 중인 초안이면 만들게 한다. 이미 만들고 있으면 아무 일도 하지 않는다. */
+	private Mono<MeetingView> drafting(Function<CurrentActor, MeetingView> call) {
+		return one(call).doOnNext(view -> {
+			if (MeetingService.DRAFTING.equals(view.status())) drafter.resume(view.id());
+		});
 	}
 
 	private Mono<MeetingView> one(Function<CurrentActor, MeetingView> call) {

@@ -8,7 +8,12 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.onggijonggi.api.auth.CurrentActor;
@@ -32,6 +37,7 @@ import com.onggijonggi.common.chat.domain.Thr;
 import com.onggijonggi.common.chat.domain.ThrMbr;
 import com.onggijonggi.common.chat.domain.ThrMbrRole;
 import com.onggijonggi.common.chat.domain.ThrMbrStatus;
+import com.onggijonggi.common.chat.persistence.MsgRepository;
 import com.onggijonggi.common.chat.persistence.ThrMbrRepository;
 import com.onggijonggi.common.chat.persistence.ThrRepository;
 import com.onggijonggi.common.document.Grade;
@@ -47,21 +53,30 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import java.util.stream.LongStream;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -80,7 +95,7 @@ import tools.jackson.databind.ObjectMapper;
 /**
  * Class Name : MeetingPostgresTest.java
  * Description : 회의 기록(#619)을 최신 스키마(PostgreSQL 16)에서 확인한다 — 누가 쓸 수 있는지, 초안을 남기고 고치고 지우기, 다시 만든 회의록을 견주어
- *               남기기, 등급, 겹친 요청. 초안은 만드는 일 없이 바로 적어 둔다.
+ *               남기기, 초안 만들기, 등급, 겹친 요청. 모델은 흉내 내고, 초안을 만드는 것을 보지 않는 테스트는 초안을 바로 적어 둔다.
  */
 @SpringBootTest
 @ActiveProfiles("test")
@@ -109,10 +124,19 @@ class MeetingPostgresTest {
 	@Autowired WorkspaceNodeRepository nodes;
 	@Autowired ThrRepository rooms;
 	@Autowired ThrMbrRepository members;
+	@Autowired MeetingDrafter drafter;
+	@Autowired MsgRepository messages;
+	@Autowired ThreadConversationReader reader;
+	@Autowired DocumentGrades grades;
+	@Autowired CurrentTimeTool time;
 	@Autowired JdbcTemplate jdbc;
+	@Value("${app.thread.ai.model:${spring.ai.openai.chat.options.model}}") String defaultModel;
+	/** 회의록 답변에 적어 둘 모델. */
+	private String answering;
 	@Autowired ObjectMapper json;
 	@MockitoBean DirectManageAuthorizer manage;
 	@MockitoBean WorkspaceAuthorizer view;
+	@MockitoBean MeetingDraftModel model;
 
 	private final ExecutorService threads = Executors.newFixedThreadPool(4);
 	private UUID tenant;
@@ -123,7 +147,9 @@ class MeetingPostgresTest {
 	private UUID answer;
 
 	@BeforeEach void setUp() {
-		reset(manage, view);
+		reset(manage, view, model);
+		// 다른 테스트가 남긴 것까지 이어 만들지 않게 한다.
+		jdbc.update("delete from thr_mtn where status = 'DRAFTING'");
 		when(view.canViewBlocking(anyString(), any())).thenReturn(true);
 		tenant = tenants.saveAndFlush(new Tenant("t-" + UUID.randomUUID(), "회사", TenantStatus.ACTIVE)).getId();
 		WorkspaceNode root = nodes.saveAndFlush(WorkspaceNode.root(tenant, "회사"));
@@ -371,6 +397,16 @@ class MeetingPostgresTest {
 		assertThat(service.get(room, morning.id(), member).lines().get(0)).extracting(MeetingView.Line::current, MeetingView.Line::later).containsExactly(true, null);
 	}
 
+	@Test void aSavedLineEditedIntoATodoLetsGoOfTheOpenItem() {
+		MeetingView morning = keep(member, answer, line("d1", OPEN, "기간", 20, 21));
+		say(40, "말");
+		UUID wide = drafted(minutes(1, 40), line("d1", OPEN, "3년과 5년으로 갈림", 20, 21, 40));
+		MeetingView saved = service.save(room, wide, member, new SaveRequest(1, morning.basis(), List.of(pick("d1", OPEN, "3년과 5년으로 갈림")), null));
+		assertThat(saved.lines().get(0).previous()).isNotNull();
+		service.save(room, wide, member, edit(saved, change(saved.lines().get(0).id(), TODO, "기간 알아보기", false)));
+		assertThat(jdbc.queryForObject("select prv_id from thr_mtn_item where mtn_id = ?", UUID.class, wide)).isNull();
+	}
+
 	/** 바꾼 글은 새 초안에서 왔으므로, 그 줄이 든 기록의 등급에 새 초안의 등급을 더한다. */
 	@Test void replacingALineWithASecretDraftRaisesTheRecordsGrade() {
 		MeetingView plain = keep(member, answer, line("d1", DECIDED, "A사로 한다", 3, 4));
@@ -516,6 +552,327 @@ class MeetingPostgresTest {
 					.isInstanceOf(DataIntegrityViolationException.class);
 	}
 
+	// ------------------------------------------------------------------ 초안 만들기
+
+	@Test void aDraftIsWrittenFromWhatPeopleSaid() {
+		UUID old = room();
+		room = old;
+		say(1, "점심 뭐 먹죠");
+		say(2, "@SOL 회의록 써줘");
+		message(3, "AGENT", idOf(2), "COMPLETE", "어제 회의록 글", "[[1,1]]", null, null);
+		say(4, "A사로 하죠");
+		say(5, "@FIN 비용은?");
+		message(6, "AGENT", idOf(5), "COMPLETE", "1억 원입니다", null, null, null);
+		message(7, "SYSTEM", null, "COMPLETE", "들어왔습니다", null, null, null);
+		UUID asked = say(8, "3,000만 원으로 확정하고 회의록 써줘");
+		UUID answer = message(9, "AGENT", asked, "COMPLETE", "새 회의록 글", "[[1,7]]", null, null);
+		answers(topics("ERP", decided("A사로 한다", "", 4), decided("3,000만 원", "", 4, 8), decided("부탁한 말만 댄 것", "", 8), decided("참고만 본 것", "", 6)));
+
+		UUID id = start(member, answer).id();
+		drafter.draft(id);
+
+		String user = asked().get(0);
+		assertThat(user).contains("<request>[").contains("#1 [").contains("#2 [").contains("#4 [").contains("(참고) [").contains("1억 원입니다")
+				.contains("새 회의록 글").doesNotContain("어제 회의록 글").doesNotContain("#6").doesNotContain("#8").doesNotContain("들어왔습니다");
+		MeetingView draft = service.get(room, id, member);
+		assertThat(draft).extracting(MeetingView::status, MeetingView::version, MeetingView::skipped, MeetingView::progress).containsExactly("DRAFTED", 1, 0, null);
+		assertThat(draft.draft()).extracting(line -> line.line().text()).as("AI의 답이나 부탁한 말만 근거로 댄 줄은 버린다").containsExactly("A사로 한다", "3,000만 원");
+		assertThat(draft.draft()).extracting(MeetingView.Draft::key).containsExactly("d1", "d2");
+	}
+
+	/** 앞서 쓴 회의록과 부탁한 말뿐이면 근거로 댈 것이 없어 모델을 부르지 않는다. */
+	@Test void aRangeWhereNobodySaidAnythingMakesAnEmptyDraft() {
+		room = room();
+		UUID first = say(1, "@SOL 회의록 써줘");
+		message(2, "AGENT", first, "COMPLETE", "앞 회의록", "[[1,1]]", null, null);
+		UUID asked = say(3, "@SOL 회의록 다시 써줘");
+		UUID id = start(member, message(4, "AGENT", asked, "COMPLETE", "회의록", "[[2,2]]", null, null)).id();
+		drafter.draft(id);
+		verifyNoInteractions(model);
+		assertThat(service.get(room, id, member)).extracting(MeetingView::status, MeetingView::draft).containsExactly("DRAFTED", List.of());
+	}
+
+	/** 끊긴 자리까지의 줄은 두고 다음 조각부터 읽는다. */
+	@Test void aDraftContinuesFromTheNextPartAfterARestart() throws Exception {
+		room = room();
+		UUID id = start(member, minutes(1, 45)).id();
+		jdbc.update("update thr_mtn set drf_json = ?::jsonb where id = ?",
+				json.writeValueAsString(new MeetingService.Draft(1, 2, 0, List.of(line("d1", DECIDED, "A사로 한다", 3)))), id);
+		answers(topics("ERP", decided("B사로 바꾼다", "P1", 40), open("기간", "", 41)));
+
+		drafter.resumeAll();
+		await(() -> status(id).equals("DRAFTED"));
+
+		assertThat(asked()).hasSize(1);
+		assertThat(asked().get(0)).doesNotContain("#23 [").contains("#24 [").contains("P1. 안건 / 12-22 / 정함: A사로 한다");
+		assertThat(jdbc.queryForObject("select drf_json -> 'lines' -> 0 ->> 'messages' from thr_mtn where id = ?", String.class, id)).as("앞 줄을 대신하고 근거는 합친다")
+				.isEqualTo("[3, 40]");
+		assertThat(service.get(room, id, member).draft()).extracting(line -> line.line().text()).containsExactly("B사로 바꾼다", "기간");
+	}
+
+	/** 앞 조각에서 정한 것을 뒤 조각이 다시 이야기하기만 했으면 정한 것은 남는다. 두 줄이 같은 줄을 대도 하나를 잃지 않는다. */
+	@Test void aLaterPartDoesNotLoseWhatAnEarlierPartDecided() {
+		room = room();
+		UUID id = start(member, minutes(1, 70)).id();
+		answers(topics("ERP", decided("A사로 한다", "", 3), open("기간", "", 4)), topics("ERP", open("A사를 다시 볼지", "P1", 40), open("3년", "P2", 41), decided("5년", "P2", 42)),
+				topics("ERP", decided("자료는 따로 둔다", "", 65)));
+		drafter.draft(id);
+		assertThat(service.get(room, id, member).draft()).extracting(line -> line.key() + " " + line.line().text())
+				.containsExactly("d1 A사로 한다", "d2 5년", "d3 A사를 다시 볼지", "d4 3년", "d5 자료는 따로 둔다");
+	}
+
+	@Test void aRangeOverThreeHundredMessagesIsReadToTheEnd() {
+		room = room();
+		UUID id = start(member, minutes(1, 330)).id();
+		answers("{\"topics\":[]}");
+		drafter.draft(id);
+		assertThat(asked()).hasSize(14);
+		assertThat(numbers()).hasSize(330);
+		MeetingView draft = service.get(room, id, member);
+		assertThat(draft).extracting(MeetingView::status, MeetingView::skipped).containsExactly("DRAFTED", 0);
+	}
+
+	/** 조각의 상한을 넘으면 최근 쪽을 쓰고, 담지 못한 앞부분을 센다. */
+	@Test void aVeryLongRangeDropsItsBeginningAndSaysSo() {
+		room = room();
+		UUID id = start(member, minutes(1, 620)).id();
+		answers("{\"topics\":[]}");
+		drafter.draft(id);
+		assertThat(asked()).hasSize(MeetingDrafter.MAX_PARTS);
+		assertThat(numbers()).hasSize(495).contains(126L, 620L).doesNotContain(125L);
+		assertThat(service.get(room, id, member).skipped()).isEqualTo(125);
+	}
+
+	@Test void aBrokenAnswerFailsTheDraft() {
+		UUID id = start(member, answer).id();
+		answers("회의 내용이 없습니다.");
+		drafter.draft(id);
+		assertThat(service.get(room, id, member)).extracting(MeetingView::status, MeetingView::version).containsExactly("FAILED", 1);
+		drafter.draft(id);
+		assertThat(asked()).as("저절로 다시 하지 않는다").hasSize(1);
+	}
+
+	/** 새 번호만 댄 줄은 번호로 이을 수 없어, 보여 준 지난 줄을 모델이 대야 옛 결정과 함께 쓰이지 않는다. */
+	@Test void aChangeCitingOnlyNewMessagesStillReplacesTheOldDecision() {
+		MeetingView morning = keep(member, answer, line("d1", DECIDED, "2,000만 원부터 승인", 20, 21));
+		for (int seq = 30; seq <= 45; seq++) say(seq, "말 " + seq);
+		UUID id = start(member, minutes(24, 45)).id();
+		answers(topics("승인 기준", decided("3,000만 원부터 승인", "P1", 40, 45)));
+		drafter.draft(id);
+		assertThat(asked().get(0)).contains("P1. 안건 / 12-22 / 정함: 2,000만 원부터 승인");
+		MeetingView draft = service.get(room, id, member);
+		service.save(room, id, member, new SaveRequest(draft.version(), draft.basis(), List.of(pick("d1", DECIDED, "3,000만 원부터 승인")), null));
+		assertThat(service.get(room, morning.id(), member).lines()).extracting(MeetingView.Line::current).containsExactly(false);
+		assertThat(service.get(room, id, member).lines()).extracting(MeetingView.Line::current).containsExactly(true);
+	}
+
+	@Test void aSecretEarlierLineIsNotShownToAnOrdinaryDraft() {
+		Map<UUID, Grade> unknown = new HashMap<>();
+		unknown.put(UUID.randomUUID(), null);
+		keep(member, answer, line("d1", DECIDED, "보통 줄", 3));
+		keep(member, minutes(1, 23, SeenGrade.knowledge(Map.of(UUID.randomUUID(), Grade.SECRET))), line("d1", DECIDED, "기밀 줄", 5));
+		answers("{\"topics\":[]}");
+		for (SeenGrade seen : List.of(SeenGrade.NONE, SeenGrade.knowledge(unknown), SeenGrade.knowledge(Map.of(UUID.randomUUID(), Grade.SECRET))))
+			drafter.draft(start(member, minutes(1, 23, seen)).id());
+		assertThat(asked()).hasSize(3).allSatisfy(user -> assertThat(user).contains("보통 줄"));
+		assertThat(asked()).extracting(user -> user.contains("기밀 줄")).containsExactly(false, false, true);
+	}
+
+	/** 앞의 시도가 늦게 끝나도, 뒤에 다시 시작한 것이 적은 초안을 덮지 않는다. */
+	@Test void anOlderAttemptCannotOverwriteANewerOne() {
+		UUID id = start(member, answer).id();
+		when(model.write(anyString(), eq(MeetingDraftPrompt.DRAFT), anyString())).thenAnswer(first -> {
+			drafter.draft(id);
+			return topics("ERP", decided("늦은 답", "", 3));
+		}).thenReturn(topics("ERP", decided("새 답", "", 3)));
+		drafter.draft(id);
+		assertThat(service.get(room, id, member).draft()).extracting(line -> line.line().text()).containsExactly("새 답");
+		assertThat(service.get(room, id, member).version()).isEqualTo(1);
+	}
+
+	/** 뒤에 시작한 것이 아직 읽는 중이어도 앞의 시도는 결과도 실패도 적지 않는다. */
+	@ParameterizedTest @ValueSource(booleans = { false, true })
+	void anOlderAttemptWritesNothingWhileANewerOneRuns(boolean failing) {
+		UUID id = start(member, answer).id();
+		when(model.write(anyString(), eq(MeetingDraftPrompt.DRAFT), anyString())).thenAnswer(older -> {
+			jdbc.update("update thr_mtn set att_cnt = att_cnt + 1 where id = ?", id);
+			return failing ? "모르겠습니다" : topics("ERP", decided("늦은 답", "", 3));
+		});
+		drafter.draft(id);
+		assertThat(status(id)).isEqualTo("DRAFTING");
+		assertThat(jdbc.queryForObject("select jsonb_array_length(drf_json -> 'lines') from thr_mtn where id = ?", Integer.class, id)).isZero();
+	}
+
+	@Test void aDraftOfADeletedRoomStopsQuietly() {
+		room = room();
+		UUID id = start(member, minutes(1, 45)).id();
+		when(model.write(anyString(), eq(MeetingDraftPrompt.DRAFT), anyString())).thenAnswer(call -> {
+			jdbc.update("delete from thr where id = ?", room);
+			return "{\"topics\":[]}";
+		});
+		drafter.draft(id);
+		verify(model).write(anyString(), eq(MeetingDraftPrompt.DRAFT), anyString());
+	}
+
+	/** 이은 줄을 확인하다 꺼져도 확인하지 못한 채로 적지 않는다. */
+	@ParameterizedTest @ValueSource(booleans = { false, true })
+	void stoppingTheServerDoesNotFailTheDraft(boolean checking) throws Exception {
+		keep(member, answer, line("d1", OPEN, "기간", 3));
+		UUID id = start(member, minutes(1, 23)).id();
+		CountDownLatch called = new CountDownLatch(1);
+		CountDownLatch over = new CountDownLatch(1);
+		MeetingDrafter dying = new MeetingDrafter(jdbc, service, messages, reader, grades, (name, ask, user) -> {
+			if (checking && ask == MeetingDraftPrompt.DRAFT) return topics("기간", decided("3년", "P1", 10));
+			called.countDown();
+			try {
+				Thread.sleep(20_000);
+				return "{\"topics\":[]}";
+			} catch (InterruptedException stopped) {
+				over.countDown();
+				throw new IllegalStateException(stopped);
+			}
+		}, json, time, "모델");
+		dying.resume(id);
+		assertThat(called.await(20, TimeUnit.SECONDS)).isTrue();
+		dying.stop();
+		assertThat(over.await(20, TimeUnit.SECONDS)).isTrue();
+		Thread.sleep(300);
+		assertThat(status(id)).isEqualTo("DRAFTING");
+		answers("{\"topics\":[]}");
+		drafter.resumeAll();
+		await(() -> status(id).equals("DRAFTED"));
+	}
+
+	@Test void aDraftBeingWrittenIsNotStartedTwice() throws Exception {
+		UUID id = start(member, answer).id();
+		CountDownLatch go = new CountDownLatch(1);
+		when(model.write(anyString(), eq(MeetingDraftPrompt.DRAFT), anyString())).thenAnswer(call -> {
+			go.await(20, TimeUnit.SECONDS);
+			return "{\"topics\":[]}";
+		});
+		for (int press = 0; press < 5; press++) drafter.resume(id);
+		go.countDown();
+		await(() -> status(id).equals("DRAFTED"));
+		verify(model).write(anyString(), eq(MeetingDraftPrompt.DRAFT), anyString());
+	}
+
+	@Test void theModelThatAnsweredWritesTheDraft() {
+		answers("{\"topics\":[]}");
+		drafter.draft(start(member, answer).id());
+		verify(model).write(eq(defaultModel), any(), anyString());
+		answering = "고른-모델";
+		UUID other = minutes(1, 23);
+		drafter.draft(start(member, other).id());
+		verify(model).write(eq("고른-모델"), any(), anyString());
+	}
+
+	/** 한 개만 남는 조각이 없게 나눈다. */
+	@Test void partsAreEven() {
+		room = room();
+		UUID id = start(member, minutes(1, 51)).id();
+		answers("{\"topics\":[]}");
+		drafter.draft(id);
+		assertThat(asked()).extracting(user -> Pattern.compile("(?m)^#\\d+ \\[").matcher(user).results().count()).containsExactly(17L, 17L, 17L);
+	}
+
+	/** 긴 메시지가 있으면 글자 수로 먼저 끊는다. */
+	@Test void longMessagesFillAPartEarlier() {
+		room = room();
+		for (int seq = 1; seq <= 3; seq++) say(seq, "가".repeat(3_500));
+		UUID id = start(member, minutes(1, 3)).id();
+		answers("{\"topics\":[]}");
+		drafter.draft(id);
+		assertThat(asked()).hasSize(3);
+	}
+
+	/** 안건 이름만 같은 다른 이야기는 잇지 않는다. 앞 조각의 줄도 마찬가지다. */
+	@Test void aLineAboutSomethingElseIsNotLinked() {
+		room = room();
+		UUID first = minutes(1, 45);
+		keep(member, first, line("d1", DECIDED, "한 달 한도는 300만 원", 3), line("d2", OPEN, "쓰는 곳", 4));
+		UUID id = start(member, minutes(1, 45)).id();
+		answers(topics("카드", decided("분실하면 그날 알린다", "P1", 10), decided("출장에만 쓴다", "P2", 11)), topics("카드", decided("영수증을 붙인다", "P3", 40)));
+		when(model.write(anyString(), eq(MeetingDraftPrompt.LINK), anyString())).thenReturn(
+				"{\"pairs\":[{\"no\":1,\"relation\":\"따로\"},{\"no\":2,\"relation\":\"이어짐\"}]}", "{\"pairs\":[{\"no\":1,\"relation\":\"따로\"}]}");
+		drafter.draft(id);
+		List<MeetingView.Draft> draft = service.get(room, id, member).draft();
+		assertThat(draft).extracting(line -> line.line().text()).containsExactly("분실하면 그날 알린다", "출장에만 쓴다", "영수증을 붙인다");
+		assertThat(draft).extracting(MeetingPostgresTest::relation).containsExactly("NEW", "SETTLED", "NEW");
+	}
+
+	/** 확인하지 못해도 초안은 만든다. 이은 것은 그대로 두고 사람이 푼다. */
+	@Test void aFailedLinkCheckKeepsTheLink() {
+		keep(member, answer, line("d1", OPEN, "기간", 3));
+		answers(topics("기간", decided("3년", "P1", 10)));
+		when(model.write(anyString(), eq(MeetingDraftPrompt.LINK), anyString())).thenThrow(new IllegalStateException("닿지 않는다")).thenReturn("모르겠습니다");
+		for (int turn = 0; turn < 2; turn++) {
+			UUID id = start(member, minutes(1, 23)).id();
+			drafter.draft(id);
+			assertThat(service.get(room, id, member).draft()).extracting(MeetingPostgresTest::relation).containsExactly("SETTLED");
+		}
+	}
+
+	@Test void onlyLinkedLinesAreCheckedTenAtATime() {
+		keep(member, answer, line("d1", OPEN, "기간", 3));
+		answers(topics("기간", decided("이은 것이 없는 줄", "", 10)),
+				topics("기간", IntStream.range(0, 12).mapToObj(each -> decided("줄 " + each, "P1", 10)).toArray(String[]::new)));
+		drafter.draft(start(member, minutes(1, 23)).id());
+		verify(model, never()).write(anyString(), eq(MeetingDraftPrompt.LINK), anyString());
+		drafter.draft(start(member, minutes(1, 23)).id());
+		verify(model, times(2)).write(anyString(), eq(MeetingDraftPrompt.LINK), anyString());
+	}
+
+	private static String relation(MeetingView.Draft line) {
+		return line.previous() == null ? "NEW" : line.previous().relation().name();
+	}
+
+	private void answers(String first, String... rest) {
+		when(model.write(anyString(), eq(MeetingDraftPrompt.DRAFT), anyString())).thenReturn(first, rest);
+	}
+
+	/** 모델이 받은 글. */
+	private List<String> asked() {
+		ArgumentCaptor<String> user = ArgumentCaptor.forClass(String.class);
+		verify(model, atLeastOnce()).write(anyString(), eq(MeetingDraftPrompt.DRAFT), user.capture());
+		return user.getAllValues();
+	}
+
+	/** 대화로 보인 번호 모두. */
+	private Set<Long> numbers() {
+		return asked().stream().flatMap(user -> Pattern.compile("(?m)^#(\\d+) \\[").matcher(user).results()).map(found -> Long.valueOf(found.group(1)))
+				.collect(Collectors.toSet());
+	}
+
+	private static String topics(String name, String... lines) {
+		return "{\"topics\":[{\"name\":\"" + name + "\",\"decided\":[" + Arrays.stream(lines).filter(line -> line.startsWith("D")).map(line -> line.substring(1))
+				.collect(Collectors.joining(",")) + "],\"open\":[" + Arrays.stream(lines).filter(line -> line.startsWith("O")).map(line -> line.substring(1))
+				.collect(Collectors.joining(",")) + "]}]}";
+	}
+
+	private static String decided(String text, String before, long... messages) {
+		return "D{\"text\":\"" + text + "\",\"before\":\"" + before + "\",\"messages\":" + Arrays.toString(messages) + "}";
+	}
+
+	private static String open(String text, String before, long... messages) {
+		return "O" + decided(text, before, messages).substring(1);
+	}
+
+	private String status(UUID id) {
+		return jdbc.queryForObject("select status from thr_mtn where id = ?", String.class, id);
+	}
+
+	private UUID idOf(long seq) {
+		return jdbc.queryForObject("select id from msg where thr_id = ? and seq = ?", UUID.class, room, seq);
+	}
+
+	private static void await(BooleanSupplier done) throws InterruptedException {
+		for (int attempt = 0; attempt < 400; attempt++) {
+			if (done.getAsBoolean()) return;
+			Thread.sleep(50);
+		}
+		throw new AssertionError("20초 안에 되지 않았다");
+	}
+
 	// ------------------------------------------------------------------ 도우미
 
 	private List<Runnable> calls(CurrentActor actor, MeetingView saved) {
@@ -605,7 +962,7 @@ class MeetingPostgresTest {
 		OffsetDateTime at = at(seq).atOffset(ZoneOffset.UTC);
 		jdbc.update("insert into msg(id, thr_id, seq, ath_kind, thr_mbr_id, rpl_msg_id, status, content, pyl_json, grd_json, created_at, completed_at)"
 				+ " values (?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?::jsonb, ?, ?)", id, room, seq, kind, author, request, status, content,
-				spans == null ? null : "{\"minutes\":{\"spans\":" + spans + "}}", seen == null ? null : seen.toJson(json), at,
+				spans == null ? null : "{" + (answering == null ? "" : "\"model\":\"" + answering + "\",") + "\"minutes\":{\"spans\":" + spans + "}}", seen == null ? null : seen.toJson(json), at,
 				status.equals("PENDING") ? null : at);
 		return id;
 	}
