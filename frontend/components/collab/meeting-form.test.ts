@@ -261,6 +261,16 @@ describe('초안을 다시 읽었을 때', () => {
     ]);
   });
 
+  it('초안에서 없어진 줄에 쓰던 글은 따로 두고, 줄로 더할 수 있다', () => {
+    const form = edit(drafted(before), 'd1', { text: '내가 고친 글' });
+    const now = meeting({ basis: 5, draft: [draftLine('d2')] });
+    const [kept] = keptLines(form, now);
+    expect(kept.line.text).toBe('내가 고친 글');
+    expect(placeOf(kept, now)).toBeNull();
+    const next = placed(draftForm(now, form), now, kept);
+    expect(texts(next)).toContain('내가 고친 글');
+  });
+
   it('지난 줄이 달라지면 이어짐을 다시 켜고, 그대로면 끊은 것을 지킨다', () => {
     const form = edit(drafted(before), 'd1', { linked: false });
     expect(draftForm(before, form).topics[0].lines[0].linked).toBe(false);

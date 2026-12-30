@@ -470,8 +470,8 @@ function nothingLeft(meeting: Meeting, form: MeetingForm): Problem | null {
 // ------------------------------------------------------------------ 내가 쓰던 글
 
 /**
- * 지금 기록(now)에 얹을 수 없어 따로 둘 내 글. 초안이면 폼에 살아남지 못하는 것만이다: 이미 남긴 것이 된 줄과, 남긴 글이 바뀌어 고른 것을
- * 푼 줄. 지금 기록에 이미 같은 글이 있으면 뺀다.
+ * 지금 기록(now)에 얹을 수 없어 따로 둘 내 글. 초안이면 폼에 살아남지 못하는 것만이다: 초안에서 없어졌거나 이미 남긴 것이 된 줄과,
+ * 남긴 글이 바뀌어 고른 것을 푼 줄. 지금 기록에 이미 같은 글이 있으면 뺀다.
  */
 export function keptLines(form: MeetingForm, now: Meeting): KeptLine[] {
   if (now.status === 'DRAFTING' || now.status === 'FAILED') return [];
@@ -483,14 +483,17 @@ export function keptLines(form: MeetingForm, now: Meeting): KeptLine[] {
     ([key, { saved, mine }]) => (mine ? [{ key, saved, mine }] : []),
   );
   if (now.status === 'DRAFTED') {
-    const savedOf = (key: string) =>
-      now.draft.find((line) => line.key === key)?.saved ?? null;
+    const draft = new Map(now.draft.map((line) => [line.key, line]));
+    const savedOf = (key: string) => draft.get(key)?.saved ?? null;
     return [
-      ...lines.filter(({ line }) => line.from === 'DRAFT' && savedOf(line.id)),
+      ...lines.filter(
+        ({ line }) =>
+          line.from === 'DRAFT' && (!draft.has(line.id) || savedOf(line.id)),
+      ),
       ...picked
         .filter(({ key, saved }) => {
           const present = savedOf(key);
-          return present && !same(present, saved);
+          return !draft.has(key) || (present && !same(present, saved));
         })
         .map(({ mine }) => mine),
     ].filter((kept) => {
