@@ -45,6 +45,7 @@ import tools.jackson.databind.ObjectMapper;
  * @param nothingDrafted 스킬을 만들어 달라는 부탁에 답했는데 만든 초안이 없으면 true(이슈 #540) — WS chat.answer의 같은 필드와 짝이다
  * @param webNotice 웹에서 찾아 달라는 부탁에 답했는데 찾지 못했거나 찾지 않았으면 그 안내. 없으면 null이다 — WS chat.answer의 같은 필드와 짝이다
  * @param stoppedSecret 멈춘 답변에 저장된 등급이 기밀이면 true(이슈 #544). 그 밖의 메시지는 false다 — WS chat.answer의 같은 필드와 짝이다
+ * @param minutes 회의록 답변이고 그 답이 본 대화의 범위가 남아 있으면 true(이슈 #619) — WS chat.answer의 같은 필드와 짝이다
  */
 public record MsgItem(
 		UUID id,
@@ -70,7 +71,8 @@ public record MsgItem(
 		SkillDraftView skillDraft,
 		boolean nothingDrafted,
 		WebNotice webNotice,
-		boolean stoppedSecret
+		boolean stoppedSecret,
+		boolean minutes
 ) {
 
 	/**
@@ -107,7 +109,8 @@ public record MsgItem(
 				skillDraft,
 				msg.getAthKind() == AthKind.AGENT && skillDraft == null && AnswerTrace.nothingDrafted(objectMapper, msg.getPylJson()),
 				msg.getAthKind() == AthKind.AGENT ? AnswerTrace.webNotice(objectMapper, msg.getPylJson()) : null,
-				msg.getStatus() == MsgStatus.CANCELLED && SeenGrade.secret(objectMapper, msg.getGrdJson()));
+				msg.getStatus() == MsgStatus.CANCELLED && SeenGrade.secret(objectMapper, msg.getGrdJson()),
+				msg.getAthKind() == AthKind.AGENT && AnswerTrace.minutes(objectMapper, msg.getPylJson()) != null);
 	}
 
 }

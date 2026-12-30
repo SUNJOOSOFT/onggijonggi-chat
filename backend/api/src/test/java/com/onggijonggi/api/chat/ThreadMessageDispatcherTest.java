@@ -5236,7 +5236,7 @@ class ThreadMessageDispatcherTest {
 		Msg reviewed = numbered(2, agent(Agent.LAW, "2026-12-21T05:06:00Z", "만들었습니다"));
 		Msg claimed = numbered(3, agent(Agent.FIN, "2026-12-21T05:07:00Z", "만들었습니다"));
 		ReflectionTestUtils.setField(claimed, "pylJson",
-				new AnswerTrace(Agent.FIN, null, null, null, Map.of(), null, true, true, null).toPylJson(new ObjectMapper()));
+				new AnswerTrace(Agent.FIN, null, null, null, Map.of(), null, true, true, null, null).toPylJson(new ObjectMapper()));
 		List<Msg> window = List.of(made, reviewed, claimed);
 		KnowledgeSkillService drafts = mock(KnowledgeSkillService.class);
 		when(drafts.draftsByAnswer(List.of(made.getId(), reviewed.getId(), claimed.getId()))).thenReturn(Map.of(
@@ -5414,6 +5414,119 @@ class ThreadMessageDispatcherTest {
 		verify(saving.persistence, timeout(1000)).completeBlocking(any(), eq("답"), any(), argThat((String trace) -> !trace.contains("nothingSaved")), any());
 	}
 
+	/** 앞 대화가 둘 있는 방. 회의록 표시는 본 대화가 있어야 붙으므로, 붙지 않는 까닭을 가리려면 빈 방으로 보면 안 된다. */
+	private static SkillsRoom talkedRoom(SkillDefinitions skills, java.util.function.Function<ChatStreamRequest, Flux<String>> model) {
+		return roomSeeing(List.of(numbered(3, human(UUID.randomUUID(), "2026-12-29T01:00:00Z", "예산은 3억으로 하죠")),
+				numbered(4, agent(Agent.FIN, "2026-12-29T01:01:00Z", "3억이면 됩니다"))), skills, model);
+	}
+
+	private static SkillsRoom roomSeeing(List<Msg> window, SkillDefinitions skills, java.util.function.Function<ChatStreamRequest, Flux<String>> model) {
+		SkillsRoom room = new SkillsRoom(skills, model);
+		when(room.persistence.persistHumanMessageAndFetchContextBlocking(any(), anyLong(), any(), any(), any(), anyList(), any(), any(),
+				anyInt())).thenReturn(window);
+		return room;
+	}
+
+	/**
+	 * 회의록 답변은 끝 프레임에 표시가 실리고, 저장된 기록에 본 대화의 범위가 남는다(이슈 #619). 스킬만 불렀어도, 정리를 부탁받아 회의록 꼴로
+	 * 답했어도 그렇다. 다른 답변에는 둘 다 없다.
+	 */
+	@Test
+	void aMinutesAnswerStoresItsRangeAndMarksTheEndFrame(@TempDir Path folder) throws Exception {
+		SkillsRoom room = talkedRoom(testSkills(folder), request -> Flux.just("일시: 12/29\n참석자: 황정민"));
+
+		room.ask("@FIN 지금까지 내용 정리해줘");
+		room.ask("@AI 회의록 써줘");
+		room.ask("@FIN 누가 있었지?");
+		assertThat(ended(room)).extracting(ChatAnswerFrame::minutes).containsExactly(true, true, false);
+		verify(room.persistence, timeout(1000).times(2)).completeBlocking(any(), any(), any(), contains("\"minutes\":{\"spans\":[[3,4]]}"), any());
+		verify(room.persistence, timeout(1000)).completeBlocking(any(), any(), any(), argThat((String trace) -> !trace.contains("minutes")), any());
+		assertThat(room.room.frames.stream().filter(ChatAnswerFrame.class::isInstance).map(ChatAnswerFrame.class::cast)
+				.filter(frame -> frame.status() == ChatAnswerStatus.STREAMING)).as("조각에는 싣지 않는다").isNotEmpty().noneMatch(ChatAnswerFrame::minutes);
+
+		SkillsRoom bySkill = talkedRoom(testSkills(folder), request -> {
+			loadSkill(request, "meeting-minutes");
+			return Flux.just("답");
+		});
+		bySkill.ask("@FIN 어제 얘기한 거 남겨줘");
+		assertThat(ended(bySkill)).extracting(ChatAnswerFrame::minutes).containsExactly(true);
+	}
+
+	/** 읽지 못한 부분이 있으면 답변 끝에 적은 말이 범위와 함께 남는다. */
+	@Test
+	void theUnreadPartOfAMinutesAnswerIsKeptWithItsRange() {
+		ThreadConversationReader reader = conversation();
+		when(reader.extent(any(), any(), any())).thenReturn(new ThreadConversationReader.Extent(2, 3, 4, Instant.now(), Instant.now()));
+		when(reader.read(any(), any(), any(), anyBoolean(), any())).thenReturn(new ThreadConversationReader.Slice(
+				List.of(entry(5, "다음 말")), 5, 5, new ThreadConversationReader.Extent(2, 3, 4, Instant.now(), Instant.now())));
+
+		ConversationTurn turn = conversationTurn("@SOL 회의록 써줘", List.of(), reader, request -> Flux.defer(() -> {
+			request.conversationTool().readConversation(null, null, null, null);
+			return Flux.just("회의록");
+		}));
+
+		assertThat(lastAnswer(turn.room()).minutes()).isTrue();
+		verify(turn.persistence(), timeout(1000)).completeBlocking(any(), any(), any(),
+				contains("\"minutes\":{\"spans\":[[5,5]],\"unread\":\"※ 대화가 길어 메시지 2개"), any());
+	}
+
+	/** 대화가 없던 방에는 정리할 것이 없어 표시하지 않는다. 방을 만들 때 생기는 입장 줄은 대화가 아니다. */
+	@Test
+	void minutesOfAnEmptyRoomAreNotMarked(@TempDir Path folder) throws Exception {
+		Msg joined = Msg.system(UUID.randomUUID(), 1, "", "{}");
+		SkillsRoom room = roomSeeing(List.of(joined), testSkills(folder), request -> Flux.just("정리할 대화가 없습니다"));
+
+		room.ask("@SOL 회의록 써줘");
+
+		assertThat(ended(room)).extracting(ChatAnswerFrame::minutes).containsExactly(false);
+		verify(room.persistence, timeout(1000)).completeBlocking(any(), any(), any(), argThat((String trace) -> !trace.contains("minutes")), any());
+	}
+
+	@Test
+	void aStoppedMinutesAnswerIsNotMarked(@TempDir Path folder) throws Exception {
+		SkillsRoom stopped = talkedRoom(testSkills(folder), request -> Flux.concat(Flux.just("일시: 12/29\n참석자: 황정민"), Flux.never()));
+		UUID turnId = UUID.randomUUID();
+		stopped.dispatcher.dispatch(command(stopped.room, "@FIN 회의록 써줘", turnId));
+		eventually(() -> assertThat(stopped.requests).hasSize(1));
+		stopped.dispatcher.cancel(stopped.room.threadId, turnId, stopped.room.participant.subject());
+
+		eventually(() -> assertThat(ended(stopped)).extracting(ChatAnswerFrame::status, ChatAnswerFrame::minutes)
+				.containsExactly(tuple(ChatAnswerStatus.CANCELLED, false)));
+		verify(stopped.persistence, timeout(1000)).cancelBlocking(any(), any(), argThat((String trace) -> !trace.contains("minutes")), any());
+	}
+
+	@Test
+	void aFailedMinutesAnswerIsNotMarked(@TempDir Path folder) throws Exception {
+		SkillsRoom failed = talkedRoom(testSkills(folder),
+				request -> Flux.concat(Flux.just("일시: 12/29\n참석자: 황정민"), Flux.error(new IllegalStateException("gateway failure"))));
+		failed.dispatcher.dispatch(command(failed.room, "@FIN 회의록 써줘"));
+
+		eventually(() -> assertThat(ended(failed)).extracting(ChatAnswerFrame::status, ChatAnswerFrame::minutes)
+				.containsExactly(tuple(ChatAnswerStatus.FAILED, false)));
+		verify(failed.persistence, timeout(1000)).failBlocking(any(), any(), argThat((String trace) -> !trace.contains("minutes")));
+	}
+
+	/** 여럿을 부르면 첫 전문가만 회의록을 쓴다(이슈 #548). 뒤 전문가의 답에는 표시하지 않는다. */
+	@Test
+	void aLaterAgentOfTheSameMessageIsNotMarked(@TempDir Path folder) throws Exception {
+		SkillsRoom room = talkedRoom(testSkills(folder), request -> Flux.just("일시: 12/29\n참석자: 황정민"));
+
+		room.dispatcher.dispatch(command(room.room, "@FIN @LAW 회의록 써줘"));
+
+		eventually(() -> assertThat(ended(room)).extracting(ChatAnswerFrame::agent, ChatAnswerFrame::minutes)
+				.containsExactly(tuple(Agent.FIN, true), tuple(Agent.LAW, false)));
+	}
+
+	@Test
+	void aDirectChatIsNotMarked(@TempDir Path folder) throws Exception {
+		SkillsRoom room = talkedRoom(testSkills(folder), request -> Flux.just("일시: 12/29\n참석자: 황정민"));
+
+		room.dispatcher.dispatch(directCommand(room.room, "회의록 써줘", UUID.randomUUID(), reservedTurn()));
+
+		eventually(() -> assertThat(ended(room)).extracting(ChatAnswerFrame::status, ChatAnswerFrame::minutes)
+				.containsExactly(tuple(ChatAnswerStatus.DONE, false)));
+	}
+
 	/** 중지하거나 실패한 답변도 화면이 받은 값과 이력에 남는 값이 같다. */
 	@Test
 	void stoppedAndFailedAnswersKeepThatNothingWasSaved(@TempDir Path folder) throws Exception {
@@ -5482,7 +5595,7 @@ class ThreadMessageDispatcherTest {
 		Msg saved = numbered(1, agent(Agent.FIN, "2026-12-21T05:05:00Z", "승인 요청을 남겼습니다"));
 		Msg cancelled = numbered(2, agent(Agent.LAW, "2026-12-21T05:06:00Z", "저장했습니다"));
 		Msg claimed = numbered(3, agent(Agent.FIN, "2026-12-21T05:07:00Z", "저장했습니다"));
-		ReflectionTestUtils.setField(claimed, "pylJson", new AnswerTrace(Agent.FIN, null, null, null, Map.of(), null, true, null, null).toPylJson(new ObjectMapper()));
+		ReflectionTestUtils.setField(claimed, "pylJson", new AnswerTrace(Agent.FIN, null, null, null, Map.of(), null, true, null, null, null).toPylJson(new ObjectMapper()));
 		Msg plain = numbered(4, agent(Agent.FIN, "2026-12-21T05:08:00Z", "그냥 답"));
 		ThreadMemoryService memories = memories(MemoryRecall.NONE);
 		when(memories.byAnswer(List.of(saved.getId(), cancelled.getId(), claimed.getId(), plain.getId()), null)).thenReturn(Map.of(

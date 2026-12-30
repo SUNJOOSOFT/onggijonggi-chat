@@ -106,6 +106,8 @@ const chatAnswerFrameSchema = z.object({
     .catch(null),
   // 이슈 #544 — 옛 서버는 보내지 않는다.
   stoppedSecret: z.boolean().optional(),
+  // 이슈 #619 — 옛 서버는 보내지 않는다.
+  minutes: z.boolean().optional(),
 });
 
 const chatMessageFrameSchema = z.object({

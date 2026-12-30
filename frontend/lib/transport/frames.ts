@@ -86,6 +86,8 @@ export interface ChatAnswerFrame {
   /** 멈춘 답변에 저장된 등급이 기밀이다(이슈 #544). 멈춘 답변은 근거가 오지 않아 화면이 등급을 알 수 없다. cancelled 끝 프레임에만 true다. 옛
    * 서버는 보내지 않는다. */
   stoppedSecret?: boolean;
+  /** 회의록 답변이고 그 답이 본 대화의 범위가 서버에 남아 있다(이슈 #619). done 끝 프레임에만 true다. 옛 서버는 보내지 않는다. */
+  minutes?: boolean;
 }
 
 /** 답변이 만든 스킬 초안(백엔드 SkillDraftView, 이슈 #540). 이력(MsgItem.skillDraft)과 모양이 같다. */

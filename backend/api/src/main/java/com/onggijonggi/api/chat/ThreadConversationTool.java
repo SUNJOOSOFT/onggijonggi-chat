@@ -5,6 +5,8 @@ import com.onggijonggi.api.chat.ThreadConversationReader.Entry;
 import com.onggijonggi.api.chat.ThreadConversationReader.Extent;
 import com.onggijonggi.api.chat.ThreadConversationReader.Range;
 import com.onggijonggi.api.chat.ThreadConversationReader.Slice;
+import com.onggijonggi.common.chat.domain.AthKind;
+import com.onggijonggi.common.chat.domain.Msg;
 import java.time.DateTimeException;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -103,6 +105,8 @@ public class ThreadConversationTool {
 	/** 이 턴에서 돌려준 메시지. 번호를 이 안에서만 인정한다. */
 	private final Map<Long, Entry> shown = new TreeMap<>();
 	private SeqSpans read = SeqSpans.EMPTY;
+	/** 모델이 날짜나 시각을 정해 읽은 구간들. 비어 있으면 기간을 정하지 않았다. */
+	private final List<Range> periods = new ArrayList<>();
 	/** 시작을 정해 읽으려 했지만 상한에 걸려 돌려주지 못한 구간. 그 뒤에 읽은 것은 describeUnread()에서 뺀다. */
 	private SeqSpans cut = SeqSpans.EMPTY;
 	/**
@@ -150,6 +154,7 @@ public class ThreadConversationTool {
 			boolean fromEnd = blank(from) && blank(fromNo);
 			Range range = range(from, to, fromNo, toNo);
 			if (range == null) return nothing();
+			if (!blank(from) || !blank(to)) periods.add(range);
 			Slice slice = reader.read(threadId, range, requestId, fromEnd, labels);
 			// 모델이 어느 구간을 달라고 했는지는 여기서만 알 수 있다. 메시지 내용은 남기지 않는다.
 			log.info("방 대화 읽기 threadId={} call={} seq={}~{} at={}~{} fromEnd={} returned={} left={}", threadId, calls, range.fromSeq(),
@@ -267,6 +272,21 @@ public class ThreadConversationTool {
 
 	SeenGrade seen() {
 		return seen;
+	}
+
+	/**
+	 * 이 답변이 본 대화의 번호 — 이 도구가 돌려준 구간과 문맥으로 보이던 메시지(이슈 #619). 기간을 정해 읽었으면 보이던 것은 그 구간 안의 것만
+	 * 센다. 그러지 않으면 "오늘 회의록"에 어제 이야기가 섞인다. 이어 읽을 때는 시작이 번호로만 와서 번호도 함께 견준다. 입퇴장 줄은 대화가 아니라 뺀다.
+	 */
+	synchronized SeqSpans covered(List<Msg> context) {
+		return context.stream().filter(msg -> msg.getAthKind() != AthKind.SYSTEM)
+				.filter(msg -> periods.isEmpty() || periods.stream().anyMatch(period -> within(period, msg)))
+				.map(msg -> SeqSpans.of(msg.getSeq(), msg.getSeq())).reduce(read, SeqSpans::plus);
+	}
+
+	private static boolean within(Range period, Msg msg) {
+		return period.fromSeq() <= msg.getSeq() && msg.getSeq() <= period.toSeq()
+				&& !msg.getCreatedAt().isBefore(period.from()) && msg.getCreatedAt().isBefore(period.to());
 	}
 
 	/**

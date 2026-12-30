@@ -47,6 +47,17 @@ class ChatAnswerFrameTest {
 		assertThat(frame.forRecipient("someone-else").stoppedSecret()).isTrue();
 	}
 
+	/** 회의록 표시는 요청자만이 아니라 방의 모두에게 같다(이슈 #619). */
+	@Test
+	void everyRecipientSeesTheMinutesMark() {
+		ChatAnswerFrame frame = new ChatAnswerFrame(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), "m", 1L, "", List.of(), false,
+				ChatAnswerStatus.DONE, null, null, null, "답", null, "requester", null, null, List.of(), false, null, false, null, false, true);
+
+		assertThat(frame.forRecipient("requester").minutes()).isTrue();
+		assertThat(frame.forRecipient("someone-else").minutes()).isTrue();
+		assertThat(streaming("requester").forRecipient("requester").minutes()).isFalse();
+	}
+
 	@Test
 	void neverSerializesTheRequesterSubject() {
 		String json = new JsonMapper().writeValueAsString(streaming("secret-subject").forRecipient("secret-subject"));

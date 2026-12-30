@@ -2390,6 +2390,22 @@ describe('skillDraft — 답변이 만든 스킬 초안(이슈 #540)', () => {
     expect(chats(missedEnd)[0].webNotice).toBe('failed');
   });
 
+  it('회의록 답변이라는 값을 끝 프레임과 이력에서 똑같이 읽는다', () => {
+    const ended = { ...frame('done'), minutes: true };
+    const streamed = fold([answer('일시: 12/29', 'streaming'), ended]);
+    expect(chats(streamed)[0].minutes).toBe(true);
+
+    const item = { ...history(null), minutes: true };
+    const opened = applyHistory(initialRoomState, [item]);
+    expect(chats(opened)[0].minutes).toBe(true);
+    expect(chats(applyFrame(opened, frame('done')))[0].minutes).toBe(true);
+    const missedEnd = applyHistory(fold([answer('답', 'streaming')]), [item]);
+    expect(chats(missedEnd)[0].minutes).toBe(true);
+    // 이력이 옛 서버의 것이어도 늦게 온 끝 프레임이 채운다.
+    const old = applyHistory(initialRoomState, [history(null)]);
+    expect(chats(applyFrame(old, ended))[0].minutes).toBe(true);
+  });
+
   it('이력이 담은 검토 결과를 늦게 온 끝 프레임이 되돌리지 않는다', () => {
     const opened = applyHistory(initialRoomState, [history(reviewed)]);
     expect(chats(applyFrame(opened, frame('done')))[0].skillDraft).toEqual(
