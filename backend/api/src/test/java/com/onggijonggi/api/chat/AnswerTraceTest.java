@@ -148,7 +148,8 @@ class AnswerTraceTest {
 		assertThat(AnswerTrace.memoryChoices(json, trace)).containsExactly(choice);
 		assertThat(json.readTree(trace).path("memoryChoices").get(0).propertyNames()).containsExactlyInAnyOrder("ordinal", "fact", "marks", "validFrom", "similar");
 		assertThat(Agent.fromPylJson(json, trace)).isEqualTo(Agent.LAW);
-		for (String none : new String[] { null, "{\"model\":\"m-1\"}", "{\"memoryChoices\":\"later\"}" })
+		for (String none : new String[] { null, "{\"model\":\"m-1\"}", "{\"memoryChoices\":\"later\"}",
+				"{\"memoryChoices\":[{\"ordinal\":1,\"fact\":\"기준\",\"similar\":[]}]}" })
 			assertThat(AnswerTrace.memoryChoices(json, none)).isEmpty();
 
 		MemoryChoiceView view = new MemoryChoiceView(1, choice.fact(), List.of("law"), null, List.of(), false, true);

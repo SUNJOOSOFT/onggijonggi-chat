@@ -2,6 +2,7 @@ package com.onggijonggi.api.chat;
 
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 
 /**
@@ -15,4 +16,10 @@ import java.util.UUID;
  * @param similar 비슷한 기억의 id
  */
 record MemoryChoice(int ordinal, String fact, List<String> marks, LocalDate validFrom, List<UUID> similar) {
+
+	/** 칸이 빠진 기록은 여기서 실패해 고를 것이 없는 답변으로 읽힌다(AnswerTrace). 그대로 두면 방의 이력이 통째로 열리지 않는다. */
+	MemoryChoice {
+		Objects.requireNonNull(marks);
+		Objects.requireNonNull(similar);
+	}
 }
