@@ -5195,7 +5195,7 @@ class ThreadMessageDispatcherTest {
 		SkillsRoom room = new SkillsRoom(testSkills(folder), memories, request -> Flux.just("답"));
 
 		assertThat(room.ask("@FIN 올해 최저임금을 웹에서 찾아서 기억해줘").messages().stream().map(ChatMessage::content).collect(Collectors.joining("\n")))
-				.containsSubsequence("saveMemory를 먼저 부르세요", "webSearch를 먼저 부르고", "저장이나 초안도 부탁받았으면 검색한 다음에 하세요");
+				.containsSubsequence("답을 쓰기 전에 saveMemory를 부르세요", "webSearch를 먼저 부르고", "저장이나 초안도 부탁받았으면 검색한 다음에 하세요");
 	}
 
 	/** 웹 도구가 없는 배포에서는 부탁받아도 붙지 않는다. 모델이 스스로 할 수 없다고 말한다. */
@@ -5600,11 +5600,10 @@ class ThreadMessageDispatcherTest {
 		ThreadMemoryService memories = memories(MemoryRecall.NONE);
 		when(memories.enabled()).thenReturn(true);
 		SkillsRoom room = new SkillsRoom(testSkills(folder), memories, request -> Flux.just("답"));
-		String request = "이번 메시지는 저장 부탁입니다. 앞 답변의 문구를 따라 쓰지 말고 saveMemory를 먼저 부르세요.";
+		String request = "이번 메시지는 저장 부탁입니다. 답을 쓰기 전에 saveMemory를 부르세요. 위의 비슷한 부탁과 답은 이미 끝난 일입니다.";
 		String decision = "이번 메시지가 그 답이면 saveMemory를 부르세요.";
 
-		assertThat(systemBeforeLastUser(room.ask("@FIN 기준은 500만 원이야. 기억해줘").messages())).contains(request, "그때의 결과이니 이번에 다시 부르세요",
-				"비슷한 기억이 있다고 말하지 마세요").doesNotContain(decision);
+		assertThat(systemBeforeLastUser(room.ask("@FIN 기준은 500만 원이야. 기억해줘").messages())).contains(request, "비슷한 기억이 있다고 말하지 마세요").doesNotContain(decision);
 		assertThat(room.ask("@FIN 품의 기준 기억해?").messages()).extracting(ChatMessage::content)
 				.noneMatch(content -> content.contains(request) || content.contains(decision));
 		when(memories.asked(room.room.threadId)).thenReturn(true);
@@ -5615,6 +5614,24 @@ class ThreadMessageDispatcherTest {
 
 		SkillsRoom unconfigured = new SkillsRoom(testSkills(folder), memories(MemoryRecall.NONE), sent -> Flux.just("답"));
 		assertThat(unconfigured.ask("@FIN 기억해줘").messages()).extracting(ChatMessage::content).noneMatch(content -> content.contains(request));
+	}
+
+	/** 앞에서 대체할지 물은 방이어도, 새로 저장해 달라는 말이면 저장 부탁이라고만 알린다. 앞의 물음까지 알리면 도구를 부르지 않고 앞 답을 따라 쓴다. */
+	@Test
+	void aNewRequestToSaveDoesNotBringBackTheEarlierQuestion(@TempDir Path folder) throws Exception {
+		ThreadMemoryService memories = memories(MemoryRecall.NONE);
+		when(memories.enabled()).thenReturn(true);
+		SkillsRoom room = new SkillsRoom(testSkills(folder), memories, request -> Flux.just("답"));
+		when(memories.asked(room.room.threadId)).thenReturn(true);
+		String request = "이번 메시지는 저장 부탁입니다.";
+		String asked = "앞에서 비슷한 기억을 대체할지 따로 남길지 물었습니다.";
+		String decided = "이번 메시지는 그 답으로 보입니다.";
+		String maybe = "이번 메시지가 그 답이면";
+
+		assertThat(systemBeforeLastUser(room.ask("@FIN 기준은 500만 원이야. 기억해줘").messages())).as("부탁만").contains(request).doesNotContain(asked);
+		assertThat(systemBeforeLastUser(room.ask("@FIN 대체해줘").messages())).as("답만").contains(asked, decided).doesNotContain(request, maybe);
+		assertThat(systemBeforeLastUser(room.ask("@FIN 그건 대체하고 이것도 기억해줘").messages())).as("둘 다").contains(request, asked, decided).doesNotContain(maybe);
+		assertThat(systemBeforeLastUser(room.ask("@FIN 응").messages())).as("둘 다 아님").contains(asked, maybe).doesNotContain(request, decided);
 	}
 
 	/** 문맥의 앞 답변에는 도구로 저장한 것이 지금 상태와 함께 붙는다. 말만 저장했다고 한 답변은 저장한 것이 없다고 적는다. */
