@@ -7,7 +7,7 @@ import org.springframework.web.server.ResponseStatusException;
  * Class Name : ThreadDocumentException.java
  * Description : 방 문서 요청이 문서 고유의 이유로 거부된 경우. 참여자 상태 충돌(409)·서버 설정 문제(503)와 원인이
  *               달라 별도 code를 붙인다 — 같은 code면 화면이 "참여자 정보가 바뀌었다"처럼 잘못 안내한다.
- *               상태 코드는 ResponseStatusException 그대로라 호출부·테스트는 상태만 보면 된다. 서류철(#536)과 기억(#541)도 함께 쓴다.
+ *               상태 코드는 ResponseStatusException 그대로라 호출부·테스트는 상태만 보면 된다. 서류철(#536)과 기억(#541), 회의 기록(#619)도 함께 쓴다.
  */
 public class ThreadDocumentException extends ResponseStatusException {
 
@@ -85,6 +85,29 @@ public class ThreadDocumentException extends ResponseStatusException {
 	/** 기억의 문장이나 이유가 비었거나 너무 길거나 쓸 수 없는 문자가 있다(#542). */
 	static ThreadDocumentException memoryTextInvalid() {
 		return new ThreadDocumentException(HttpStatus.BAD_REQUEST, "MEMORY_TEXT_INVALID", "문장이나 이유를 확인해 주세요.", null);
+	}
+
+	/** 회의 기록(#619)이 그사이 남겨졌거나 바뀌었거나 지워졌다. 다시 불러오면 지금 것이 보인다. */
+	static ThreadDocumentException meetingConflict() {
+		return new ThreadDocumentException(HttpStatus.CONFLICT, "MEETING_STATE_CONFLICT", "회의 기록이 그사이 바뀌어 요청을 처리할 수 없습니다.", null);
+	}
+
+	static ThreadDocumentException meetingRoomClosed() {
+		return new ThreadDocumentException(HttpStatus.CONFLICT, "MEETING_ROOM_CLOSED", "잠기거나 보관된 방에서는 회의 기록을 바꿀 수 없습니다.", null);
+	}
+
+	static ThreadDocumentException meetingNotMinutes() {
+		return new ThreadDocumentException(HttpStatus.CONFLICT, "MEETING_NOT_MINUTES", "회의록 답변이 아니라 기록을 만들 수 없습니다.", null);
+	}
+
+	/** 답변이 화면에는 끝났지만 아직 저장되는 중이다. 잠시 뒤 다시 보내면 된다. */
+	static ThreadDocumentException meetingAnswerPending() {
+		return new ThreadDocumentException(HttpStatus.CONFLICT, "MEETING_ANSWER_PENDING", "답변을 저장하는 중입니다. 잠시 뒤 다시 시도해 주세요.", null);
+	}
+
+	/** 줄의 글이 비었거나 너무 길거나, 전문가를 고르지 않았거나, 초안에 없는 줄을 가리킨다. */
+	static ThreadDocumentException meetingLineInvalid() {
+		return new ThreadDocumentException(HttpStatus.BAD_REQUEST, "MEETING_LINE_INVALID", "회의 기록의 내용을 확인해 주세요.", null);
 	}
 
 	/** 기밀 서류철은 모든 협업방에서 쓰이는 COMMON에 둘 수 없다. 등록과 이동이 함께 쓴다. */

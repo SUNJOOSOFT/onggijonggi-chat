@@ -1191,8 +1191,7 @@ public class ThreadMemoryService implements KnowledgeReverter {
 		return transactions.execute(tx -> {
 			Thr room = collabRoom(threadId, viewer);
 			UUID tenant = room.getTenantId();
-			boolean savable = enabled() && !jdbc.queryForList("select 1 from wrk_node where id = ? and status = 'ACTIVE' and kind not in ('ROOT', 'COMMON')",
-					room.getWorkspaceNodeId()).isEmpty();
+			boolean savable = savable(room.getWorkspaceNodeId());
 			Map<UUID, Boolean> managed = new HashMap<>();
 			List<RoomMemoriesView.Usable> usable = jdbc.query(IN_ROOM.formatted("m.*, n.name as node_name, " + LIVE + " as live, " + WAITING
 					+ " as waiting, (select p.fact from knw_mem p where p.id = m.prv_id and p.wrk_node_id = m.wrk_node_id and p.status = 'REPLACED') as revives,"
@@ -1229,6 +1228,11 @@ public class ThreadMemoryService implements KnowledgeReverter {
 					tenant, threadId, viewer.userId());
 			return new RoomMemoriesView(savable, usable, requests, objections);
 		});
+	}
+
+	/** 이 노드의 방에서 기억을 남길 수 있는가. */
+	boolean savable(UUID node) {
+		return enabled() && !jdbc.queryForList("select 1 from wrk_node where id = ? and status = 'ACTIVE' and kind not in ('ROOT', 'COMMON')", node).isEmpty();
 	}
 
 	private Thr collabRoom(UUID threadId, CurrentActor actor) {
@@ -1505,7 +1509,7 @@ public class ThreadMemoryService implements KnowledgeReverter {
 		return jdbc.queryForObject(SELECT + "m.id = ?", ThreadMemoryService::memory, id);
 	}
 
-	private boolean manages(CurrentActor actor, UUID node) {
+	boolean manages(CurrentActor actor, UUID node) {
 		return manages(actor.subject(), node);
 	}
 

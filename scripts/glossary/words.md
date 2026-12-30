@@ -70,6 +70,7 @@
 | `description` | 설명 |
 | `document` | 문서 |
 | `draft` | 초안 |
+| `due` | 기한 |
 | `edited` | 고침 |
 | `embedding` | 임베딩 |
 | `end` | 종료 |
@@ -100,12 +101,14 @@
 | `location` | 위치 |
 | `locked` | 잠김 |
 | `log` | 로그 |
+| `meeting` | 회의 |
 | `member` | 회원 |
 | `memory` | 기억 |
 | `message` | 메시지 |
 | `model` | 모델 |
 | `name` | 이름 |
 | `next` | 다음 |
+| `option` | 고르지 않은 안 |
 | `original` | 원본 |
 | `outcome` | 결과 |
 | `output` | 출력 |

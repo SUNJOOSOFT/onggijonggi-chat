@@ -223,7 +223,7 @@ class SeenGradeTest {
 	}
 
 	private MsgItem item(Msg msg) {
-		return MsgItem.from(msg, null, null, List.of(), null, null, false, null, List.of(), null, List.of(), json);
+		return MsgItem.from(msg, null, null, List.of(), null, null, false, null, List.of(), null, List.of(), null, json);
 	}
 
 	private static SeenGrade seen(Grade floor, Object... documentsAndGrades) {
