@@ -119,5 +119,6 @@
   },
   "nothingDrafted" : false,
   "webNotice" : null,
-  "stoppedSecret" : false
+  "stoppedSecret" : false,
+  "minutes" : false
 }

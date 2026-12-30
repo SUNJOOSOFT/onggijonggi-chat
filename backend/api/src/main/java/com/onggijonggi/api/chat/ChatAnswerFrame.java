@@ -68,6 +68,9 @@ import java.util.UUID;
  *
  *               stoppedSecret은 멈춘 답변에 저장된 등급이 기밀이라는 표시다(이슈 #544). 멈춘 답변은 근거를 싣지 않아 화면이 등급을 알 수 없어 이 값 하나만
  *               알린다. 멈춘 끝 프레임에만 실리고, 이력(MsgItem)의 같은 값과 짝이다. 끝까지 답한 답변은 근거의 등급으로 표시하므로 싣지 않는다.
+ *
+ *               minutes는 회의록 답변이고 그 답이 본 대화의 범위가 남아 있다는 표시다(이슈 #619). 끝까지 답한 끝 프레임에만 실리고, 이력(MsgItem)의
+ *               같은 값과 짝이다.
  */
 public record ChatAnswerFrame(
 		UUID threadId,
@@ -92,7 +95,19 @@ public record ChatAnswerFrame(
 		SkillDraftView skillDraft,
 		boolean nothingDrafted,
 		WebNotice webNotice,
-		boolean stoppedSecret) implements WsFrame {
+		boolean stoppedSecret,
+		boolean minutes) implements WsFrame {
+
+	/** 회의록 표시를 싣지 않는 프레임. */
+	public ChatAnswerFrame(UUID threadId, UUID msgId, UUID turnId, String model, long seq, String delta,
+			List<Citation> citations, boolean restrictedResultsOmitted, ChatAnswerStatus status,
+			GroundingNotice groundingNotice, Agent agent, Integer offset, String content, Boolean mine,
+			String requesterSubject, UUID askedMsgId, Instant createdAt, List<MemoryView> memories, boolean nothingSaved,
+			SkillDraftView skillDraft, boolean nothingDrafted, WebNotice webNotice, boolean stoppedSecret) {
+		this(threadId, msgId, turnId, model, seq, delta, citations, restrictedResultsOmitted, status, groundingNotice,
+				agent, offset, content, mine, requesterSubject, askedMsgId, createdAt, memories, nothingSaved, skillDraft,
+				nothingDrafted, webNotice, stoppedSecret, false);
+	}
 
 	/** 멈춘 답변의 등급을 싣지 않는 프레임. */
 	public ChatAnswerFrame(UUID threadId, UUID msgId, UUID turnId, String model, long seq, String delta,
@@ -160,6 +175,6 @@ public record ChatAnswerFrame(
 		return new ChatAnswerFrame(threadId, msgId, turnId, model, seq, delta, citations, restrictedResultsOmitted,
 				status, groundingNotice, agent, offset, content, requester, requesterSubject, askedMsgId, createdAt,
 				requester ? memories : memories.stream().map(MemoryView::notCancellable).toList(), nothingSaved, skillDraft, nothingDrafted, webNotice,
-				stoppedSecret);
+				stoppedSecret, minutes);
 	}
 }

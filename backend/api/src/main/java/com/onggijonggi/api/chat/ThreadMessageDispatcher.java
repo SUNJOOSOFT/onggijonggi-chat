@@ -1061,7 +1061,8 @@ public class ThreadMessageDispatcher {
 				modelIdFor(activeTurn.turn), activeTurn.seq, "", citations, false, status, activeTurn.groundingNotice,
 				activeTurn.turn.agent(), null, content, null, activeTurn.turn.fromSubject(),
 				activeTurn.turn.askedMsgId(), activeTurn.startedAt, activeTurn.savedMemories(), activeTurn.nothingSaved(),
-				activeTurn.madeDraft(), activeTurn.nothingDrafted(), webNotice(activeTurn), stoppedSecret);
+				activeTurn.madeDraft(), activeTurn.nothingDrafted(), webNotice(activeTurn), stoppedSecret,
+				activeTurn.minutes != null);
 	}
 
 	/**
@@ -1754,6 +1755,7 @@ public class ThreadMessageDispatcher {
 		SeqSpans visible = seen.stream().map(msg -> SeqSpans.of(msg.getSeq(), msg.getSeq())).reduce(SeqSpans.EMPTY, SeqSpans::plus);
 		activeTurn.conversation = new ThreadConversationTool(conversationReader, turn.threadId(), actorOf(turn), turn.labels(),
 				turn.humanMsgId(), activeTurn.seq, visible);
+		activeTurn.visible = seen;
 		long before = context.isEmpty() ? activeTurn.seq : context.get(0).getSeq();
 		long alreadySent = seen.stream().filter(msg -> msg.getSeq() < before).count();
 		return Mono.fromCallable(() -> Optional.ofNullable(conversationReader.extent(turn.threadId(),
@@ -2257,6 +2259,7 @@ public class ThreadMessageDispatcher {
 	*/
 	private void handleTurnComplete(RoomAiState state, ActiveTurn activeTurn, String content) {
 		if (!activeTurn.claimTerminal()) return;
+		activeTurn.minutes = minutes(activeTurn, content);
 		List<Citation> citations = answerCitations(activeTurn);
 		SeenGrade seen = activeTurn.seen();
 		try {
@@ -2270,6 +2273,18 @@ public class ThreadMessageDispatcher {
 		persistAgentCompletion(activeTurn, content, citations, seen);
 		activeTurn.turn.answers().add(activeTurn.answered(content, seen));
 		advance(state, activeTurn);
+	}
+
+	/** 회의록 답변이면 그 답이 본 대화(이슈 #619). 1:1과, 여럿을 불렀을 때 회의록을 쓰지 않는 뒤 전문가의 답은 null이다. */
+	private static AnswerTrace.Minutes minutes(ActiveTurn activeTurn, String content) {
+		ThreadConversationTool read = activeTurn.conversation;
+		if (read == null || !activeTurn.turn.earlierAgents().isEmpty() || !MinutesAnswer.of(activeTurn.turn.prompt(), content,
+				activeTurn.skills == null ? Set.of() : activeTurn.skills.loaded().keySet())) {
+			return null;
+		}
+		List<List<Long>> spans = read.covered(activeTurn.visible).spans().stream().map(span -> List.of(span.from(), span.to())).toList();
+		String unread = read.unreadNote().strip();
+		return spans.isEmpty() ? null : new AnswerTrace.Minutes(spans, unread.isEmpty() ? null : unread);
 	}
 
 	private void handleTurnError(RoomAiState state, ActiveTurn activeTurn, Throwable error) {
@@ -2642,7 +2657,7 @@ public class ThreadMessageDispatcher {
 		return new AnswerTrace(agent, modelIdFor(activeTurn.turn), agent == null ? null : agentDefinitions.get(agent).version(),
 				instructions == null ? null : instructions.versions(agent),
 				activeTurn.skills == null ? Map.of() : activeTurn.skills.loaded(), activeTurn.recall.missed() ? true : null,
-				activeTurn.nothingSaved() ? true : null, activeTurn.nothingDrafted() ? true : null, webNotice(activeTurn)).toPylJson(json);
+				activeTurn.nothingSaved() ? true : null, activeTurn.nothingDrafted() ? true : null, webNotice(activeTurn), activeTurn.minutes).toPylJson(json);
 	}
 
 	/** 웹에서 찾아 달라고 부탁받은 답변이 찾지 못했거나 찾지 않았으면 화면에 알릴 값. 웹 도구가 없는 배포에서는 늘 null이다. */
@@ -2849,6 +2864,12 @@ public class ThreadMessageDispatcher {
 
 		/** 이 턴의 대화 구간 읽기 도구(이슈 #531). 모델을 부르기 전에 정하고, 읽은 기록은 답변이 끝날 때 출처가 된다. 1:1이면 null이다. */
 		private volatile ThreadConversationTool conversation;
+
+		/** 모델이 문맥으로 받은 메시지들. conversation과 함께 정한다. 회의록 답변이 본 대화를 셀 때 쓴다(이슈 #619). */
+		private volatile List<Msg> visible = List.of();
+
+		/** 끝까지 답한 회의록 답변이 본 대화(이슈 #619). 답을 끝내는 쪽이 정한 뒤에만 채우므로 중지하거나 실패한 답변에는 없다. */
+		private volatile AnswerTrace.Minutes minutes;
 
 		/** 이 턴의 스킬 불러오기 도구(이슈 #539). 모델을 부르기 전에 정하고, 진행 표시와 답변 추적도 여기서 읽는다. 1:1이거나 쓸 수 있는 스킬이
 		 * 없으면 null이다. */

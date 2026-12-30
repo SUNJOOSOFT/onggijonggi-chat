@@ -228,6 +228,26 @@ describe('parseFrame', () => {
     expect(parseFrame(base)).toEqual(base);
   });
 
+  it('회의록 답변의 minutes를 지키고, 싣지 않는 옛 서버의 프레임도 받는다', () => {
+    const base = {
+      type: 'chat.answer',
+      threadId: 's1',
+      msgId: 'msg-1',
+      turnId: null,
+      model: 'm',
+      seq: 1,
+      delta: '',
+      citations: [],
+      restrictedResultsOmitted: false,
+      status: 'done',
+      groundingNotice: null,
+      agent: null,
+    };
+    const frame = { ...base, minutes: true };
+    expect(parseFrame(frame)).toEqual(frame);
+    expect(parseFrame(base)).toEqual(base);
+  });
+
   it('chat.answer의 status:"done"을 파싱한다', () => {
     const frame = parseFrame({
       type: 'chat.answer',

@@ -19,6 +19,8 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.LongStream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -467,6 +469,92 @@ class ThreadConversationToolTest {
 				.contains("오늘: from=2026-12-24.").contains("어제: from=2026-12-23, to=2026-12-23.").contains("from=처음.")
 				// 앞부분이 며칟날부터인지 적으면 "오늘 회의록"을 그 날짜부터 읽는다.
 				.doesNotContain("2025").doesNotContain("#3");
+	}
+
+	/** 회의록 답변이 본 대화는 도구가 돌려준 구간에 문맥으로 보이던 메시지를 더한 것이다(이슈 #619). 도구를 부르지 않았으면 보이던 것뿐이다. */
+	@Test
+	void coversWhatWasReadAndWhatWasVisible() {
+		LongStream.rangeClosed(1, 6).forEach(seq -> say(seq, "2026-12-24T00:0" + seq + ":00Z", "말 " + seq));
+		List<Msg> visible = room.subList(3, 6);
+		ThreadConversationTool tool = tool(12_000, 5);
+		assertThat(tool.covered(visible)).isEqualTo(SeqSpans.of(4, 6));
+
+		tool.readConversation(null, null, "1", "2");
+
+		assertThat(tool.covered(visible).spans()).containsExactly(new SeqSpans.Span(1, 2), new SeqSpans.Span(4, 6));
+	}
+
+	/** "오늘 회의록"에는 문맥에 보이던 어제 메시지를 세지 않는다. */
+	@Test
+	void aDatedReadKeepsOnlyTheVisibleMessagesOfThatPeriod() {
+		say(1, "2026-12-23T01:00:00Z", "어제 이야기");
+		say(2, "2026-12-23T02:00:00Z", "어제 이야기 둘");
+		say(3, "2026-12-24T00:00:00Z", "오늘 이야기");
+		say(4, "2026-12-24T00:01:00Z", "오늘 이야기 둘");
+		ThreadConversationTool today = tool(12_000, 5);
+		today.readConversation("2026-12-24", null, null, null);
+		assertThat(today.covered(room)).isEqualTo(SeqSpans.of(3, 4));
+
+		ThreadConversationTool yesterday = tool(12_000, 5);
+		yesterday.readConversation(null, "2026-12-23", null, null);
+		assertThat(yesterday.covered(room)).isEqualTo(SeqSpans.of(1, 2));
+
+		ThreadConversationTool empty = tool(12_000, 5);
+		empty.readConversation("2026-12-22", "2026-12-22", null, null);
+		assertThat(empty.covered(room)).as("그날 이야기가 없다").isEqualTo(SeqSpans.EMPTY);
+	}
+
+	/** 나누어 읽다 상한에 걸리면 읽지 못한 가운데가 빈 채로 남는다. */
+	@Test
+	void readingInPartsKeepsTheGap() {
+		LongStream.rangeClosed(1, 30).forEach(seq -> say(seq, "2026-12-24T00:00:00Z", "가".repeat(100)));
+		ThreadConversationTool tool = tool(500, 1);
+
+		tool.readConversation("2026-12-24", "2026-12-24", null, null);
+
+		List<SeqSpans.Span> spans = tool.covered(room.subList(25, 30)).spans();
+		assertThat(spans).hasSize(2);
+		assertThat(spans.get(0).from()).isEqualTo(1);
+		assertThat(spans.get(0).to()).isLessThan(25);
+		assertThat(spans.get(1)).isEqualTo(new SeqSpans.Span(26, 30));
+	}
+
+	/** 하루를 나누어 읽으면 둘째부터는 시작이 번호로만 온다. 그때도 문맥에 보이던 전날 메시지는 세지 않는다. */
+	@Test
+	void continuingADatedReadKeepsEarlierDaysOut() {
+		say(1, "2026-12-23T01:00:00Z", "어제 이야기");
+		LongStream.rangeClosed(2, 9).forEach(seq -> say(seq, "2026-12-24T00:00:00Z", "가".repeat(100)));
+		ThreadConversationTool tool = tool(500, 9);
+
+		String first = tool.readConversation("2026-12-24", "2026-12-24", null, null);
+		Matcher next = Pattern.compile("fromNo=(\\d+), to=(\\S+?)로 이어서").matcher(first);
+		assertThat(next.find()).as(first).isTrue();
+		tool.readConversation(null, next.group(2), next.group(1), null);
+
+		assertThat(tool.covered(room).spans()).singleElement().extracting(SeqSpans.Span::from).isEqualTo(2L);
+	}
+
+	/** "처음부터"는 날짜가 아니다. 보이던 것을 모두 센다. */
+	@Test
+	void readingFromTheBeginningKeepsEverythingVisible() {
+		say(1, "2026-12-22T01:00:00Z", "그제 이야기");
+		say(2, "2026-12-24T00:00:00Z", "오늘 이야기");
+		Msg own = say(TURN_SEQ, "2026-12-24T00:01:00Z", "뒤늦게 문맥에 든 말");
+		ThreadConversationTool tool = tool(12_000, 5);
+
+		tool.readConversation("처음부터", null, null, null);
+
+		assertThat(tool.covered(List.of(own)).spans()).containsExactly(new SeqSpans.Span(1, 2), new SeqSpans.Span(TURN_SEQ, TURN_SEQ));
+	}
+
+	/** 입퇴장 줄은 문맥에 있어도 대화가 아니다. */
+	@Test
+	void systemLinesAreNotCovered() {
+		Msg joined = add(Msg.system(thread, 1, "", "{}"), "2026-12-24T00:00:00Z");
+		assertThat(tool(12_000, 5).covered(List.of(joined))).isEqualTo(SeqSpans.EMPTY);
+
+		Msg said = say(5, "2026-12-24T00:01:00Z", "말");
+		assertThat(tool(12_000, 5).covered(List.of(joined, said))).isEqualTo(SeqSpans.of(5, 5));
 	}
 
 	private ThreadConversationTool tool(int maxChars, int maxCalls) {

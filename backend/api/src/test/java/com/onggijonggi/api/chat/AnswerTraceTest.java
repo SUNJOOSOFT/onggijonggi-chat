@@ -2,12 +2,14 @@ package com.onggijonggi.api.chat;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.onggijonggi.common.chat.domain.AthKind;
 import com.onggijonggi.common.chat.domain.Msg;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
+import org.springframework.test.util.ReflectionTestUtils;
 import tools.jackson.databind.ObjectMapper;
 
 /**
@@ -38,10 +40,10 @@ class AnswerTraceTest {
 		Map<String, String> skills = new LinkedHashMap<>();
 		skills.put("meeting-minutes", "abc");
 		skills.put("budget-check", "def");
-		String trace = new AnswerTrace(Agent.FIN, "m-1", null, null, skills, null, null, null, null).toPylJson(json);
+		String trace = new AnswerTrace(Agent.FIN, "m-1", null, null, skills, null, null, null, null, null).toPylJson(json);
 
 		assertThat(trace).isEqualTo("{\"agent\":\"fin\",\"model\":\"m-1\",\"skills\":{\"meeting-minutes\":\"abc\",\"budget-check\":\"def\"}}");
-		assertThat(new AnswerTrace(null, "m-1", null, null, Map.of(), null, null, null, null).toPylJson(json)).isEqualTo("{\"model\":\"m-1\"}");
+		assertThat(new AnswerTrace(null, "m-1", null, null, Map.of(), null, null, null, null, null).toPylJson(json)).isEqualTo("{\"model\":\"m-1\"}");
 
 		Msg answer = Msg.pendingAgent(UUID.randomUUID(), UUID.randomUUID(), 1);
 		answer.complete("답", null, trace, null);
@@ -52,13 +54,13 @@ class AnswerTraceTest {
 	/** 기억을 빠뜨린 답변에만 칸이 있다(이슈 #541). */
 	@Test
 	void missedMemoriesAreMarked() {
-		assertThat(new AnswerTrace(null, "m-1", null, null, Map.of(), true, null, null, null).toPylJson(json)).isEqualTo("{\"model\":\"m-1\",\"memoryMissed\":true}");
+		assertThat(new AnswerTrace(null, "m-1", null, null, Map.of(), true, null, null, null, null).toPylJson(json)).isEqualTo("{\"model\":\"m-1\",\"memoryMissed\":true}");
 	}
 
 	/** 부탁받은 웹 검색을 하지 못했거나 하지 않은 답변에만 칸이 있고, 이력이 그 값을 화면에 준다. 옛 답변과 모르는 값에는 붙지 않는다. */
 	@Test
 	void anAnswerThatDidNotSearchTheWebIsMarkedAndShownInTheHistory() {
-		String trace = new AnswerTrace(null, "m-1", null, null, Map.of(), null, null, null, WebNotice.NOT_SEARCHED).toPylJson(json);
+		String trace = new AnswerTrace(null, "m-1", null, null, Map.of(), null, null, null, WebNotice.NOT_SEARCHED, null).toPylJson(json);
 		assertThat(trace).isEqualTo("{\"model\":\"m-1\",\"webNotice\":\"not_searched\"}");
 
 		assertThat(webNoticeInHistory(trace)).isEqualTo(WebNotice.NOT_SEARCHED);
@@ -74,10 +76,51 @@ class AnswerTraceTest {
 		return MsgItem.from(answer, null, null, List.of(), null, null, false, null, List.of(), null, json).webNotice();
 	}
 
+	/** 회의록 답변이 본 대화는 저장되고, 화면에는 있다는 표시만 나간다(이슈 #619). 가운데가 비면 구간이 여럿이다. */
+	@Test
+	void keepsTheRangeOfAMinutesAnswer() {
+		AnswerTrace.Minutes minutes = new AnswerTrace.Minutes(List.of(List.of(3L, 12L), List.of(20L, 31L)), "※ 메시지 7개는 읽지 않고 답했습니다.");
+		String trace = minutesTrace(minutes);
+
+		assertThat(trace).isEqualTo("{\"model\":\"m-1\",\"minutes\":{\"spans\":[[3,12],[20,31]],\"unread\":\"※ 메시지 7개는 읽지 않고 답했습니다.\"}}");
+		assertThat(AnswerTrace.minutes(json, trace)).isEqualTo(minutes);
+		assertThat(minutesTrace(new AnswerTrace.Minutes(List.of(List.of(3L, 3L)), null))).as("다 읽음").endsWith("\"minutes\":{\"spans\":[[3,3]]}}");
+
+		assertThat(item(AthKind.AGENT, trace).minutes()).isTrue();
+		assertThat(json.writeValueAsString(item(AthKind.AGENT, trace))).contains("\"minutes\":true").doesNotContain("spans");
+		assertThat(item(AthKind.HUMAN, trace).minutes()).as("사람 메시지").isFalse();
+	}
+
+	@Test
+	void otherAnswersHaveNoMinutesField() {
+		assertThat(minutesTrace(null)).isEqualTo("{\"model\":\"m-1\"}");
+		assertThat(AnswerTrace.minutes(json, minutesTrace(null))).isNull();
+		assertThat(item(AthKind.AGENT, minutesTrace(null)).minutes()).isFalse();
+		assertThat(item(AthKind.AGENT, null).minutes()).as("추적을 남기기 전의 답변").isFalse();
+	}
+
+	@Test
+	void anUnreadableTraceHasNoMinutes() {
+		assertThat(AnswerTrace.minutes(json, "{\"minutes\":")).isNull();
+		assertThat(AnswerTrace.minutes(json, "{\"minutes\":\"later\"}")).isNull();
+		assertThat(item(AthKind.AGENT, "{\"minutes\":\"later\"}").minutes()).isFalse();
+	}
+
+	private String minutesTrace(AnswerTrace.Minutes minutes) {
+		return new AnswerTrace(null, "m-1", null, null, Map.of(), null, null, null, null, minutes).toPylJson(json);
+	}
+
+	private MsgItem item(AthKind kind, String trace) {
+		Msg msg = kind == AthKind.AGENT ? Msg.pendingAgent(UUID.randomUUID(), UUID.randomUUID(), 1)
+				: Msg.human(UUID.randomUUID(), UUID.randomUUID(), 1, UUID.randomUUID(), "말");
+		ReflectionTestUtils.setField(msg, "pylJson", trace);
+		return MsgItem.from(msg, null, null, List.of(), null, null, false, null, List.of(), null, json);
+	}
+
 	/** 부탁받고 저장하지 못한 답변에만 칸이 있고, 이력이 그 값을 화면에 준다(이슈 #541). 사람 메시지와 저장한 답변에는 주지 않는다. */
 	@Test
 	void anAnswerThatSavedNothingIsMarkedAndShownInTheHistory() {
-		String trace = new AnswerTrace(null, "m-1", null, null, Map.of(), null, true, null, null).toPylJson(json);
+		String trace = new AnswerTrace(null, "m-1", null, null, Map.of(), null, true, null, null, null).toPylJson(json);
 		assertThat(trace).isEqualTo("{\"model\":\"m-1\",\"nothingSaved\":true}");
 
 		Msg answer = Msg.pendingAgent(UUID.randomUUID(), UUID.randomUUID(), 1);
@@ -86,7 +129,7 @@ class AnswerTraceTest {
 		assertThat(MsgItem.from(answer, null, null, List.of(), null, null, false, null, List.of(), null, json).nothingSaved()).isTrue();
 		assertThat(MsgItem.from(answer, null, null, List.of(), null, null, false, null, List.of(saved), null, json).nothingSaved()).isFalse();
 
-		answer.complete("만들었습니다", null, new AnswerTrace(null, "m-1", null, null, Map.of(), null, null, true, null).toPylJson(json), null);
+		answer.complete("만들었습니다", null, new AnswerTrace(null, "m-1", null, null, Map.of(), null, null, true, null, null).toPylJson(json), null);
 		SkillDraftView draft = new SkillDraftView(UUID.randomUUID(), "acme", "품의 확인", true);
 		assertThat(MsgItem.from(answer, null, null, List.of(), null, null, false, null, List.of(), null, json).nothingDrafted()).isTrue();
 		assertThat(MsgItem.from(answer, null, null, List.of(), null, null, false, null, List.of(), draft, json).nothingDrafted()).isFalse();

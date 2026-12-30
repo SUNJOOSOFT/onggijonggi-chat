@@ -263,6 +263,7 @@ export function answerFrame(
     nothingDrafted: false,
     webNotice: null,
     stoppedSecret: false,
+    minutes: false,
   };
 }
 

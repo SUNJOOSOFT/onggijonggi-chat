@@ -87,6 +87,8 @@ export interface ThreadMessageItem {
   webNotice?: ChatAnswerFrame['webNotice'];
   /** 멈춘 AGENT 답변에 저장된 등급이 기밀이면 true(이슈 #544). 옛 서버의 응답에는 칸이 없다. */
   stoppedSecret?: boolean;
+  /** 회의록 답변이고 그 답이 본 대화의 범위가 남아 있으면 true(이슈 #619). 옛 서버의 응답에는 칸이 없다. */
+  minutes?: boolean;
 }
 
 export async function fetchThreadMessages(
