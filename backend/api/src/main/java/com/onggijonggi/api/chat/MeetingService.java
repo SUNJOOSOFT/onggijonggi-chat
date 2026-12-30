@@ -179,11 +179,11 @@ public class MeetingService {
 		List<ConversationExtent> extents = spans.spans().stream().map(span -> messages.findConversationExtent(threadId, span.from(), span.to(), Range.EARLIEST,
 				Range.LATEST, asked)).filter(extent -> extent.getTotal() > 0).toList();
 		if (extents.isEmpty()) throw ThreadDocumentException.meetingNotMinutes();
-		// 부탁하면서 정한 것도 근거로 댈 수 있어 부탁한 메시지까지 넣는다.
+		// 부탁한 메시지도 모델에 보이므로 그 첨부까지 센다. 근거로는 댈 수 없어 읽은 구간에는 넣지 않는다.
 		Msg request = messages.findById(asked).orElse(null);
-		SeqSpans all = request == null ? spans : spans.plus(SeqSpans.of(request.getSeq(), request.getSeq()));
+		SeqSpans shown = request == null ? spans : spans.plus(SeqSpans.of(request.getSeq(), request.getSeq()));
 		List<UUID> files = new ArrayList<>();
-		for (SeqSpans.Span span : all.spans()) {
+		for (SeqSpans.Span span : shown.spans()) {
 			files.addAll(jdbc.queryForList("select f.id from msg_file f join msg m on m.id = f.msg_id where m.thr_id = ? and m.seq between ? and ?",
 					UUID.class, threadId, span.from(), span.to()));
 		}
@@ -191,7 +191,7 @@ public class MeetingService {
 				insert into thr_mtn(id, thr_id, ans_msg_id, status, seq_json, msg_cnt, frs_at, last_at, grd_json, drf_json)
 				values (?, ?, ?, 'DRAFTING', ?::jsonb, ?, ?, ?, ?::jsonb, ?::jsonb) on conflict (ans_msg_id) where status <> 'DELETED' do nothing""",
 				UUID.randomUUID(), threadId, answer.getId(),
-				json.writeValueAsString(all.spans().stream().map(span -> List.of(span.from(), span.to())).toList()),
+				json.writeValueAsString(spans.spans().stream().map(span -> List.of(span.from(), span.to())).toList()),
 				extents.stream().mapToLong(ConversationExtent::getTotal).sum(), utc(extents.stream().map(ConversationExtent::getFirstAt).min(Instant::compareTo).orElseThrow()),
 				utc(extents.stream().map(ConversationExtent::getLastAt).max(Instant::compareTo).orElseThrow()),
 				SeenGrade.of(json, answer).plus(SeenGrade.unjudged(files)).toJson(json), json.writeValueAsString(Draft.EMPTY));

@@ -248,7 +248,7 @@ class MeetingPostgresTest {
 				.containsExactly("DRAFTING", 0, 0, new MeetingView.Progress(0, 0), "NORMAL");
 		assertThat(started.range()).isEqualTo(new MeetingView.Range(at(1), at(23), 23, null));
 		assertThat(started.savedBy()).isNull();
-		assertThat(jdbc.queryForObject("select seq_json::text from thr_mtn where id = ?", String.class, started.id())).as("부탁한 메시지까지").isEqualTo("[[1, 24]]");
+		assertThat(jdbc.queryForObject("select seq_json::text from thr_mtn where id = ?", String.class, started.id())).as("부탁한 메시지는 뺀다").isEqualTo("[[1, 23]]");
 		assertThat(start(manager, answer).id()).isEqualTo(started.id());
 	}
 
@@ -664,6 +664,18 @@ class MeetingPostgresTest {
 		service.save(room, id, member, new SaveRequest(draft.version(), draft.basis(), List.of(pick("d1", DECIDED, "3,000만 원부터 승인")), null));
 		assertThat(service.get(room, morning.id(), member).lines()).extracting(MeetingView.Line::current).containsExactly(false);
 		assertThat(service.get(room, id, member).lines()).extracting(MeetingView.Line::current).containsExactly(true);
+	}
+
+	/** 앞 회의록을 부탁하면서 바꾼 것은 앞 기록에 담기지 않았다. 이미 남긴 이야기로 접지 않는다. */
+	@Test void aDecisionMadeWhileAskingIsNewToTheNextMeeting() {
+		keep(member, answer, line("d1", DECIDED, "2,000만 원부터 승인", 20, 21));
+		say(40, "말");
+		answers(topics("기준", decided("3,000만 원부터 승인", "", 20, 21, 24)));
+		UUID id = start(member, minutes(1, 40)).id();
+		drafter.draft(id);
+		MeetingView.Draft draft = service.get(room, id, member).draft().get(0);
+		assertThat(draft.match()).isEqualTo("NEW");
+		assertThat(relation(draft)).isEqualTo("CHANGED");
 	}
 
 	@Test void aSecretEarlierLineIsNotShownToAnOrdinaryDraft() {
