@@ -424,6 +424,56 @@ describe('승인 대기', () => {
     expect(submitButton('승인').disabled).toBe(true);
   });
 
+  it('함께 쓰기를 그대로 승인하면 다음 답변부터, 문장을 고치면 30초쯤 뒤부터라고 알린다', async () => {
+    waits([
+      candidate({
+        agents: ['law'],
+        replaces: true,
+        share: true,
+        previousFact: '품의 기준은 500만 원이다',
+        previousNodeId: 'fin',
+        together: ['fin', 'law'],
+      }),
+    ]);
+    await open();
+    click(/^승인: /);
+    submit('승인');
+    await screen.findByText('승인했어요. 다음 답변부터 함께 씁니다.');
+    click(/^승인: /);
+    type('문장', '품의 기준은 700만 원이다');
+    submit('승인');
+    await screen.findByText('승인했어요. 30초쯤 뒤부터 답변에 쓰입니다.');
+  });
+
+  it('함께 쓰기 요청의 전문가는 더할 전문가로 보인다', async () => {
+    waits([candidate({ agents: ['law'], replaces: true, share: true })]);
+    await open();
+    click(/^전문가 바꾸기: /);
+    dialog().getByText('더할 전문가');
+    dialog().getByText('지금 이 기억을 쓰는 전문가는 그대로 함께 씁니다.');
+  });
+
+  it('전문가 바꾸기가 거절되면 그사이 바뀐 전문가를 창에 보이고, 끝나면 연 단추로 돌아간다', async () => {
+    waits([candidate()]);
+    api.changeMemoryAgents.mockRejectedValueOnce(
+      new RbacApiError(409, '이미 바뀌었어요', 'MEMORY_STATE_CONFLICT'),
+    );
+    await open();
+    const opener = button(/^전문가 바꾸기: /);
+    opener.focus();
+    fireEvent.click(opener);
+    dialog().getByText('지금 전문가');
+    fireEvent.click(dialog().getByLabelText('LAW'));
+    waits([candidate({ agents: ['sol', 'fin'] })]);
+    submit('바꾸기');
+    await dialog().findByText('SOL · FIN');
+    submit('바꾸기');
+    await screen.findByText('전문가를 바꿨어요. 승인하면 쓰입니다.');
+    await waitFor(() =>
+      expect(document.activeElement).toBe(button(/^전문가 바꾸기: /)),
+    );
+  });
+
   it('승인 요청에 보고 있던 전문가를 함께 보낸다', async () => {
     waits([candidate()]);
     api.approveMemory.mockRejectedValueOnce(

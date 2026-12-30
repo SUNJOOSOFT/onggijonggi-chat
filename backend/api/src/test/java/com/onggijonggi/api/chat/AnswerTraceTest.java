@@ -143,21 +143,23 @@ class AnswerTraceTest {
 	/** 고르게 한 답변에만 칸이 있고, 있던 기억의 문장은 남기지 않는다(이슈 #617). 읽지 못하는 값은 없는 것과 같다. */
 	@Test
 	void theEndFrameAndHistoryCarryTheChoicesOnlyTheAskerCanMake() {
-		MemoryChoice choice = new MemoryChoice(1, "기준은 500만 원이다", "law", LocalDate.of(2026, 7, 1), List.of(UUID.randomUUID()));
+		MemoryChoice choice = new MemoryChoice(1, "기준은 500만 원이다", List.of("law"), LocalDate.of(2026, 7, 1), List.of(UUID.randomUUID()));
 		String trace = new AnswerTrace(Agent.LAW, "m-1", null, null, Map.of(), null, true, null, null, null, List.of(choice)).toPylJson(json);
 		assertThat(AnswerTrace.memoryChoices(json, trace)).containsExactly(choice);
-		assertThat(json.readTree(trace).path("memoryChoices").get(0).propertyNames()).containsExactlyInAnyOrder("ordinal", "fact", "mark", "validFrom", "similar");
+		assertThat(json.readTree(trace).path("memoryChoices").get(0).propertyNames()).containsExactlyInAnyOrder("ordinal", "fact", "marks", "validFrom", "similar");
 		assertThat(Agent.fromPylJson(json, trace)).isEqualTo(Agent.LAW);
 		for (String none : new String[] { null, "{\"model\":\"m-1\"}", "{\"memoryChoices\":\"later\"}" })
 			assertThat(AnswerTrace.memoryChoices(json, none)).isEmpty();
 
-		MemoryChoiceView view = new MemoryChoiceView(1, choice.fact(), "law", List.of(), false, true);
+		MemoryChoiceView view = new MemoryChoiceView(1, choice.fact(), List.of("law"), null, List.of(), false, true);
 		Msg answer = Msg.pendingAgent(UUID.randomUUID(), UUID.randomUUID(), 1);
 		answer.complete("아래에서 골라 주세요", null, trace, null);
 		assertThat(MsgItem.from(answer, null, null, List.of(), null, null, false, null, List.of(), null, List.of(view), json)).satisfies(item -> {
 			assertThat(item.memoryChoices()).containsExactly(view);
 			assertThat(item.nothingSaved()).as("저장한 것은 없다").isTrue();
 		});
+		assertThat(MsgItem.from(answer, null, null, List.of(), null, null, false, null, List.of(), null, List.of(), json).nothingSaved())
+				.as("고를 것이 남지 않았으면 골라 저장한 것이 고쳐져 보이지 않을 수 있다").isFalse();
 	}
 
 	@Test

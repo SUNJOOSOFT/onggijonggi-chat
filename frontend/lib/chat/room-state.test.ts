@@ -2544,7 +2544,8 @@ describe('memories — 답변이 저장한 기억(이슈 #541)', () => {
     const choice = {
       ordinal: 1,
       fact: '교육비 한도는 60만 원이다',
-      mark: 'law',
+      marks: ['law'],
+      startsOn: null,
       memories: [],
       shared: false,
       choosable: true,

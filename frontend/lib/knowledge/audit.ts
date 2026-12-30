@@ -285,12 +285,17 @@ export function changedFields(
     ...Object.keys(before ?? {}),
     ...Object.keys(after ?? {}),
   ]);
+  /** 함께 쓰기는 아무 기억도 대체하지 않는다. */
+  const share = after?.sharedWith !== undefined;
   return [...fields]
     .filter((field) => !HIDDEN.includes(field))
+    .filter((field) => !(share && field === 'replaces'))
     .flatMap((field) => {
       const [old, now] = [before, after].map((values) =>
         values && Object.hasOwn(values, field)
-          ? valueLabel(field, values[field], options)
+          ? share && field === 'status' && values[field] === 'REPLACED'
+            ? '함께 쓰기로 함'
+            : valueLabel(field, values[field], options)
           : undefined,
       );
       if (old === now) return [];

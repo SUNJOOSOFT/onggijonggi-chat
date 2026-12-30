@@ -145,7 +145,7 @@ public class SaveMemoryTool {
 				fact, validFrom, replaces, keepBoth && !askedEarlier.isEmpty(), askedEarlier::containsKey, ended, inherited));
 		if (outcome.saved() == null) {
 			List<ThreadMemoryService.Similar> hidden = outcome.similar().stream().filter(ThreadMemoryService.Similar::hidden).toList();
-			if (!hidden.isEmpty()) return offer(new MemoryChoice(ordinal, fact, common || called == null ? ThreadMemoryService.COMMON : called.key(), validFrom,
+			if (!hidden.isEmpty()) return offer(new MemoryChoice(ordinal, fact, List.of(common || called == null ? ThreadMemoryService.COMMON : called.key()), validFrom,
 					outcome.similar().stream().map(ThreadMemoryService.Similar::id).toList()), outcome.similar(), hidden);
 			onSimilar.accept(outcome.similar());
 			List<ThreadMemoryService.Similar> replaceable = outcome.similar().stream().filter(memory -> !memory.waiting()).toList();
@@ -169,9 +169,9 @@ public class SaveMemoryTool {
 		withdraw(choice.ordinal());
 		if (choices.size() >= MAX_PER_TURN) return tooMany();
 		choices = added(choices, choice);
-		choiceViews = added(choiceViews, new MemoryChoiceView(choice.ordinal(), choice.fact(), choice.mark(), similar.stream()
-				.map(memory -> new MemoryChoiceView.Memory(memory.id(), memory.fact(), memory.agents(), memory.savedOn(),
-						ThreadMemoryService.together(memory.agents(), List.of(choice.mark())))).toList(), false, true));
+		choiceViews = added(choiceViews, new MemoryChoiceView(choice.ordinal(), choice.fact(), choice.marks(), choice.validFrom(), similar.stream()
+				.map(memory -> new MemoryChoiceView.Memory(memory.id(), memory.fact(), memory.agents(), memory.savedOn(), memory.startsOn(),
+						ThreadMemoryService.together(memory.agents(), choice.marks()))).toList(), false, true));
 		asked = true;
 		hidden.forEach(memory -> shown.put(memory.id(), memory.fact()));
 		memories.ask(thread, Map.copyOf(shown));

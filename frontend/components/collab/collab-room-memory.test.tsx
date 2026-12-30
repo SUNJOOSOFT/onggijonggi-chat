@@ -121,7 +121,8 @@ const skillDraft: SkillDraft = {
   waiting: true,
 };
 const line = () => screen.getByRole('list', { name: '저장한 기억' });
-const cancelButton = () => screen.queryByRole('button', { name: /^기억 취소/ });
+const cancelButton = () =>
+  screen.queryByRole('button', { name: /^(기억|함께 쓰기 요청) 취소: / });
 
 beforeEach(() => {
   vi.mocked(fetchCollabThreads).mockResolvedValue([]);
@@ -182,6 +183,10 @@ describe('CollabRoom — 저장한 기억(이슈 #541)', () => {
       'LAW도 함께 쓰게 해 달라고 요청했어요. 관리자 확인이 필요해요',
     ]);
     cancelMemory.mockResolvedValue();
+    // 문장이 다른 전문가의 기억이라, 그 기억을 취소하는 것으로 들리지 않게 한다.
+    expect(cancelButton()?.getAttribute('aria-label')).toBe(
+      '함께 쓰기 요청 취소: 품의 기준은 500만 원이다',
+    );
     fireEvent.click(cancelButton() as HTMLElement);
     await waitFor(() =>
       expect(labels()[3]).toBe('함께 쓰기 요청을 거두었어요'),
@@ -195,7 +200,8 @@ describe('CollabRoom — 저장한 기억(이슈 #541)', () => {
         {
           ordinal: 1,
           fact: '교육비 한도는 60만 원이다',
-          mark: 'law',
+          marks: ['law'],
+          startsOn: null,
           memories: [],
           shared: true,
           choosable: false,

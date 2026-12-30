@@ -23,6 +23,7 @@ import {
   ActionDialog,
   CommonNote,
   MarksField,
+  ShareNote,
   sameMarks,
 } from '@/components/permissions/knowledge-document-dialogs';
 import { useResend } from '@/components/permissions/use-resend';
@@ -550,6 +551,8 @@ interface Assigned {
   agents: KnowledgeMark[];
   status: string;
   replaces?: boolean;
+  /** 함께 쓰기 요청이면 agents는 지금 쓰는 전문가가 아니라 더할 전문가다. */
+  share?: boolean;
 }
 
 function AgentsDialog({
@@ -601,7 +604,7 @@ function AgentsDialog({
       target={[
         ['기억', withoutDisguising(memory.fact)],
         ['조직', withoutDisguising(memory.nodeName)],
-        ['지금 전문가', ownerOf(memory.agents)],
+        [memory.share ? '더할 전문가' : '지금 전문가', ownerOf(memory.agents)],
       ]}
       submitLabel="바꾸기"
       disabled={marks.length === 0 || same}
@@ -612,6 +615,7 @@ function AgentsDialog({
     >
       <MarksField marks={marks} busy={busy} commonAlone onChange={setMarks} />
       {!same && <CommonNote marks={marks} />}
+      {memory.share && <ShareNote />}
       {memory.replaces && (
         <p className="text-sm text-muted-foreground">
           승인되면 이전 기억을 대체해요. 이전 기억을 쓰던 전문가는 그대로 함께

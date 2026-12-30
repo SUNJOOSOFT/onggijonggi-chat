@@ -30,6 +30,7 @@ const similar = (
   fact: '교육비 한도는 50만 원이다',
   agents: ['fin'],
   savedOn: '2026-07-02',
+  startsOn: null,
   together: ['fin', 'law'],
   ...change,
 });
@@ -42,7 +43,8 @@ const show = (change: Partial<MemoryChoice> = {}) =>
         {
           ordinal: 2,
           fact: '교육비 한도는 60만 원이다',
-          mark: 'law',
+          marks: ['law'],
+          startsOn: null,
           memories: [similar()],
           shared: false,
           choosable: true,
@@ -97,7 +99,7 @@ it('있던 기억의 문장과 전문가를 보이고 셋 가운데 고르게 �
 });
 
 it('공통으로 남기려던 말이면 모든 전문가가 쓴다고 알린다', () => {
-  show({ mark: 'common', memories: [similar({ together: ['common'] })] });
+  show({ marks: ['common'], memories: [similar({ together: ['common'] })] });
   expect(labels()).toEqual(['공통으로 함께 쓰기', '바꾸기', '따로 남기기']);
   screen.getByText('모든 전문가가 이 기억으로 판단해요');
   screen.getByText('모든 전문가가 새 글을 써요');
@@ -114,9 +116,95 @@ it('이미 쓰는 기억에는 함께 쓰기를, 문장이 같은 기억에는 �
   expect(labels()).toEqual(['바꾸기', 'LAW도 함께 쓰기', '따로 남기기']);
 });
 
+it('둘이 함께 쓸 말이면 빠진 전문가만 더한다고 알린다', () => {
+  show({
+    marks: ['fin', 'law'],
+    memories: [
+      similar(),
+      similar({
+        id: 'mem-2',
+        agents: ['sol'],
+        together: ['sol', 'fin', 'law'],
+      }),
+    ],
+  });
+  expect(labels()).toEqual([
+    'LAW도 함께 쓰기',
+    '바꾸기',
+    'FIN · LAW도 함께 쓰기',
+    '바꾸기',
+    '따로 남기기',
+  ]);
+  screen.getByText('FIN · LAW의 기억으로 하나 더 남겨요');
+});
+
+it('말한 시작일과 아직 시작하지 않은 기억의 시작일을 보인다', () => {
+  show({
+    startsOn: '2027-01-01',
+    memories: [similar({ startsOn: '2027-03-01' })],
+  });
+  screen.getByText(
+    "남기려는 말: '교육비 한도는 60만 원이다' · 2027-01-01부터 적용",
+  );
+  screen.getByText('FIN 기억 · 2026-07-02 저장 · 2027-03-01부터 적용');
+});
+
+it('고르면 늘 있던 알림 자리에 결과를 넣고 초점을 옮긴다', async () => {
+  let answer: (response: Response) => void = () => {};
+  fetcher.mockReturnValue(
+    new Promise((resolve) => {
+      answer = resolve;
+    }),
+  );
+  show();
+  const status = screen.getByRole('status');
+  expect(status.textContent).toBe('');
+  const keep = screen.getByRole<HTMLButtonElement>('button', {
+    name: /^따로 남기기/,
+  });
+  keep.focus();
+  fireEvent.click(keep);
+  // 보내는 동안에는 초점을 둔 채 다시 누른 것만 무시한다.
+  expect(keep.getAttribute('aria-disabled')).toBe('true');
+  expect(keep.disabled).toBe(false);
+  fireEvent.click(keep);
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  await act(async () => answer(answers({})));
+  expect(status.isConnected).toBe(true);
+  expect(status.textContent).toMatch(/^📝 LAW 기억/);
+  expect(document.activeElement).toBe(status);
+  cleanup();
+
+  show({ shared: true, memories: [], choosable: false });
+  expect(document.activeElement).toBe(document.body);
+});
+
+it('이미 다른 것을 골랐으면 고른 것이 있다고 알린다', async () => {
+  fetcher.mockResolvedValue(refuses('IDEMPOTENCY_KEY_CONFLICT'));
+  show();
+  click(/^따로 남기기/);
+  expect((await screen.findByRole('alert')).textContent).toBe(
+    '이미 고른 것이 있어요. 새로고침하면 고른 결과가 보여요.',
+  );
+});
+
+it('같은 요청이 이미 승인을 기다리면 그렇게 알린다', async () => {
+  fetcher.mockResolvedValue(refuses('MEMORY_SHARE_WAITING'));
+  show();
+  click(/^LAW도 함께 쓰기/);
+  expect((await screen.findByRole('alert')).textContent).toMatch(
+    /^이미 함께 쓰기를 요청해 관리자 확인을 기다려요/,
+  );
+});
+
 it('저장을 부탁하지 않은 사람에게는 단추가 없다', () => {
   show({ choosable: false });
-  screen.getByText('저장을 부탁한 사람이 골라요.');
+  screen.getByText(
+    '저장을 부탁한 사람이 골라요. 고른 결과는 새로고침하면 보여요.',
+  );
+  // 부탁한 사람이 이미 골랐을 수도 있다.
+  screen.getByText('비슷한 기억이 있어 바로 저장하지 않았어요.');
+  expect(screen.queryByText(/아직 저장하지 않았어요/)).toBeNull();
   expect(labels()).toEqual([]);
 });
 
@@ -190,6 +278,8 @@ it('다른 거절은 다시 보내지 않고 이유를 보이며 다시 고를 �
     friendlyMessageForCode('MEMORY_STATE_CONFLICT'),
   );
   expect(
-    screen.getByRole<HTMLButtonElement>('button', { name: /^바꾸기/ }).disabled,
-  ).toBe(false);
+    screen
+      .getByRole('button', { name: /^바꾸기/ })
+      .getAttribute('aria-disabled'),
+  ).toBe('false');
 });

@@ -72,6 +72,11 @@ public class ThreadDocumentException extends ResponseStatusException {
 		return new ThreadDocumentException(HttpStatus.CONFLICT, "MEMORY_ANSWER_PENDING", "답변을 저장하는 중입니다. 잠시 뒤 다시 시도해 주세요.", null);
 	}
 
+	/** 다른 사람이나 다른 답변이 같은 함께 쓰기(#617)를 이미 요청했다. */
+	static ThreadDocumentException memoryShareWaiting() {
+		return new ThreadDocumentException(HttpStatus.CONFLICT, "MEMORY_SHARE_WAITING", "이미 함께 쓰기를 요청해 승인을 기다리는 기억입니다.", null);
+	}
+
 	/** 같은 사람이 같은 기억에 남긴 이의 요청이 아직 처리되지 않았다(#542). */
 	static ThreadDocumentException memoryObjectionOpen() {
 		return new ThreadDocumentException(HttpStatus.CONFLICT, "MEMORY_OBJECTION_OPEN", "이미 남긴 이의 요청이 있습니다.", null);

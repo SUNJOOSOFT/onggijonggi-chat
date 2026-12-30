@@ -4,7 +4,7 @@
  모델이 쓴 글이 아니라 서버가 준 값으로 그리고, 저장을 부탁한 사람만 고른다.
  *********************************************************/
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { ownerOf } from '@/components/memory-citations';
 import { Button } from '@/components/ui/button';
@@ -56,34 +56,34 @@ function ChoiceCard({
   messageId: string;
   choice: MemoryChoice;
 }) {
-  const { ordinal, fact, mark, memories, choosable } = choice;
+  const { ordinal, fact, marks, startsOn, memories, choosable } = choice;
   /** 고른 결과. null이면 바로 함께 쓰게 됐다. */
   const [chosen, setChosen] = useState<SavedMemory | null | undefined>(
     choice.shared ? null : undefined,
   );
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState('');
-  const common = mark === 'common';
+  const common = marks.includes('common');
+  const result = useRef<HTMLDivElement>(null);
+  const picked = useRef(false);
 
-  if (chosen === null)
-    return (
-      <output className="mt-1 block text-xs text-muted-foreground">
-        {shareLabel([mark], 'CONFIRMED')}
-      </output>
-    );
-  if (chosen) return <SavedMemories threadId={threadId} memories={[chosen]} />;
+  // 누른 단추가 카드째 사라지므로 결과로 초점을 옮긴다. 처음부터 골라 둔 것이면 옮기지 않는다.
+  useEffect(() => {
+    if (chosen !== undefined && picked.current) result.current?.focus();
+  }, [chosen]);
 
   const choose = async (kind: MemoryChoiceKind, memoryId: string | null) => {
+    if (busy) return;
     setBusy(true);
     setFailure('');
     try {
-      setChosen(
-        await chooseMemory(threadId, messageId, {
-          ordinal,
-          choice: kind,
-          memoryId,
-        }),
-      );
+      const memory = await chooseMemory(threadId, messageId, {
+        ordinal,
+        choice: kind,
+        memoryId,
+      });
+      picked.current = true;
+      setChosen(memory);
     } catch (error) {
       setFailure(
         error instanceof Error ? error.message : '고른 것을 보내지 못했어요.',
@@ -104,9 +104,10 @@ function ChoiceCard({
       <Button
         type="button"
         variant="outline"
-        className="h-6 px-2 text-xs"
+        className="h-6 px-2 text-xs aria-disabled:opacity-50"
         aria-label={`${label}: ${withoutDisguising(about)}`}
-        disabled={busy}
+        // disabled로 두면 보내는 동안 초점을 잃어, 거절됐을 때 처음부터 다시 찾아가야 한다.
+        aria-disabled={busy}
         onClick={() => void choose(kind, memoryId)}
       >
         {label}
@@ -115,21 +116,26 @@ function ChoiceCard({
     </div>
   );
 
-  return (
+  const card = () => (
     <section
       aria-label="비슷한 기억"
       className="mt-2 flex max-w-md flex-col gap-2 rounded-lg border p-3 text-xs [overflow-wrap:anywhere]"
     >
       <p>
-        비슷한 기억이 있어 아직 저장하지 않았어요.
-        {choosable && ' 어떻게 할지 골라 주세요.'}
+        {choosable
+          ? '비슷한 기억이 있어 아직 저장하지 않았어요. 어떻게 할지 골라 주세요.'
+          : '비슷한 기억이 있어 바로 저장하지 않았어요.'}
       </p>
-      <p>남기려는 말: {quoted(fact)}</p>
+      <p>
+        남기려는 말: {quoted(fact)}
+        {startsOn && ` · ${startsOn}부터 적용`}
+      </p>
       <ul className="flex flex-col gap-2">
         {memories.map((memory) => (
           <li key={memory.id} className="flex flex-col gap-1">
             <p className="text-muted-foreground">
               {ownerOf(memory.agents)} 기억 · {memory.savedOn} 저장
+              {memory.startsOn && ` · ${memory.startsOn}부터 적용`}
             </p>
             <p>{quoted(memory.fact)}</p>
             {choosable &&
@@ -137,7 +143,7 @@ function ChoiceCard({
               option(
                 common
                   ? '공통으로 함께 쓰기'
-                  : `${ownerOf([mark])}도 함께 쓰기`,
+                  : `${ownerOf(marks.filter((mark) => !memory.agents.includes(mark)))}도 함께 쓰기`,
                 common
                   ? '모든 전문가가 이 기억으로 판단해요'
                   : '있던 글을 그대로 써요',
@@ -162,13 +168,15 @@ function ChoiceCard({
           '따로 남기기',
           common
             ? '공통 기억으로 하나 더 남겨요'
-            : `${ownerOf([mark])}의 기억으로 하나 더 남겨요`,
+            : `${ownerOf(marks)}의 기억으로 하나 더 남겨요`,
           fact,
           'KEEP',
           null,
         )
       ) : (
-        <p className="text-muted-foreground">저장을 부탁한 사람이 골라요.</p>
+        <p className="text-muted-foreground">
+          저장을 부탁한 사람이 골라요. 고른 결과는 새로고침하면 보여요.
+        </p>
       )}
       {failure && (
         <p role="alert" className="text-destructive">
@@ -176,5 +184,23 @@ function ChoiceCard({
         </p>
       )}
     </section>
+  );
+
+  return (
+    <>
+      {/* 문구가 처음부터 든 채로 생기면 읽히지 않을 수 있어, 고르기 전에도 빈 채로 둔다. */}
+      <div
+        ref={result}
+        role="status"
+        tabIndex={-1}
+        className="text-xs text-muted-foreground"
+      >
+        {chosen === null && (
+          <p className="mt-1">{shareLabel(marks, 'CONFIRMED')}</p>
+        )}
+        {chosen && <SavedMemories threadId={threadId} memories={[chosen]} />}
+      </div>
+      {chosen === undefined && card()}
+    </>
   );
 }

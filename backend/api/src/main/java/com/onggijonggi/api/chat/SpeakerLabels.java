@@ -80,8 +80,10 @@ record SpeakerLabels(ZoneId zone, Instant now) {
 	/**
 	 * 앞 답변이 기억을 저장했는지(이슈 #541) 이름표 아래 줄에 적는 표시. 도구로 저장한 것과 말만 한 것을 모델이 가릴 수 있게 한다. 적을 것이 없으면
 	 * null이다. 모델이 흉내 내면 이름표처럼 ModelOutputFilter가 지운다.
+	 * @param offered 화면에서 고르게 한 답변인가(이슈 #617). 바로 함께 쓰게 됐으면 이 답변이 저장한 기억이 없어, 저장한 것이 없다고 하면 틀린 말이 된다
 	 */
-	static String saved(List<MemoryView> memories, boolean nothingSaved) {
+	static String saved(List<MemoryView> memories, boolean nothingSaved, boolean offered) {
+		if (memories.isEmpty() && offered) return "[" + SAVE_MARK + "로 저장하지 않고 화면에서 고르게 함. 고른 결과는 여기에 없음]";
 		if (memories.isEmpty()) return nothingSaved ? "[" + SAVE_MARK + "로 저장한 기억 없음]" : null;
 		return memories.stream().map(SpeakerLabels::saved).collect(Collectors.joining("; ", "[" + SAVE_MARK + "로 저장: ", "]"));
 	}

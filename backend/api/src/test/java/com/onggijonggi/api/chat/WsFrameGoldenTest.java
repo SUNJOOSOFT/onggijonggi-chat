@@ -82,8 +82,8 @@ class WsFrameGoldenTest {
 				List.of(new MemoryView(FILE_ID, List.of("fin", "law"), "재무팀", "품의 기준은 500만 원이다", "CONFIRMED", true, true, false)), false,
 				new SkillDraftView(FILE_ID, "acme", "품의 확인", true), false, null, false, false,
 				// 실제로는 끝 프레임에만 실린다(이슈 #617).
-				List.of(new MemoryChoiceView(1, "교육비 한도는 60만 원이다", "law", List.of(new MemoryChoiceView.Memory(FILE_ID, "교육비 한도는 50만 원이다",
-						List.of("fin"), LocalDate.of(2026, 7, 2), List.of("fin", "law"))), false, true))));
+				List.of(new MemoryChoiceView(1, "교육비 한도는 60만 원이다", List.of("law"), LocalDate.of(2026, 7, 1), List.of(new MemoryChoiceView.Memory(FILE_ID, "교육비 한도는 50만 원이다",
+						List.of("fin"), LocalDate.of(2026, 7, 2), null, List.of("fin", "law"))), false, true))));
 		samples.put("chat.message", new ChatMessageFrame(THREAD_ID, MSG_ID, CLIENT_MSG_ID, TURN_ID, 3L,
 				participant.subject(), participant.displayName(), "@AI 요약해줘",
 				List.of(new MsgFileView(FILE_ID, "보고서.pdf")), true, CREATED_AT, new HandoffRef(ORIGIN_MSG_ID, Agent.FIN)));

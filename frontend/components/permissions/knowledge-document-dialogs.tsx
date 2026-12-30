@@ -39,6 +39,7 @@ import {
   isLowering,
   isUnchanged,
   markLabel,
+  markLabels,
   titleOf,
   titleProblem,
 } from '@/lib/knowledge/documents';
@@ -471,23 +472,43 @@ export const CommonNote = ({ marks }: { marks: readonly KnowledgeMark[] }) =>
     </p>
   );
 
+/** 함께 쓰기 요청의 전문가를 바꿀 때의 안내(이슈 #617). */
+export const ShareNote = () => (
+  <p className="text-sm text-muted-foreground">
+    지금 이 기억을 쓰는 전문가는 그대로 함께 씁니다.
+  </p>
+);
+
+/** 기억이면 commonAlone이고 지금 전문가를 함께 보인다. share면 item.agents는 더할 전문가다. */
 export function MarksDialog({
   item,
   commonAlone,
+  share,
   onChange,
   ...dialog
 }: DialogProps & {
   item: AttachedItem;
   commonAlone?: boolean;
+  share?: boolean;
   onChange: (agents: KnowledgeMark[]) => void;
 }) {
   const [marks, setMarks] = useState<KnowledgeMark[]>(item.agents);
   const same = sameMarks(marks, item.agents);
+  const target: [string, string][] = [
+    ['회사', dialog.tenantName],
+    titleRow(item),
+  ];
+  // 거절된 뒤 다시 누르면 다른 사람이 바꾼 것을 덮으므로, 새로 읽은 값을 창 안에서 보인다.
+  if (commonAlone)
+    target.push([
+      share ? '더할 전문가' : '지금 전문가',
+      markLabels(item.agents),
+    ]);
   return (
     <ActionDialog
       {...dialog}
       title="전문가 표시 바꾸기"
-      target={[['회사', dialog.tenantName], titleRow(item)]}
+      target={target}
       submitLabel="바꾸기"
       disabled={marks.length === 0 || same}
       onSubmit={() => onChange(marks)}
@@ -499,6 +520,7 @@ export function MarksDialog({
         onChange={setMarks}
       />
       {commonAlone && !same && <CommonNote marks={marks} />}
+      {share && <ShareNote />}
     </ActionDialog>
   );
 }

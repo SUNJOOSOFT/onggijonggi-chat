@@ -104,8 +104,8 @@ class SaveMemoryToolTest {
 	void aSimilarMemoryIsShownAndTheUserMustAnswerBeforeReplacing() {
 		UUID old = UUID.randomUUID();
 		doReturn(new ThreadMemoryService.Outcome(null,
-				List.of(new ThreadMemoryService.Similar(old, "기준은 300만 원이다", LocalDate.of(2026, 7, 2), false, Grade.NORMAL, List.of("fin"), false),
-						new ThreadMemoryService.Similar(UUID.randomUUID(), "기준은 400만 원이다", LocalDate.of(2026, 7, 3), true, Grade.NORMAL, List.of("fin"), false)), true)).when(memories).save(any());
+				List.of(new ThreadMemoryService.Similar(old, "기준은 300만 원이다", LocalDate.of(2026, 7, 2), null, false, Grade.NORMAL, List.of("fin"), false),
+						new ThreadMemoryService.Similar(UUID.randomUUID(), "기준은 400만 원이다", LocalDate.of(2026, 7, 3), null, true, Grade.NORMAL, List.of("fin"), false)), true)).when(memories).save(any());
 
 		assertThat(save("기준은 500만 원이다")).startsWith("비슷한 기억이 있습니다. 저장하지 않았습니다.")
 				.contains("- 기준은 300만 원이다 (2026-07-02 저장)", "2026-07-03 저장, 관리자 승인을 기다리는 중", "대체할지 따로 남길지 사용자에게 묻습니다")
@@ -123,8 +123,8 @@ class SaveMemoryToolTest {
 	/** 앞 답변에서 이미 물었으면 사용자가 답한 뒤다. 모델이 id를 몰라 한 번 더 불러 받아 와도, 같은 턴에서 대체할 수 있다. */
 	@Test
 	void aMemoryAskedAboutInTheLastAnswerCanBeReplacedInThisTurn() {
-		var old = new ThreadMemoryService.Similar(UUID.randomUUID(), "기준은 300만 원이다", LocalDate.of(2026, 7, 2), false, Grade.NORMAL, List.of("fin"), false);
-		var other = new ThreadMemoryService.Similar(UUID.randomUUID(), "출장비는 월말에 낸다", LocalDate.of(2026, 7, 2), false, Grade.NORMAL, List.of("fin"), false);
+		var old = new ThreadMemoryService.Similar(UUID.randomUUID(), "기준은 300만 원이다", LocalDate.of(2026, 7, 2), null, false, Grade.NORMAL, List.of("fin"), false);
+		var other = new ThreadMemoryService.Similar(UUID.randomUUID(), "출장비는 월말에 낸다", LocalDate.of(2026, 7, 2), null, false, Grade.NORMAL, List.of("fin"), false);
 		doReturn(Map.of(old.id(), old.fact())).when(memories).takeAsked(any());
 		doReturn(new ThreadMemoryService.Outcome(null, List.of(old), true)).doReturn(new ThreadMemoryService.Outcome(null, List.of(other), true))
 				.doAnswer(call -> saved(call.getArgument(0), "CONFIRMED", true)).when(memories).save(any());
@@ -152,7 +152,7 @@ class SaveMemoryToolTest {
 	}
 
 	private static ThreadMemoryService.Similar similar(String fact, boolean hidden, String... agents) {
-		return new ThreadMemoryService.Similar(UUID.randomUUID(), fact, LocalDate.of(2026, 7, 2), false, Grade.NORMAL, List.of(agents), hidden);
+		return new ThreadMemoryService.Similar(UUID.randomUUID(), fact, LocalDate.of(2026, 7, 2), null, false, Grade.NORMAL, List.of(agents), hidden);
 	}
 
 	private void found(ThreadMemoryService.Similar... similar) {
@@ -172,10 +172,10 @@ class SaveMemoryToolTest {
 				.endsWith(SaveMemoryTool.AFTER_ANSWER).doesNotContain("300만", "부서마다", law.id().toString(), common.id().toString());
 		assertThat(readByModel).as("모델이 읽지 않은 문장은 근거와 등급에 세지 않는다").isEmpty();
 		assertThat(tool.saved()).isEmpty();
-		assertThat(tool.choices()).containsExactly(new MemoryChoice(1, "기준은 500만 원이다", "fin", LocalDate.of(2026, 7, 1), List.of(law.id(), common.id())));
-		assertThat(tool.choiceViews()).containsExactly(new MemoryChoiceView(1, "기준은 500만 원이다", "fin", List.of(
-				new MemoryChoiceView.Memory(law.id(), law.fact(), law.agents(), law.savedOn(), List.of("sol", "fin", "law")),
-				new MemoryChoiceView.Memory(common.id(), common.fact(), common.agents(), common.savedOn(), List.of("common"))), false, true));
+		assertThat(tool.choices()).containsExactly(new MemoryChoice(1, "기준은 500만 원이다", List.of("fin"), LocalDate.of(2026, 7, 1), List.of(law.id(), common.id())));
+		assertThat(tool.choiceViews()).containsExactly(new MemoryChoiceView(1, "기준은 500만 원이다", List.of("fin"), LocalDate.of(2026, 7, 1), List.of(
+				new MemoryChoiceView.Memory(law.id(), law.fact(), law.agents(), law.savedOn(), null, List.of("sol", "fin", "law")),
+				new MemoryChoiceView.Memory(common.id(), common.fact(), common.agents(), common.savedOn(), null, List.of("common"))), false, true));
 	}
 
 	/** 다음 메시지에서 말로 따로 남기라고 해도 된다. 같은 턴에서는 사용자가 아직 답하지 않았다. */
@@ -223,7 +223,7 @@ class SaveMemoryToolTest {
 	@Test
 	void aRequestAlreadyWaitingForApprovalIsNotOfferedForReplacement() {
 		doReturn(new ThreadMemoryService.Outcome(null,
-				List.of(new ThreadMemoryService.Similar(UUID.randomUUID(), "하나", LocalDate.of(2026, 7, 2), true, Grade.NORMAL, List.of("fin"), false)), true)).when(memories).save(any());
+				List.of(new ThreadMemoryService.Similar(UUID.randomUUID(), "하나", LocalDate.of(2026, 7, 2), null, true, Grade.NORMAL, List.of("fin"), false)), true)).when(memories).save(any());
 		assertThat(save("하나")).isEqualTo("저장하지 못했습니다. 비슷한 기억이 이미 관리자의 승인을 기다리고 있습니다: 하나" + SaveMemoryTool.AFTER_ANSWER);
 	}
 

@@ -35,7 +35,7 @@ class ChatAnswerFrameTest {
 	@Test
 	void onlyTheRequesterMayCancelTheSavedMemories() {
 		MemoryView memory = new MemoryView(UUID.randomUUID(), List.of("fin"), "재무팀", "기준은 500만 원이다", "CONFIRMED", false, true, false);
-		MemoryChoiceView choice = new MemoryChoiceView(1, "기준은 700만 원이다", "fin", List.of(), false, true);
+		MemoryChoiceView choice = new MemoryChoiceView(1, "기준은 700만 원이다", List.of("fin"), null, List.of(), false, true);
 		ChatAnswerFrame frame = new ChatAnswerFrame(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), "m", 1L, "", List.of(), false,
 				ChatAnswerStatus.DONE, null, null, null, "답", null, "requester", null, null, List.of(memory), false,
 				new SkillDraftView(UUID.randomUUID(), "acme", "품의 확인", true), true, WebNotice.FAILED, true, false, List.of(choice));

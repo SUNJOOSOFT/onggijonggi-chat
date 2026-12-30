@@ -198,7 +198,11 @@ describe('바뀐 칸', () => {
         options,
       ),
     ).toEqual([
-      { field: '상태', label: '승인 대기 → 대체됨' },
+      { field: '상태', label: '승인 대기 → 함께 쓰기로 함' },
+      { field: '함께 쓰는 기억', label: '12345678' },
+    ]);
+    const shared = { replaces: '12345678-aaaa', sharedWith: '12345678-aaaa' };
+    expect(changedFields({ before: null, after: shared }, options)).toEqual([
       { field: '함께 쓰는 기억', label: '12345678' },
     ]);
     expect(

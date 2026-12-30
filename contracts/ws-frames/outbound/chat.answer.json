@@ -131,12 +131,14 @@
   "memoryChoices" : [ {
     "ordinal" : 1,
     "fact" : "교육비 한도는 60만 원이다",
-    "mark" : "law",
+    "marks" : [ "law" ],
+    "startsOn" : "2026-07-01",
     "memories" : [ {
       "id" : "55555555-5555-4555-8555-555555555555",
       "fact" : "교육비 한도는 50만 원이다",
       "agents" : [ "fin" ],
       "savedOn" : "2026-07-02",
+      "startsOn" : null,
       "together" : [ "fin", "law" ]
     } ],
     "shared" : false,

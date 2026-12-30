@@ -130,13 +130,16 @@ export interface MemoryChoice {
   /** 남기려는 말. */
   fact: string;
   /** 남기려는 전문가 표시. */
-  mark: string;
-  /** 비슷한 기억. together는 함께 쓰거나 바꾸면 쓸 전문가다. shared면 비어 있다. */
+  marks: string[];
+  /** 부탁한 사람이 말한 적용 시작일. 말하지 않았으면 null이다. */
+  startsOn: string | null;
+  /** 비슷한 기억. startsOn은 아직 시작하지 않은 것의 시작일이다. together는 함께 쓰거나 바꾸면 쓸 전문가다. shared면 비어 있다. */
   memories: {
     id: string;
     fact: string;
     agents: string[];
     savedOn: string;
+    startsOn: string | null;
     together: string[];
   }[];
   /** 이미 함께 쓰기로 했다. */

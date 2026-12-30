@@ -1,5 +1,6 @@
 package com.onggijonggi.api.chat;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
 import com.onggijonggi.common.document.Grade;
 import java.time.Instant;
 import java.util.List;
@@ -40,6 +41,12 @@ public final class KnowledgeMemoriesView {
 	public record Item(UUID id, UUID nodeId, String nodeName, boolean nodeActive, List<String> agents, String fact, String status, boolean usable, String reason,
 			UUID userId, String userName, Instant createdAt, Instant approvedAt, Instant startsAt, Instant endsAt, Instant expiresAt, boolean expiring,
 			boolean replaces, String previousFact, UUID previousNodeId, List<String> together, boolean share, boolean revives, int uses, Instant lastUsedAt, Grade grade) {
+
+		/** 배포 전에 열어 둔 화면은 이 칸이 없으면 통째로 멈춘다. */
+		@JsonProperty(value = "agent", access = JsonProperty.Access.READ_ONLY)
+		String agent() {
+			return agents.get(0);
+		}
 
 		Item withUserName(String name) {
 			return new Item(id, nodeId, nodeName, nodeActive, agents, fact, status, usable, reason, userId, name, createdAt, approvedAt, startsAt, endsAt, expiresAt,

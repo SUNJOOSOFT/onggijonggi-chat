@@ -107,7 +107,9 @@ public record MsgItem(
 				membership, approval, askable, askedMsgId, msg.getClientMsgId(),
 				msg.getAthKind() == AthKind.HUMAN ? HandoffRef.fromPylJson(objectMapper, msg.getPylJson()) : null, memories,
 				// 중지하는 사이에 저장이 끝났으면 적어 둔 값보다 실제로 있는 기억이 맞다.
-				msg.getAthKind() == AthKind.AGENT && memories.isEmpty() && AnswerTrace.nothingSaved(objectMapper, msg.getPylJson()),
+				// 고르게 했는데 고를 것이 남지 않았으면 골라 저장한 기억이 관리자가 고쳐 여기 보이지 않는 것일 수 있다(이슈 #617).
+				msg.getAthKind() == AthKind.AGENT && memories.isEmpty() && AnswerTrace.nothingSaved(objectMapper, msg.getPylJson())
+						&& (!memoryChoices.isEmpty() || AnswerTrace.memoryChoices(objectMapper, msg.getPylJson()).isEmpty()),
 				skillDraft,
 				msg.getAthKind() == AthKind.AGENT && skillDraft == null && AnswerTrace.nothingDrafted(objectMapper, msg.getPylJson()),
 				msg.getAthKind() == AthKind.AGENT ? AnswerTrace.webNotice(objectMapper, msg.getPylJson()) : null,

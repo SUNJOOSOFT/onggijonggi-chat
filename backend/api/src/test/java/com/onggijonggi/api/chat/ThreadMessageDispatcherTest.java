@@ -5533,7 +5533,7 @@ class ThreadMessageDispatcherTest {
 		ThreadMemoryService memories = memories(MemoryRecall.NONE);
 		when(memories.enabled()).thenReturn(true);
 		UUID law = UUID.randomUUID();
-		when(memories.save(any())).thenReturn(new ThreadMemoryService.Outcome(null, List.of(new ThreadMemoryService.Similar(law, "기준은 300만 원이다", SAVED, false,
+		when(memories.save(any())).thenReturn(new ThreadMemoryService.Outcome(null, List.of(new ThreadMemoryService.Similar(law, "기준은 300만 원이다", SAVED, null, false,
 				Grade.SECRET, List.of("law"), true)), true));
 		SkillsRoom room = new SkillsRoom(testSkills(folder), memories, request -> {
 			request.memoryTool().saveMemory("기준은 500만 원이다", null, null, null, null, null);
@@ -5603,7 +5603,8 @@ class ThreadMessageDispatcherTest {
 		String request = "이번 메시지는 저장 부탁입니다. 앞 답변의 문구를 따라 쓰지 말고 saveMemory를 먼저 부르세요.";
 		String decision = "이번 메시지가 그 답이면 saveMemory를 부르세요.";
 
-		assertThat(systemBeforeLastUser(room.ask("@FIN 기준은 500만 원이야. 기억해줘").messages())).contains(request).doesNotContain(decision);
+		assertThat(systemBeforeLastUser(room.ask("@FIN 기준은 500만 원이야. 기억해줘").messages())).contains(request, "그때의 결과이니 이번에 다시 부르세요",
+				"비슷한 기억이 있다고 말하지 마세요").doesNotContain(decision);
 		assertThat(room.ask("@FIN 품의 기준 기억해?").messages()).extracting(ChatMessage::content)
 				.noneMatch(content -> content.contains(request) || content.contains(decision));
 		when(memories.asked(room.room.threadId)).thenReturn(true);
@@ -5624,14 +5625,18 @@ class ThreadMessageDispatcherTest {
 		Msg claimed = numbered(3, agent(Agent.FIN, "2026-12-21T05:07:00Z", "저장했습니다"));
 		ReflectionTestUtils.setField(claimed, "pylJson", new AnswerTrace(Agent.FIN, null, null, null, Map.of(), null, true, null, null, null, List.of()).toPylJson(new ObjectMapper()));
 		Msg plain = numbered(4, agent(Agent.FIN, "2026-12-21T05:08:00Z", "그냥 답"));
+		Msg offered = numbered(5, agent(Agent.FIN, "2026-12-21T05:09:00Z", "아래에서 골라 주세요"));
+		ReflectionTestUtils.setField(offered, "pylJson", new AnswerTrace(Agent.FIN, null, null, null, Map.of(), null, true, null, null, null,
+				List.of(new MemoryChoice(1, "기준은 500만 원이다", List.of("fin"), null, List.of(UUID.randomUUID())))).toPylJson(new ObjectMapper()));
 		ThreadMemoryService memories = memories(MemoryRecall.NONE);
-		when(memories.byAnswer(List.of(saved.getId(), cancelled.getId(), claimed.getId(), plain.getId()), null)).thenReturn(Map.of(
+		when(memories.byAnswer(List.of(saved.getId(), cancelled.getId(), claimed.getId(), plain.getId(), offered.getId()), null)).thenReturn(Map.of(
 				saved.getId(), List.of(new MemoryView(UUID.randomUUID(), List.of("fin"), "재무팀", "기준은 500만 원이다", "CANDIDATE", false, false, false)),
 				cancelled.getId(), List.of(new MemoryView(UUID.randomUUID(), List.of("law"), "법무팀", "틀린 사실", "CANCELLED", false, false, false))));
-		List<Msg> window = List.of(saved, cancelled, claimed, plain);
+		List<Msg> window = List.of(saved, cancelled, claimed, plain, offered);
 
 		assertThat(memoryRoom(window, memories).said(0)).containsExactly("[saveMemory로 저장: \"기준은 500만 원이다\" (승인 요청)]\n승인 요청을 남겼습니다",
-				"[saveMemory로 저장: (취소된 기억)]\n저장했습니다", "[saveMemory로 저장한 기억 없음]\n저장했습니다", "그냥 답", "@FIN 정리해줘");
+				"[saveMemory로 저장: (취소된 기억)]\n저장했습니다", "[saveMemory로 저장한 기억 없음]\n저장했습니다", "그냥 답",
+				"[saveMemory로 저장하지 않고 화면에서 고르게 함. 고른 결과는 여기에 없음]\n아래에서 골라 주세요", "@FIN 정리해줘");
 
 		ThreadMemoryService broken = memories(MemoryRecall.NONE);
 		when(broken.byAnswer(any(), any())).thenThrow(new IllegalStateException("db"));
@@ -7101,7 +7106,7 @@ class ThreadMessageDispatcherTest {
 		ThreadMemoryService memories = memories(MemoryRecall.MISSED);
 		when(memories.enabled()).thenReturn(true);
 		when(memories.save(any())).thenReturn(
-				new ThreadMemoryService.Outcome(null, List.of(new ThreadMemoryService.Similar(known, fact, SAVED, false, Grade.INTERNAL, List.of("fin"), false)), true));
+				new ThreadMemoryService.Outcome(null, List.of(new ThreadMemoryService.Similar(known, fact, SAVED, null, false, Grade.INTERNAL, List.of("fin"), false)), true));
 		KnowledgeRoom room = new KnowledgeRoom(null, memories, List.of());
 		ChatStreamRequest request = room.ask("@SOL 임원 보수 기준은 세 배야. 기억해줘");
 		ToolCallback web = request.toolExecutions().wrap(new ToolCallback[] { fakeTool("webSearch") })[0];

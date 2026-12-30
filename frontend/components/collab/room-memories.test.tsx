@@ -409,6 +409,7 @@ it('승인을 기다리는 내 요청의 전문가를 바꾸고, 거절되면 �
   api.changeThreadMemoryAgents.mockRejectedValueOnce(new Error('이미 바뀜'));
   await open();
   fireEvent.click(button(/^전문가 바꾸기/));
+  screen.getByText('지금 전문가');
   screen.getByText(/이전 기억을 쓰던 전문가는 그대로 함께/);
   fireEvent.click(screen.getByLabelText('공통'));
   screen.getByText(/공통으로 하면 모든 전문가가/);
@@ -424,6 +425,30 @@ it('승인을 기다리는 내 요청의 전문가를 바꾸고, 거절되면 �
   expect(first.slice(3)).toEqual([['fin'], ['common']]);
   expect(second.slice(3)).toEqual([['sol'], ['common']]);
   expect(second[2]).not.toBe(first[2]);
+});
+
+it('함께 쓰기 요청의 전문가는 지금 전문가가 아니라 더할 전문가로 보인다', async () => {
+  has({
+    requests: [
+      {
+        id: 'r1',
+        agents: ['law'],
+        nodeName: '재무팀',
+        fact: '하나',
+        status: 'CANDIDATE',
+        reason: null,
+        savedOn: '2026-12-01',
+        expiresOn: '2026-12-31',
+        replaces: false,
+        share: true,
+      },
+    ],
+  });
+  await open();
+  fireEvent.click(button(/^전문가 바꾸기/));
+  screen.getByText('더할 전문가');
+  expect(screen.queryByText('지금 전문가')).toBeNull();
+  screen.getByText('지금 이 기억을 쓰는 전문가는 그대로 함께 씁니다.');
 });
 
 it('누가 남겼는지는 누를 때 묻고, 목록을 못 읽으면 다시 조회할 수 있다', async () => {

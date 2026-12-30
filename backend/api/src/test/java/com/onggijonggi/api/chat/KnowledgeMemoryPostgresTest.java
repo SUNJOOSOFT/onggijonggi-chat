@@ -42,6 +42,7 @@ import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -313,13 +314,40 @@ class KnowledgeMemoryPostgresTest {
 		assertThat(row(candidate)).containsEntry("status", "REPLACED").containsEntry("apv_user_id", admin.userId()).containsEntry("exp_at", null);
 		assertThat(actions(candidate)).containsExactly("CREATED", "CONFIRMED");
 		assertThat(actions(old)).containsExactly("CREATED", "AGENTS_CHANGED");
-		assertThat(reads.history(tenantKey, candidate).events().get(0).after().get("sharedWith").asString()).isEqualTo(old.toString());
+		assertThat(reads.history(tenantKey, candidate).events()).allSatisfy(event -> assertThat(event.after().get("sharedWith").asString()).isEqualTo(old.toString()));
 		assertThat(reads.history(tenantKey, old).lineage()).as("대체한 것이 아니다").extracting(KnowledgeMemoriesView.Version::id).containsExactly(old);
 		assertThat(reads.ended(tenantKey, null)).singleElement().satisfies(item -> assertThat(item.share()).isTrue());
 
 		assertThat(states(candidate)).containsEntry("CONFIRMED", Revert.MEMORY);
 		revert(old, "AGENTS_CHANGED");
 		assertThat(agents(old)).containsExactly("fin");
+	}
+
+	/** 문장이 같아도 시작일을 바꾸는 부탁은 대체다. 함께 쓰기로 보면 승인해도 시작일이 그대로 남는다. */
+	@Test void approvingAReplacementOfOnlyTheStartDateMovesIt() {
+		UUID old = save(manager, OLD, UUID.randomUUID(), UUID.randomUUID(), LocalDate.of(2099, 3, 1), null);
+		UUID share = sharing(member, Agent.LAW, old);
+		UUID earlier = save(member, OLD, UUID.randomUUID(), UUID.randomUUID(), LocalDate.of(2099, 1, 1), old.toString());
+		assertThat(reads.waiting(tenantKey).candidates()).extracting(KnowledgeMemoriesView.Item::id, KnowledgeMemoriesView.Item::share)
+				.containsExactlyInAnyOrder(tuple(share, true), tuple(earlier, false));
+
+		approve(share);
+		assertThat(agents(old)).as("아직 시작하지 않은 기억도 함께 쓴다").containsExactly("fin", "law");
+		approve(earlier);
+
+		assertThat(row(earlier)).containsEntry("status", "CONFIRMED");
+		assertThat(item(earlier).startsAt()).isEqualTo(Instant.parse("2098-12-31T15:00:00Z"));
+		assertThat(agents(earlier)).containsExactly("fin", "law");
+		assertThat(row(old)).containsEntry("status", "REPLACED");
+	}
+
+	/** 말하지 않은 시작일은 부탁한 때다. 그때부터 쓰려는 것이므로 앞날에 시작하는 같은 문장을 대체한다. */
+	@Test void approvingTheSameSentenceFromNowReplacesALaterOne() {
+		UUID old = save(manager, OLD, UUID.randomUUID(), UUID.randomUUID(), LocalDate.of(2099, 3, 1), null);
+		UUID now = replacing(member, OLD, old);
+		approve(now);
+		assertThat(row(now)).containsEntry("status", "CONFIRMED");
+		assertThat(row(old)).containsEntry("status", "REPLACED");
 	}
 
 	/** 먼저 승인된 요청이 이미 더했으면 요청만 닫힌다. 공통이 된 기억도 그렇다. */
@@ -389,10 +417,11 @@ class KnowledgeMemoryPostgresTest {
 		approve(approved);
 		UUID waiting = sharing(member, Agent.SOL, old);
 		UUID replacing = replacing(member, NEW, old);
+		UUID redated = save(member, OLD, UUID.randomUUID(), UUID.randomUUID(), LocalDate.of(2099, 1, 1), old.toString());
 
 		service.purge(tenant, old, UUID.randomUUID(), admin, "CONFIRMED");
 
-		for (UUID share : List.of(approved, waiting)) {
+		for (UUID share : List.of(approved, waiting, redated)) {
 			assertThat(row(share)).containsEntry("fact", null).containsEntry("salt", null);
 			assertThat(actions(share)).last().isEqualTo("DELETED");
 		}
@@ -1746,7 +1775,7 @@ class KnowledgeMemoryPostgresTest {
 		UUID question = message(room, seq + 1, "HUMAN", "기억해줘", "COMPLETE");
 		UUID answer = message(room, seq + 2, "AGENT", "아래에서 골라 주세요", "PENDING");
 		String trace = new AnswerTrace(called, "m", null, null, Map.of(), null, true, null, null, null,
-				List.of(new MemoryChoice(1, "남기려던 문장", called.key(), null, List.of(old)))).toPylJson(new ObjectMapper());
+				List.of(new MemoryChoice(1, "남기려던 문장", List.of(called.key()), null, List.of(old)))).toPylJson(new ObjectMapper());
 		jdbc.update("update msg set status = 'COMPLETE', completed_at = now(), rpl_msg_id = ?, pyl_json = ?::jsonb where id = ?", question, trace, answer);
 		return service.choose(room, answer, 1, ThreadMemoryService.Choice.SHARE, old, asker).id();
 	}

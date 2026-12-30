@@ -1,5 +1,6 @@
 package com.onggijonggi.api.chat;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.UUID;
@@ -31,6 +32,12 @@ public record RoomMemoriesView(boolean savable, List<Usable> memories, List<Requ
 	 */
 	public record Usable(UUID id, UUID nodeId, List<String> agents, String nodeName, String fact, LocalDate savedOn, LocalDate startsOn, LocalDate endsOn, String status,
 			Action action, String revives, boolean objected) {
+
+		/** 배포 전에 열어 둔 화면이 읽는다(MemoryView와 같다). */
+		@JsonProperty(value = "agent", access = JsonProperty.Access.READ_ONLY)
+		String agent() {
+			return agents.get(0);
+		}
 	}
 
 	/**
@@ -43,6 +50,11 @@ public record RoomMemoriesView(boolean savable, List<Usable> memories, List<Requ
 	 */
 	public record Request(UUID id, List<String> agents, String nodeName, String fact, String status, String reason, LocalDate savedOn, LocalDate expiresOn,
 			boolean replaces, boolean share) {
+
+		@JsonProperty(value = "agent", access = JsonProperty.Access.READ_ONLY)
+		String agent() {
+			return agents.get(0);
+		}
 	}
 
 	/**

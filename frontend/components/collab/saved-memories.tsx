@@ -107,7 +107,7 @@ function SavedMemoryLine({
           type="button"
           variant="outline"
           className="h-6 px-2 text-xs"
-          aria-label={`기억 취소: ${fact}`}
+          aria-label={`${memory.share ? '함께 쓰기 요청' : '기억'} 취소: ${fact}`}
           disabled={busy}
           onClick={() => void cancel()}
         >

@@ -105,7 +105,7 @@ class KnowledgeMemoryHttpTest {
 	@Test
 	void theListsCarryTheSaversNames() {
 		String item = """
-				{"id":"%s","nodeId":"%s","nodeName":"재무팀","nodeActive":true,"agents":["fin"],"fact":"품의 기준은 500만 원이다","status":"CANDIDATE",
+				{"id":"%s","nodeId":"%s","nodeName":"재무팀","nodeActive":true,"agents":["fin"],"agent":"fin","fact":"품의 기준은 500만 원이다","status":"CANDIDATE",
 				"usable":false,"reason":null,"userId":"%s","userName":"황정민 대리","createdAt":"2026-12-28T01:00:00Z","approvedAt":null,"startsAt":"2026-12-28T01:00:00Z",
 				"endsAt":null,"expiresAt":"2026-12-28T01:00:00Z","expiring":true,"replaces":true,"previousFact":"옛 기준","previousNodeId":null,"together":["fin","law"],"share":false,"revives":false,"uses":2,
 				"lastUsedAt":null,"grade":"SECRET"}""".formatted(memory, node, saver);

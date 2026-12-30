@@ -151,7 +151,7 @@ class ModelOutputFilterTest {
 		Map<String, String> said = Map.of("CONFIRMED", "다른 전문가의 기억을 함께 쓰기로 함", "CANDIDATE", "다른 전문가의 기억을 함께 쓰게 해 달라고 승인 요청함",
 				"CANCELLED", "취소된 기억", "REJECTED", "쓰지 않는 기억");
 		said.forEach((status, text) -> {
-			String mark = SpeakerLabels.saved(List.of(new MemoryView(UUID.randomUUID(), List.of("law"), "재무팀", "한도는 50만 원이다", status, false, false, true)), false);
+			String mark = SpeakerLabels.saved(List.of(new MemoryView(UUID.randomUUID(), List.of("law"), "재무팀", "한도는 50만 원이다", status, false, false, true)), false, false);
 			assertThat(mark).isEqualTo("[saveMemory로 저장: (" + text + ")]");
 			assertThat(ModelOutputFilter.finished(mark + "\n답", "FIN")).isEqualTo("답");
 		});
@@ -162,16 +162,16 @@ class ModelOutputFilterTest {
 	void aMimickedSaveMarkAtTheStartIsRemoved() {
 		MemoryView memory = new MemoryView(UUID.randomUUID(), List.of("fin"), "재무팀", "기준은 [월 단위] \"500만 원\"이다", "CANDIDATE", false, true, false);
 		MemoryView cancelled = new MemoryView(UUID.randomUUID(), List.of("fin"), "재무팀", "틀린 사실", "CANCELLED", false, false, false);
-		String mark = SpeakerLabels.saved(List.of(memory, cancelled), false);
+		String mark = SpeakerLabels.saved(List.of(memory, cancelled), false, false);
 		assertThat(mark).isEqualTo("[saveMemory로 저장: \"기준은  월 단위  '500만 원'이다\" (승인 요청); (취소된 기억)]");
-		assertThat(SpeakerLabels.saved(List.of(), false)).isNull();
+		assertThat(SpeakerLabels.saved(List.of(), false, false)).isNull();
 		for (String status : List.of("REJECTED", "EXPIRED"))
-			assertThat(SpeakerLabels.saved(List.of(new MemoryView(UUID.randomUUID(), List.of("fin"), "재무팀", "틀린 사실", status, false, false, false)), false))
+			assertThat(SpeakerLabels.saved(List.of(new MemoryView(UUID.randomUUID(), List.of("fin"), "재무팀", "틀린 사실", status, false, false, false)), false, false))
 					.isEqualTo("[saveMemory로 저장: (쓰지 않는 기억)]");
 		String drafted = SpeakerLabels.drafted(new SkillDraftView(UUID.randomUUID(), "acme", "[품의]\n\"확인\"", true), false);
 		assertThat(drafted).isEqualTo("[draftSkill로 만든 초안: \" 품의  '확인'\" (승인 대기)]");
 		assertThat(SpeakerLabels.drafted(null, false)).isNull();
-		for (String each : List.of(mark, SpeakerLabels.saved(List.of(), true), drafted, SpeakerLabels.drafted(null, true), mark + "\n" + drafted)) {
+		for (String each : List.of(mark, SpeakerLabels.saved(List.of(), true, false), SpeakerLabels.saved(List.of(), true, true), drafted, SpeakerLabels.drafted(null, true), mark + "\n" + drafted)) {
 			for (String raw : List.of(each + "\n답", LABEL + "\n" + each + "\n답")) {
 				String previous = "";
 				for (int end = 1; end <= raw.length(); end++) {

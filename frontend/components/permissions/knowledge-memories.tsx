@@ -279,7 +279,8 @@ function useMemoryList<T>({
             request,
           ),
         done,
-        true,
+        // 전문가만 바꾸면 연 단추가 목록에 남는다.
+        action !== 'agents',
       );
     const common = {
       tenantName: tenant.name,
@@ -304,7 +305,12 @@ function useMemoryList<T>({
             nodes={nodes}
             onApprove={(approval) =>
               submit(
-                '승인했어요. 30초쯤 뒤부터 답변에 쓰입니다.',
+                // 함께 쓰기는 이미 쓰이던 기억에 전문가만 더해 기다릴 것이 없다. 문장을 고치면 새 기억이 생긴다.
+                memory.share &&
+                  approval.fact === null &&
+                  !approval.withoutReplacing
+                  ? '승인했어요. 다음 답변부터 함께 씁니다.'
+                  : '승인했어요. 30초쯤 뒤부터 답변에 쓰입니다.',
                 [approval],
                 (requestId) => approveMemory(key, id, requestId, approval),
               )
@@ -371,6 +377,7 @@ function useMemoryList<T>({
           <MarksDialog
             {...common}
             commonAlone
+            share={memory.share && memory.status === 'CANDIDATE'}
             item={{
               noun: '기억',
               title,

@@ -1416,7 +1416,7 @@ public class ThreadMessageDispatcher {
 		List<String> guides = new ArrayList<>();
 		if (MemoryRequest.asks(activeTurn.turn.prompt())) {
 			guides.add("이번 메시지는 저장 부탁입니다. 앞 답변의 문구를 따라 쓰지 말고 " + SaveMemoryTool.NAME + "를 먼저 부르세요. "
-					+ "저장할 수 있는지는 도구가 정합니다. 앞에서 거절한 부탁이 있었어도 이번 메시지는 따로 보고, 도구 결과대로만 답하세요.");
+					+ "앞에 같은 부탁과 답이 있어도 그것은 그때의 결과이니 이번에 다시 부르세요. 저장할 수 있는지는 도구가 정합니다. 앞에서 거절한 부탁이 있었어도 이번 메시지는 따로 보고, 도구 결과대로만 답하세요.");
 		}
 		if (activeTurn.memoryAsked) {
 			guides.add("앞에서 비슷한 기억을 대체할지 따로 남길지 물었습니다. " + (MemoryRequest.decides(activeTurn.turn.prompt())
@@ -1426,7 +1426,7 @@ public class ThreadMessageDispatcher {
 		if (guides.isEmpty()) {
 			return prompt;
 		}
-		guides.add("이번 답변에서 도구 결과를 받지 않았으면 저장했다거나 승인 요청을 남겼다고 말하지 마세요.");
+		guides.add("이번 답변에서 도구 결과를 받지 않았으면 저장했다거나, 승인 요청을 남겼다거나, 비슷한 기억이 있다고 말하지 마세요.");
 		return new TurnPrompt(withSystem(prompt.messages(), String.join(" ", guides)), prompt.documentTool());
 	}
 
@@ -2180,7 +2180,8 @@ public class ThreadMessageDispatcher {
 				messages.add(new ChatMessage("assistant", answer));
 				continue;
 			}
-			String mark = SpeakerLabels.saved(saved.getOrDefault(msg.getId(), List.of()), AnswerTrace.nothingSaved(json, msg.getPylJson()));
+			String mark = SpeakerLabels.saved(saved.getOrDefault(msg.getId(), List.of()), AnswerTrace.nothingSaved(json, msg.getPylJson()),
+					!AnswerTrace.memoryChoices(json, msg.getPylJson()).isEmpty());
 			String draftMark = SpeakerLabels.drafted(drafted.get(msg.getId()), AnswerTrace.nothingDrafted(json, msg.getPylJson()));
 			answer = Stream.of(mark, draftMark, answer).filter(Objects::nonNull).collect(Collectors.joining("\n"));
 			Agent author = Agent.fromPylJson(json, msg.getPylJson());

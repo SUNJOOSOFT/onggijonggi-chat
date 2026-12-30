@@ -111,8 +111,9 @@ describe('서버 → 클라이언트 골든 파일', () => {
     const answer = parseFrame(json);
     if (answer?.type !== 'chat.answer') throw new Error('chat.answer가 아님');
     expect(answer.memoryChoices?.[0]).toMatchObject({
-      mark: 'law',
-      memories: [{ agents: ['fin'], together: ['fin', 'law'] }],
+      marks: ['law'],
+      startsOn: '2026-07-01',
+      memories: [{ agents: ['fin'], startsOn: null, together: ['fin', 'law'] }],
     });
     expect(answer.memories?.[0].share).toBe(false);
   });

@@ -197,6 +197,14 @@ export async function chooseMemory(
       );
       return ((await response.json()) as { memory: SavedMemory | null }).memory;
     } catch (cause) {
+      // 요청 키가 답변마다 하나라, 다른 탭이나 앞선 시도에서 이미 다른 것을 골랐다.
+      if (
+        cause instanceof MemoryRequestError &&
+        cause.code === 'IDEMPOTENCY_KEY_CONFLICT'
+      )
+        throw new Error(
+          '이미 고른 것이 있어요. 새로고침하면 고른 결과가 보여요.',
+        );
       if (
         retries === 0 ||
         !(cause instanceof MemoryRequestError) ||

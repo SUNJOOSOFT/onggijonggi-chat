@@ -97,13 +97,15 @@ const chatAnswerFrameSchema = z.object({
       z.object({
         ordinal: z.number(),
         fact: z.string(),
-        mark: z.string(),
+        marks: z.array(z.string()),
+        startsOn: z.string().nullable(),
         memories: z.array(
           z.object({
             id: z.string(),
             fact: z.string(),
             agents: z.array(z.string()),
             savedOn: z.string(),
+            startsOn: z.string().nullable(),
             together: z.array(z.string()),
           }),
         ),

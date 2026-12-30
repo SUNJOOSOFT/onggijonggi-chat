@@ -10,9 +10,9 @@ import java.util.UUID;
  *               때마다 지금 것을 읽는다.
  * @param ordinal 그 답변에서 몇 번째로 저장하려던 문장인가. 고를 때 이 값으로 가리킨다
  * @param fact 저장하려던 문장
- * @param mark 이 문장을 쓸 전문가 표시
+ * @param marks 이 문장을 쓸 전문가 표시. 공통이면 common 하나다
  * @param validFrom 사용자가 말한 적용 시작일. 없으면 null이다
  * @param similar 비슷한 기억의 id
  */
-record MemoryChoice(int ordinal, String fact, String mark, LocalDate validFrom, List<UUID> similar) {
+record MemoryChoice(int ordinal, String fact, List<String> marks, LocalDate validFrom, List<UUID> similar) {
 }
