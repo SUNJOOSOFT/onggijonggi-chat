@@ -317,6 +317,22 @@ export function saveOf(meeting: Meeting, form: MeetingForm): MeetingSave {
   };
 }
 
+/** 줄 하나를 닫거나 다시 여는 요청. 보낸 것이 전부라 나머지 줄도 받은 그대로 보낸다. */
+export const closingOf = (
+  { version, lines }: Meeting,
+  id: string,
+  closed: boolean,
+): MeetingSave => ({
+  version,
+  lines: lines.map((line) => ({
+    id: line.id,
+    ...wordsOf(line.topic, line),
+    agents: line.agents,
+    ...(line.id === id && { closed }),
+  })),
+  replacements: [],
+});
+
 /** 고치는 창에서 무엇이든 바꿨는가. 묶으면서 순서가 달라질 수 있어 줄마다 견준다. */
 export function isChanged(meeting: Meeting, form: MeetingForm): boolean {
   const { lines } = saveOf(meeting, form);

@@ -52,6 +52,12 @@ function dayKey(date: Date, timeZone?: string): string {
   }).format(date);
 }
 
+/** `12-30`. */
+export function formatShortDay(iso: string, timeZone?: string): string | null {
+  const date = parse(iso);
+  return date && dayKey(date, timeZone).slice(5);
+}
+
 /** `2026년 10월 16일 금요일`. */
 export function formatDayLabel(
   iso: string | null | undefined,

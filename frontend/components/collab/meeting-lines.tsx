@@ -259,7 +259,7 @@ export function SmallButton({
   );
 }
 
-const Note = ({ children }: { children: ReactNode }) => (
+export const Note = ({ children }: { children: ReactNode }) => (
   <p className="text-xs text-muted-foreground [overflow-wrap:anywhere]">
     {children}
   </p>

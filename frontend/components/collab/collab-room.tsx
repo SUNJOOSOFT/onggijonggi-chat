@@ -87,6 +87,7 @@ import { meetingsShown } from '@/lib/collab/meetings-shown';
 import { agentStyle } from './agent-style';
 import { useMarkRead } from '@/lib/collab/use-mark-read';
 import { useThreadApprovals } from '@/lib/collab/use-thread-approvals';
+import { cn } from '@/lib/utils';
 import {
   type RoomConnection,
   useCollabRoom,
@@ -103,6 +104,7 @@ import { ApprovalRequestDialog } from './approval-request-dialog';
 import { CollabInput, type CollabInputHandle } from './collab-input';
 import { HandoffButtons, HandoffChip } from './handoff';
 import { MeetingButton, MeetingDialog } from './meeting-dialog';
+import { MeetingRecordsButton } from './meeting-records';
 import {
   DateDivider,
   MessageTime,
@@ -674,8 +676,7 @@ export function CollabRoom({ threadId }: { threadId: string }) {
   function meetingAction(message: RoomMessage): (() => void) | undefined {
     if (!meetingsShown() || !message.minutes) return undefined;
     const ref = meetings.refOf(message);
-    if (ref?.status === 'SAVED')
-      return () => meetings.open({ meetingId: ref.id });
+    if (ref?.status === 'SAVED') return () => meetings.showRecords(ref.id);
     return writable ? () => meetings.open({ answerId: message.id }) : undefined;
   }
 
@@ -714,7 +715,13 @@ export function CollabRoom({ threadId }: { threadId: string }) {
             <div className="min-[1440px]:hidden">
               <PresenceAvatars participants={state.participants} />
             </div>
-            <span className="whitespace-nowrap pr-2 text-xs text-muted-foreground">
+            {/* 좁은 화면에서는 헤더가 넘치지 않게, 잘 연결됐을 때의 글을 감춘다(이슈 #620). */}
+            <span
+              className={cn(
+                'whitespace-nowrap pr-2 text-xs text-muted-foreground',
+                connection === 'open' && 'hidden sm:inline',
+              )}
+            >
               {CONNECTION_LABEL[connection]}
             </span>
           </div>
@@ -730,6 +737,13 @@ export function CollabRoom({ threadId }: { threadId: string }) {
             onAfterClose={() => inputRef.current?.focus()}
           />
           <RoomMemoriesButton threadId={threadId} />
+          {meetingsShown() && (
+            <MeetingRecordsButton
+              threadId={threadId}
+              writable={writable}
+              meetings={meetings}
+            />
+          )}
           <ThreadDocumentsButton className="md:hidden" />
         </header>
 

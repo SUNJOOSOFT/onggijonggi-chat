@@ -15,7 +15,7 @@ import {
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { fetchCollabThreads, fetchThreadParticipants } from '@/lib/api/collab';
-import { saveMeeting, startMeeting } from '@/lib/api/meetings';
+import { listMeetings, saveMeeting, startMeeting } from '@/lib/api/meetings';
 import { listThreadApprovals } from '@/lib/api/thread-approvals';
 import { type RoomMessage, initialRoomState } from '@/lib/chat/room-state';
 import { useCollabRoom } from '@/lib/collab/use-collab-room';
@@ -32,6 +32,7 @@ vi.mock('sonner', () => ({
 }));
 vi.mock('@/lib/api/meetings', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/api/meetings')>()),
+  listMeetings: vi.fn(),
   startMeeting: vi.fn(),
   readMeeting: vi.fn(),
   saveMeeting: vi.fn(),
@@ -84,7 +85,7 @@ const answer = (change: Partial<RoomMessage> = {}): RoomMessage => ({
 
 function room(
   messages: RoomMessage[],
-  connection: 'open' | 'stalled' = 'open',
+  connection: 'open' | 'reconnecting' | 'stalled' = 'open',
 ) {
   vi.mocked(useCollabRoom).mockReturnValue({
     state: { ...initialRoomState, messages },
@@ -172,6 +173,14 @@ it('잠긴 방에서는 새로 만들 수 없고 남긴 표시만 보인다', as
   );
   await waitFor(() => expect(button(START)).toBeNull());
   expect(button(SAVED)).not.toBeNull();
+  // 남긴 표시를 누르면 목록이 그 기록으로 열린다.
+  vi.mocked(listMeetings).mockResolvedValue([
+    savedMeeting([savedLine('l1')], { id: 'm4', answerId: 'a4' }),
+  ]);
+  fireEvent.click(button(SAVED) as HTMLElement);
+  const card = await screen.findByRole('region');
+  await waitFor(() => expect(document.activeElement).toBe(card));
+  screen.getByText('잠기거나 보관된 방이라 보기만 할 수 있어요.');
 });
 
 it('연결이 늦어도 열린 창은 닫히지 않는다', async () => {
@@ -186,4 +195,15 @@ it('연결이 늦어도 열린 창은 닫히지 않는다', async () => {
   screen.getByRole('alertdialog');
   fireEvent.click(button('취소') as HTMLElement);
   await screen.findByText('방에 연결하지 못했습니다');
+});
+
+it('잘 연결됐을 때의 글만 좁은 화면에서 감춘다', async () => {
+  const { rerender } = render(room([answer()]));
+  await screen.findByText('방');
+  screen.getByRole('button', { name: '이 방의 회의 기록' });
+  expect(screen.getByText('연결됨').className).toContain('hidden sm:inline');
+  rerender(room([answer()], 'reconnecting'));
+  expect(screen.getByText('다시 연결하는 중…').className).not.toContain(
+    'hidden',
+  );
 });
