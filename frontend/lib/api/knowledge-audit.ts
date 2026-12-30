@@ -147,7 +147,7 @@ export interface AuditRecheckItem {
   source: string | null;
   review: AuditReviewState;
   /** 기억의 글 대신 보일 것. uses는 쓰인 답변의 수다. */
-  memory: { agent: string; savedAt: string; uses: number } | null;
+  memory: { agents: string[]; savedAt: string; uses: number } | null;
 }
 
 export interface AuditVerification {

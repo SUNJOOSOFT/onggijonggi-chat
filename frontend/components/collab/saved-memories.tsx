@@ -4,6 +4,7 @@
  서버가 정해 준다.
  *********************************************************/
 
+import { marksOf, ownerOf } from '@/components/memory-citations';
 import { useResend } from '@/components/permissions/use-resend';
 import { Button } from '@/components/ui/button';
 import { cancelThreadMemory } from '@/lib/api/thread-memories';
@@ -21,11 +22,8 @@ const ENDED_LABEL: Record<string, string> = {
 };
 
 function labelOf(memory: SavedMemory, status: string): string {
-  if (status === 'CONFIRMED') {
-    const owner =
-      memory.agent === 'common' ? '공통' : memory.agent.toUpperCase();
-    return `📝 ${owner} 기억 · ${memory.nodeName} 범위로 저장했어요`;
-  }
+  if (status === 'CONFIRMED')
+    return `📝 ${ownerOf(marksOf(memory))} 기억 · ${memory.nodeName} 범위로 저장했어요`;
   if (status === 'CANDIDATE')
     return memory.secret
       ? '기밀 근거가 쓰인 대화라 관리자 확인이 필요해요. 요청을 남겼어요'

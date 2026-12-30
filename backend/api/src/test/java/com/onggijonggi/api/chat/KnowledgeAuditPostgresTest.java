@@ -647,7 +647,7 @@ class KnowledgeAuditPostgresTest {
 			assertThat(item).extracting(KnowledgeAuditView.RecheckItem::seq, KnowledgeAuditView.RecheckItem::kind, KnowledgeAuditView.RecheckItem::title,
 					KnowledgeAuditView.RecheckItem::nodeId, KnowledgeAuditView.RecheckItem::review)
 					.containsExactly(saved, "MEMORY", null, deep, ReviewState.MANAGER);
-			assertThat(item.memory()).extracting(KnowledgeAuditView.Memory::agent, KnowledgeAuditView.Memory::uses).containsExactly("common", 2);
+			assertThat(item.memory()).extracting(KnowledgeAuditView.Memory::agents, KnowledgeAuditView.Memory::uses).containsExactly(List.of("common"), 2);
 		});
 		assertThat(new JsonMapper().writeValueAsString(due)).doesNotContain("품의");
 		assertThat(service.recheck(tenant, admin, true).block().items()).extracting(KnowledgeAuditView.RecheckItem::review).containsExactly(ReviewState.OWN);
@@ -662,6 +662,16 @@ class KnowledgeAuditPostgresTest {
 		jdbc.update("update knw_mem set status = 'CANCELLED' where id = ?", memory);
 		for (long seq = 1; seq <= 6; seq++) age(seq, Duration.ofDays(400));
 		assertThat(service.recheck(tenant, other, true).block().items()).as("쓰지 않는 기억").isEmpty();
+	}
+
+	@Test
+	void theRecheckListCarriesEveryExpertOfAMemory() {
+		UUID memory = memory(deep);
+		jdbc.update("update knw_mem set agn = '{fin,law}' where id = ?", memory);
+		age(record(admin, KnowledgeTargetKind.MEMORY, memory, deep, "CREATED", null, null), Duration.ofDays(400));
+
+		assertThat(service.recheck(tenant, auditor, false).block().items()).singleElement()
+				.satisfies(item -> assertThat(item.memory().agents()).containsExactly("fin", "law"));
 	}
 
 	/** 확인할 수 없는 줄은 줄지 않는다. 그것이 100자리를 다 채우면 확인할 수 있는 것이 끝내 나오지 않는다. */

@@ -15,9 +15,19 @@ import {
 } from '@/lib/api/thread-memories';
 import { withoutDisguising } from '@/lib/chat/visible-text';
 
-export function ownerOf(agent: string | null | undefined): string {
-  return !agent || agent === 'common' ? '공통' : agent.toUpperCase();
+/** 이 기억을 쓰는 전문가의 이름. 모르는 표시는 대문자로 보인다. */
+export function ownerOf(marks: readonly string[]): string {
+  if (marks.length === 0) return '공통';
+  return marks
+    .map((mark) => (mark === 'common' ? '공통' : mark.toUpperCase()))
+    .join(' · ');
 }
+
+/** 여럿을 싣기 전의 값에는 agent 하나만 있다. */
+export const marksOf = (memory: {
+  agent?: string | null;
+  agents?: readonly string[] | null;
+}): readonly string[] => memory.agents ?? (memory.agent ? [memory.agent] : []);
 
 export function MemoryCitations({
   threadId,
@@ -59,7 +69,7 @@ function MemoryItem({
         aria-controls={expanded ? detailId : undefined}
         className="min-h-8 rounded-md px-2 py-1 text-left hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
-        {`📝 ${ownerOf(citation.agent)} 기억 · ${node} · ${citation.savedOn ?? ''}`}
+        {`📝 ${ownerOf(marksOf(citation))} 기억 · ${node} · ${citation.savedOn ?? ''}`}
       </button>
       <CitationGrade citation={citation} />
       {expanded && (

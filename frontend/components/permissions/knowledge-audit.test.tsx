@@ -733,7 +733,11 @@ it('기억은 글 없이 어느 기억인지 보이고, 확인은 관리자만 �
     checkedAt: '2025-01-01T00:00:00Z',
     changedBy: '황정민 대리',
     source: null,
-    memory: { agent: 'fin', savedAt: '2024-05-01T00:00:00Z', uses: 12 },
+    memory: {
+      agents: ['fin', 'law'],
+      savedAt: '2024-05-01T00:00:00Z',
+      uses: 12,
+    },
   };
   api.fetchAuditRecheck.mockResolvedValue({
     total: 103,
@@ -742,7 +746,7 @@ it('기억은 글 없이 어느 기억인지 보이고, 확인은 관리자만 �
   render(<KnowledgeAudit />);
   fireEvent.click(await screen.findByRole('tab', { name: '재확인 필요' }));
   const row = within(await screen.findByRole('list', { name: '재확인 필요' }));
-  await row.findByText(/^기억 · 경영본부 · .+ 저장$/);
+  await row.findByText(/^기억 · 경영본부 · FIN · LAW · .+ 저장$/);
   screen.getByText(/103건 가운데 1건입니다. 내가 확인할 수 있는 것부터/);
   row.getByText(/답변에 12번 쓰임/);
   row.getByText('내용은 회사 관리자가 [기억] 탭에서 확인합니다.');

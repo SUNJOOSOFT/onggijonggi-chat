@@ -27,15 +27,15 @@ record MemoryRecall(List<Memory> memories, boolean missed) {
 			+ "둘이 같으면 한 번만 적고, 질문과 상관없는 기억은 적지 마세요.";
 
 	/**
-	 * @param agent 전문가 표시. common·sol·fin·law
+	 * @param agents 이 기억을 쓰는 전문가 표시. common·sol·fin·law
 	 * @param startsOn 아직 시작하지 않은 사실의 적용 시작일. 이미 적용 중이면 null이다
 	 * @param score 질문과의 코사인 유사도.
 	 * @param grade 저장할 때 정한 보안 등급(#545). 등급이 생기기 전에 저장했으면 null이다
 	 */
-	record Memory(UUID id, String fact, String agent, String node, LocalDate savedOn, LocalDate startsOn, double score, Grade grade) {
+	record Memory(UUID id, String fact, List<String> agents, String node, LocalDate savedOn, LocalDate startsOn, double score, Grade grade) {
 
 		Memory scored(double score) {
-			return new Memory(id, fact, agent, node, savedOn, startsOn, score, grade);
+			return new Memory(id, fact, agents, node, savedOn, startsOn, score, grade);
 		}
 
 		/** 문장이 따옴표나 줄을 벗어나 서버의 지시처럼 읽히지 않게 한 줄로 만들고 안쪽 따옴표를 바꾼다. */

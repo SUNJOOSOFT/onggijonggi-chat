@@ -62,7 +62,7 @@ const memory = (change: Partial<KnowledgeMemory> = {}): KnowledgeMemory => ({
   nodeId: 'fin',
   nodeName: '재무팀',
   nodeActive: true,
-  agent: 'fin',
+  agents: ['fin'],
   fact: '품의 기준은 500만 원이다',
   status: 'CONFIRMED',
   usable: true,
@@ -857,4 +857,10 @@ describe('정리 후보와 끝난 기억', () => {
     expect(screen.queryByRole('button', { name: '더 보기' })).toBeNull();
     expect(document.activeElement).toBe(last.closest('li'));
   });
+});
+
+it('함께 쓰는 전문가를 모두 보인다', async () => {
+  waits([candidate({ agents: ['fin', 'law'] })]);
+  await open();
+  screen.getByText(/^FIN · LAW · 재무팀 · 승인 대기/);
 });

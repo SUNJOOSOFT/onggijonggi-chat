@@ -104,7 +104,7 @@ class KnowledgeMemoryHttpTest {
 	@Test
 	void theListsCarryTheSaversNames() {
 		String item = """
-				{"id":"%s","nodeId":"%s","nodeName":"재무팀","nodeActive":true,"agent":"fin","fact":"품의 기준은 500만 원이다","status":"CANDIDATE",
+				{"id":"%s","nodeId":"%s","nodeName":"재무팀","nodeActive":true,"agents":["fin"],"fact":"품의 기준은 500만 원이다","status":"CANDIDATE",
 				"usable":false,"reason":null,"userId":"%s","userName":"황정민 대리","createdAt":"2026-12-28T01:00:00Z","approvedAt":null,"startsAt":"2026-12-28T01:00:00Z",
 				"endsAt":null,"expiresAt":"2026-12-28T01:00:00Z","expiring":true,"replaces":true,"previousFact":"옛 기준","previousNodeId":null,"revives":false,"uses":2,
 				"lastUsedAt":null,"grade":"SECRET"}""".formatted(memory, node, saver);
@@ -143,7 +143,7 @@ class KnowledgeMemoryHttpTest {
 		when(reads.uses(eq("acme"), eq(memory), any())).thenReturn(new KnowledgeMemoriesView.Uses(1,
 				List.of(new KnowledgeMemoriesView.Use(now, "fin", MemorySource.RoomState.HIDDEN, null, null))));
 		when(reads.history("acme", memory)).thenReturn(new KnowledgeMemoriesView.History(
-				List.of(new KnowledgeMemoriesView.Version(memory, null, "REPLACED", false, now, now, null)),
+				List.of(new KnowledgeMemoriesView.Version(memory, List.of("fin"), null, "REPLACED", false, now, now, null)),
 				List.of(new KnowledgeDocumentView.Event(17, "DELETED", saver, null, null, null, null, null, now))));
 
 		get("/" + memory + "/similar").expectBody().json("{\"checked\":false,\"memories\":[]}", JsonCompareMode.STRICT);
@@ -213,7 +213,7 @@ class KnowledgeMemoryHttpTest {
 	}
 
 	private KnowledgeMemoriesView.Item item() {
-		return new KnowledgeMemoriesView.Item(memory, node, "재무팀", true, "fin", "품의 기준은 500만 원이다", "CANDIDATE", false, null, saver, null, now, null, now,
+		return new KnowledgeMemoriesView.Item(memory, node, "재무팀", true, List.of("fin"), "품의 기준은 500만 원이다", "CANDIDATE", false, null, saver, null, now, null, now,
 				null, now, true, true, "옛 기준", null, false, 2, null, Grade.SECRET);
 	}
 

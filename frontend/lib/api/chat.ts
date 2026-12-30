@@ -29,8 +29,10 @@ export interface Citation {
   kind?: string;
   /** 방 문서 id. 서류철이면 서류철 문서 id다 — 방 문서를 찾을 때는 kind를 먼저 본다. 웹 출처는 null이다. */
   docId?: string | null;
-  /** 저장된 기억의 전문가 표시와 저장한 날(YYYY-MM-DD, 이슈 #541). 다른 종류는 없거나 null이다. */
+  /** 저장된 기억의 전문가 표시와 저장한 날(YYYY-MM-DD, 이슈 #541). 여럿이면 agent는 첫 사람이고 agents가 모두다(이슈 #617, 그 전의 답변에는
+   * 없다). 다른 종류는 없거나 null이다. */
   agent?: string | null;
+  agents?: string[] | null;
   savedOn?: string | null;
   title: string;
   snippet: string;

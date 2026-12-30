@@ -149,7 +149,7 @@ public final class KnowledgeAuditView {
 	public record RecheckItem(long seq, String kind, String title, UUID nodeId, Instant checkedAt, String changedBy, String source,
 			ReviewState review, Memory memory) { }
 	/** 기억의 글은 방 참여자의 것이라 보내지 않고, 어느 기억인지 짐작할 것만 준다. uses는 쓰인 답변의 수다. */
-	public record Memory(String agent, Instant savedAt, int uses) { }
+	public record Memory(List<String> agents, Instant savedAt, int uses) { }
 
 	/** 마지막 검사 결과. 검사한 적이 없으면 checkedAt이 null이다. breaks는 앞에서부터 100곳까지다. */
 	public record Verification(boolean running, Instant checkedAt, long lastSeq, long breakCount, List<Break> breaks) { }

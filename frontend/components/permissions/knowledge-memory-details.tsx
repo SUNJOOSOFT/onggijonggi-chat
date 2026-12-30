@@ -26,7 +26,7 @@ import {
 } from '@/lib/api/knowledge-memories';
 import type { DocumentGrade, Grade } from '@/lib/api/thread-documents';
 import { withoutDisguising } from '@/lib/chat/visible-text';
-import { markLabel, timeOf } from '@/lib/knowledge/documents';
+import { markLabels, timeOf } from '@/lib/knowledge/documents';
 import { cn } from '@/lib/utils';
 import { nodePath } from './knowledge-node-tree';
 import { messageOf } from './management-controls';
@@ -82,7 +82,7 @@ export function MemoryDetails({
                   <li key={each.id}>
                     <p>{withoutDisguising(each.fact)}</p>
                     <Small>
-                      {markLabel(each.agent)} · {each.nodeName} ·{' '}
+                      {markLabels(each.agents)} · {each.nodeName} ·{' '}
                       {timeOf(each.createdAt)}
                     </Small>
                   </li>

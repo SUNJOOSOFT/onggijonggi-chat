@@ -21,7 +21,7 @@ public record RoomMemoriesView(boolean savable, List<Usable> memories, List<Requ
 
 	/**
 	 * @param nodeId 붙은 노드. 바꿀 때 보고 있던 노드로 다시 보낸다
-	 * @param agent 전문가 표시. common·sol·fin·law
+	 * @param agents 이 기억을 쓰는 전문가 표시. common·sol·fin·law
 	 * @param startsOn 아직 시작하지 않은 사실의 적용 시작일. 이미 적용 중이면 null이다
 	 * @param endsOn 이미 새 기억으로 대체돼 이날부터 쓰이지 않는다. 대체되지 않았으면 null이다
 	 * @param status 바꿀 때 보고 있던 상태로 다시 보낸다
@@ -29,7 +29,7 @@ public record RoomMemoriesView(boolean savable, List<Usable> memories, List<Requ
 	 * @param revives 더 쓰지 않으면 다시 쓰이는 이전 기억의 문장. 바로 거둘 수 있을 때만 있다
 	 * @param objected 내가 남긴 이의 요청이 처리를 기다리는가
 	 */
-	public record Usable(UUID id, UUID nodeId, String agent, String nodeName, String fact, LocalDate savedOn, LocalDate startsOn, LocalDate endsOn, String status,
+	public record Usable(UUID id, UUID nodeId, List<String> agents, String nodeName, String fact, LocalDate savedOn, LocalDate startsOn, LocalDate endsOn, String status,
 			Action action, String revives, boolean objected) {
 	}
 
@@ -39,7 +39,7 @@ public record RoomMemoriesView(boolean savable, List<Usable> memories, List<Requ
 	 * @param reason 반려한 이유
 	 * @param expiresOn 승인을 기다리는 기한. 끝났으면 null이다
 	 */
-	public record Request(UUID id, String agent, String nodeName, String fact, String status, String reason, LocalDate savedOn, LocalDate expiresOn) {
+	public record Request(UUID id, List<String> agents, String nodeName, String fact, String status, String reason, LocalDate savedOn, LocalDate expiresOn) {
 	}
 
 	/**

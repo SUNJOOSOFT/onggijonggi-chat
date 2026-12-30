@@ -30,7 +30,7 @@ vi.mock('@/lib/api/thread-memories', () => api);
 const memory = (change: Partial<RoomMemory> = {}): RoomMemory => ({
   id: 'mem-1',
   nodeId: 'fin-node',
-  agent: 'fin',
+  agents: ['fin'],
   nodeName: '재무팀',
   fact: '품의 기준은 300만 원이다',
   savedOn: '2026-12-01',
@@ -79,10 +79,14 @@ afterEach(cleanup);
 it('기억의 범위와 적용 기간을 보이고, 바꿀 수 없거나 이미 알린 것에는 버튼이 없다', async () => {
   has({
     memories: [
-      memory({ startsOn: '2027-01-01', objected: true }),
+      memory({
+        agents: ['fin', 'law'],
+        startsOn: '2027-01-01',
+        objected: true,
+      }),
       memory({
         id: 'mem-2',
-        agent: 'common',
+        agents: ['common'],
         fact: '옛 기준',
         endsOn: '2027-01-01',
         action: null,
@@ -92,7 +96,7 @@ it('기억의 범위와 적용 기간을 보이고, 바꿀 수 없거나 이미 
   await open();
   const [first, second] = texts('쓰이는 기억');
   expect(first).toContain(
-    'FIN · 재무팀 · 저장일 2026-12-01 · 2027-01-01부터 적용',
+    'FIN · LAW · 재무팀 · 저장일 2026-12-01 · 2027-01-01부터 적용',
   );
   expect(first).toContain('처리를 기다리고 있어요');
   expect(second).toContain('공통 · 재무팀');
@@ -172,7 +176,7 @@ it('기억을 남길 수 없는 방에서는 저장된다고 하지 않는다', 
 
 it('내가 남긴 요청과 이의 요청의 결과와 관리자의 답을 보인다', async () => {
   const request = {
-    agent: 'fin',
+    agents: memory().agents,
     nodeName: '재무팀',
     reason: null,
     savedOn: '2026-12-01',

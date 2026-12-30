@@ -197,7 +197,7 @@ function MemoryCard({
       <p>{fact}</p>
       <p className="text-xs text-muted-foreground">
         {[
-          ownerOf(memory.agent),
+          ownerOf(memory.agents),
           withoutDisguising(memory.nodeName),
           `저장일 ${memory.savedOn}`,
           memory.startsOn && `${memory.startsOn}부터 적용`,
@@ -279,7 +279,7 @@ function RequestLine({ request }: { request: MemoryRequest }) {
     <li className="[overflow-wrap:anywhere]">
       <p>{shown(request.fact)}</p>
       <p className="text-xs text-muted-foreground">
-        {requestStatus(request)} · {ownerOf(request.agent)} ·{' '}
+        {requestStatus(request)} · {ownerOf(request.agents)} ·{' '}
         {withoutDisguising(request.nodeName)} · 요청일 {request.savedOn}
       </p>
       <Answer text={request.reason} />

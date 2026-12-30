@@ -8,6 +8,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.verify;
@@ -153,7 +154,7 @@ class ThreadMemoryPostgresTest {
 		MemoryView confirmed = save(manager, Agent.FIN, LIMIT_500).saved();
 		MemoryView candidate = save(member, Agent.FIN, "출장비는 월말에 정산한다").saved();
 
-		assertThat(confirmed).isEqualTo(new MemoryView(confirmed.id(), "fin", "재무팀", LIMIT_500, "CONFIRMED", false, true));
+		assertThat(confirmed).isEqualTo(new MemoryView(confirmed.id(), List.of("fin"), "재무팀", LIMIT_500, "CONFIRMED", false, true));
 		assertThat(row(confirmed.id())).containsEntry("apv_user_id", manager.userId()).containsEntry("user_id", manager.userId())
 				.containsEntry("call_agn", "fin").containsEntry("exp_at", null).containsEntry("idx_status", "NONE");
 		assertThat(candidate.status()).isEqualTo("CANDIDATE");
@@ -163,10 +164,10 @@ class ThreadMemoryPostgresTest {
 	}
 
 	@Test void theMarkIsTheCalledAgentUnlessCommonWasAskedAndPlainAiIsAlwaysCommon() {
-		assertThat(save(manager, Agent.LAW, "하나").saved().agent()).isEqualTo("law");
-		assertThat(service.save(command(manager, Agent.LAW, "둘", true, null, null, false)).saved().agent()).isEqualTo("common");
+		assertThat(save(manager, Agent.LAW, "하나").saved().agents()).containsExactly("law");
+		assertThat(service.save(command(manager, Agent.LAW, "둘", true, null, null, false)).saved().agents()).containsExactly("common");
 		MemoryView plain = save(manager, null, "셋").saved();
-		assertThat(plain.agent()).isEqualTo("common");
+		assertThat(plain.agents()).containsExactly("common");
 		assertThat(row(plain.id())).containsEntry("call_agn", null);
 	}
 
@@ -586,7 +587,7 @@ class ThreadMemoryPostgresTest {
 		service.cancel(room, first.id(), UUID.randomUUID(), member, "CANDIDATE");
 
 		assertThat(service.byAnswer(List.of(answer, UUID.randomUUID()), member.subject())).containsOnlyKeys(answer).extractingByKey(answer)
-				.isEqualTo(List.of(new MemoryView(first.id(), "fin", "재무팀", "하나", "CANCELLED", false, false), second));
+				.isEqualTo(List.of(new MemoryView(first.id(), List.of("fin"), "재무팀", "하나", "CANCELLED", false, false), second));
 		assertThat(service.byAnswer(List.of(answer), manager.subject()).get(answer).get(1).cancellable()).isTrue();
 		assertThat(service.byAnswer(List.of(answer), "someone").get(answer).get(1).cancellable()).isFalse();
 		assertThat(service.byAnswer(List.of(answer), null).get(answer).get(1).cancellable()).isFalse();
@@ -618,6 +619,34 @@ class ThreadMemoryPostgresTest {
 		assertThat(service.asked(UUID.randomUUID())).isFalse();
 		assertThat(service.takeAsked(room)).containsOnlyKeys(memory);
 		assertThat(service.asked(room)).isFalse();
+	}
+
+	// ------------------------------------------------------------------ 여러 전문가(#617)
+
+	@Test void aMemoryOfTwoExpertsIsUsedByBothAndNotByPlainAi() {
+		UUID both = sharedBy(savedAt(finance, Agent.FIN, LIMIT_500), "fin", "law");
+
+		assertThat(candidates(Agent.FIN)).containsExactly(both);
+		assertThat(candidates(Agent.LAW)).containsExactly(both);
+		assertThat(recall(Agent.SOL)).isEqualTo(MemoryRecall.NONE);
+		assertThat(recall(null)).isEqualTo(MemoryRecall.NONE);
+		doReturn(List.of(new MemorySearcher.Relevant(both, 0.8))).when(searcher).relevant(any(), any(), any());
+		assertThat(recall(Agent.LAW).memories()).singleElement().satisfies(used -> assertThat(used.agents()).containsExactly("fin", "law"));
+	}
+
+	@Test void theRoomListRequestsAndSavedMarksCarryEveryExpert() {
+		UUID answer = UUID.randomUUID();
+		UUID waiting = sharedBy(service.save(command(member, answer, LIMIT_300)).saved().id(), "sol", "law");
+		sharedBy(save(manager, Agent.FIN, LIMIT_500).saved().id(), "fin", "law");
+
+		RoomMemoriesView list = service.inRoom(room, member);
+		assertThat(list.memories()).singleElement().satisfies(memory -> assertThat(memory.agents()).containsExactly("fin", "law"));
+		assertThat(list.requests()).singleElement().satisfies(request -> {
+			assertThat(request.id()).isEqualTo(waiting);
+			assertThat(request.agents()).containsExactly("sol", "law");
+		});
+		assertThat(service.byAnswer(List.of(answer), member.subject()).get(answer)).singleElement()
+				.satisfies(memory -> assertThat(memory.agents()).containsExactly("sol", "law"));
 	}
 
 	// ------------------------------------------------------------------ 답변에 쓰기
@@ -737,8 +766,8 @@ class ThreadMemoryPostgresTest {
 				new MemorySearcher.Relevant(UUID.randomUUID(), 0.7), new MemorySearcher.Relevant(now, 0)));
 
 		assertThat(recall(Agent.FIN)).isEqualTo(new MemoryRecall(List.of(
-				new MemoryRecall.Memory(later, LIMIT_500, "common", "재무팀", today, today.plusMonths(1), 0.8, Grade.NORMAL),
-				new MemoryRecall.Memory(now, LIMIT_300, "fin", "재무팀", today, null, 0, Grade.NORMAL)), false));
+				new MemoryRecall.Memory(later, LIMIT_500, List.of("common"), "재무팀", today, today.plusMonths(1), 0.8, Grade.NORMAL),
+				new MemoryRecall.Memory(now, LIMIT_300, List.of("fin"), "재무팀", today, null, 0, Grade.NORMAL)), false));
 	}
 
 	/** 찾다가 늦거나 실패하거나 방에 들어올 수 없으면 기억 없이 답하고 빠졌다고 남긴다. 늦게 끝난 결과는 버린다. */
@@ -1003,6 +1032,12 @@ class ThreadMemoryPostgresTest {
 		return id;
 	}
 
+	/** 이 기억을 쓰는 전문가를 이미 정해 둔 것으로 흉내 낸다. */
+	private UUID sharedBy(UUID memory, String... agents) {
+		jdbc.update("update knw_mem set agn = ? where id = ?", agents, memory);
+		return memory;
+	}
+
 	/** ETL이 색인한 것을 흉내 낸다. */
 	private UUID indexed(UUID memory) {
 		jdbc.update("update knw_mem set idx_status = 'DONE', emb_mdl = 'model' where id = ?", memory);
@@ -1043,7 +1078,7 @@ class ThreadMemoryPostgresTest {
 	}
 
 	private static Citation cited(UUID memory) {
-		return Citation.memory(new MemoryRecall.Memory(memory, LIMIT_500, "fin", "재무팀", LocalDate.of(2026, 7, 2), null, 0.8, Grade.NORMAL));
+		return Citation.memory(new MemoryRecall.Memory(memory, LIMIT_500, List.of("fin"), "재무팀", LocalDate.of(2026, 7, 2), null, 0.8, Grade.NORMAL));
 	}
 
 	private UUID pending(UUID room, int seq) {

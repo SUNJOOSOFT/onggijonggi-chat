@@ -104,8 +104,10 @@ export interface SkillDraft {
 /** 답변이 저장한 기억 한 건(백엔드 MemoryView, 이슈 #541). 이력(MsgItem.memories)과 모양이 같다. */
 export interface SavedMemory {
   id: string;
-  /** 전문가 표시. 'common'이거나 전문가 키(sol·fin·law)다. */
+  /** 전문가 표시. 'common'이거나 전문가 키(sol·fin·law)다. 여럿이면 첫 사람이다. */
   agent: string;
+  /** 이 기억을 쓰는 전문가 표시 모두(이슈 #617). 옛 서버는 보내지 않는다. */
+  agents?: string[];
   /** 기억이 붙은 조직 이름. */
   nodeName: string;
   fact: string;

@@ -53,7 +53,7 @@ class SaveMemoryToolTest {
 	}
 
 	private static ThreadMemoryService.Outcome saved(ThreadMemoryService.Save command, String status, boolean checked) {
-		return new ThreadMemoryService.Outcome(new MemoryView(UUID.randomUUID(), command.mark(), "재무팀", command.fact(), status, false, true), List.of(), checked);
+		return new ThreadMemoryService.Outcome(new MemoryView(UUID.randomUUID(), List.of(command.mark()), "재무팀", command.fact(), status, false, true), List.of(), checked);
 	}
 
 	@Test
@@ -199,7 +199,7 @@ class SaveMemoryToolTest {
 	/** 권한이 없어서가 아니라 기밀 근거 때문에 요청이 됐으면 모델이 그렇게 알리게 한다. */
 	@Test
 	void aSecretCandidateIsExplainedByItsGrounds() {
-		doAnswer(call -> new ThreadMemoryService.Outcome(new MemoryView(UUID.randomUUID(), "fin", "재무팀", "하나", "CANDIDATE", true, true), List.of(), true))
+		doAnswer(call -> new ThreadMemoryService.Outcome(new MemoryView(UUID.randomUUID(), List.of("fin"), "재무팀", "하나", "CANDIDATE", true, true), List.of(), true))
 				.when(memories).save(any());
 		assertThat(save("하나")).contains("기밀 근거가 쓰인 대화라");
 		doAnswer(call -> saved(call.getArgument(0), "CANDIDATE", true)).when(memories).save(any());

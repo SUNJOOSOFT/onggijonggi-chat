@@ -19,6 +19,7 @@ public final class KnowledgeMemoriesView {
 	 * 기억 한 건.
 	 *
 	 * @param nodeActive 꺼진 노드면 false다. 그 노드로는 승인할 수 없다
+	 * @param agents 이 기억을 쓰는 전문가 표시. common·sol·fin·law
 	 * @param status DB의 상태 그대로다. 기한이 지난 후보는 배경 작업이 EXPIRED로 바꾸기 전까지 CANDIDATE다
 	 * @param usable 지금 답변에 쓰일 수 있는가. 대체됐어도 endsAt까지는 쓰인다
 	 * @param reason 반려한 이유
@@ -34,12 +35,12 @@ public final class KnowledgeMemoriesView {
 	 * @param uses 쓰인 답변 수
 	 * @param grade 저장할 때 정한 보안 등급(#545). 등급이 생기기 전에 저장했으면 null이다
 	 */
-	public record Item(UUID id, UUID nodeId, String nodeName, boolean nodeActive, String agent, String fact, String status, boolean usable, String reason,
+	public record Item(UUID id, UUID nodeId, String nodeName, boolean nodeActive, List<String> agents, String fact, String status, boolean usable, String reason,
 			UUID userId, String userName, Instant createdAt, Instant approvedAt, Instant startsAt, Instant endsAt, Instant expiresAt, boolean expiring,
 			boolean replaces, String previousFact, UUID previousNodeId, boolean revives, int uses, Instant lastUsedAt, Grade grade) {
 
 		Item withUserName(String name) {
-			return new Item(id, nodeId, nodeName, nodeActive, agent, fact, status, usable, reason, userId, name, createdAt, approvedAt, startsAt, endsAt, expiresAt,
+			return new Item(id, nodeId, nodeName, nodeActive, agents, fact, status, usable, reason, userId, name, createdAt, approvedAt, startsAt, endsAt, expiresAt,
 					expiring, replaces, previousFact, previousNodeId, revives, uses, lastUsedAt, grade);
 		}
 	}
@@ -128,6 +129,6 @@ public final class KnowledgeMemoriesView {
 	}
 
 	/** 값의 뜻은 Item과 같다. */
-	public record Version(UUID id, String fact, String status, boolean usable, Instant startsAt, Instant endsAt, Instant expiresAt) {
+	public record Version(UUID id, List<String> agents, String fact, String status, boolean usable, Instant startsAt, Instant endsAt, Instant expiresAt) {
 	}
 }

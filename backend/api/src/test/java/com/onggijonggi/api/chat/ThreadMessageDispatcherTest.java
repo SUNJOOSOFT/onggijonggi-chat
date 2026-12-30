@@ -5348,7 +5348,7 @@ class ThreadMessageDispatcherTest {
 		when(memories.save(any())).thenAnswer(call -> {
 			ThreadMemoryService.Save command = call.getArgument(0);
 			commands.add(command);
-			return new ThreadMemoryService.Outcome(new MemoryView(command.key(), command.mark(), "재무팀", command.fact(), "CONFIRMED", false, true), List.of(), true);
+			return new ThreadMemoryService.Outcome(new MemoryView(command.key(), List.of(command.mark()), "재무팀", command.fact(), "CONFIRMED", false, true), List.of(), true);
 		});
 		List<Flux<String>> endings = List.of(Flux.just("답"), Flux.error(new IllegalStateException("gateway failure")), Flux.never());
 		List<ChatAnswerStatus> statuses = List.of(ChatAnswerStatus.DONE, ChatAnswerStatus.FAILED, ChatAnswerStatus.CANCELLED);
@@ -5404,7 +5404,7 @@ class ThreadMessageDispatcherTest {
 		assertThat(ended(unconfigured).get(0).nothingSaved()).isFalse();
 
 		when(memories.save(any())).thenReturn(new ThreadMemoryService.Outcome(
-				new MemoryView(UUID.randomUUID(), "fin", "재무팀", "기준은 500만 원이다", "CONFIRMED", false, true), List.of(), true));
+				new MemoryView(UUID.randomUUID(), List.of("fin"), "재무팀", "기준은 500만 원이다", "CONFIRMED", false, true), List.of(), true));
 		SkillsRoom saving = new SkillsRoom(testSkills(folder), memories, request -> {
 			request.memoryTool().saveMemory("기준은 500만 원이다", null, null, null, null, null);
 			return Flux.just("답");
@@ -5599,8 +5599,8 @@ class ThreadMessageDispatcherTest {
 		Msg plain = numbered(4, agent(Agent.FIN, "2026-12-21T05:08:00Z", "그냥 답"));
 		ThreadMemoryService memories = memories(MemoryRecall.NONE);
 		when(memories.byAnswer(List.of(saved.getId(), cancelled.getId(), claimed.getId(), plain.getId()), null)).thenReturn(Map.of(
-				saved.getId(), List.of(new MemoryView(UUID.randomUUID(), "fin", "재무팀", "기준은 500만 원이다", "CANDIDATE", false, false)),
-				cancelled.getId(), List.of(new MemoryView(UUID.randomUUID(), "law", "법무팀", "틀린 사실", "CANCELLED", false, false))));
+				saved.getId(), List.of(new MemoryView(UUID.randomUUID(), List.of("fin"), "재무팀", "기준은 500만 원이다", "CANDIDATE", false, false)),
+				cancelled.getId(), List.of(new MemoryView(UUID.randomUUID(), List.of("law"), "법무팀", "틀린 사실", "CANCELLED", false, false))));
 		List<Msg> window = List.of(saved, cancelled, claimed, plain);
 
 		assertThat(memoryRoom(window, memories).said(0)).containsExactly("[saveMemory로 저장: \"기준은 500만 원이다\" (승인 요청)]\n승인 요청을 남겼습니다",
@@ -5623,7 +5623,7 @@ class ThreadMessageDispatcherTest {
 	void theSnapshotOfARunningAnswerCarriesTheMemoriesSavedSoFar(@TempDir Path folder) throws Exception {
 		ThreadMemoryService memories = memories(MemoryRecall.NONE);
 		when(memories.enabled()).thenReturn(true);
-		MemoryView memory = new MemoryView(UUID.randomUUID(), "fin", "재무팀", "기준은 500만 원이다", "CONFIRMED", false, true);
+		MemoryView memory = new MemoryView(UUID.randomUUID(), List.of("fin"), "재무팀", "기준은 500만 원이다", "CONFIRMED", false, true);
 		when(memories.save(any())).thenReturn(new ThreadMemoryService.Outcome(memory, List.of(), true));
 		SkillsRoom room = new SkillsRoom(testSkills(folder), memories, request -> {
 			request.memoryTool().saveMemory("기준은 500만 원이다", null, null, null, null, null);
@@ -7119,7 +7119,7 @@ class ThreadMessageDispatcherTest {
 		room.ask("@FIN 그거 기억해줘").memoryTool().saveMemory("하나", null, null, null, null, null);
 		assertThat(savedGrades(memories)).containsExactly(Grade.SECRET);
 
-		MemoryRecall.Memory secret = new MemoryRecall.Memory(UUID.randomUUID(), "임원 보수 기준", "fin", "재무팀", SAVED, null, 0.8, Grade.SECRET);
+		MemoryRecall.Memory secret = new MemoryRecall.Memory(UUID.randomUUID(), "임원 보수 기준", List.of("fin"), "재무팀", SAVED, null, 0.8, Grade.SECRET);
 		ThreadMemoryService recalling = savingMemories();
 		when(recalling.recall(any(), any(), any(), any())).thenReturn(Mono.just(recalled(secret)));
 		KnowledgeRoom used = new KnowledgeRoom(null, recalling, List.of());
@@ -7133,7 +7133,7 @@ class ThreadMessageDispatcherTest {
 		ThreadMemoryService memories = memories(MemoryRecall.NONE);
 		when(memories.enabled()).thenReturn(true);
 		when(memories.save(any())).thenReturn(new ThreadMemoryService.Outcome(
-				new MemoryView(UUID.randomUUID(), "fin", "재무팀", "하나", "CONFIRMED", false, true), List.of(), true));
+				new MemoryView(UUID.randomUUID(), List.of("fin"), "재무팀", "하나", "CONFIRMED", false, true), List.of(), true));
 		return memories;
 	}
 
@@ -7149,7 +7149,7 @@ class ThreadMessageDispatcherTest {
 	}
 
 	private static MemoryRecall.Memory memory(String fact, LocalDate startsOn) {
-		return new MemoryRecall.Memory(UUID.randomUUID(), fact, "fin", "재무팀", SAVED, startsOn, 0.8, Grade.NORMAL);
+		return new MemoryRecall.Memory(UUID.randomUUID(), fact, List.of("fin"), "재무팀", SAVED, startsOn, 0.8, Grade.NORMAL);
 	}
 
 	private static MemoryRecall recalled(MemoryRecall.Memory... memories) {

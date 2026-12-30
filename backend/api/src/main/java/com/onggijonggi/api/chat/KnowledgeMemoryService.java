@@ -61,7 +61,7 @@ public class KnowledgeMemoryService {
 			+ " and p.wrk_node_id = m.wrk_node_id and p.status = 'REPLACED' and p.fact is not null as revives,"
 			+ " used.total as uses, used.last_at from knw_mem m join wrk_node n on n.id = m.wrk_node_id left join knw_mem p on p.id = m.prv_id"
 			+ " cross join lateral (select count(*) as total, max(created_at) as last_at from knw_mem_use where mem_id = m.id) used where m.tnn_id = ? and ";
-	private static final List<String> EVENT_VALUES = List.of("status", "nodeId", "replaces", "withoutReplacing", "grade",
+	private static final List<String> EVENT_VALUES = List.of("status", "nodeId", "replaces", "withoutReplacing", "grade", "agents",
 			KnowledgeRevert.REVERTED_SEQ);
 	private static final String NEWEST = " order by m.created_at desc, m.id desc";
 
@@ -288,7 +288,7 @@ public class KnowledgeMemoryService {
 					union all select s.id from knw_mem s join later l on s.prv_id = l.id where s.apv_at is not null
 				) select m.*, %s as usable, %s as waiting from knw_mem m where m.id in (select id from earlier union select id from later)
 				order by m.created_at, m.id""".formatted(ThreadMemoryService.USABLE, WAITING),
-				(rs, row) -> new KnowledgeMemoriesView.Version(rs.getObject("id", UUID.class), rs.getString("fact"), rs.getString("status"),
+				(rs, row) -> new KnowledgeMemoriesView.Version(rs.getObject("id", UUID.class), KnowledgeDocumentService.agents(rs), rs.getString("fact"), rs.getString("status"),
 						rs.getBoolean("usable"), instant(rs, "vld_from"), instant(rs, "vld_unt"),
 						rs.getBoolean("waiting") ? instant(rs, "exp_at") : null), id, id);
 		List<KnowledgeDocumentView.Event> events = jdbc.query("select " + KnowledgeAuditEntry.COLUMNS
@@ -314,7 +314,7 @@ public class KnowledgeMemoryService {
 
 	private List<KnowledgeMemoriesView.Item> items(String where, Object... args) {
 		return jdbc.query(ITEM + where, (rs, row) -> new KnowledgeMemoriesView.Item(rs.getObject("id", UUID.class), rs.getObject("wrk_node_id", UUID.class),
-				rs.getString("node_name"), rs.getBoolean("node_active"), ((String[]) rs.getArray("agn").getArray())[0], rs.getString("fact"),
+				rs.getString("node_name"), rs.getBoolean("node_active"), KnowledgeDocumentService.agents(rs), rs.getString("fact"),
 				rs.getString("status"), rs.getBoolean("usable"), rs.getString("rsn"), rs.getObject("user_id", UUID.class), null, instant(rs, "created_at"), instant(rs, "apv_at"),
 				instant(rs, "vld_from"), instant(rs, "vld_unt"), rs.getBoolean("waiting") ? instant(rs, "exp_at") : null,
 				rs.getBoolean("waiting") && rs.getBoolean("expiring"), rs.getObject("prv_id") != null, rs.getString("previous_fact"),

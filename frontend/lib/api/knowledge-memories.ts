@@ -27,7 +27,7 @@ export interface KnowledgeMemory {
   nodeName: string;
   /** 꺼진 조직이면 그 조직으로는 승인할 수 없다. */
   nodeActive: boolean;
-  agent: KnowledgeMark;
+  agents: KnowledgeMark[];
   fact: string;
   status: MemoryStatus;
   /** 지금 답변에 쓰일 수 있다. 대체됐어도 endsAt까지는 쓰인다. */
@@ -151,6 +151,8 @@ export interface MemoryEventValues {
   replaces?: string;
   withoutReplacing?: boolean;
   grade?: Grade;
+  /** 이 기억을 쓰는 전문가. */
+  agents?: KnowledgeMark[];
   /** 지식 감사 화면에서 되돌린 기록의 순번(이슈 #546). */
   revertedSeq?: number;
 }
@@ -159,6 +161,7 @@ export interface MemoryHistory {
   /** 대체로 이어진 기억. 오래된 것부터다. */
   lineage: {
     id: string;
+    agents: KnowledgeMark[];
     fact: string | null;
     status: MemoryStatus;
     usable: boolean;

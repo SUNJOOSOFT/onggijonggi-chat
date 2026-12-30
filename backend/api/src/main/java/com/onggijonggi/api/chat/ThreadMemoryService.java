@@ -894,7 +894,7 @@ public class ThreadMemoryService implements KnowledgeReverter {
 						RoomMemoriesView.Action action = !memory.live() ? null
 								: !managed.computeIfAbsent(memory.node(), node -> manages(viewer, node)) ? RoomMemoriesView.Action.OBJECT
 										: memory.treatedAs() == Grade.SECRET ? RoomMemoriesView.Action.WITHDRAW : RoomMemoriesView.Action.DIRECT;
-						return new RoomMemoriesView.Usable(memory.id(), memory.node(), memory.agents().get(0), rs.getString("node_name"), memory.fact(),
+						return new RoomMemoriesView.Usable(memory.id(), memory.node(), memory.agents(), rs.getString("node_name"), memory.fact(),
 								day(memory.createdAt()), memory.validFrom().isAfter(Instant.now()) ? day(memory.validFrom()) : null,
 								until == null ? null : day(until), memory.status(), action,
 								action != null && action != RoomMemoriesView.Action.OBJECT ? rs.getString("revives") : null, rs.getBoolean("objected"));
@@ -904,7 +904,7 @@ public class ThreadMemoryService implements KnowledgeReverter {
 					+ " from knw_mem m join wrk_node n on n.id = m.wrk_node_id where m.tnn_id = ? and m.thr_id = ? and m.user_id = ?"
 					+ " and (m.status in ('CANDIDATE', 'REJECTED', 'EXPIRED') or (m.status = 'CONFIRMED' and m.apv_user_id <> m.user_id)"
 					+ " or (m.fact is null and m.apv_at is null)) order by m.created_at desc, m.id limit " + REQUESTS,
-					(rs, row) -> new RoomMemoriesView.Request(rs.getObject("id", UUID.class), ((String[]) rs.getArray("agn").getArray())[0],
+					(rs, row) -> new RoomMemoriesView.Request(rs.getObject("id", UUID.class), KnowledgeDocumentService.agents(rs),
 							rs.getString("node_name"), rs.getString("fact"), rs.getBoolean("overdue") ? "EXPIRED" : rs.getString("status"),
 							rs.getString("rsn"), day(instant(rs, "created_at")),
 							rs.getString("status").equals("CANDIDATE") ? day(instant(rs, "exp_at")) : null),
@@ -974,7 +974,7 @@ public class ThreadMemoryService implements KnowledgeReverter {
 					(rs, row) -> {
 						Instant from = rs.getObject("vld_from", OffsetDateTime.class).toInstant();
 						return new Usable(rs.getObject("tnn_id", UUID.class), new MemoryRecall.Memory(rs.getObject("id", UUID.class),
-								rs.getString("fact"), ((String[]) rs.getArray("agn").getArray())[0], rs.getString("node_name"),
+								rs.getString("fact"), KnowledgeDocumentService.agents(rs), rs.getString("node_name"),
 								LocalDate.ofInstant(rs.getObject("created_at", OffsetDateTime.class).toInstant(), zone),
 								from.isAfter(now) ? LocalDate.ofInstant(from, zone) : null, 0, grade(rs)),
 								rs.getBoolean("indexed"), rs.getBoolean("overdue"));
@@ -1061,7 +1061,7 @@ public class ThreadMemoryService implements KnowledgeReverter {
 	}
 
 	private static MemoryView view(Memory memory, String nodeName, boolean mine) {
-		return new MemoryView(memory.id(), memory.agents().get(0), nodeName, memory.fact(), memory.status(),
+		return new MemoryView(memory.id(), memory.agents(), nodeName, memory.fact(), memory.status(),
 				memory.grade() == Grade.SECRET, mine && (memory.live() || memory.waiting()));
 	}
 
@@ -1189,7 +1189,7 @@ public class ThreadMemoryService implements KnowledgeReverter {
 
 	private static Memory memory(ResultSet rs, int row) throws SQLException {
 		return new Memory(rs.getObject("id", UUID.class), rs.getObject("tnn_id", UUID.class), rs.getObject("wrk_node_id", UUID.class),
-				List.of((String[]) rs.getArray("agn").getArray()), rs.getString("fact"), rs.getString("salt"), rs.getString("status"),
+				KnowledgeDocumentService.agents(rs), rs.getString("fact"), rs.getString("salt"), rs.getString("status"),
 				rs.getObject("thr_id", UUID.class), rs.getObject("user_id", UUID.class), rs.getObject("created_at", OffsetDateTime.class).toInstant(),
 				rs.getObject("vld_from", OffsetDateTime.class).toInstant(), rs.getObject("prv_id", UUID.class), rs.getBoolean("edt"),
 				grade(rs), rs.getBoolean("live"), rs.getBoolean("waiting"));

@@ -91,7 +91,7 @@ export function AuditRecheck(scope: AuditScope) {
             ? [
                 targetLabel(item),
                 item.nodeId && nodeLabel(options.nodes, item.nodeId),
-                markName(memory.agent),
+                memory.agents.map(markName).join(' · '),
                 `${timeOf(memory.savedAt)} 저장`,
               ]
                 .filter(Boolean)

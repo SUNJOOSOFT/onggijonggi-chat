@@ -31,6 +31,7 @@ const citationSchema = z.object({
   node: z.string().nullable().optional(),
   version: z.number().nullable().optional(),
   agent: z.string().nullable().optional(),
+  agents: z.array(z.string()).nullable().optional(),
   savedOn: z.string().nullable().optional(),
 });
 
@@ -79,6 +80,7 @@ const chatAnswerFrameSchema = z.object({
       z.object({
         id: z.string(),
         agent: z.string(),
+        agents: z.array(z.string()).optional(),
         nodeName: z.string(),
         fact: z.string(),
         status: z.string(),

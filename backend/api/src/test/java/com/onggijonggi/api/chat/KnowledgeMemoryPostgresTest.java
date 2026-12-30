@@ -928,8 +928,8 @@ class KnowledgeMemoryPostgresTest {
 		assertThat(reads.history(tenantKey, memory).events()).isNotEmpty().noneMatch(event -> event.toString().contains(room.toString()));
 		for (UUID each : List.of(memory, successor(memory)))
 			assertThat(reads.history(tenantKey, each).events()).allSatisfy(event -> {
-				if (event.before() != null) assertThat(event.before().propertyNames()).isSubsetOf("status", "nodeId", "replaces", "withoutReplacing", "grade");
-				if (event.after() != null) assertThat(event.after().propertyNames()).isSubsetOf("status", "nodeId", "replaces", "withoutReplacing", "grade");
+				if (event.before() != null) assertThat(event.before().propertyNames()).isSubsetOf("status", "nodeId", "replaces", "withoutReplacing", "grade", "agents");
+				if (event.after() != null) assertThat(event.after().propertyNames()).isSubsetOf("status", "nodeId", "replaces", "withoutReplacing", "grade", "agents");
 			});
 		assertThat(reads.history(tenantKey, successor(memory)).events().get(0).after().get("replaces").asString()).isEqualTo(memory.toString());
 	}
@@ -1299,6 +1299,17 @@ class KnowledgeMemoryPostgresTest {
 		assertThat(history.events()).extracting(KnowledgeDocumentView.Event::action).containsExactly("REPLACED", "CREATED");
 	}
 
+	/** 여럿이 쓰는 기억이면 목록과 이력에 모두 보인다(#617). */
+	@Test void theAdminListAndHistoryCarryEveryExpert() {
+		UUID old = save(manager, OLD);
+		sharedBy(old, "fin", "law");
+		UUID next = replacing(manager, NEW, old);
+
+		assertThat(reads.ended(tenantKey, null)).singleElement().satisfies(item -> assertThat(item.agents()).containsExactly("fin", "law"));
+		assertThat(reads.history(tenantKey, next).lineage()).first().satisfies(version -> assertThat(version.agents()).containsExactly("fin", "law"));
+		assertThat(reads.history(tenantKey, next).events()).singleElement().satisfies(event -> assertThat(event.after().has("agents")).isTrue());
+	}
+
 	// ------------------------------------------------------------------ 겹친 요청
 
 	@Test void approvalAndRejectionAtOnceLetOneWin() throws Exception {
@@ -1527,6 +1538,10 @@ class KnowledgeMemoryPostgresTest {
 	private UUID indexed(UUID memory) {
 		jdbc.update("update knw_mem set idx_status = 'DONE', emb_mdl = 'model' where id = ?", memory);
 		return memory;
+	}
+
+	private void sharedBy(UUID memory, String... agents) {
+		jdbc.update("update knw_mem set agn = ? where id = ?", agents, memory);
 	}
 
 	private static ChunkSearcher.Hit hit(String content) {

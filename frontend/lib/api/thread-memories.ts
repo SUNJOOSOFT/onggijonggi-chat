@@ -7,6 +7,7 @@
 import { bffUrl } from './config';
 import { friendlyMessageForCode, parseErrorEnvelope } from './errors';
 import { authFetch } from './http';
+import type { KnowledgeMark } from './knowledge';
 
 /** 기억이 나온 방. 볼 수 없는 방이면 제목과 id가 오지 않는다. */
 export interface MemorySource {
@@ -51,7 +52,7 @@ export interface RoomMemory {
   id: string;
   /** 바꿀 때 보고 있던 조직으로 다시 보낸다. */
   nodeId: string;
-  agent: string;
+  agents: KnowledgeMark[];
   nodeName: string;
   fact: string;
   savedOn: string;
@@ -75,7 +76,7 @@ export interface RoomMemory {
 /** 내가 이 방에서 저장을 요청한 기억. fact가 null이면 완전히 삭제된 것이다. */
 export interface MemoryRequest {
   id: string;
-  agent: string;
+  agents: KnowledgeMark[];
   nodeName: string;
   fact: string | null;
   status: string;

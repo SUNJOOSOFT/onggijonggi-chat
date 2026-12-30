@@ -136,7 +136,7 @@ public class KnowledgeAuditService {
 			    where tnn_id = :tenant and trg_id = live.id and trg_kind = live.kind and evt_kind not in ('REVIEWED', 'ROLE_CHANGED', 'OBJECTED', 'OBJECTION_ACCEPTED', 'OBJECTION_REJECTED')
 			    order by act_user_id is null, case when act_user_id is null then seq else -seq end limit 1) base
 			)
-			select checked.*, count(*) over () as total, m.agn[1] as agent, m.created_at as saved_at,
+			select checked.*, count(*) over () as total, m.agn as agents, m.created_at as saved_at,
 			       (select count(*) from knw_mem_use u where u.mem_id = m.id) as uses
 			from checked left join knw_mem m on m.id = checked.id and checked.kind = 'MEMORY'
 			where checked_at < :due
@@ -418,7 +418,7 @@ public class KnowledgeAuditService {
 				.addValue("actor", actor.userId()).addValue("manages", manages),
 				(rs, row) -> new Due(rs.getLong("total"), rs.getLong("seq"), rs.getString("kind"), rs.getString("title"),
 						rs.getObject("node", UUID.class), rs.getTimestamp("checked_at").toInstant(), rs.getObject("act_user_id", UUID.class),
-						rs.getString("src_kind"), rs.getString("agent") == null ? null : new KnowledgeAuditView.Memory(rs.getString("agent"),
+						rs.getString("src_kind"), rs.getArray("agents") == null ? null : new KnowledgeAuditView.Memory(List.of((String[]) rs.getArray("agents").getArray()),
 								rs.getTimestamp("saved_at").toInstant(), rs.getInt("uses")))))
 				.flatMap(due -> names.ofUsers(due.stream().map(Due::changedBy).filter(Objects::nonNull).toList())
 						.map(known -> new KnowledgeAuditView.Recheck(due.isEmpty() ? 0 : due.get(0).total(), due.stream()

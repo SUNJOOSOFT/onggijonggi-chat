@@ -38,7 +38,7 @@ import {
   replaceMemory,
 } from '@/lib/api/knowledge-memories';
 import { withoutDisguising } from '@/lib/chat/visible-text';
-import { markLabel, timeOf } from '@/lib/knowledge/documents';
+import { markLabels, timeOf } from '@/lib/knowledge/documents';
 import { MoveDialog } from './knowledge-document-dialogs';
 import {
   MemoryDetails,
@@ -368,7 +368,7 @@ function useMemoryList<T>({
               title,
               nodeId: memory.nodeId,
               place: nodes.length === 0 ? memory.nodeName : undefined,
-              agents: [memory.agent],
+              agents: memory.agents,
             }}
             onMove={(nodeId) =>
               submit(
@@ -748,7 +748,7 @@ function MemoryItem({
       </div>
       <p className="text-xs text-muted-foreground">
         {[
-          markLabel(memory.agent),
+          markLabels(memory.agents),
           memory.nodeActive
             ? memory.nodeName
             : `${memory.nodeName}(비활성 조직)`,

@@ -136,7 +136,7 @@ afterEach(() => {
 describe('CollabRoom — 저장한 기억(이슈 #541)', () => {
   it('상태마다 정해진 문구를 보이고, 서버가 허용한 것에만 취소를 단다', () => {
     open([
-      memory(),
+      memory({ agents: ['fin', 'law'] }),
       memory({ id: 'mem-2', agent: 'common', cancellable: false }),
       memory({ id: 'mem-3', status: 'CANDIDATE', cancellable: false }),
       memory({ id: 'mem-4', status: 'CANCELLED', cancellable: false }),
@@ -151,7 +151,7 @@ describe('CollabRoom — 저장한 기억(이슈 #541)', () => {
 
     const items = [...line().children].map((item) => item.textContent);
     expect(items).toEqual([
-      "📝 FIN 기억 · 재무팀 범위로 저장했어요: '품의 기준은 500만 원이다'취소",
+      "📝 FIN · LAW 기억 · 재무팀 범위로 저장했어요: '품의 기준은 500만 원이다'취소",
       "📝 공통 기억 · 재무팀 범위로 저장했어요: '품의 기준은 500만 원이다'",
       "관리자 확인이 필요해요. 요청을 남겼어요: '품의 기준은 500만 원이다'",
       "취소한 기억이에요: '품의 기준은 500만 원이다'",
