@@ -14,6 +14,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.function.BiPredicate;
 import java.util.function.Function;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
@@ -79,7 +80,10 @@ final class MeetingLines {
 	private static final Pattern IGNORED = Pattern.compile(
 			"(?<=\\p{N}),(?=\\p{N})|(?<!\\p{N})[\\s\\p{Z}\\p{P}&&[^%]]+|[\\s\\p{Z}\\p{P}&&[^%]]+(?!\\p{N})");
 
-	private static final Pattern NUMBER = Pattern.compile("\\p{N}+(?:[.,]\\p{N}+)*");
+	/** 수를 이어 쓰는 단위. "1만 5천", "1년 6개월"처럼 앞뒤의 수와 한 값이 된다. */
+	private static final String NUMBER_UNITS = "십백천만억조년월주일시간분";
+
+	private static final Pattern NUMBER = Pattern.compile("\\p{N}+(?:[.,]\\p{N}+)*[십백천만억조]*\\s?(?:개월|시간|분기|[\\p{L}\\p{S}%])?");
 
 	private MeetingLines() {
 	}
@@ -101,8 +105,9 @@ final class MeetingLines {
 		List<Compared> compared = new ArrayList<>();
 		for (DraftLine line : draft) {
 			SavedLine past = pairs.get(line);
-			if (past != null && same(line, past, covered)) {
-				compared.add(new Compared(line, past, changed(line.line(), past.line()), null, null));
+			if (past != null && same(line, past, covered, standing)) {
+				// 이 회의보다 뒤에 고쳐 말한 줄에는 옛 글을 권하지 않는다.
+				compared.add(new Compared(line, past, !past.at().isAfter(until) && changed(line.line(), past.line()), null, null));
 				continue;
 			}
 			if (past == null) past = across.get(line);
@@ -111,7 +116,7 @@ final class MeetingLines {
 			SavedLine last = past == null ? null : lastOf(past, saved, standing);
 			// 모델이 댄 줄은 사람이 닫았으면 잇지 않는다.
 			if (last != null && (last.at().isAfter(until) || named && !standing.get(last.id()).current())) last = null;
-			if (last != null && repeats(line.line(), last.line())) {
+			if (last != null && standing.get(last.id()).current() && repeats(line.line(), last.line())) {
 				compared.add(new Compared(line, last, false, null, null));
 			} else if (last != null) {
 				compared.add(new Compared(line, null, false, new Link(last, relation(last.kind(), line.line().kind()), overlap(last.messages(), line.messages())),
@@ -153,43 +158,67 @@ final class MeetingLines {
 		return pairs;
 	}
 
-	/** 종류가 같은 짝이 이미 남긴 것인가. 새 대화가 섞였으면 할 일이거나 같은 말일 때만 그렇고, 나머지는 지난 줄에 이어지는 새 줄이다. */
-	private static boolean same(DraftLine line, SavedLine past, SeqSpans covered) {
+	/** 종류가 같은 짝이 이미 남긴 것인가. 새 대화가 섞였으면 할 일이거나 지금 쓰이는 줄과 같은 말일 때만 그렇고, 나머지는 지난 줄에 이어지는 새 줄이다. */
+	private static boolean same(DraftLine line, SavedLine past, SeqSpans covered, Map<UUID, Standing> standing) {
 		if (line.messages().stream().allMatch(covered::contains) || line.line().kind() == Kind.TODO) return true;
-		return words(line.line().text()).equals(words(past.line().text()))
+		return standing.get(past.id()).current() && words(line.line().text()).equals(words(past.line().text()))
 				&& (line.line().kind() != Kind.DECIDED || Objects.equals(line.line().since(), past.line().since()));
 	}
 
-	/** 지난 결정을 바꾸지 않고 그대로 다시 말했는가. */
+	/** 지난 결정을 바꾸지 않고 그대로 다시 말했는가. 일부만 같은 글은 값이나 뜻이 다를 수 있어 바뀐 것으로 둔다. */
 	private static boolean repeats(Text line, Text past) {
-		if (line.kind() != Kind.DECIDED || past.kind() != Kind.DECIDED || line.since() != null && !line.since().equals(past.since())) return false;
-		return within(words(line.text()), words(past.text()));
+		return line.kind() == Kind.DECIDED && past.kind() == Kind.DECIDED && (line.since() == null || line.since().equals(past.since()))
+				&& words(line.text()).equals(words(past.text()));
 	}
 
-	/** 글 안에 그대로 들어 있는가. 숫자의 일부만 같은 것은 다른 값이다. */
-	private static boolean within(String part, String whole) {
-		return !part.isEmpty() && Pattern.compile((Character.isDigit(part.charAt(0)) ? "(?<![\\p{N}\\p{P}\\p{S}])" : "") + Pattern.quote(part)
-				+ (Character.isDigit(part.charAt(part.length() - 1)) ? "(?![\\p{N}\\p{P}\\p{S}])" : "")).matcher(whole).find();
+	/** 고르지 않은 안이 정한 글에 들어 있는가. "1만 5천 원" 안의 "5천 원"이나 "비공개" 안의 "공개"처럼 수나 낱말의 일부인 것은 아니다. */
+	private static boolean within(String option, String text) {
+		String part = words(option);
+		if (part.isEmpty()) return false;
+		StringBuilder whole = new StringBuilder();
+		Set<Integer> starts = new HashSet<>(Set.of(0));
+		Matcher gap = IGNORED.matcher(text);
+		int from = 0;
+		while (gap.find()) {
+			whole.append(text, from, gap.start());
+			starts.add(whole.length());
+			from = gap.end();
+		}
+		whole.append(text, from, text.length());
+
+		boolean number = Character.isDigit(part.charAt(0));
+		String last = part.substring(part.length() - 1);
+		Matcher found = Pattern.compile((number ? "(?<![\\p{N}\\p{P}\\p{S}" + NUMBER_UNITS + "])" : "") + Pattern.quote(part)
+				+ (Character.isDigit(last.charAt(0)) ? "(?![\\p{N}\\p{P}\\p{S}" + NUMBER_UNITS + "])" : NUMBER_UNITS.contains(last) ? "(?!\\p{N})" : ""))
+				.matcher(whole);
+		for (int at = 0; found.find(at); at = found.start() + 1) {
+			if (number || starts.contains(found.start())) return true;
+		}
+		return false;
 	}
 
 	/**
-	 * 같은 초안의 뒤 조각에서 다시 적은 줄에, 앞 조각에서만 나온 것을 물려준다. 까닭과 시작일은 숫자가 바뀌지 않았을 때만 맞는 것으로 본다.
+	 * 같은 초안의 뒤 조각에서 다시 적은 줄에, 앞 조각에서만 나온 것을 물려준다. 까닭과 시작일은 앞 글에 수가 있으면 두 글의 수가 단위까지 같을 때만
+	 * 맞는 것으로 본다.
 	 */
 	static Text inherited(Text line, Text past, int maxRejected) {
-		String words = words(line.text());
 		Map<String, Rejected> rejected = new LinkedHashMap<>();
 		line.rejected().forEach(each -> rejected.putIfAbsent(words(each.text()), each));
 		// 앞에서 고르지 않았다가 뒤에 고른 안은 뺀다.
-		past.rejected().stream().filter(each -> !within(words(each.text()), words)).forEach(each -> rejected.putIfAbsent(words(each.text()), each));
-		boolean same = numbers(line.text()).containsAll(numbers(past.text()));
+		past.rejected().stream().filter(each -> !within(each.text(), line.text())).forEach(each -> rejected.putIfAbsent(words(each.text()), each));
+		Set<String> values = numbers(past.text());
+		boolean same = values.isEmpty() || values.equals(numbers(line.text()));
+		// 날짜로 읽지 못한 시작일은 글 뒤에 붙어 있다.
+		boolean since = line.since() == null && same && line.kind() == Kind.DECIDED && !line.text().contains(MeetingDraftPrompt.SINCE_SAID);
 		return new Text(line.topic(), line.kind(), line.text(), line.reason() == null && same ? past.reason() : line.reason(),
-				rejected.values().stream().limit(maxRejected).toList(),
-				line.since() == null && same && line.kind() == Kind.DECIDED ? past.since() : line.since(), line.owner(), line.due(),
+				rejected.values().stream().limit(maxRejected).toList(), since ? past.since() : line.since(), line.owner(), line.due(),
 				line.agents() == null || line.agents().isEmpty() ? past.agents() : line.agents());
 	}
 
+	/** 글에 나온 수. 단위까지 적는다 — 3개월과 3년, 5만 원과 5천 원은 다른 값이다. 뒤에 붙인 시작일은 값이 아니라 뺀다. */
 	private static Set<String> numbers(String text) {
-		return NUMBER.matcher(text).results().map(found -> found.group().replace(",", "")).collect(Collectors.toSet());
+		int said = text.indexOf(MeetingDraftPrompt.SINCE_SAID);
+		return NUMBER.matcher(said < 0 ? text : text.substring(0, said)).results().map(found -> found.group().replaceAll("[,\\s]", "")).collect(Collectors.toSet());
 	}
 
 	private static boolean changed(Text line, Text past) {

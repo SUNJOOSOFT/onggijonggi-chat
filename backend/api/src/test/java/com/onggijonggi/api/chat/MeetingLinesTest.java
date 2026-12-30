@@ -169,24 +169,48 @@ class MeetingLinesTest {
 	/** 지난 결정을 그대로 다시 말했으면 바뀐 것이 아니다. */
 	@Test void aDecisionSaidAgainIsAlreadySaved() {
 		SavedLine past = saved(decidedFrom("광고는 유튜브로 한다", "2027-01-01"), 20);
-		for (Text again : List.of(decidedFrom("광고는 유튜브로 한다.", null), decidedFrom("유튜브로 한다", null), decidedFrom("유튜브로 한다", "2027-01-01"))) {
+		for (Text again : List.of(decidedFrom("광고는 유튜브로 한다.", null), decidedFrom("광고는 유튜브로 한다", "2027-01-01"))) {
 			Compared same = only(compare(FIRST, List.of(past), before(draft("d1", again, 40), past)));
 			assertThat(same.saved()).as(again.text()).isEqualTo(past);
 			assertThat(same.changed()).isFalse();
 			assertThat(same.previous()).isNull();
 		}
-		for (Text other : List.of(decidedFrom("유튜브로 한다", "2027-03-01"), decidedFrom("광고는 유튜브로 하고 예산은 300만 원으로 한다", null), decidedFrom("인스타로 한다", null)))
+		for (Text other : List.of(decidedFrom("광고는 유튜브로 한다", "2027-03-01"), decidedFrom("유튜브로 한다", null), decidedFrom("광고는 유튜브로 하고 예산은 300만 원으로 한다", null), decidedFrom("인스타로 한다", null)))
 			linked(only(compare(FIRST, List.of(past), before(draft("d1", other, 40), past))), past, CHANGED, false);
-		linked(only(compare(FIRST, List.of(past), before(draft("d1", OPEN, "유튜브로 한다", 40), past))), past, REOPENED, false);
+		linked(only(compare(FIRST, List.of(past), before(draft("d1", OPEN, "광고는 유튜브로 한다", 40), past))), past, REOPENED, false);
 		SavedLine open = saved(OPEN, "유튜브로 한다", 20);
 		linked(only(compare(FIRST, List.of(open), before(draft("d1", DECIDED, "유튜브로 한다", 40), open))), open, SETTLED, false);
 	}
 
-	@Test void partOfANumberIsAnotherValue() {
-		for (String[] pair : new String[][] { { "13,000만 원", "3,000만 원" }, { "2.5%로 한다", "5%로 한다" }, { "3~5년 치", "5년 치" }, { "제출은 1.5", "제출은 1" } }) {
+	/** 지난 글의 일부만 말한 것은 값이나 뜻을 바꾼 것일 수 있다. */
+	@Test void partOfAnEarlierDecisionIsAnotherDecision() {
+		for (String[] pair : new String[][] { { "1만 5천 원", "5천 원" }, { "1년 6개월", "6개월" }, { "비공개로 한다", "공개로 한다" }, { "13,000만 원", "3,000만 원" } }) {
 			SavedLine past = saved(DECIDED, pair[0], 20);
 			linked(only(compare(FIRST, List.of(past), before(draft("d1", DECIDED, pair[1], 40), past))), past, CHANGED, false);
 		}
+	}
+
+	/** 닫은 결정을 다시 정했으면 새로 남길 것이다. 이미 남긴 대화를 다시 읽은 것뿐이면 그대로 접는다. */
+	@Test void decidingAClosedLineAgainIsNew() {
+		SavedLine past = closed(saved(DECIDED, "재택은 주 2회", 20, 21));
+		linked(only(compare(FIRST, List.of(past), draft("d1", DECIDED, "재택은 주 2회", 20, 21, 40))), past, CHANGED, true);
+		linked(only(compare(FIRST, List.of(past), draft("d1", decidedFrom("재택은 주 2회", "2027-01-01"), 20, 21, 40))), past, CHANGED, true);
+		assertThat(only(compare(FIRST, List.of(past), draft("d1", DECIDED, "재택은 주 2회", 20, 21))).saved()).isEqualTo(past);
+		SavedLine used = saved(decidedFrom("재택은 주 2회", "2027-01-01"), 20, 21);
+		SavedLine again = closed(used);
+		assertThat(only(compare(FIRST, List.of(used), draft("d1", DECIDED, "재택은 주 2회", 20, 21, 40))).saved()).isEqualTo(used);
+		linked(only(compare(FIRST, List.of(again), draft("d1", DECIDED, "재택은 주 2회", 20, 21, 40))), again, CHANGED, true);
+	}
+
+	/** 오후 회의에서 바꾼 줄에, 나중에 남기는 오전 회의의 옛 값을 새 글로 권하지 않는다. */
+	@Test void anOlderMeetingDoesNotOfferItsOldWords() {
+		SavedLine afternoon = new SavedLine(UUID.randomUUID(), UUID.randomUUID(), text(DECIDED, "3,000만 원"), seqs(20, 21, 40), Instant.EPOCH.plusSeconds(40), null, null,
+				null, false);
+		DraftLine morning = draft("d1", DECIDED, "2,000만 원", 20, 21);
+		Compared late = only(MeetingLines.compare(List.of(morning), List.of(afternoon), SeqSpans.of(1, 60), Instant.EPOCH.plusSeconds(23)));
+		assertThat(late.saved()).isEqualTo(afternoon);
+		assertThat(late.changed()).isFalse();
+		assertThat(only(MeetingLines.compare(List.of(morning), List.of(afternoon), SeqSpans.of(1, 60), Instant.EPOCH.plusSeconds(40))).changed()).isTrue();
 	}
 
 	// ------------------------------------------------------------------ 앞 조각에서 물려받는 것
@@ -211,6 +235,41 @@ class MeetingLinesTest {
 				List.of(new Rejected("00만 원", "숫자의 일부")), null,
 				null, null, List.of("fin")));
 		assertThat(MeetingLines.inherited(text(DECIDED, "2000만 원부터 승인"), past, 10).reason()).isEqualTo("건수가 적다");
+	}
+
+	/** 고르지 않은 안이 정한 글의 일부와 글자만 같은 것은 고른 것이 아니다. */
+	@Test void anOptionIsChosenOnlyWhenTheWholeValueIsThere() {
+		for (String[] kept : new String[][] { { "1만 5천 원으로 한다", "5천 원" }, { "1년 6개월로 한다", "6개월" }, { "1년 6개월로 한다", "1년" }, { "비공개로 한다", "공개" },
+				{ "13,000만 원", "3,000만 원" }, { "2.5%로 한다", "5%" }, { "3~5년 치", "5년 치" }, { "안 1.5", "안 1" } })
+			assertThat(rejectedAfter(kept[0], kept[1])).as(String.join(" / ", kept)).isEqualTo(1);
+		for (String[] chosen : new String[][] { { "수수료는 5천 원으로 한다", "5천원" }, { "기간은 1년 6개월", "1년 6개월" }, { "문서는 공개로 한다", "공개" }, { "비공개가 아니라 공개로", "공개" },
+				{ "(B사)로 한다", "B사" }, { "한도 3,000만 원", "3000만 원" } })
+			assertThat(rejectedAfter(chosen[0], chosen[1])).as(String.join(" / ", chosen)).isZero();
+	}
+
+	private static int rejectedAfter(String text, String option) {
+		Text past = new Text("안건", OPEN, "갈림", null, List.of(new Rejected(option, null)), null, null, null, List.of());
+		return MeetingLines.inherited(text(DECIDED, text), past, 10).rejected().size();
+	}
+
+	/** 앞 글에 수가 있으면 단위까지 모두 같아야 같은 결정이다. */
+	@Test void aReasonIsKeptOnlyWithTheSameValues() {
+		for (String[] changed : new String[][] { { "300만 원", "300만 원에서 500만 원으로 올린다" }, { "3개월", "3년" }, { "3개", "3개월" }, { "5만 원", "5천 원" }, { "2,000만 원과 3명", "2,000만 원" } })
+			assertThat(MeetingLines.inherited(text(DECIDED, changed[1]), reasoned(changed[0]), 10)).as(String.join(" / ", changed))
+					.extracting(Text::reason, Text::since).containsExactly(null, null);
+		for (String[] same : new String[][] { { "2,000만 원부터", "승인은 2000만원으로 한다" }, { "1만 5천 원", "수수료 1만 5천 원으로" }, { "3 개월", "3개월 동안" }, { "A사로 한다", "A사로 하고 1월에 계약" } })
+			assertThat(MeetingLines.inherited(text(DECIDED, same[1]), reasoned(same[0]), 10)).as(String.join(" / ", same))
+					.extracting(Text::reason, Text::since).containsExactly("까닭", LocalDate.of(2027, 1, 1));
+	}
+
+	/** 새로 말한 시작일을 날짜로 읽지 못했으면 옛 시작일을 붙이지 않는다. 까닭은 값이 같으면 그대로다. */
+	@Test void anUnreadableNewStartDoesNotKeepTheOldOne() {
+		assertThat(MeetingLines.inherited(text(DECIDED, "한도는 300만 원 (언제부터: 내년 3월)"), reasoned("한도는 300만 원"), 10)).extracting(Text::reason, Text::since)
+				.containsExactly("까닭", null);
+	}
+
+	private static Text reasoned(String text) {
+		return new Text("안건", DECIDED, text, "까닭", List.of(), LocalDate.of(2027, 1, 1), null, null, List.of());
 	}
 
 	/** 지난 줄을 이미 대신한 줄이 있으면 그 줄에 잇는다. 그러지 않으면 둘이 함께 지금 것이 된다. */

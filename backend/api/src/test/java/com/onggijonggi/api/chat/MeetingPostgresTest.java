@@ -841,7 +841,8 @@ class MeetingPostgresTest {
 		answers(topics("ERP", decided("A사로 한다", "", 3)), "{\"topics\":[{\"name\":\"ERP\",\"rejected\":[{\"text\":\"B사\",\"messages\":[30]}]}]}",
 				topics("ERP", decided("지어낸 줄", "", 9_999)));
 		drafter.draft(id);
-		assertThat(service.get(room, id, member)).extracting(MeetingView::status, view -> view.draft().size()).containsExactly("DRAFTED", 1);
+		assertThat(service.get(room, id, member)).extracting(MeetingView::status, view -> view.draft().stream().map(line -> line.line().text()).toList())
+				.containsExactly("DRAFTED", List.of("A사로 한다", "B사"));
 
 		UUID nothing = start(member, minutes(1, 70)).id();
 		answers(topics("ERP", decided("지어낸 줄", "", 9_999)), "{\"topics\":[]}");
