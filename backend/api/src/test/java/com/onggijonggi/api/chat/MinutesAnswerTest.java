@@ -37,8 +37,10 @@ class MinutesAnswerTest {
 		assertThat(MinutesAnswer.of("논의한 것 요약해줘", answer, Set.of())).isTrue();
 		assertThat(MinutesAnswer.of("회의 내용 기록으로 남겨줘", answer, Set.of())).isTrue();
 		assertThat(MinutesAnswer.of("오늘 회의한 거 문서로 만들어줘", answer, Set.of())).isTrue();
+		assertThat(MinutesAnswer.of("지금까지 뭐가 정해졌어?", answer, Set.of())).isTrue();
+		assertThat(MinutesAnswer.of("오늘 이야기 정리해서 올려줘", "김민수 과장님, 요청하신 오늘(12/30) 논의 내용을 정리해 드립니다.\n\n" + answer, Set.of())).as("인사 한 줄").isTrue();
 		assertThat(MinutesAnswer.of("누가 있었지?", answer, Set.of())).as("대화를 남겨 달라는 부탁이 아님").isFalse();
-		assertThat(MinutesAnswer.of("지금까지 내용 정리해줘", "예산은 3억으로 정했습니다. ".repeat(5) + answer, Set.of())).as("뒤에 나옴").isFalse();
+		assertThat(MinutesAnswer.of("지금까지 내용 정리해줘", "예산은 3억으로 정했습니다. ".repeat(6) + answer, Set.of())).as("뒤에 나옴").isFalse();
 	}
 
 	@Test
