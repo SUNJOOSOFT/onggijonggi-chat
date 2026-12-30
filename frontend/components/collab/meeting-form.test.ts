@@ -31,6 +31,7 @@ import {
   savedLine,
   savedMeeting,
   savedRef,
+  words,
 } from './meeting-test-data';
 
 /** id가 같은 줄을 고친다. */
@@ -404,7 +405,75 @@ describe('남이 남긴 기록과 내가 쓰던 글', () => {
     ).toEqual([]);
   });
 
-  it('쓰던 글의 모든 칸을 그 줄에 넣고 전문가와 id는 지금 줄의 것을 둔다', () => {
+  it('잇지 않기가 남지 않았거나 바꾸기를 함께 보냈으면 남은 것으로 보지 않는다', () => {
+    const previous = {
+      ...savedRef(),
+      relation: 'CHANGED' as const,
+      overlap: false,
+    };
+    const linked = savedMeeting([savedLine('l1', { previous })]);
+    const cut = edit(savedForm(linked), 'l1', { linked: false });
+    const sent = saveOf(linked, cut);
+    // 다른 사람이 안건을 닫기만 해도 version은 하나 늘고 글은 같다.
+    expect(isSaved(sent, { ...linked, version: 3 })).toBe(false);
+    const saved = savedMeeting([savedLine('l1')], { version: 3 });
+    expect(isSaved(sent, saved)).toBe(true);
+
+    const draft = meeting({ draft: [draftLine('d1')] });
+    const both = {
+      ...saveOf(draft, drafted(draft)),
+      replacements: [{ key: 'd2', lineId: 'past-1', ...words() }],
+    };
+    expect(isSaved(both, savedMeeting([savedLine('l1')]))).toBe(false);
+  });
+
+  it('같은 글의 할 일이 둘이었는데 내 줄이 빠졌으면 다른 사람의 할 일에 덮지 않는다', () => {
+    const todo = { kind: 'TODO' as const, text: '견적 받기' };
+    const twins = meeting({
+      draft: [
+        draftLine('d1', { ...todo, owner: '이도윤' }),
+        draftLine('d2', { ...todo, owner: '박지훈' }),
+        draftLine('d3', { ...todo, owner: '박지훈', topic: 'ERP' }),
+      ],
+    });
+    const left = savedMeeting([
+      savedLine('l2', { ...todo, owner: '박지훈' }),
+      savedLine('l3', { ...todo, owner: '박지훈', topic: 'ERP' }),
+    ]);
+    const keptOf = (id: string) =>
+      keptLines(edit(drafted(twins), id, { due: '2027-01-08' }), left)[0];
+    expect(placeOf(keptOf('d1'), left)).toBeNull();
+    expect(placeOf(keptOf('d2'), left)).toBe('l2');
+    expect(placeOf(keptOf('d3'), left)).toBe('l3');
+  });
+
+  it('내가 고치지 않은 칸과 안건 이름은 남이 고친 것을 둔다', () => {
+    const mine = savedMeeting([savedLine('l1', { since: '2027-01-01' })]);
+    const theirs = savedMeeting(
+      [
+        savedLine('l1', {
+          topic: '바뀐 이름',
+          since: '2027-03-01',
+          reason: '남이 쓴 이유',
+        }),
+      ],
+      { version: 3 },
+    );
+    const form = edit(savedForm(mine), 'l1', { text: '오타를 고친 글' });
+    const [kept] = keptLines(form, theirs);
+    const next = placed(savedForm(theirs), theirs, kept);
+    expect(saveOf(theirs, next).lines).toMatchObject([
+      {
+        id: 'l1',
+        topic: '바뀐 이름',
+        text: '오타를 고친 글',
+        since: '2027-03-01',
+        reason: '남이 쓴 이유',
+      },
+    ]);
+  });
+
+  it('내가 고친 칸을 그 줄에 넣고 전문가와 id는 지금 줄의 것을 둔다', () => {
     const form = edit(drafted(before), 'd2', {
       reason: '내 이유',
       since: '2027-03-01',

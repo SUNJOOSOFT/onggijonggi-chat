@@ -155,9 +155,10 @@ it('회의마다 안건과 남긴 사람, 줄의 상태를 보인다', async () 
     '이유: 작년과 같게',
     '맡은 전문가: FIN · 12-30에 바뀜',
     '송년회',
-    '맡은 전문가: 맡을 전문가 없음 · 직접 씀',
+    '맡을 전문가 없음 · 직접 씀',
   ])
     expect(first).toContain(text);
+  expect(first).not.toContain('맡은 전문가: 맡을');
   // 이름을 모르면 날만 보인다.
   expect(second).toContain('12-29에 남김');
   expect(second).not.toContain('님이');
@@ -221,6 +222,48 @@ it('안건을 닫으면 줄을 모두 보내고 닫음만 바꾸며, 닫은 안�
   expect(sent()).toMatchObject({ version: 3, lines: [{}, { closed: false }] });
 });
 
+it('바꾸는 동안에는 다른 단추가 눌리지 않고, 누른 단추는 초점을 지킨다', async () => {
+  await open([
+    { ...mine, lines: [openLine, { ...openLine, id: 'l3', text: '장소' }] },
+  ]);
+  let answer: (response: Response) => void = () => undefined;
+  fetched.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
+  );
+  const first = button('안건 닫기: 날짜를 정한다');
+  await press(first);
+  screen.getByText('바꾸는 중…');
+  expect(focused()).toBe(first);
+  for (const name of [/^안건 닫기/, /^고치기/, /^지우기/])
+    for (const each of screen.getAllByRole('button', { name })) {
+      expect(each.getAttribute('aria-disabled')).toBe('true');
+      fireEvent.click(each);
+    }
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+  replies(list(closedMine));
+  await act(async () => answer(Response.json(closedMine)));
+  await screen.findByText(/^안건을 닫았어요/);
+  expect(calls('PUT')).toHaveLength(1);
+  expect(button(/^고치기/).getAttribute('aria-disabled')).toBe('false');
+});
+
+it.each([
+  ['연결이 끊기면', () => Promise.reject(new TypeError('Failed to fetch'))],
+  ['서버 오류면', () => Promise.resolve(Response.json({}, { status: 502 }))],
+])('%s 다시 하라고 하지 않고 지금 기록을 보게 한다', async (_name, lost) => {
+  await open([mine]);
+  fetched.mockImplementationOnce(lost);
+  replies(list(closedMine));
+  await press(button('안건 닫기: 날짜를 정한다'));
+  expect(screen.getByRole('alert').textContent).toBe(
+    '응답을 받지 못했어요. 지금 기록을 확인해 주세요.',
+  );
+  button('다시 열기: 날짜를 정한다');
+});
+
 it('그사이 바뀌어 닫지 못하면 알리고 지금 기록을 다시 읽어 보인다', async () => {
   await open([mine]);
   replies(
@@ -281,6 +324,32 @@ it('지울 수 있는 기록에만 지우기를 두고, 지우면 그 기록으�
   expect(screen.getByText('답변: 없음')).toBeTruthy();
 });
 
+it.each([
+  ['CHANGED', true],
+  ['REOPENED', false],
+] as const)(
+  '지난 안건과의 관계가 %s인 줄이 있으면 지난 안건이 다시 쓰일 수 있다고 알린다: %s',
+  async (relation, warned) => {
+    const previous = {
+      lineId: 'past-1',
+      date: '2026-12-22',
+      topic: '승인 기준',
+      kind: 'DECIDED' as const,
+      relation,
+      overlap: false,
+    };
+    await open([{ ...mine, lines: [savedLine('l1', { previous })] }]);
+    await press(button(/^지우기/));
+    expect(
+      screen
+        .getByRole('alertdialog')
+        .textContent?.includes(
+          '이 기록이 바꾼 지난 안건은 다시 쓰일 수 있어요.',
+        ),
+    ).toBe(warned);
+  },
+);
+
 it('지우려는 사이 남이 먼저 지웠으면 창을 닫고 알린다', async () => {
   await open([mine]);
   await press(button(/^지우기/));
@@ -313,10 +382,34 @@ it('답변에서 열면 그 기록으로 가고, 닫으면 그 버튼으로 돌�
   expect(screen.queryByRole('dialog')).toBeNull();
 });
 
-it('찾는 기록이 목록에 없으면 알리고 답변의 표시는 지우지 않는다', async () => {
+it('찾는 기록이 목록에 없으면 알리고, 창을 열어 줄을 더할 수 있다', async () => {
   await open([], { from: '답변: 남김' });
   screen.getByText('이 회의 기록에는 따로 남은 줄이 없어요.');
   screen.getByText('답변: 남김');
+  replies(Response.json(savedMeeting([])), list());
+  await press(button('이 회의 기록 고치기'));
+  fireEvent.click(await screen.findByRole('button', { name: '안건 더하기' }));
+  fireEvent.change(screen.getByLabelText('안건 이름'), {
+    target: { value: '송년회' },
+  });
+  fireEvent.change(screen.getByLabelText('내용'), {
+    target: { value: '금요일에 한다' },
+  });
+  fireEvent.click(screen.getByLabelText('맡을 전문가 없음'));
+  const now = savedMeeting([savedLine('l1', { text: '금요일에 한다' })]);
+  replies(Response.json(now), list(now));
+  await press(button('고친 대로 남기기'));
+  await screen.findByText('금요일에 한다');
+  await waitFor(() => expect(focused()).toBe(cards()[0]));
+  expect(screen.queryByText(/따로 남은 줄이 없어요/)).toBeNull();
+});
+
+it('잠긴 방에서 찾는 기록이 목록에 없으면 알리기만 한다', async () => {
+  await open([], { from: '답변: 남김', writable: false });
+  screen.getByText('이 회의 기록에는 따로 남은 줄이 없어요.');
+  expect(
+    screen.queryByRole('button', { name: '이 회의 기록 고치기' }),
+  ).toBeNull();
 });
 
 it('목록에서 고치기를 열고 Esc를 누르면 창만 닫히고 목록은 남는다', async () => {

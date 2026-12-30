@@ -172,6 +172,22 @@ describe('초안을 고쳐 남긴다', () => {
     }
   });
 
+  it('날짜를 덜 채웠거나 연도가 두 자리면 보내지 않고 그 칸으로 간다', async () => {
+    await open(twoLines);
+    fireEvent.click(button('고치기: 하나'));
+    type('언제부터', '0027-01-01');
+    await save();
+    expect(calls('PUT')).toHaveLength(0);
+    expect(screen.getByRole('alert').textContent).toBe(
+      '날짜를 끝까지 적어 주세요.',
+    );
+    expect(document.activeElement).toBe(screen.getByLabelText('언제부터'));
+    type('언제부터', '2027-01-01');
+    replies(savedMeeting([savedLine('l1')]));
+    await save();
+    expect(sent().lines[0].since).toBe('2027-01-01');
+  });
+
   it('이유만 있는 안은 보내지 않고 그 칸을 알리고, 빈 안은 뺀다', async () => {
     await open(
       meeting({
@@ -267,6 +283,20 @@ describe('맡을 전문가', () => {
       ['law'],
     ]);
   });
+});
+
+it('이 줄만 따로 고르거나 안건을 따르게 해도 초점을 잃지 않는다', async () => {
+  await open(twoLines);
+  fireEvent.click(button('고치기: 하나'));
+  const own = button('이 줄만 따로 고르기');
+  own.focus();
+  fireEvent.click(own);
+  expect(document.activeElement).toBe(button('안건의 전문가 따르기'));
+  fireEvent.click(button('안건의 전문가 따르기'));
+  expect(document.activeElement).toBe(button('이 줄만 따로 고르기'));
+  expect(
+    screen.queryByRole('group', { name: '이 줄을 맡은 전문가' }),
+  ).toBeNull();
 });
 
 describe('지난 기록과의 이어짐', () => {
@@ -472,12 +502,35 @@ describe('초안을 기다린다', () => {
     ]);
   });
 
-  it('다시 만들기를 누르면 처음부터 기다린다', async () => {
+  it('기다리던 초안이 실패하면 소리 내어 알린다', async () => {
+    await openWaiting();
+    replies(meeting({ status: 'FAILED' }));
+    await step(3000);
+    expect(screen.getByRole('alert').textContent).toContain(
+      '초안을 만들지 못했어요',
+    );
+  });
+
+  it('다시 만들기를 누르면 처음부터 기다리고, 직접 쓴 글이 있으면 남아 있다고 알린다', async () => {
+    const mine = '직접 쓴 글은 그대로 있어요';
     await open(meeting({ status: 'FAILED' }));
     replies(waiting);
     await act(async () => fireEvent.click(button('다시 만들기')));
     expect(String(calls('POST')[1][0])).toMatch(/\/m1\/draft$/);
     expect(body()).toContain('회의를 정리하고 있어요');
+    expect(body()).not.toContain(mine);
+    cleanup();
+
+    await open(meeting({ status: 'FAILED' }));
+    fireEvent.click(button('안건 더하기'));
+    type('내용', '내가 쓴 줄');
+    vi.useFakeTimers();
+    replies(waiting);
+    await act(async () => fireEvent.click(button('다시 만들기')));
+    expect(body()).toContain(mine);
+    replies({ ...waiting, progress: { done: 1, total: 4 } });
+    await step(3000);
+    expect(body()).toContain(mine);
   });
 
   it('열지 못하면 까닭과 다시 조회를 보인다', async () => {
@@ -603,7 +656,11 @@ describe('그사이 남이 바꿨다', () => {
     );
     await save();
     expect(body()).toContain('김서연 대리 님이 먼저 남겼어요');
-    expect(body()).toContain('뺀 줄과 바꾼 전문가는 다시 골라 주세요');
+    expect(body()).toContain(
+      '뺀 줄, 바꾼 전문가, 잇지 않기는 다시 골라 주세요',
+    );
+    // 고르지 않은 것은 말하지 않는다.
+    expect(body()).not.toContain('바꾸기로 고른 안건은');
     expect(body()).toContain('남이 고친 둘');
     expect(onChanged).toHaveBeenLastCalledWith('a1', {
       id: 'm1',
@@ -614,7 +671,11 @@ describe('그사이 남이 바꿨다', () => {
 
     // 초안의 그 줄에 바꿔 넣고, 직접 쓴 것은 줄로 더한다.
     fireEvent.click(button('이 글로 바꾸기: 내가 고친 하나'));
+    expect(document.activeElement).toBe(
+      screen.getByDisplayValue('내가 고친 하나'),
+    );
     fireEvent.click(button('줄로 더하기: 직접 쓴 글'));
+    expect(document.activeElement).toBe(screen.getByDisplayValue('직접 쓴 글'));
     expect(screen.queryByRole('list', { name: '내가 쓰던 글' })).toBeNull();
     replies(savedMeeting([savedLine('l1')], { version: 3 }));
     await save('고친 대로 남기기');
@@ -625,6 +686,93 @@ describe('그사이 남이 바꿨다', () => {
       { topic: '점검', text: '직접 쓴 글', agents: [] },
     ]);
     expect(sent().lines[2]).not.toHaveProperty('id');
+  });
+
+  it('겹치면 알림으로 초점이 간다', async () => {
+    const saved = savedMeeting([savedLine('l1'), savedLine('l2')]);
+    await open(saved, { meetingId: 'm1' });
+    // 뺀 줄은 "내가 쓰던 글"에 남지 않아 알림이 아니면 알 길이 없다.
+    fireEvent.click(screen.getAllByRole('button', { name: /^빼기/ })[0]);
+    replies(conflict(), { ...saved, version: 3, updatedBy: '박지훈 과장' });
+    button('고친 대로 남기기').focus();
+    await save('고친 대로 남기기');
+    expect(document.activeElement?.textContent).toContain(
+      '그사이 박지훈 과장 님이 이 기록을 고쳤어요',
+    );
+  });
+
+  it('잇지 않기만 고른 사이 남이 안건을 닫으면 남긴 것으로 보지 않는다', async () => {
+    const saved = savedMeeting([
+      savedLine('l1', {
+        text: '하나',
+        previous: {
+          lineId: 'past-1',
+          date: '2026-12-22',
+          topic: '승인 기준',
+          kind: 'DECIDED',
+          relation: 'CHANGED',
+          overlap: false,
+        },
+      }),
+    ]);
+    await open(saved, { meetingId: 'm1' });
+    fireEvent.click(button('잇지 않기: 하나'));
+    replies(conflict(), { ...saved, version: 3, updatedBy: '박지훈 과장' });
+    await save('고친 대로 남기기');
+    expect(onClose).not.toHaveBeenCalled();
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(body()).toContain('박지훈 과장 님이 이 기록을 고쳤어요');
+  });
+
+  it('바꾸기를 골랐는데 남이 같은 초안을 남겼으면 성공으로 보지 않고 확인할 곳을 알린다', async () => {
+    await open(
+      meeting({
+        draft: [
+          draftLine('d1', { text: '하나' }),
+          draftLine('d2', {
+            match: 'SAME',
+            changed: true,
+            text: '새 글',
+            saved: savedRef({ text: '남긴 글귀' }),
+          }),
+        ],
+      }),
+    );
+    fireEvent.click(screen.getByLabelText(/^새로 정리한 글로 바꾸기/));
+    replies(conflict(), savedMeeting([savedLine('l1', { text: '하나' })]));
+    await save();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(body()).toContain(
+      '바꾸기로 고른 안건은 [회의 기록]에서 확인해 주세요.',
+    );
+  });
+
+  it.each([
+    [
+      '초안이 새로 나왔으면 줄을 더했다고',
+      { ...twoLines, version: 3 },
+      '직접 쓴 글 아래에 초안의 줄을 더했어요',
+    ],
+    [
+      '다시 만들다 실패했으면 실패했다고',
+      meeting({ status: 'FAILED', version: 3 }),
+      '다시 만들었지만 실패했어요',
+    ],
+    [
+      '다른 기록만 바뀌었으면 그렇게',
+      meeting({ status: 'FAILED', basis: 5 }),
+      '이 방의 다른 회의 기록이 바뀌었어요',
+    ],
+  ])('실패한 초안에 직접 쓰는 사이 %s 알린다', async (_name, now, notice) => {
+    await open(meeting({ status: 'FAILED' }));
+    fireEvent.click(button('안건 더하기'));
+    type('안건 이름', '점검');
+    type('내용', '직접 쓴 글');
+    fireEvent.click(screen.getByLabelText('맡을 전문가 없음'));
+    replies(conflict(), now);
+    await save();
+    expect(document.activeElement?.textContent).toContain(notice);
+    screen.getByDisplayValue('직접 쓴 글');
   });
 
   it('쓰던 글이 남아 있으면 남긴 뒤에도 말없이 버리지 않는다', async () => {
@@ -640,9 +788,12 @@ describe('그사이 남이 바꿨다', () => {
         version: 3,
       }),
     );
+    button('고친 대로 남기기').focus();
     await save('고친 대로 남기기');
     expect(onClose).not.toHaveBeenCalled();
-    expect(body()).toContain('아직 옮기지 않은 글이 아래에 있어요');
+    expect(document.activeElement?.textContent).toContain(
+      '아직 옮기지 않은 글이 아래에 있어요',
+    );
     button('이 글로 바꾸기: 내가 고친 하나');
     confirm.mockReturnValue(false);
     fireEvent.click(button('취소'));
@@ -732,8 +883,12 @@ describe('그사이 남이 바꿨다', () => {
     );
     await save();
     expect(body()).toContain('이 방의 다른 회의 기록이 바뀌었어요');
+    expect(body()).toContain('이어짐과 바꾸기도 다시 확인해 주세요');
     button('고치기: 내가 고친 하나');
     fireEvent.click(button('이 글로 바꾸기: 내가 고친 둘'));
+    expect(document.activeElement).toBe(
+      screen.getByLabelText(/^새로 정리한 글로 바꾸기/),
+    );
     // 고른 것을 풀어도 쓰던 글은 목록으로 돌아온다.
     fireEvent.click(screen.getByLabelText(/^새로 정리한 글로 바꾸기/));
     fireEvent.click(button('이 글로 바꾸기: 내가 고친 둘'));
@@ -808,6 +963,35 @@ describe('남긴 기록을 고친다', () => {
   it('답변에서 열었는데 이미 남긴 것이면 누가 남겼는지 알린다', async () => {
     await open(savedMeeting([savedLine('l1')]));
     expect(body()).toContain('김서연 대리 님이 이미 남긴 기록이에요');
+  });
+
+  it('닫은 줄과 뒤에 바뀐 줄을 고치는 창에 그렇다고 보인다', async () => {
+    await open(
+      savedMeeting([
+        savedLine('l1', {
+          kind: 'OPEN',
+          text: '하나',
+          current: false,
+          closed: { by: null, at: '2026-12-30T02:00:00Z' },
+        }),
+        savedLine('l2', {
+          current: false,
+          later: {
+            lineId: 'l9',
+            date: '2026-12-30',
+            relation: 'CHANGED',
+            overlap: false,
+          },
+        }),
+      ]),
+      { meetingId: 'm1' },
+    );
+    const closed =
+      '닫은 안건이에요. 답변에 쓰려면 [회의 기록]에서 다시 열어 주세요.';
+    expect(screen.getAllByText(closed)).toHaveLength(1);
+    screen.getByText('12-30에 바뀜');
+    fireEvent.click(button('고치기: 하나'));
+    screen.getByText(closed);
   });
 
   it('줄이 없는 기록이면 그렇게 알린다', async () => {

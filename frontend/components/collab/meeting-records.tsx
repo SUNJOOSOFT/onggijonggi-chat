@@ -20,6 +20,7 @@ import {
 } from '@/components/ui/sheet';
 import {
   type Meeting,
+  MeetingError,
   type MeetingLine,
   deleteMeeting,
   listMeetings,
@@ -32,7 +33,7 @@ import {
   LineText,
   Note,
   SmallButton,
-  expertsLabel,
+  expertsText,
   laterText,
   previousText,
   rangeLabel,
@@ -69,6 +70,11 @@ export function MeetingRecordsButton(props: Props) {
 const cardOf = (id: string) => document.getElementById(`meeting-${id}`);
 const messageOf = (cause: unknown) =>
   cause instanceof Error ? cause.message : '잠시 후 다시 시도해 주세요.';
+/** 서버가 분명히 거절한 것이 아니면 됐는지 모른다. 다시 하라고 하면 된 것을 되돌릴 수 있다. */
+const failureOf = (cause: unknown) =>
+  cause instanceof MeetingError && cause.status < 500
+    ? cause.message
+    : '응답을 받지 못했어요. 지금 기록을 확인해 주세요.';
 const NO_LINES = '이 회의 기록에는 따로 남은 줄이 없어요.';
 
 function RecordsSheet({
@@ -112,11 +118,20 @@ function RecordsSheet({
 
   useEffect(() => {
     if (!list || sought.current || focus === null) return;
-    sought.current = true;
     const card = cardOf(focus);
-    if (card) card.focus();
-    else setNotice(NO_LINES);
+    // 목록에 없던 기록은 창에서 줄을 더하면 나타난다. 그때 찾아간다.
+    sought.current = card !== null;
+    card?.focus();
   }, [list, focus]);
+  const missing =
+    focus !== null && list !== null && !list.some(({ id }) => id === focus);
+
+  function edit(meetingId: string) {
+    if (busy) return;
+    setNotice('');
+    setFailure('');
+    meetings.open({ meetingId });
+  }
 
   /** 바꾸고 다시 읽는다. 거절됐거나 답을 못 받았어도 지금 기록을 보인다. */
   async function change(action: () => Promise<unknown>, done: string) {
@@ -129,7 +144,7 @@ function RecordsSheet({
       await action();
       setNotice(done);
     } catch (cause) {
-      setFailure(messageOf(cause));
+      setFailure(failureOf(cause));
     }
     await refresh();
     setBusy(false);
@@ -162,7 +177,19 @@ function RecordsSheet({
         {!writable && (
           <p className="text-sm">잠기거나 보관된 방이라 보기만 할 수 있어요.</p>
         )}
-        <output className="text-sm font-medium empty:hidden">{notice}</output>
+        <output className="text-sm font-medium empty:hidden">
+          {notice || (busy ? '바꾸는 중…' : missing ? NO_LINES : '')}
+        </output>
+        {missing && writable && (
+          <SmallButton
+            className="self-start"
+            aria-label="이 회의 기록 고치기"
+            aria-disabled={busy}
+            onClick={() => edit(focus)}
+          >
+            고치기
+          </SmallButton>
+        )}
         {failure && !removing && (
           <p role="alert" className="text-sm text-destructive">
             {failure}
@@ -186,12 +213,10 @@ function RecordsSheet({
               key={meeting.id}
               meeting={meeting}
               writable={writable}
-              onEdit={() => {
-                setNotice('');
-                setFailure('');
-                meetings.open({ meetingId: meeting.id });
-              }}
+              busy={busy}
+              onEdit={() => edit(meeting.id)}
               onRemove={() => {
+                if (busy) return;
                 removed.current = false;
                 setNotice('');
                 setFailure('');
@@ -252,6 +277,13 @@ function RecordsSheet({
             <p className="text-sm">
               글이 지워지고 되돌릴 수 없어요. 누가 남기고 지웠는지만 남아요.
             </p>
+            {removing.lines.some(
+              ({ previous }) => previous && previous.relation !== 'REOPENED',
+            ) && (
+              <p className="text-sm">
+                이 기록이 바꾼 지난 안건은 다시 쓰일 수 있어요.
+              </p>
+            )}
           </ActionDialog>
         )}
       </SheetContent>
@@ -267,12 +299,15 @@ const did = (by: string | null, at: string | null, what: string) =>
 function RecordCard({
   meeting,
   writable,
+  busy,
   onEdit,
   onRemove,
   onClosing,
 }: {
   meeting: Meeting;
   writable: boolean;
+  /** 바꾸는 중이면 누를 수 없다. 누른 버튼이 초점을 잃지 않게 disabled는 쓰지 않는다. */
+  busy: boolean;
   onEdit: () => void;
   onRemove: () => void;
   onClosing: (line: MeetingLine, closed: boolean) => void;
@@ -312,6 +347,7 @@ function RecordCard({
                 <RecordLine
                   key={line.id}
                   line={line}
+                  busy={busy}
                   onClosing={writable ? onClosing : null}
                 />
               ))}
@@ -320,11 +356,19 @@ function RecordCard({
       ))}
       {writable && !gone && (
         <div className="flex flex-wrap gap-2">
-          <SmallButton aria-label={`고치기: ${range}`} onClick={onEdit}>
+          <SmallButton
+            aria-disabled={busy}
+            aria-label={`고치기: ${range}`}
+            onClick={onEdit}
+          >
             고치기
           </SmallButton>
           {meeting.deletable && (
-            <SmallButton aria-label={`지우기: ${range}`} onClick={onRemove}>
+            <SmallButton
+              aria-disabled={busy}
+              aria-label={`지우기: ${range}`}
+              onClick={onRemove}
+            >
               지우기
             </SmallButton>
           )}
@@ -336,15 +380,17 @@ function RecordCard({
 
 function RecordLine({
   line,
+  busy,
   onClosing,
 }: {
   line: MeetingLine;
+  busy: boolean;
   onClosing: ((line: MeetingLine, closed: boolean) => void) | null;
 }) {
   const { closed } = line;
   const label = closed ? '다시 열기' : '안건 닫기';
   const states = [
-    `맡은 전문가: ${expertsLabel(line.agents)}`,
+    expertsText(line.agents),
     line.written && '직접 씀',
     previousText(line.previous, line.kind),
     laterText(line.later),
@@ -357,6 +403,7 @@ function RecordLine({
       {/* 닫으면 current가 false로 온다. 같은 버튼이 글만 바뀌어 초점을 잃지 않는다. */}
       {onClosing && (closed || (line.kind === 'OPEN' && line.current)) && (
         <SmallButton
+          aria-disabled={busy}
           aria-label={`${label}: ${withoutDisguising(line.text)}`}
           onClick={() => onClosing(line, !closed)}
         >

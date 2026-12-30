@@ -351,17 +351,19 @@ export function isChanged(meeting: Meeting, form: MeetingForm): boolean {
   );
 }
 
-/** 보낸 것이 그대로 남아 있는가. 응답을 받지 못했을 때 내 것이 남았는지 본다. */
+/** 보낸 것이 그대로 남아 있는가. 응답을 받지 못했을 때 내 것이 남았는지 본다. 바꾸기는 다른 기록에 남아 여기서 알 수 없다. */
 export function isSaved(sent: MeetingSave, now: Meeting): boolean {
   return (
     now.status === 'SAVED' &&
     now.version === sent.version + 1 &&
+    sent.replacements.length === 0 &&
     sent.lines.length > 0 &&
     sent.lines.length === now.lines.length &&
     sent.lines.every(
       (line, index) =>
         sameWords(wordsOf(line.topic, line), now.lines[index]) &&
-        same(line.agents, sorted(now.lines[index].agents)),
+        same(line.agents, sorted(now.lines[index].agents)) &&
+        (line.linked !== false || now.lines[index].previous === null),
     )
   );
 }
@@ -528,15 +530,19 @@ export function placeOf({ line }: KeptLine, now: Meeting): string | null {
     return now.draft.some(({ key }) => key === line.id) ? line.id : null;
   if (line.from === 'SAVED')
     return now.lines.some(({ id }) => id === line.id) ? line.id : null;
-  // 남이 같은 초안을 남겼으면 초안의 글이 그대로인 줄이 그 줄이다.
-  const { kind, text } = line.base;
+  // 남이 같은 초안을 남겼으면 초안의 글이 그대로인 줄이 그 줄이다. 글이 같은 할 일이 여럿일 수 있어 안건과 담당도 본다.
+  const { kind, text, topic, owner } = line.base;
   const found = now.lines.filter(
-    (each) => each.kind === kind && oneLine(each.text) === oneLine(text),
+    (each) =>
+      each.kind === kind &&
+      oneLine(each.text) === oneLine(text) &&
+      sameName(each.topic, topic) &&
+      blank(each.owner) === blank(owner),
   );
   return found.length === 1 ? found[0].id : null;
 }
 
-/** 쓰던 글을 폼에 넣는다. 들어갈 줄이 있으면 글만 바꾸고 전문가와 이어짐은 그 줄의 것을 둔다. */
+/** 쓰던 글을 폼에 넣는다. 들어갈 줄이 있으면 내가 고친 칸만 바꾸고, 남이 고친 칸과 전문가, 이어짐은 그 줄의 것을 둔다. */
 export function placed(
   form: MeetingForm,
   now: Meeting,
@@ -555,8 +561,18 @@ export function placed(
   for (const topic of form.topics) {
     const target = topic.lines.find(({ id }) => id === place);
     if (!target) continue;
-    const line = { ...target, ...words, removed: false, open: true };
-    if (sameName(topic.topic, kept.topic))
+    const base = kept.line.base as MeetingDraftLine | MeetingLine;
+    const before = lineOf('', 'DRAFT', base);
+    const mine = Object.entries(words).filter(
+      ([field, value]) => !same(value, before[field as keyof typeof words]),
+    );
+    const line = {
+      ...target,
+      ...Object.fromEntries(mine),
+      removed: false,
+      open: true,
+    };
+    if (sameName(kept.topic, base.topic) || sameName(kept.topic, topic.topic))
       return withTopic(form, withLine(topic, line));
     // 안건 이름도 고쳤으면 이 줄만 옮긴다. 이름을 바꾸면 옆줄의 안건까지 바뀐다.
     const rest = form.topics

@@ -39,13 +39,16 @@ const NOBODY = '맡을 전문가 없음';
 /** 12-22. */
 export const shortDay = (date: string) => date.slice(5, 10);
 
-export function expertsLabel(agents: Experts): string {
+function expertsLabel(agents: Experts): string {
   if (agents === null) return '아직 고르지 않음';
-  if (agents.length === 0) return NOBODY;
   return EXPERTS.filter((key) => agents.includes(key))
     .map((key) => agentInfo(key).label)
     .join(' · ');
 }
+
+/** 맡은 전문가: FIN · LAW. 맡을 사람이 없으면 그 말만 둔다. */
+export const expertsText = (agents: Experts, name = '맡은 전문가') =>
+  agents?.length === 0 ? NOBODY : `${name}: ${expertsLabel(agents)}`;
 
 /** 날이 바뀌지 않았으면 뒤의 날짜는 뺀다. */
 export function rangeLabel({ range }: Pick<Meeting, 'range'>): string {
@@ -236,6 +239,8 @@ function DateField({
       <Input
         id={id}
         type="date"
+        // 연도를 두 자리만 적은 날짜도 잘못된 칸이 된다. 창이 남기기 전에 본다.
+        min="2000-01-01"
         max="9999-12-31"
         value={value}
         onChange={(event) => onChange(event.target.value)}
@@ -253,7 +258,7 @@ export function SmallButton({
       type="button"
       size="sm"
       variant="outline"
-      className={cn('h-7 px-2 text-xs', className)}
+      className={cn('h-7 px-2 text-xs aria-disabled:opacity-50', className)}
       {...props}
     />
   );
@@ -288,6 +293,8 @@ export function LineEditor({
       ? (base.previous as MeetingLineRef).text
       : null;
   const near = base && 'near' in base ? base.near : null;
+  const later = laterText(base && 'later' in base ? base.later : null);
+  const closed = base && 'closed' in base && base.closed !== null;
 
   return (
     <li className="flex min-w-0 flex-col gap-2">
@@ -298,6 +305,12 @@ export function LineEditor({
       ) : (
         <>
           {!line.open && <LineText line={line} />}
+          {closed && (
+            <Note>
+              닫은 안건이에요. 답변에 쓰려면 [회의 기록]에서 다시 열어 주세요.
+            </Note>
+          )}
+          {later && <Note>{later}</Note>}
           {previous && (
             <div className="flex flex-wrap items-center gap-2">
               <div className="min-w-0 flex-1">
@@ -322,7 +335,7 @@ export function LineEditor({
             </Note>
           )}
           {!line.open && line.own !== undefined && (
-            <Note>이 줄을 맡은 전문가: {expertsLabel(line.own)}</Note>
+            <Note>{expertsText(line.own, '이 줄을 맡은 전문가')}</Note>
           )}
           {line.open && (
             <LineFields
@@ -466,29 +479,25 @@ function LineFields({
           ))}
         </fieldset>
       )}
-      {line.own === undefined ? (
-        <SmallButton
-          className="self-start"
-          onClick={() => set({ own: topicAgents })}
-        >
-          이 줄만 따로 고르기
-        </SmallButton>
-      ) : (
-        <>
-          <ExpertsField
-            id={`${line.id}:experts`}
-            legend="이 줄을 맡은 전문가"
-            value={line.own}
-            onChange={(own) => set({ own })}
-          />
-          <SmallButton
-            className="self-start"
-            onClick={() => set({ own: undefined })}
-          >
-            안건의 전문가 따르기
-          </SmallButton>
-        </>
+      {line.own !== undefined && (
+        <ExpertsField
+          id={`${line.id}:experts`}
+          legend="이 줄을 맡은 전문가"
+          value={line.own}
+          onChange={(own) => set({ own })}
+        />
       )}
+      {/* 눌러도 같은 단추가 남아 초점을 잃지 않는다. */}
+      <SmallButton
+        className="self-start"
+        onClick={() =>
+          set({ own: line.own === undefined ? topicAgents : undefined })
+        }
+      >
+        {line.own === undefined
+          ? '이 줄만 따로 고르기'
+          : '안건의 전문가 따르기'}
+      </SmallButton>
     </div>
   );
 }

@@ -62,7 +62,7 @@ import {
   LineText,
   ShortField,
   SmallButton,
-  expertsLabel,
+  expertsText,
   rangeLabel,
 } from './meeting-lines';
 import type { MeetingTarget } from './use-meetings';
@@ -154,6 +154,10 @@ export function MeetingDialog({
   const [pollFailure, setPollFailure] = useState('');
   const [busy, setBusy] = useState(false);
   const [focusOn, setFocusOn] = useState<{ at: string } | null>(null);
+  // 겹침 알림은 긴 창의 맨 위에 있어, 남기기를 누른 자리에서는 보이지 않는다. 늘 때마다 그리로 간다.
+  const [alerted, setAlerted] = useState(0);
+  const noticeAt = useRef<HTMLOutputElement>(null);
+  const fields = useRef<HTMLFieldSetElement>(null);
   const [opener] = useState(() => document.activeElement as HTMLElement | null);
   const sequence = useRef(0);
   const reading = useRef(false);
@@ -243,6 +247,9 @@ export function MeetingDialog({
         ?.querySelector<HTMLElement>('textarea, input')
         ?.focus();
   }, [focusOn]);
+  useEffect(() => {
+    if (alerted > 0) noticeAt.current?.focus();
+  }, [alerted]);
 
   function change(next: MeetingForm) {
     setView({ ...view, form: next });
@@ -267,6 +274,7 @@ export function MeetingDialog({
     setView({ meeting: now, form: savedForm(now), kept });
     setEdited(false);
     setNotice('남겼어요. 아직 옮기지 않은 글이 아래에 있어요.');
+    setAlerted((times) => times + 1);
   }
 
   async function save(before: Meeting) {
@@ -284,6 +292,15 @@ export function MeetingDialog({
           form: withTopic(form, withLine(topic, { ...line, open: true })),
         });
       if (problem.at) setFocusOn({ at: problem.at });
+      return;
+    }
+    // 덜 채운 날짜는 브라우저가 빈 값으로 주어 폼만 봐서는 모른다.
+    const date = fields.current?.querySelector<HTMLElement>(
+      'input[type="date"]:invalid',
+    );
+    if (date) {
+      setFailure('날짜를 끝까지 적어 주세요.');
+      date.focus();
       return;
     }
     // 바뀐 것이 없는데 보내면 고친 사람만 바뀌고 다른 사람이 연 창이 옛것이 된다.
@@ -330,7 +347,10 @@ export function MeetingDialog({
       now.status === before.status &&
       (now.status === 'SAVED' || now.basis === before.basis);
     if (still && !conflict) setFailure(messageOf(cause));
-    else show(now, conflictNotice(before, now));
+    else {
+      show(now, conflictNotice(before, now, form));
+      setAlerted((times) => times + 1);
+    }
   }
 
   async function redraft(before: Meeting) {
@@ -358,6 +378,27 @@ export function MeetingDialog({
     const topic = newTopic('', null, [writtenLine()]);
     change({ ...form, topics: [...form.topics, topic] });
     setFocusOn({ at: `${topic.id}:topic` });
+  }
+
+  /** 쓰던 글을 폼에 넣고 그 자리로 간다. 누른 버튼은 글과 함께 없어진다. */
+  function place(now: Meeting, each: KeptLine) {
+    const next = placed(form, now, each);
+    const known = new Set(
+      form.topics.flatMap(({ lines }) => lines.map(({ id }) => id)),
+    );
+    const at =
+      placeOf(each, now) ??
+      next.topics.flatMap(({ lines }) => lines).find(({ id }) => !known.has(id))
+        ?.id;
+    setView({
+      meeting: now,
+      form: next,
+      kept: kept.filter((other) => other !== each),
+    });
+    setEdited(true);
+    setFocusOn({
+      at: at && next.replaced[at] ? `${at}:saved` : `${at}:text`,
+    });
   }
 
   const editable =
@@ -389,7 +430,11 @@ export function MeetingDialog({
               : '회의록이 읽은 대화를 정리해 남겨요.'}
           </AlertDialogDescription>
         </AlertDialogHeader>
-        <output className="min-w-0 text-sm font-medium empty:hidden [overflow-wrap:anywhere]">
+        <output
+          ref={noticeAt}
+          tabIndex={-1}
+          className="min-w-0 rounded-sm text-sm font-medium empty:hidden focus:outline-none focus:ring-2 focus:ring-ring [overflow-wrap:anywhere]"
+        >
           {notice || (drafting ? '회의를 정리하고 있어요.' : '')}
         </output>
         {meeting === null &&
@@ -409,11 +454,17 @@ export function MeetingDialog({
                 : '차례를 기다리는 중이에요.'}
             </p>
             <p>창을 닫아도 계속 만들어요. 다시 열면 이어서 볼 수 있어요.</p>
+            {form.topics.length > 0 && (
+              <p className="text-foreground">
+                직접 쓴 글은 그대로 있어요. 초안이 나오면 함께 보여요.
+              </p>
+            )}
             <p role="status">{pollFailure}</p>
           </div>
         )}
         {editable && (
           <fieldset
+            ref={fields}
             disabled={busy}
             className="flex min-w-0 flex-col gap-4"
             aria-label="회의 기록의 안건"
@@ -421,7 +472,9 @@ export function MeetingDialog({
             <MeetingNotes meeting={meeting} form={form} />
             {meeting.status === 'FAILED' && (
               <div className="flex flex-col items-start gap-2 text-sm">
-                <p>초안을 만들지 못했어요. 다시 만들거나 직접 쓸 수 있어요.</p>
+                <p role="alert">
+                  초안을 만들지 못했어요. 다시 만들거나 직접 쓸 수 있어요.
+                </p>
                 <SmallButton onClick={() => void redraft(meeting)}>
                   다시 만들기
                 </SmallButton>
@@ -461,18 +514,7 @@ export function MeetingDialog({
             kept={kept}
             meeting={meeting}
             busy={busy}
-            onPlace={
-              editable
-                ? (each) => {
-                    setView({
-                      meeting,
-                      form: placed(form, meeting, each),
-                      kept: kept.filter((other) => other !== each),
-                    });
-                    setEdited(true);
-                  }
-                : null
-            }
+            onPlace={editable ? (each) => place(meeting, each) : null}
           />
         )}
         {editable && (
@@ -535,23 +577,39 @@ function arrivedNotice(now: Meeting): string {
   }
 }
 
-const PICK_AGAIN = '뺀 줄과 바꾼 전문가는 다시 골라 주세요.';
+const PICK_AGAIN = '뺀 줄, 바꾼 전문가, 잇지 않기는 다시 골라 주세요.';
 const firstNotice = ({ savedBy }: Meeting) =>
   `${by(savedBy)} 먼저 남겼어요. 아래는 남긴 기록이에요. ${PICK_AGAIN}`;
 
-function conflictNotice(before: Meeting, now: Meeting): string {
+/** form은 겹치기 전의 폼이다. */
+function conflictNotice(
+  before: Meeting,
+  now: Meeting,
+  form: MeetingForm,
+): string {
+  const redrafted =
+    before.status === 'FAILED' && now.version !== before.version;
   switch (now.status) {
     case 'SAVED':
-      if (before.status !== 'SAVED') return firstNotice(now);
+      if (before.status !== 'SAVED')
+        return `${firstNotice(now)}${
+          Object.keys(form.replaced).length > 0
+            ? ' 바꾸기로 고른 안건은 [회의 기록]에서 확인해 주세요.'
+            : ''
+        }`;
       return now.version === before.version
         ? `그사이 이 기록의 줄이 지워졌어요. 아래는 지금 기록이에요. ${PICK_AGAIN}`
         : `그사이 ${by(now.updatedBy)} 이 기록을 고쳤어요. 아래는 지금 기록이에요. ${PICK_AGAIN}`;
     case 'DRAFTING':
-      return '다른 사람이 초안을 다시 만들고 있어요. 직접 쓴 글은 그대로 두었어요.';
+      return '다른 사람이 초안을 다시 만들고 있어요.';
     case 'DELETED':
       return deletedNotice(now);
     default:
-      return '그사이 이 방의 다른 회의 기록이 바뀌었어요. 고친 글은 그대로 두었어요. 확인하고 다시 남겨 주세요.';
+      if (redrafted)
+        return now.status === 'FAILED'
+          ? '다른 사람이 초안을 다시 만들었지만 실패했어요. 직접 쓴 글은 그대로 두었어요.'
+          : '다른 사람이 초안을 다시 만들었어요. 직접 쓴 글 아래에 초안의 줄을 더했어요. 확인하고 남겨 주세요.';
+      return '그사이 이 방의 다른 회의 기록이 바뀌었어요. 고친 글은 그대로 두었어요. 이어짐과 바꾸기도 다시 확인해 주세요.';
   }
 }
 
@@ -665,6 +723,7 @@ function SavedAlready({
           return (
             <li
               key={line.key}
+              id={`${line.key}:saved`}
               className="flex min-w-0 flex-col gap-2 rounded-lg border p-3 [overflow-wrap:anywhere]"
             >
               <p className="font-medium">{withoutDisguising(saved.topic)}</p>
@@ -683,7 +742,7 @@ function SavedAlready({
                     />
                   </div>
                   <p className="text-xs text-muted-foreground">
-                    맡은 전문가: {expertsLabel(saved.agents)} (그대로 둬요)
+                    {expertsText(saved.agents)} (그대로 둬요)
                   </p>
                   {form.unpicked.includes(line.key) && (
                     <p className="text-xs font-medium">
