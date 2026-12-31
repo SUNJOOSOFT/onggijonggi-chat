@@ -14,9 +14,9 @@ import {
   type KnowledgeMemory,
   type MemoryEvent,
   type MemoryGrounds,
+  type MemoryOriginal,
   type MemoryStatus,
   type MemoryUses,
-  type SourceMessage,
   listMemoryGrounds,
   listMemoryHistory,
   listMemoryUses,
@@ -60,11 +60,18 @@ export function MemoryDetails({
             revision={revision}
             load={() => readMemorySource(tenantKey, id)}
           >
-            {({ deleted, messages }) =>
-              deleted ? (
+            {(original) =>
+              original.deleted ? (
                 <p className="text-muted-foreground">원문이 삭제됐습니다.</p>
               ) : (
-                <SourceMessages messages={messages} />
+                <>
+                  {original.meeting === 'WRITTEN' && (
+                    <p>
+                      회의 기록에서 직접 씀 · 아래 대화에는 이 글이 없습니다.
+                    </p>
+                  )}
+                  <SourceMessages {...original} />
+                </>
               )
             }
           </Part>
@@ -269,7 +276,13 @@ function Found({
 
 const agentLabel = (agent: string) => agent.toUpperCase();
 
-function SourceMessages({ messages }: { messages: SourceMessage[] }) {
+function SourceMessages({ meeting, messages }: MemoryOriginal) {
+  const origin =
+    meeting === 'WRITTEN'
+      ? '회의록을 부탁한 글'
+      : meeting === 'DISCUSSED'
+        ? '회의에서 정한 글'
+        : '기억해 달라고 한 글';
   return (
     <ol className="flex max-h-80 flex-col gap-2 overflow-y-auto rounded-lg border p-3">
       {messages.map((message, index) => (
@@ -286,7 +299,7 @@ function SourceMessages({ messages }: { messages: SourceMessage[] }) {
               : withoutDisguising(message.userName ?? UNKNOWN)}
             {' · '}
             {timeOf(message.createdAt)}
-            {message.origin && ' · 기억해 달라고 한 글'}
+            {message.origin && ` · ${origin}`}
           </Small>
           <p className="whitespace-pre-wrap">
             {withoutDisguisingLines(message.content)}
@@ -441,11 +454,13 @@ function describeEvent(
       : '';
   switch (action) {
     case 'CREATED':
-      return after?.status === 'CANDIDATE'
-        ? '저장을 요청함'
-        : after?.replaces
-          ? '이전 기억을 대체해 저장함'
-          : '저장함';
+      return `${after?.meeting ? '회의 기록에서 ' : ''}${
+        after?.status === 'CANDIDATE'
+          ? '저장을 요청함'
+          : after?.replaces
+            ? '이전 기억을 대체해 저장함'
+            : '저장함'
+      }`;
     case 'CONFIRMED':
       return [
         after?.sharedWith ? '함께 쓰기를 승인함' : '승인함',
