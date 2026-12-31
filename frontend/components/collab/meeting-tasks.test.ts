@@ -140,6 +140,18 @@ describe('남긴 뒤에 물을 것', () => {
     ).toEqual([]);
   });
 
+  it('고른 줄을 그사이 남이 먼저 보냈으면 빼지 않고 지금 상태를 보인다', () => {
+    const before = savedMeeting([savedLine('l1')]);
+    const tasks = tasksOf(
+      before,
+      edited(before, { remember: true }),
+      savedMeeting([
+        savedLine('l1', { memory: waiting({ cancellable: false }) }),
+      ]),
+    );
+    expect(tasks.map(askOf)).toEqual(['TELL']);
+  });
+
   it('새 줄은 보낸 순서로 짝짓는다', () => {
     const before = savedMeeting([]);
     const line = (text: string, remember: boolean) => ({
@@ -195,6 +207,12 @@ describe('남긴 뒤에 물을 것', () => {
       ['l1', '지금 글'],
       ['p1', '옛 글'],
       ['l2', '새로 물을 것'],
+    ]);
+    // 기억을 남길 수 없는 방에서는 줄이 그대로 있어도 거둘지를 묻는다.
+    const asking = task('l1', { line: null, memory: waiting() });
+    expect(moreTasks([asking], [], now)).toEqual([]);
+    expect(moreTasks([asking], [], { ...now, memorySavable: false })).toEqual([
+      asking,
     ]);
     // 뺀 줄의 기억은 줄이 없어도 묻는다.
     const removed = task('gone', { line: null, memory: waiting() });

@@ -361,6 +361,14 @@ export function MemoryTaskCard({
                   setSimilar(null);
                 }}
               />
+              {task.fact !== null &&
+                fact === task.fact &&
+                fact !== factOf(line) && (
+                  <Note>
+                    지금 기억의 글로 채웠어요. 회의 기록의 글과 다르면 고쳐
+                    주세요.
+                  </Note>
+                )}
               <Cautions fact={fact} />
               {starts && <Note>{starts}부터 적용</Note>}
               <MarksField

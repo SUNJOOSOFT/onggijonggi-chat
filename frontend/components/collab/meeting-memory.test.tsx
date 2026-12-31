@@ -318,6 +318,21 @@ describe('바꾸기', () => {
     expect(posts()).toHaveLength(1);
   });
 
+  it('회의 기록의 글이 아니라 지금 기억의 글로 채웠으면 그렇게 알린다', () => {
+    const said = '지금 기억의 글로 채웠어요';
+    const filled = (fact: string) => ({
+      ...lineTask(confirmed(), { since: '2099-01-01' }),
+      fact,
+    });
+    const view = show(filled('승인 기준: 2,000만 원부터 승인한다'));
+    expect(card().textContent).toContain(said);
+    write('승인 기준: 3,000만 원부터 승인한다');
+    expect(card().textContent).not.toContain(said);
+    view.unmount();
+    show(filled('승인 기준: 3,000만 원부터 승인한다'));
+    expect(card().textContent).not.toContain(said);
+  });
+
   it('바꾸려던 기억이 바뀌었으면 지금 상태를 다시 읽어 고르게 한다', async () => {
     show(lineTask(confirmed(), { text: '새 글' }));
     replies(

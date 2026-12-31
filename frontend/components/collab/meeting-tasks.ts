@@ -164,7 +164,8 @@ export function tasksOf(
         at: { meetingId: past.meetingId, lineId: past.lineId },
         memory: past.memory,
       });
-    return line.remember && isSendable(now, saved)
+    // 그사이 남이 먼저 보냈어도 고른 것을 말없이 빼지 않고, 카드가 지금 상태를 보인다.
+    return line.remember && saved.current
       ? taskOf(at, saved, saved.memory)
       : null;
   });
@@ -214,7 +215,8 @@ export function moreTasks(
     if (task.meetingId !== now.id) return [task];
     const line = now.lines.find(({ id }) => id === task.lineId);
     const decided = line?.kind === 'DECIDED';
-    if (task.line === null) return decided ? [] : [task];
+    // 정한 줄로 돌아왔으면 거둘 까닭이 없다. 기억을 남길 수 없는 방에서는 정한 줄도 거둘지를 묻는다.
+    if (task.line === null) return decided && now.memorySavable ? [] : [task];
     return decided
       ? [{ ...task, topic: line.topic, text: line.text, line }]
       : [];
