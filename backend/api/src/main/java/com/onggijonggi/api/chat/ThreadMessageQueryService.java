@@ -61,11 +61,13 @@ public class ThreadMessageQueryService implements SpeakerNames {
 	private final MsgFileService msgFileService;
 	private final ThreadMemoryService memories;
 	private final KnowledgeSkillService skills;
+	private final MeetingService meetings;
 	private final ObjectMapper objectMapper;
 
 	public ThreadMessageQueryService(MsgRepository msgRepository, ThrMbrRepository thrMbrRepository,
 			AppUserRepository appUserRepository, RankedDisplayNames rankedDisplayNames,
-			MsgFileService msgFileService, ThreadMemoryService memories, KnowledgeSkillService skills, ObjectMapper objectMapper) {
+			MsgFileService msgFileService, ThreadMemoryService memories, KnowledgeSkillService skills, MeetingService meetings,
+			ObjectMapper objectMapper) {
 		this.msgRepository = msgRepository;
 		this.thrMbrRepository = thrMbrRepository;
 		this.appUserRepository = appUserRepository;
@@ -73,6 +75,7 @@ public class ThreadMessageQueryService implements SpeakerNames {
 		this.msgFileService = msgFileService;
 		this.memories = memories;
 		this.skills = skills;
+		this.meetings = meetings;
 		this.objectMapper = objectMapper;
 	}
 
@@ -144,8 +147,9 @@ public class ThreadMessageQueryService implements SpeakerNames {
 		return ascending;
 	}
 
-	/** 답변마다 저장한 기억(이슈 #541), 비슷한 기억을 두고 고를 것(이슈 #617), 만든 스킬 초안(이슈 #540). */
-	private record Saved(Map<UUID, List<MemoryView>> memories, Map<UUID, List<MemoryChoiceView>> choices, Map<UUID, SkillDraftView> drafts) {
+	/** 답변마다 저장한 기억(이슈 #541), 비슷한 기억을 두고 고를 것(이슈 #617), 만든 스킬 초안(이슈 #540), 회의 기록(이슈 #619). */
+	private record Saved(Map<UUID, List<MemoryView>> memories, Map<UUID, List<MemoryChoiceView>> choices, Map<UUID, SkillDraftView> drafts,
+			Map<UUID, MsgItem.MeetingRef> meetings) {
 	}
 
 	private Map<UUID, List<MemoryChoiceView>> choices(List<Msg> messages, String requesterSubject) {
@@ -171,7 +175,8 @@ public class ThreadMessageQueryService implements SpeakerNames {
 				.zipWith(Mono.fromCallable(() -> askedByAnswer(messages)))
 				.zipWith(Mono.fromCallable(() -> {
 					List<UUID> answers = messages.stream().filter(msg -> msg.getAthKind() == AthKind.AGENT).map(Msg::getId).toList();
-					return new Saved(memories.byAnswer(answers, requesterSubject), choices(messages, requesterSubject), skills.draftsByAnswer(answers));
+					return new Saved(memories.byAnswer(answers, requesterSubject), choices(messages, requesterSubject), skills.draftsByAnswer(answers),
+							meetings.byAnswer(answers));
 				}))
 				.subscribeOn(Schedulers.boundedElastic())
 				.flatMap(lookups -> {
@@ -205,7 +210,7 @@ public class ThreadMessageQueryService implements SpeakerNames {
 													&& requesterSubject.equals(subjectOf(msg, subjectByThrMbrId)),
 											askedByAnswer.get(msg.getId()),
 											saved.memories().getOrDefault(msg.getId(), List.of()), saved.drafts().get(msg.getId()),
-											saved.choices().getOrDefault(msg.getId(), List.of()), objectMapper))
+											saved.choices().getOrDefault(msg.getId(), List.of()), saved.meetings().get(msg.getId()), objectMapper))
 									.toList());
 				});
 	}

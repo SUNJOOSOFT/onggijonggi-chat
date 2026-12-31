@@ -85,6 +85,16 @@ record AnswerTrace(Agent agent, String model, String baseVersion, Map<String, In
 		}
 	}
 
+	/** 답한 모델. 적혀 있지 않거나 읽지 못하면 null이다. */
+	static String model(ObjectMapper objectMapper, String pylJson) {
+		try {
+			return pylJson == null ? null : objectMapper.readTree(pylJson).path("model").asString(null);
+		} catch (RuntimeException unreadable) {
+			log.error("답변 추적 역직렬화 실패", unreadable);
+			return null;
+		}
+	}
+
 	/** 적어 둔 회의록 범위. 없거나 읽지 못하면 null이다. */
 	static Minutes minutes(ObjectMapper objectMapper, String pylJson) {
 		if (pylJson == null) return null;

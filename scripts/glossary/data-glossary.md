@@ -47,6 +47,7 @@ DB 테이블·컬럼과 ES 필드 이름은 **snake_case**로 쓰고, `_`로 분
 | `drc` | `direct` | 1:1 | 알고리즘 | - |
 | `doc` | `document` | 문서 | 예외 | 관용어 — 알고리즘은 `dcm` |
 | `drf` | `draft` | 초안 | 알고리즘 | - |
+| `due` | `due` | 기한 | 알고리즘 | - |
 | `edt` | `edited` | 고침 | 알고리즘 | - |
 | `emb` | `embedding` | 임베딩 | 알고리즘 | - |
 | `end` | `end` | 종료 | 알고리즘 | - |
@@ -82,6 +83,7 @@ DB 테이블·컬럼과 ES 필드 이름은 **snake_case**로 쓰고, `_`로 분
 | `loc` | `location` | 위치 | 예외 | 관용어 — 알고리즘은 `lct` |
 | `locked` | `locked` | 잠김 | 예외 | 관용 유지 — `locked_at` 대칭, 기존 `created`/`updated`/`deleted`와 동일 패턴 |
 | `log` | `log` | 로그 | 알고리즘 | - |
+| `mtn` | `meeting` | 회의 | 알고리즘 | - |
 | `mbr` | `member` | 회원 | 예외 | 관용어 — 알고리즘은 `mmb` |
 | `mem` | `memory` | 기억 | 예외 | 관용어 — 알고리즘은 `mmr` |
 | `msg` | `message` | 메시지 | 예외 | 관용어 — 알고리즘은 `mss` |
@@ -90,6 +92,7 @@ DB 테이블·컬럼과 ES 필드 이름은 **snake_case**로 쓰고, `_`로 분
 | `next` | `next` | 다음 | 알고리즘 | - |
 | `node` | `node` | 노드 | 알고리즘 | - |
 | `obj` | `objection` | 이의 요청 | 알고리즘 | - |
+| `opt` | `option` | 고르지 않은 안 | 알고리즘 | - |
 | `org` | `original` | 원본 | 알고리즘 | - |
 | `otc` | `outcome` | 결과 | 알고리즘 | - |
 | `out` | `output` | 출력 | 예외 | 알고리즘 결과 `otp`는 일회용 비밀번호(OTP)와 혼동 |

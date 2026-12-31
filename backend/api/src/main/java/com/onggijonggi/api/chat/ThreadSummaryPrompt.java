@@ -38,7 +38,7 @@ final class ThreadSummaryPrompt {
 
 	/** 자료의 경계로 쓰는 태그. 꺾쇠 변형과 사이에 낀 보이지 않는 글자도 태그로 읽힐 수 있어 함께 바꾼다(TagPrompt.user와 같다). */
 	private static final Pattern BOUNDARY = Pattern.compile(
-			"(?:<|＜|&lt;|&#0*60;|&#x0*3c;)[\\s/\\u200B-\\u200D\\u2060\\uFEFF]*(conversation|topics|before)", Pattern.CASE_INSENSITIVE);
+			"(?:<|＜|&lt;|&#0*60;|&#x0*3c;)[\\s/\\u200B-\\u200D\\u2060\\uFEFF]*(conversation|topics|before|minutes|request)", Pattern.CASE_INSENSITIVE);
 
 	private static final Pattern MESSAGE_NO = Pattern.compile("#?(\\d{1,18})(?:\\.0+)?");
 
@@ -96,7 +96,7 @@ final class ThreadSummaryPrompt {
 		return text.append("</conversation>").toString();
 	}
 
-	private static String safe(String text) {
+	static String safe(String text) {
 		return BOUNDARY.matcher(text).replaceAll("‹$1");
 	}
 
@@ -104,7 +104,7 @@ final class ThreadSummaryPrompt {
 	static List<Item> parse(String output, List<Entry> evidence, List<String> categories) {
 		List<Long> numbers = evidence.stream().map(Entry::seq).toList();
 		List<Item> items = new ArrayList<>();
-		for (JsonNode node : itemsOf(output)) {
+		for (JsonNode node : itemsOf(output, "items")) {
 			Item item = item(node, numbers, categories);
 			if (item != null) items.add(item);
 			if (items.size() == MAX_ITEMS) break;
@@ -135,13 +135,13 @@ final class ThreadSummaryPrompt {
 		return new Item(kind, topic, TagPrompt.UNCLASSIFIED.equals(category) ? null : category, content, first, last, null);
 	}
 
-	/** items 배열이 있는 첫 JSON 객체를 찾는다. 앞뒤 설명과 코드 블록 표시는 넘긴다. */
-	private static JsonNode itemsOf(String output) {
+	/** name 배열이 있는 첫 JSON 객체를 찾아 그 배열을 돌려준다. 앞뒤 설명과 코드 블록 표시는 넘긴다. */
+	static JsonNode itemsOf(String output, String name) {
 		int start = output.indexOf('{');
 		for (int tries = 0; start >= 0 && tries < OBJECT_TRIES; tries++, start = output.indexOf('{', start + 1)) {
 			try {
 				JsonNode node = FIRST_VALUE.readValue(output.substring(start));
-				if (node != null && node.path("items").isArray()) return node.path("items");
+				if (node != null && node.path(name).isArray()) return node.path(name);
 			} catch (RuntimeException malformed) {
 				// 다음 중괄호에서 다시 본다.
 			}
@@ -149,7 +149,7 @@ final class ThreadSummaryPrompt {
 		throw new BadOutput("JSON이 아니다");
 	}
 
-	private static Long number(JsonNode value) {
+	static Long number(JsonNode value) {
 		Matcher number = MESSAGE_NO.matcher(value.asString("").strip());
 		return number.matches() ? Long.valueOf(number.group(1)) : null;
 	}
@@ -160,7 +160,7 @@ final class ThreadSummaryPrompt {
 	}
 
 	/** 저장할 글. 한 줄로 만들고, 답변에 남을 번호 표시와 가짜 이름표·머리말을 만드는 앞머리를 뺀다. */
-	private static String clean(JsonNode value, int max) {
+	static String clean(JsonNode value, int max) {
 		String text = value.asString("").replaceAll("[\\p{C}\\p{Z}]+", " ").replace("[[", "").replace("]]", "")
 				.replaceFirst("^[#\\[\\s]+", "").strip();
 		if (text.length() <= max) return text;

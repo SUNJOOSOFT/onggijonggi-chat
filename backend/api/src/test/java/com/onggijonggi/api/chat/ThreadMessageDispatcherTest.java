@@ -7305,7 +7305,7 @@ class ThreadMessageDispatcherTest {
 	private static MsgItem stoppedInHistory(String gradeJson) {
 		Msg msg = Msg.pendingAgent(UUID.randomUUID(), UUID.randomUUID(), 1);
 		msg.cancel("부분", null, gradeJson);
-		return MsgItem.from(msg, null, null, List.of(), null, null, false, null, List.of(), null, List.of(), new ObjectMapper());
+		return MsgItem.from(msg, null, null, List.of(), null, null, false, null, List.of(), null, List.of(), null, new ObjectMapper());
 	}
 
 	private static Msg answered(String content, String gradeJson) {

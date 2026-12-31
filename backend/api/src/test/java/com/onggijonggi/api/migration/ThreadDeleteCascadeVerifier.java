@@ -55,13 +55,17 @@ public final class ThreadDeleteCascadeVerifier {
 		assertGone(connection, "msg_idm_key", "thr_id", threadId);
 	}
 
-	/** COLLAB 방 생성 idempotency 키(thr_idm_key)와 배경 요약(thr_smm·thr_smm_item, 이슈 #532)이 남아 있어도 Thread 삭제가 FK 위반 없이 끝나는지 확인한다. */
+	/** COLLAB 방 생성 idempotency 키(thr_idm_key), 배경 요약(thr_smm·thr_smm_item, 이슈 #532), 회의 기록(thr_mtn·thr_mtn_item, 이슈 #619)이 남아 있어도 Thread 삭제가 FK 위반 없이 끝나는지
+	 * 확인한다. 다른 방의 줄이 지운 방의 줄을 가리켰으면 그 줄은 남고 이어짐만 끊긴다. */
 	private static void verifyCollabThreadWithThrIdmKey(Connection connection, FixtureScope scope) throws SQLException {
 		UUID userId = insertUser(connection, "fixture-251-collab");
 		UUID threadId = insertThread(connection, "COLLAB", userId, scope);
 		insertMember(connection, threadId, userId);
 		insertThrIdmKey(connection, userId, threadId);
 		insertSummary(connection, threadId);
+		UUID first = insertMeeting(connection, threadId, userId, null);
+		UUID otherThreadId = insertThread(connection, "COLLAB", userId, scope);
+		UUID linked = insertMeeting(connection, otherThreadId, userId, first);
 
 		deleteThread(connection, threadId);
 
@@ -69,6 +73,9 @@ public final class ThreadDeleteCascadeVerifier {
 		assertGone(connection, "thr_idm_key", "thr_id", threadId);
 		assertGone(connection, "thr_smm", "thr_id", threadId);
 		assertGone(connection, "thr_smm_item", "thr_id", threadId);
+		assertGone(connection, "thr_mtn", "thr_id", threadId);
+		assertGone(connection, "thr_mtn_item", "thr_id", threadId);
+		assertUnlinked(connection, linked);
 	}
 
 	private static UUID insertUser(Connection connection, String subject) throws SQLException {
@@ -208,6 +215,51 @@ public final class ThreadDeleteCascadeVerifier {
 			statement.setObject(1, UUID.randomUUID());
 			statement.setObject(2, threadId);
 			statement.executeUpdate();
+		}
+	}
+
+	/** 줄 둘을 가진 회의 기록. 둘째가 첫째를 잇고, 첫째는 previous를 잇는다. 첫째의 id를 돌려준다. */
+	private static UUID insertMeeting(Connection connection, UUID threadId, UUID userId, UUID previous) throws SQLException {
+		UUID meeting = UUID.randomUUID();
+		UUID answer = insertMessage(connection, threadId, 0, "AGENT", null, "회의록");
+		try (PreparedStatement statement = connection.prepareStatement("""
+				insert into thr_mtn (id, thr_id, ans_msg_id, status, seq_json, msg_cnt, frs_at, last_at, grd_json, user_id, completed_at)
+				values (?, ?, ?, 'SAVED', '[[0,1]]', 1, now(), now(), '{"grade":"NORMAL","docs":{}}', ?, now())
+				""")) {
+			statement.setObject(1, meeting);
+			statement.setObject(2, threadId);
+			statement.setObject(3, answer);
+			statement.setObject(4, userId);
+			statement.executeUpdate();
+		}
+		UUID first = insertMeetingItem(connection, threadId, meeting, 0, previous);
+		insertMeetingItem(connection, threadId, meeting, 1, first);
+		return first;
+	}
+
+	private static UUID insertMeetingItem(Connection connection, UUID threadId, UUID meeting, int seq, UUID previous) throws SQLException {
+		UUID id = UUID.randomUUID();
+		try (PreparedStatement statement = connection.prepareStatement("""
+				insert into thr_mtn_item (id, thr_id, mtn_id, item_seq, tpc, kind, content, agn, last_at, prv_id)
+				values (?, ?, ?, ?, 'fixture', 'OPEN', 'fixture', '{}', now(), ?)
+				""")) {
+			statement.setObject(1, id);
+			statement.setObject(2, threadId);
+			statement.setObject(3, meeting);
+			statement.setInt(4, seq);
+			statement.setObject(5, previous);
+			statement.executeUpdate();
+		}
+		return id;
+	}
+
+	private static void assertUnlinked(Connection connection, UUID item) throws SQLException {
+		try (PreparedStatement statement = connection.prepareStatement("select count(*) from thr_mtn_item where id = ? and prv_id is null")) {
+			statement.setObject(1, item);
+			try (var result = statement.executeQuery()) {
+				result.next();
+				if (result.getLong(1) != 1) throw new IllegalStateException("thr_mtn_item " + item + " of another Thread must survive without its link");
+			}
 		}
 	}
 
