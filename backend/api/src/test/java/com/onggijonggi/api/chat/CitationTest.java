@@ -121,4 +121,14 @@ class CitationTest {
 		assertThat(Citation.fromSrcJson(objectMapper, "[{\"title\":\"규정.pdf\",\"snippet\":\"발췌\",\"score\":0.9}]")).singleElement()
 				.satisfies(cited -> assertThat(cited.agents()).isNull());
 	}
+
+	/** 그 뒤 바뀌었다는 표시(이슈 #625)는 얹었을 때만 나간다. 저장하는 근거와 WS 프레임의 모양은 그대로다. */
+	@Test
+	void theMarkIsWrittenOnlyWhenSet() {
+		Citation cited = Citation.memory(new MemoryRecall.Memory(UUID.randomUUID(), "품의 기준은 500만 원이다", List.of("fin"), "재무팀",
+				LocalDate.of(2026, 7, 2), null, 0.7, Grade.NORMAL));
+
+		assertThat(objectMapper.writeValueAsString(cited)).doesNotContain("changed");
+		assertThat(objectMapper.writeValueAsString(cited.asChanged())).isEqualTo(objectMapper.writeValueAsString(cited).replaceFirst("}$", ",\"changed\":true}"));
+	}
 }

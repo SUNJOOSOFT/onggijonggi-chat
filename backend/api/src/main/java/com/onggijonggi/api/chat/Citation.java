@@ -1,5 +1,6 @@
 package com.onggijonggi.api.chat;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.onggijonggi.common.document.Grade;
 import java.util.List;
 import java.util.UUID;
@@ -33,10 +34,11 @@ import tools.jackson.databind.ObjectMapper;
  * @param agent 기억의 전문가 표시(이슈 #541) — common·sol·fin·law. 여럿이면 첫 사람이고, 되돌린 옛 앱이 읽는다. 다른 종류는 null이다
  * @param savedOn 기억을 저장한 날(`2026-07-02`). 다른 종류는 null이다
  * @param agents 이 기억을 쓰는 전문가 표시 모두(이슈 #617). 이 필드가 없던 과거 근거는 agent 하나로 채운다. 다른 종류는 null이다
+ * @param changed 그 뒤 쓰이지 않게 된 기억이면 true, 아니면 null이다(이슈 #625). 다른 칸은 답할 때의 값이고 이것만 이력을 읽을 때의 값이라, 저장한 근거와 WS 프레임에는 없다
  */
 public record Citation(String kind, String docId, String title, String snippet, double score, String chunkId,
 		String loc, String url, String query, Boolean read, String msgId, String grade, String node, Integer version,
-		String agent, String savedOn, List<String> agents) {
+		String agent, String savedOn, List<String> agents, @JsonInclude(JsonInclude.Include.NON_NULL) Boolean changed) {
 
 	public static final String DOCUMENT = "DOCUMENT";
 	public static final String WEB = "WEB";
@@ -54,36 +56,51 @@ public record Citation(String kind, String docId, String title, String snippet, 
 
 	/** 방 문서 근거. */
 	public Citation(String docId, String title, String snippet, double score, String chunkId, String loc, String grade) {
-		this(DOCUMENT, docId, title, snippet, score, chunkId, loc, null, null, false, null, grade, null, null, null, null, null);
+		this(DOCUMENT, docId, title, snippet, score, chunkId, loc, null, null, false, null, grade, null, null, null, null, null, null);
 	}
 
 	/** 웹 출처(이슈 #401). */
 	static Citation web(String url, String title, String snippet, String query, boolean read) {
-		return new Citation(WEB, null, title, snippet, 0.0, null, null, url, query, read, null, null, null, null, null, null, null);
+		return new Citation(WEB, null, title, snippet, 0.0, null, null, url, query, read, null, null, null, null, null, null, null, null);
 	}
 
 	/** 방 대화 출처(이슈 #531). title은 누가 언제 한 말인지(`12/21 14:03 황정민 대리`)다. */
 	static Citation conversation(String title, String snippet, UUID msgId) {
-		return new Citation(CONVERSATION, null, title, snippet, 0.0, null, null, null, null, false, msgId.toString(), null, null, null, null, null, null);
+		return new Citation(CONVERSATION, null, title, snippet, 0.0, null, null, null, null, false, msgId.toString(), null, null, null, null, null, null, null);
 	}
 
 	/** 서류철 근거(이슈 #537). 이름·노드·버전·등급은 그때의 값이라, 뒤에 바뀌거나 지워져도 그대로 보인다. */
 	static Citation knowledge(UUID docId, String title, String snippet, double score, String chunkId, String loc, String node, int version,
 			Grade grade) {
-		return new Citation(KNOWLEDGE, docId.toString(), title, snippet, score, chunkId, loc, null, null, false, null, grade.name(), node, version, null, null, null);
+		return new Citation(KNOWLEDGE, docId.toString(), title, snippet, score, chunkId, loc, null, null, false, null, grade.name(), node, version, null, null, null, null);
 	}
 
-	/** 저장된 기억(이슈 #541). 문장과 노드·저장일·등급은 그때의 값이라, 뒤에 취소되거나 대체돼도 그대로 보인다.
+	/** 저장된 기억(이슈 #541). 문장과 노드·저장일·등급은 그때의 값이라, 뒤에 취소되거나 대체돼도 그대로 보인다(그랬다는 표시는 changed).
 	 * 요청자와 기억이 나온 방은 싣지 않는다 — 볼 수 있는지가 사람마다 달라, 누를 때 서버가 확인해 준다(MemorySource). */
 	static Citation memory(MemoryRecall.Memory memory) {
 		return new Citation(MEMORY, null, "기억", memory.fact(), memory.score(), memory.id().toString(), null, null, null, false, null,
 				memory.grade() == null ? null : memory.grade().name(),
-				memory.node(), null, memory.agents().get(0), memory.savedOn().toString(), memory.agents());
+				memory.node(), null, memory.agents().get(0), memory.savedOn().toString(), memory.agents(), null);
+	}
+
+	/** 이 근거가 가리키는 기억. 기억이 아니거나 id를 읽을 수 없으면 null이다. */
+	UUID memoryId() {
+		if (!MEMORY.equals(kind) || chunkId == null) return null;
+		try {
+			return UUID.fromString(chunkId);
+		} catch (IllegalArgumentException notId) {
+			return null;
+		}
+	}
+
+	/** 그 뒤 쓰이지 않게 된 기억이라고 적은 근거. 이력을 읽을 때만 쓰고 저장하지 않는다. */
+	Citation asChanged() {
+		return new Citation(kind, docId, title, snippet, score, chunkId, loc, url, query, read, msgId, grade, node, version, agent, savedOn, agents, true);
 	}
 
 	/**
 	* Msg.srcJson(이슈 #347)을 역직렬화한다. 실시간 스트리밍 때 저장한 것과 같은 값을 이력 조회·
-	* 재연결 양쪽에서 똑같이 복원하기 위한 공용 지점이다. null·빈 문자열이거나 역직렬화가 깨지면
+	* 재연결 양쪽에서 똑같이 복원하기 위한 공용 지점이다(changed는 이력 조회가 그 위에 얹는다). null·빈 문자열이거나 역직렬화가 깨지면
 	* 조용히 빈 리스트로 — 과거 메시지 하나의 근거를 못 읽는다고 이력 조회 전체가 실패하면 안 된다.
 	*/
 	static List<Citation> fromSrcJson(ObjectMapper objectMapper, String srcJson) {

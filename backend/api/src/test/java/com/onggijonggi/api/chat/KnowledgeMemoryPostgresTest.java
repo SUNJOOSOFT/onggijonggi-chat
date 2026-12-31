@@ -83,7 +83,7 @@ import tools.jackson.databind.json.JsonMapper;
 /**
  * Class Name : KnowledgeMemoryPostgresTest.java
  * Description : 기억 관리(#542)를 최신 스키마(PostgreSQL 16)에서 확인한다 — 고쳐 승인·반려·고치기·취소·옮기기·완전 삭제, 이의 요청, 방 기억 목록,
- *               되돌리기(#546), 관리 화면의 조회와 지식 감사가 내보내는 범위, 겹친 요청. 저장과 답변에 쓰기는 ThreadMemoryPostgresTest가 본다.
+ *               되돌리기(#546), 예전 답변의 근거가 끝난 기억인지(#625), 관리 화면의 조회와 지식 감사가 내보내는 범위, 겹친 요청. 저장과 답변에 쓰기는 ThreadMemoryPostgresTest가 본다.
  */
 @SpringBootTest
 @ActiveProfiles("test")
@@ -1156,6 +1156,135 @@ class KnowledgeMemoryPostgresTest {
 		assertThat(row(second)).as("지운 것은 되살리지 않는다").containsEntry("status", "REPLACED");
 	}
 
+	// ------------------------------------------------------------------ 예전 답변의 근거(#625)
+
+	@Test void aReplacedCancelledOrPurgedMemoryIsEnded() {
+		UUID old = save(manager, OLD);
+		UUID next = replacing(manager, NEW, old);
+		UUID cancelled = save(manager, "출장비는 월말에 정산한다");
+		service.withdraw(tenant, cancelled, UUID.randomUUID(), admin, finance, null);
+		UUID purged = save(manager, "휴가는 사흘 전에 신청한다");
+		service.purge(tenant, purged, UUID.randomUUID(), admin, "CONFIRMED");
+
+		assertThat(ended(old, next, cancelled, purged)).containsExactlyInAnyOrder(old, cancelled, purged);
+	}
+
+	/** 새 기준이 시작하기 전이라 아직 쓰이던 기억도, 문장을 지우면 그 순간 쓰이지 않는다. */
+	@Test void purgingAReplacedMemoryStillInForceEndsItAtOnce() {
+		UUID old = save(manager, OLD);
+		UUID next = replacing(manager, NEW, old, LocalDate.now().plusMonths(1));
+		assertThat(ended(old, next)).isEmpty();
+
+		service.purge(tenant, old, UUID.randomUUID(), admin, "REPLACED");
+
+		assertThat(ended(old, next)).containsExactly(old);
+	}
+
+	/** 시작하기 전에 더 이른 날의 기억으로 바뀌면 쓰일 날이 없다. 유효 종료가 앞날이어도 그렇다. */
+	@Test void aReplacementReplacedBeforeItStartedIsEnded() {
+		UUID first = save(manager, OLD);
+		UUID second = replacing(manager, NEW, first, LocalDate.now().plusMonths(2));
+		UUID third = replacing(manager, LATEST, second, LocalDate.now().plusMonths(1));
+
+		assertThat(ended(first, second, third)).containsExactly(second);
+	}
+
+	@Test void aMovedOrReassignedMemoryIsNotEnded() {
+		UUID moved = save(manager, OLD);
+		service.move(tenant, moved, UUID.randomUUID(), admin, finance, sales);
+		UUID reassigned = save(manager, NEW);
+		service.changeAgents(tenant, reassigned, UUID.randomUUID(), admin, Set.of("fin"), Set.of("law"));
+
+		assertThat(ended(moved, reassigned)).isEmpty();
+	}
+
+	@Test void aMemoryBroughtBackIsNotEndedButTheUndoneOneIs() {
+		UUID old = save(manager, OLD);
+		UUID next = replacing(manager, NEW, old);
+		service.withdraw(tenant, next, UUID.randomUUID(), admin, finance, null);
+		assertThat(ended(old, next)).as("새 기억을 취소함").containsExactly(next);
+
+		UUID cancelled = save(manager, "출장비는 월말에 정산한다");
+		service.withdraw(tenant, cancelled, UUID.randomUUID(), admin, finance, null);
+		revert(cancelled, "CANCELLED");
+		assertThat(ended(cancelled)).as("취소를 되돌림").isEmpty();
+
+		UUID kept = save(manager, "휴가는 사흘 전에 신청한다");
+		UUID undone = replacing(manager, "휴가는 하루 전에 신청한다", kept, LocalDate.now().plusMonths(1));
+		revert(kept, "REPLACED");
+		assertThat(ended(kept, undone)).as("앞날에 시작하는 대체를 되돌림").containsExactly(undone);
+
+		UUID left = save(manager, "회의는 월요일에 한다");
+		UUID moved = replacing(manager, "회의는 화요일에 한다", left);
+		service.move(tenant, moved, UUID.randomUUID(), admin, finance, sales);
+		service.withdraw(tenant, moved, UUID.randomUUID(), admin, sales, null);
+		assertThat(ended(left, moved)).as("다른 조직으로 옮긴 뒤 취소하면 옛 기억은 되살아나지 않는다").containsExactlyInAnyOrder(left, moved);
+	}
+
+	@Test void aLaterReplacementEndsTheOldMemoryOnlyOnceItStarts() {
+		UUID old = save(manager, "회의는 월요일에 한다");
+		UUID next = replacing(manager, "회의는 화요일에 한다", old, LocalDate.now().plusMonths(1));
+		UUID postponed = replacing(manager, "회의는 수요일에 한다", next, LocalDate.now().plusMonths(2));
+		assertThat(ended(old, next, postponed)).as("아직 아무것도 시작하지 않음").isEmpty();
+		jdbc.update("update knw_mem set vld_unt = now() where id = ?", old);
+		jdbc.update("update knw_mem set vld_from = now() where id = ?", next);
+		assertThat(ended(old, next, postponed)).as("그날이 됨").containsExactly(old);
+
+		UUID first = save(manager, OLD);
+		UUID second = replacing(manager, NEW, first, LocalDate.now().plusMonths(2));
+		UUID third = replacing(manager, LATEST, second, LocalDate.now().plusMonths(1));
+		jdbc.update("update knw_mem set vld_from = now() where id = ?", third);
+		assertThat(ended(first, second, third)).as("더 이른 것이 먼저 시작함").containsExactlyInAnyOrder(first, second);
+
+		service.withdraw(tenant, third, UUID.randomUUID(), admin, finance, null);
+		assertThat(row(first)).containsEntry("status", "REPLACED");
+		assertThat(ended(first, second, third)).as("그것을 취소하면 다시 쓰인다").containsExactly(third);
+	}
+
+	/** 여러 사슬을 한 번에 물어도 다른 사슬의 뒤 기억 때문에 끝난 것이 되지 않는다. */
+	@Test void chainsAskedTogetherDoNotMix() {
+		LocalDate today = LocalDate.now();
+		UUID waiting = save(manager, "가"), waitingNext = replacing(manager, "나", waiting, today.plusMonths(1));
+		UUID passed = save(manager, "다"), skipped = replacing(manager, "라", passed, today.plusMonths(2));
+		UUID started = replacing(manager, "마", skipped, today.plusMonths(1));
+		jdbc.update("update knw_mem set vld_from = now() where id = ?", started);
+		UUID revived = save(manager, "바"), undone = replacing(manager, "사", revived, today.minusDays(30));
+		revert(revived, "REPLACED");
+		UUID revivedNext = replacing(manager, "아", revived, today.plusMonths(1));
+		UUID replaced = save(manager, "자"), current = replacing(manager, "차", replaced);
+		UUID cancelled = save(manager, "카");
+		service.withdraw(tenant, cancelled, UUID.randomUUID(), admin, finance, null);
+		UUID purged = save(manager, "타"), purgedNext = replacing(manager, "파", purged, today.plusMonths(1));
+		service.purge(tenant, purged, UUID.randomUUID(), admin, "REPLACED");
+		UUID moved = save(manager, "하");
+		service.move(tenant, moved, UUID.randomUUID(), admin, finance, sales);
+		UUID untilUnknown = save(manager, "거"), successor = replacing(manager, "너", untilUnknown);
+		jdbc.update("update knw_mem set vld_unt = null where id = ?", untilUnknown);
+		// 시작하기 전에 더 뒤로 미룸
+		UUID delayed = save(manager, "더"), delayedNext = replacing(manager, "러", delayed, today.plusMonths(1));
+		UUID delayedLast = replacing(manager, "머", delayedNext, today.plusMonths(2));
+		// 먼저 시작한 것을 취소해, 대체된 채로 다시 쓰임
+		UUID again = save(manager, "버"), againNext = replacing(manager, "서", again, today.plusMonths(2));
+		UUID withdrawn = replacing(manager, "어", againNext, today.plusMonths(1));
+		jdbc.update("update knw_mem set vld_from = now() where id = ?", withdrawn);
+		service.withdraw(tenant, withdrawn, UUID.randomUUID(), admin, finance, null);
+		UUID purgedLive = save(manager, "저");
+		service.purge(tenant, purgedLive, UUID.randomUUID(), admin, "CONFIRMED");
+		UUID left = save(manager, "처"), movedNext = replacing(manager, "커", left);
+		service.move(tenant, movedNext, UUID.randomUUID(), admin, finance, sales);
+		service.withdraw(tenant, movedNext, UUID.randomUUID(), admin, sales, null);
+		UUID reassigned = save(manager, "터");
+		service.changeAgents(tenant, reassigned, UUID.randomUUID(), admin, Set.of("fin"), Set.of("law"));
+		UUID confirmedAgain = save(manager, "퍼");
+		service.withdraw(tenant, confirmedAgain, UUID.randomUUID(), admin, finance, null);
+		revert(confirmedAgain, "CANCELLED");
+
+		assertThat(ended(waiting, waitingNext, passed, skipped, started, revived, undone, revivedNext, replaced, current, cancelled, purged, purgedNext,
+				moved, untilUnknown, successor, delayed, delayedNext, delayedLast, again, againNext, withdrawn, purgedLive, left, movedNext, reassigned,
+				confirmedAgain)).containsExactlyInAnyOrder(passed, skipped, undone, replaced, cancelled, purged, untilUnknown, withdrawn, purgedLive, left,
+						movedNext);
+	}
+
 	// ------------------------------------------------------------------ 이의 요청
 
 	@Test void aMemberObjectsAndSeesHowItWasHandled() {
@@ -1762,6 +1891,18 @@ class KnowledgeMemoryPostgresTest {
 
 	private UUID replacing(CurrentActor actor, String fact, UUID old) {
 		return save(actor, fact, UUID.randomUUID(), UUID.randomUUID(), null, old.toString());
+	}
+
+	private UUID replacing(CurrentActor actor, String fact, UUID old, LocalDate from) {
+		return save(actor, fact, UUID.randomUUID(), UUID.randomUUID(), from, old.toString());
+	}
+
+	/** 이 가운데 쓰이지 않게 된 기억. 답변에 쓰는 조건(USABLE)의 반대와 늘 같아야 한다. */
+	private Set<UUID> ended(UUID... memories) {
+		Set<UUID> ended = service.ended(List.of(memories));
+		assertThat(ended).containsExactlyInAnyOrderElementsOf(jdbc.queryForList(
+				"select m.id from knw_mem m where m.id = any(?) and " + ThreadMemoryService.USABLE + " is not true", UUID.class, (Object) memories));
+		return ended;
 	}
 
 	private UUID save(CurrentActor actor, String fact, UUID origin, UUID answer, LocalDate from, String replaces) {

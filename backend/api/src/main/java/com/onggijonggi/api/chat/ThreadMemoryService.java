@@ -93,6 +93,12 @@ public class ThreadMemoryService implements KnowledgeReverter {
 	static final String LIVE = "(m.status = 'CONFIRMED' and (m.vld_unt is null or m.vld_unt > now()))";
 	/** 이전 기억(p)이 LIVE인가. */
 	static final String PREVIOUS_LIVE = LIVE.replace("m.", "p.");
+	/** 끝난 기억이지만 유효 종료가 앞날이라, 뒤를 이은 것이 시작하기 전에는 아직 쓰는 것. */
+	private static final String KEPT = "m.status = 'REPLACED' and m.fact is not null and m.vld_unt > greatest(now(), m.vld_from)";
+	/** 대체한 기억으로 치는 상태. */
+	private static final String SUCCEEDS = "status in ('CONFIRMED', 'REPLACED')";
+	/** 뒤를 이은 기억이 이미 시작했는가. 되돌려 끝난 것은 세지 않는다. */
+	private static final String STARTED = "vld_from <= now() and (vld_unt is null or vld_unt >= vld_from)";
 	/**
 	 * 답변에 쓰는 범위. 앞날부터 바뀌는 대체면 그날까지는 이전 기억이 맞으므로, 끝난 기억이라도 유효 종료 전이면 함께 쓴다. 이전 기억을 대체한 것이 다시
 	 * 더 이른 날짜로 대체됐으면 유효 종료가 남아 있어도 이미 낡은 값이다. 그래서 뒤를 이은 기억 가운데 시작한 것이 있는지도 본다. 시작하기 전에
@@ -100,12 +106,12 @@ public class ThreadMemoryService implements KnowledgeReverter {
 	 * 않는다. 저장·취소·노드 끄기는 LIVE만 본다.
 	 */
 	static final String USABLE = """
-			(%s or (m.status = 'REPLACED' and m.fact is not null and m.vld_unt > greatest(now(), m.vld_from) and not exists (
+			(%s or (%s and not exists (
 				with recursive successor as (
-					select id, vld_from, vld_unt from knw_mem where prv_id = m.id and status in ('CONFIRMED', 'REPLACED')
+					select id, vld_from, vld_unt from knw_mem where prv_id = m.id and %s
 					union all
-					select s.id, s.vld_from, s.vld_unt from knw_mem s join successor p on s.prv_id = p.id where s.status in ('CONFIRMED', 'REPLACED')
-				) select 1 from successor where vld_from <= now() and (vld_unt is null or vld_unt >= vld_from))))""".formatted(LIVE);
+					select s.id, s.vld_from, s.vld_unt from knw_mem s join successor p on s.prv_id = p.id where s.%s
+				) select 1 from successor where %s)))""".formatted(LIVE, KEPT, SUCCEEDS, SUCCEEDS, STARTED);
 	static final String WAITING = "(m.status = 'CANDIDATE' and m.exp_at > now())";
 	/**
 	 * 승인된 함께 쓰기(#617). 이전 기억을 대체하지 않고 그 기억에 전문가를 더한 뒤 시작한 적 없이 끝낸 행이다(confirm). 완전 삭제하면 문장이 없고, 대체를
@@ -1380,6 +1386,29 @@ public class ThreadMemoryService implements KnowledgeReverter {
 		} catch (DataAccessException error) {
 			log.warn("답변이 저장한 기억을 읽지 못했다: {}", error.getClass().getSimpleName());
 			return Map.of();
+		}
+	}
+
+	/**
+	 * 이 가운데 지금 쓰이지 않는 기억(이슈 #625). USABLE의 반대다. USABLE로 바로 물으면 유효 종료가 남은 대체마다 표를 훑으므로, 그런 것만 모아 뒤를
+	 * 이은 기억을 한 번에 찾는다. 읽지 못하면 비워 둔다 — 대화 이력까지 막지 않는다.
+	 */
+	Set<UUID> ended(Collection<UUID> memories) {
+		if (memories.isEmpty()) return Set.of();
+		try {
+			Set<UUID> ended = new HashSet<>();
+			List<UUID> kept = new ArrayList<>();
+			jdbc.query("select m.id, " + KEPT + " as kept from knw_mem m where m.id = any(?) and " + LIVE + " is not true", rs -> {
+				(rs.getBoolean("kept") ? kept : ended).add(rs.getObject("id", UUID.class));
+			}, (Object) memories.toArray(UUID[]::new));
+			if (!kept.isEmpty())
+				ended.addAll(jdbc.queryForList("with recursive successor as (select prv_id as origin, id, vld_from, vld_unt from knw_mem where prv_id = any(?) and "
+						+ SUCCEEDS + " union all select p.origin, s.id, s.vld_from, s.vld_unt from knw_mem s join successor p on s.prv_id = p.id where s."
+						+ SUCCEEDS + ") select distinct origin from successor where " + STARTED, UUID.class, (Object) kept.toArray(UUID[]::new)));
+			return ended;
+		} catch (DataAccessException error) {
+			log.warn("근거로 쓴 기억의 상태를 읽지 못했다: {}", error.getClass().getSimpleName());
+			return Set.of();
 		}
 	}
 

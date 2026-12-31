@@ -147,9 +147,24 @@ public class ThreadMessageQueryService implements SpeakerNames {
 		return ascending;
 	}
 
-	/** 답변마다 저장한 기억(이슈 #541), 비슷한 기억을 두고 고를 것(이슈 #617), 만든 스킬 초안(이슈 #540), 회의 기록(이슈 #619). */
-	private record Saved(Map<UUID, List<MemoryView>> memories, Map<UUID, List<MemoryChoiceView>> choices, Map<UUID, SkillDraftView> drafts,
-			Map<UUID, MsgItem.MeetingRef> meetings) {
+	/** 답변마다 저장한 기억(이슈 #541), 비슷한 기억을 두고 고를 것(이슈 #617), 만든 스킬 초안(이슈 #540), 회의 기록(이슈 #619). 근거는 모든 메시지의 것이다. */
+	private record Saved(Map<UUID, List<Citation>> citations, Map<UUID, List<MemoryView>> memories,
+			Map<UUID, List<MemoryChoiceView>> choices, Map<UUID, SkillDraftView> drafts, Map<UUID, MsgItem.MeetingRef> meetings) {
+	}
+
+	/** 저장된 근거. 그 뒤 쓰이지 않게 된 기억에만 표시를 얹는다(이슈 #625). 한 쪽의 기억을 한 번에 묻는다. */
+	private Map<UUID, List<Citation>> citations(List<Msg> messages) {
+		Map<UUID, List<Citation>> saved = new HashMap<>();
+		for (Msg msg : messages) saved.put(msg.getId(), Citation.fromSrcJson(objectMapper, msg.getSrcJson()));
+		Set<UUID> ended = memories.ended(saved.values().stream().flatMap(List::stream).map(Citation::memoryId).filter(Objects::nonNull)
+				.collect(Collectors.toSet()));
+		if (!ended.isEmpty()) {
+			saved.replaceAll((id, citations) -> citations.stream().map(citation -> {
+				UUID memory = citation.memoryId();
+				return memory != null && ended.contains(memory) ? citation.asChanged() : citation;
+			}).toList());
+		}
+		return saved;
 	}
 
 	private Map<UUID, List<MemoryChoiceView>> choices(List<Msg> messages, String requesterSubject) {
@@ -175,8 +190,8 @@ public class ThreadMessageQueryService implements SpeakerNames {
 				.zipWith(Mono.fromCallable(() -> askedByAnswer(messages)))
 				.zipWith(Mono.fromCallable(() -> {
 					List<UUID> answers = messages.stream().filter(msg -> msg.getAthKind() == AthKind.AGENT).map(Msg::getId).toList();
-					return new Saved(memories.byAnswer(answers, requesterSubject), choices(messages, requesterSubject), skills.draftsByAnswer(answers),
-							meetings.byAnswer(answers));
+					return new Saved(citations(messages), memories.byAnswer(answers, requesterSubject), choices(messages, requesterSubject),
+							skills.draftsByAnswer(answers), meetings.byAnswer(answers));
 				}))
 				.subscribeOn(Schedulers.boundedElastic())
 				.flatMap(lookups -> {
@@ -203,6 +218,7 @@ public class ThreadMessageQueryService implements SpeakerNames {
 											displayNameFor(msg, subjectByThrMbrId, displayNameBySubject),
 											filesByMsgId.getOrDefault(msg.getId(), List.of()).stream()
 													.map(MsgFileView::from).toList(),
+											saved.citations().get(msg.getId()),
 											membershipView(noticeByMsgId.get(msg.getId()), displayNameBySubject),
 											approvalView(approvalByMsgId.get(msg.getId()), displayNameBySubject),
 											askable.contains(msg.getId())

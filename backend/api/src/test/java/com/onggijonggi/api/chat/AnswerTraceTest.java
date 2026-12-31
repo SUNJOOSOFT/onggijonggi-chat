@@ -48,7 +48,7 @@ class AnswerTraceTest {
 
 		Msg answer = Msg.pendingAgent(UUID.randomUUID(), UUID.randomUUID(), 1);
 		answer.complete("답", null, trace, null);
-		assertThat(json.writeValueAsString(MsgItem.from(answer, null, null, List.of(), null, null, false, null, List.of(), null, List.of(), null, json)))
+		assertThat(json.writeValueAsString(MsgItem.from(answer, null, null, List.of(), List.of(), null, null, false, null, List.of(), null, List.of(), null, json)))
 				.contains("\"agent\":\"fin\"").doesNotContain("meeting-minutes").doesNotContain("skills");
 	}
 
@@ -74,7 +74,7 @@ class AnswerTraceTest {
 	private WebNotice webNoticeInHistory(String trace) {
 		Msg answer = Msg.pendingAgent(UUID.randomUUID(), UUID.randomUUID(), 1);
 		answer.complete("웹에서 찾았습니다", null, trace, null);
-		return MsgItem.from(answer, null, null, List.of(), null, null, false, null, List.of(), null, List.of(), null, json).webNotice();
+		return MsgItem.from(answer, null, null, List.of(), List.of(), null, null, false, null, List.of(), null, List.of(), null, json).webNotice();
 	}
 
 	/** 회의록 답변이 본 대화는 저장되고, 화면에는 있다는 표시만 나간다(이슈 #619). 가운데가 비면 구간이 여럿이다. */
@@ -115,7 +115,7 @@ class AnswerTraceTest {
 		Msg msg = kind == AthKind.AGENT ? Msg.pendingAgent(UUID.randomUUID(), UUID.randomUUID(), 1)
 				: Msg.human(UUID.randomUUID(), UUID.randomUUID(), 1, UUID.randomUUID(), "말");
 		ReflectionTestUtils.setField(msg, "pylJson", trace);
-		return MsgItem.from(msg, null, null, List.of(), null, null, false, null, List.of(), null, List.of(), null, json);
+		return MsgItem.from(msg, null, null, List.of(), List.of(), null, null, false, null, List.of(), null, List.of(), null, json);
 	}
 
 	/** 부탁받고 저장하지 못한 답변에만 칸이 있고, 이력이 그 값을 화면에 준다(이슈 #541). 사람 메시지와 저장한 답변에는 주지 않는다. */
@@ -127,17 +127,17 @@ class AnswerTraceTest {
 		Msg answer = Msg.pendingAgent(UUID.randomUUID(), UUID.randomUUID(), 1);
 		answer.complete("저장했습니다", null, trace, null);
 		MemoryView saved = new MemoryView(UUID.randomUUID(), List.of("common"), "회사", "사실", "CONFIRMED", false, false, false);
-		assertThat(MsgItem.from(answer, null, null, List.of(), null, null, false, null, List.of(), null, List.of(), null, json).nothingSaved()).isTrue();
-		assertThat(MsgItem.from(answer, null, null, List.of(), null, null, false, null, List.of(saved), null, List.of(), null, json).nothingSaved()).isFalse();
+		assertThat(MsgItem.from(answer, null, null, List.of(), List.of(), null, null, false, null, List.of(), null, List.of(), null, json).nothingSaved()).isTrue();
+		assertThat(MsgItem.from(answer, null, null, List.of(), List.of(), null, null, false, null, List.of(saved), null, List.of(), null, json).nothingSaved()).isFalse();
 
 		answer.complete("만들었습니다", null, new AnswerTrace(null, "m-1", null, null, Map.of(), null, null, true, null, null, List.of()).toPylJson(json), null);
 		SkillDraftView draft = new SkillDraftView(UUID.randomUUID(), "acme", "품의 확인", true);
-		assertThat(MsgItem.from(answer, null, null, List.of(), null, null, false, null, List.of(), null, List.of(), null, json).nothingDrafted()).isTrue();
-		assertThat(MsgItem.from(answer, null, null, List.of(), null, null, false, null, List.of(), draft, List.of(), null, json).nothingDrafted()).isFalse();
+		assertThat(MsgItem.from(answer, null, null, List.of(), List.of(), null, null, false, null, List.of(), null, List.of(), null, json).nothingDrafted()).isTrue();
+		assertThat(MsgItem.from(answer, null, null, List.of(), List.of(), null, null, false, null, List.of(), draft, List.of(), null, json).nothingDrafted()).isFalse();
 
 		Msg plain = Msg.pendingAgent(UUID.randomUUID(), UUID.randomUUID(), 1);
 		plain.complete("답", null, new AnswerTrace(null, "m-1", null, null).toPylJson(json), null);
-		assertThat(MsgItem.from(plain, null, null, List.of(), null, null, false, null, List.of(), null, List.of(), null, json).nothingSaved()).isFalse();
+		assertThat(MsgItem.from(plain, null, null, List.of(), List.of(), null, null, false, null, List.of(), null, List.of(), null, json).nothingSaved()).isFalse();
 	}
 
 	/** 고르게 한 답변에만 칸이 있고, 있던 기억의 문장은 남기지 않는다(이슈 #617). 읽지 못하는 값은 없는 것과 같다. */
@@ -155,11 +155,11 @@ class AnswerTraceTest {
 		MemoryChoiceView view = new MemoryChoiceView(1, choice.fact(), List.of("law"), null, List.of(), false, true);
 		Msg answer = Msg.pendingAgent(UUID.randomUUID(), UUID.randomUUID(), 1);
 		answer.complete("아래에서 골라 주세요", null, trace, null);
-		assertThat(MsgItem.from(answer, null, null, List.of(), null, null, false, null, List.of(), null, List.of(view), null, json)).satisfies(item -> {
+		assertThat(MsgItem.from(answer, null, null, List.of(), List.of(), null, null, false, null, List.of(), null, List.of(view), null, json)).satisfies(item -> {
 			assertThat(item.memoryChoices()).containsExactly(view);
 			assertThat(item.nothingSaved()).as("저장한 것은 없다").isTrue();
 		});
-		assertThat(MsgItem.from(answer, null, null, List.of(), null, null, false, null, List.of(), null, List.of(), null, json).nothingSaved())
+		assertThat(MsgItem.from(answer, null, null, List.of(), List.of(), null, null, false, null, List.of(), null, List.of(), null, json).nothingSaved())
 				.as("고를 것이 남지 않았으면 골라 저장한 것이 고쳐져 보이지 않을 수 있다").isFalse();
 	}
 

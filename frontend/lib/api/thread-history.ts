@@ -73,7 +73,7 @@ export interface ThreadMessageItem {
     /** 반려 사유(이슈 #416). 반려가 아니거나 사유를 적지 않았으면 null이다. */
     reason?: string | null;
   } | null;
-  /** AGENT 답변에 저장된 근거(방 문서·웹 출처) — 실시간 chat.answer DONE 프레임과 같은 값이다(이슈 #401).
+  /** AGENT 답변에 저장된 근거(방 문서·웹 출처) — 실시간 chat.answer DONE 프레임과 같은 값이다(이슈 #401). 기억의 changed만 이력에 더 온다(이슈 #625).
    * 근거 없이 답했거나 HUMAN·SYSTEM이면 빈 배열이다. 목업·과거 응답 호환을 위해 optional이다. */
   citations?: Citation[];
   /** AGENT 답변이 저장한 기억(이슈 #541). 상태는 지금 값이다. 없으면 빈 배열이고, 옛 서버의 응답에는 칸이 없다. */

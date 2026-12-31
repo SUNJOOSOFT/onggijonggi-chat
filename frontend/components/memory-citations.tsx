@@ -2,6 +2,7 @@
  파일명 : memory-citations.tsx
  설 명 : 답변에 쓰인 저장된 기억의 근거 표시(이슈 #541). 전문가 표시 · 노드 · 저장일을 보이고, 누르면 문장과 남긴 사람, 나온 방을
  편다. 문장·노드·저장일·보안 등급(이슈 #545)은 답할 때의 값이고, 남긴 사람과 나온 방은 누를 때 서버에 묻는다 — 볼 수 없는 방의 제목은 서버가 보내지 않는다.
+ 그 뒤 쓰이지 않게 됐다는 표시(이슈 #625)만 이력을 읽을 때의 값이다.
  *********************************************************/
 
 import Link from 'next/link';
@@ -69,7 +70,7 @@ function MemoryItem({
         aria-controls={expanded ? detailId : undefined}
         className="min-h-8 rounded-md px-2 py-1 text-left hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
-        {`📝 ${ownerOf(marksOf(citation))} 기억 · ${node} · ${citation.savedOn ?? ''}`}
+        {`📝 ${ownerOf(marksOf(citation))} 기억 · ${node} · ${citation.savedOn ?? ''}${citation.changed ? ' · 그 뒤 바뀜' : ''}`}
       </button>
       <CitationGrade citation={citation} />
       {expanded && (

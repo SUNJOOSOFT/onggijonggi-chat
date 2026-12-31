@@ -59,6 +59,8 @@ export interface Citation {
   /** 답할 때 서류철이나 기억이 붙어 있던 노드의 이름과, 서류철의 버전 번호(이슈 #537). 다른 종류는 없거나 null이다. */
   node?: string | null;
   version?: number | null;
+  /** 그 뒤 쓰이지 않게 된 기억이면 true(이슈 #625). 다른 칸과 달리 이력을 읽을 때의 값이라 이력 응답에만 오고 WS 프레임에는 없다. 그래서 parse-frame.ts도 읽지 않는다. */
+  changed?: boolean | null;
 }
 
 export interface CitationsResponse {
