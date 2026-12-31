@@ -38,12 +38,15 @@ import {
   previousText,
   rangeLabel,
 } from './meeting-lines';
-import { MemoryTaskCard } from './meeting-memory';
+import { MemoryTaskCard, type OpenTask } from './meeting-memory';
 import {
   type MemoryTask,
+  type RoomLine,
   cancelOf,
   inUse,
+  isLeft,
   isSendable,
+  linesIn,
   memoryLabel,
   taskOf,
 } from './meeting-tasks';
@@ -101,7 +104,10 @@ function RecordsSheet({
   const [busy, setBusy] = useState(false);
   const [removingId, setRemovingId] = useState<string | null>(null);
   /** 줄 아래에 편, 기억을 두고 물을 것. 한 번에 하나만 편다. */
-  const [task, setTask] = useState<MemoryTask | null>(null);
+  const [task, setTask] = useState<OpenTask | null>(null);
+  /** 편 카드가 보내는 중이다. 그사이 카드가 사라지면 결과를 알 수 없다. */
+  const [sending, setSending] = useState(false);
+  const locked = busy || sending;
   /** 지우기 전에 잡아 둔, 기록마다 취소할 수 있는 기억. 지우면 목록에 줄이 없다. */
   const [leftover, setLeftover] = useState<Record<string, MemoryTask[]>>({});
   // 위쪽 버튼이나 답변의 버튼으로 연다. 닫으면 그 버튼으로 돌아간다.
@@ -141,7 +147,9 @@ function RecordsSheet({
     focus !== null && list !== null && !list.some(({ id }) => id === focus);
 
   function edit(meetingId: string) {
-    if (busy) return;
+    if (locked) return;
+    // 고치고 돌아오면 편 카드의 글은 옛것이다.
+    setTask(null);
     setNotice('');
     setFailure('');
     meetings.open({ meetingId });
@@ -149,7 +157,7 @@ function RecordsSheet({
 
   /** 바꾸고 다시 읽는다. 거절됐거나 답을 못 받았어도 지금 기록을 보인다. */
   async function change(action: () => Promise<unknown>, done: string) {
-    if (busy) return;
+    if (locked) return;
     ++sequence.current;
     setBusy(true);
     setNotice('');
@@ -200,7 +208,7 @@ function RecordsSheet({
           <SmallButton
             className="self-start"
             aria-label="이 회의 기록 고치기"
-            aria-disabled={busy}
+            aria-disabled={locked}
             onClick={() => edit(focus)}
           >
             고치기
@@ -229,13 +237,11 @@ function RecordsSheet({
               key={meeting.id}
               meeting={meeting}
               writable={writable}
-              busy={busy}
+              busy={locked}
               onEdit={() => edit(meeting.id)}
               memories={{
                 threadId,
-                lines: list.flatMap(({ id, lines }) =>
-                  lines.map((line) => ({ meetingId: id, line })),
-                ),
+                lines: linesIn(list),
                 task,
                 leftover:
                   meeting.status === 'DELETED'
@@ -247,14 +253,15 @@ function RecordsSheet({
                   setTask(next);
                 },
                 onChanged: () => void refresh(),
+                onBusy: setSending,
                 onDone: (lineId, message) => {
-                  setTask(null);
+                  setTask((open) => (open?.lineId === lineId ? null : open));
                   setNotice(message);
                   lineOf(lineId)?.focus();
                 },
               }}
               onRemove={() => {
-                if (busy) return;
+                if (locked) return;
                 removed.current = false;
                 setNotice('');
                 setFailure('');
@@ -300,10 +307,19 @@ function RecordsSheet({
             }}
             onSubmit={() =>
               void change(async () => {
-                setLeftover((now) => ({
-                  ...now,
-                  [removing.id]: removing.lines
-                    .filter(({ memory }) => memory?.cancellable)
+                // 목록을 연 뒤 다른 사람이 보낸 기억도 묻는다. 읽지 못해도 지우기를 막지 않는다.
+                const now = await listMeetings(threadId).catch(
+                  () => list ?? [],
+                );
+                const { lines } =
+                  now.find(({ id }) => id === removing.id) ?? removing;
+                setLeftover((before) => ({
+                  ...before,
+                  [removing.id]: lines
+                    .filter(
+                      (line) =>
+                        line.memory?.cancellable && isLeft(linesIn(now), line),
+                    )
                     .map((line) =>
                       cancelOf(
                         { meetingId: removing.id, lineId: line.id },
@@ -356,11 +372,12 @@ const did = (by: string | null, at: string | null, what: string) =>
 interface Memories {
   threadId: string;
   /** 이 방의 모든 줄. 지난 결정의 기억을 찾는다. */
-  lines: { meetingId: string; line: MeetingLine }[];
-  task: MemoryTask | null;
+  lines: RoomLine[];
+  task: OpenTask | null;
   leftover: MemoryTask[];
-  onAsk: (task: MemoryTask | null) => void;
+  onAsk: (task: OpenTask | null) => void;
   onChanged: () => void;
+  onBusy: (busy: boolean) => void;
   onDone: (lineId: string, message: string) => void;
 }
 
@@ -478,22 +495,7 @@ function RecordLine({
   const at = { meetingId: meeting.id, lineId: line.id };
   const { task } = memories;
   const opened = task?.lineId === line.id ? task : null;
-  const send = () => {
-    const past = memories.lines.find(
-      (each) => each.line.id === line.previous?.lineId,
-    );
-    return taskOf(
-      at,
-      line,
-      memory,
-      past
-        ? {
-            at: { meetingId: past.meetingId, lineId: past.line.id },
-            memory: past.line.memory,
-          }
-        : null,
-    );
-  };
+  const send = () => taskOf(memories.lines, meeting.id, line);
   const sending =
     !writable || line.kind !== 'DECIDED' || !line.current
       ? null
@@ -565,6 +567,8 @@ function RecordLine({
           task={opened}
           focus
           onChanged={memories.onChanged}
+          onTask={memories.onAsk}
+          onBusy={memories.onBusy}
           onDone={(message) => memories.onDone(line.id, message)}
         />
       )}

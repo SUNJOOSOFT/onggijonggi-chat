@@ -27,18 +27,28 @@ export interface LineAt {
   lineId: string;
 }
 
+/** 이 방의 남긴 줄과 그 줄이 든 기록. */
+export interface RoomLine {
+  meetingId: string;
+  line: MeetingLine;
+}
+
+/** 줄이 다룰 기억. */
+interface Held {
+  /** 바꾸거나 거둘 기억. ofPrevious면 지난 결정에서 보낸 것이다. */
+  memory: MeetingMemory | null;
+  ofPrevious: boolean;
+  /** 지난 결정의 기억은 이미 다른 줄의 것이 됐다. 이 줄은 따로 보낸다. */
+  taken: boolean;
+}
+
 /** 줄 하나와 그 기억을 두고 사람에게 물을 것. */
-export interface MemoryTask extends LineAt {
+export interface MemoryTask extends LineAt, Held {
   topic: string;
   text: string;
   /** 기억으로 보낼 수 있는 지금의 줄. 뺐거나 정한 것이 아니게 됐거나, 거두기만 하려는 것이면 null이다. */
   line: Pick<MeetingLineText, 'topic' | 'text' | 'since' | 'agents'> | null;
-  /** 이 줄이 바꾼 지난 결정. */
-  previous: LineAt | null;
-  /** 바꾸거나 거둘 기억. ofPrevious면 지난 결정에서 보낸 것이다. */
-  memory: MeetingMemory | null;
-  ofPrevious: boolean;
-  /** 처음 채울 문장. null이면 줄의 글로 채운다. */
+  /** 처음 채울 기억의 글. null이면 줄의 글로 채운다. */
   fact: string | null;
 }
 
@@ -55,16 +65,51 @@ export const isPastAsked = (
   memory: MeetingMemory | null,
 ): memory is MeetingMemory => inUse(memory) && memory.state !== 'ELSEWHERE';
 
+export const linesIn = (meetings: Meeting[]): RoomLine[] =>
+  meetings.flatMap(({ id, lines }) =>
+    lines.map((line) => ({ meetingId: id, line })),
+  );
+
+/** 이 기억을 직접 보낸 다른 지금의 줄이 있는가. 있으면 그 줄의 것이다. */
+export const isOthers = (
+  room: RoomLine[],
+  memory: MeetingMemory,
+  mine: ReadonlySet<string>,
+) =>
+  room.some(
+    ({ line }) =>
+      line.current &&
+      !mine.has(line.id) &&
+      inUse(line.memory) &&
+      line.memory.id === memory.id &&
+      !line.memory.share,
+  );
+
 /**
- * 이 줄에서 보낸 것이 쓰이고 있으면 그것을 다룬다 — 그대로 두고 또 보내면 거절된다. 아니면 지난 결정의 기억을 본다.
+ * 이 줄이 다룰 기억을 찾는 한 곳. 이 줄에서 보낸 것이 쓰이고 있으면 그것이다 — 그대로 두고 또 보내면 거절된다. 아니면 이어진 지난 줄을
+ * 거슬러 올라가 처음 만나는, 쓰이거나 기다리는 기억이다. 서버도 안 정한 줄을 지나 앞의 결정까지 대신한 것으로 본다(MeetingLines.after).
  */
-export function targetOf(
-  own: MeetingMemory | null,
-  past: MeetingMemory | null,
-): Pick<MemoryTask, 'memory' | 'ofPrevious'> {
-  return !inUse(own) && isPastAsked(past)
-    ? { memory: past, ofPrevious: true }
-    : { memory: own, ofPrevious: false };
+export function memoryFor(room: RoomLine[], line: MeetingLine): Held {
+  const own = { memory: line.memory, ofPrevious: false, taken: false };
+  if (inUse(line.memory)) return own;
+  // 가운데 줄이 지워졌으면 previous가 비고, 앞의 줄이 later로 이 줄을 가리킨다.
+  const before = ({ id, previous }: MeetingLine) =>
+    room.find((each) =>
+      previous
+        ? each.line.id === previous.lineId
+        : each.line.later?.lineId === id,
+    )?.line;
+  const seen = new Set([line.id]);
+  let past = before(line);
+  while (past && !seen.has(past.id)) {
+    seen.add(past.id);
+    if (isPastAsked(past.memory))
+      return isOthers(room, past.memory, seen)
+        ? { ...own, taken: true }
+        : { memory: past.memory, ofPrevious: true, taken: false };
+    past = before(past);
+  }
+  return own;
 }
 
 export function askOf({ line, memory, ofPrevious }: MemoryTask): Ask {
@@ -86,20 +131,30 @@ export const isSendable = (
   current &&
   (memory === null || memory.resendable);
 
-export const taskOf = (
+const ownTask = (
   at: LineAt,
   line: MeetingLineText,
-  own: MeetingMemory | null,
-  past: { at: LineAt; memory: MeetingMemory | null } | null = null,
+  memory: MeetingMemory | null,
 ): MemoryTask => ({
   meetingId: at.meetingId,
   lineId: at.lineId,
   topic: line.topic,
   text: line.text,
   line,
-  previous: past?.at ?? null,
-  ...targetOf(own, past?.memory ?? null),
+  memory,
+  ofPrevious: false,
+  taken: false,
   fact: null,
+});
+
+/** 줄을 보내거나, 그 줄이 다룰 기억을 바꾼다. */
+export const taskOf = (
+  room: RoomLine[],
+  meetingId: string,
+  line: MeetingLine,
+): MemoryTask => ({
+  ...ownTask({ meetingId, lineId: line.id }, line, line.memory),
+  ...memoryFor(room, line),
 });
 
 /** 거두거나 취소하기만 묻는다. */
@@ -107,7 +162,22 @@ export const cancelOf = (
   at: LineAt,
   line: MeetingLineText,
   memory: MeetingMemory | null,
-): MemoryTask => ({ ...taskOf(at, line, memory), line: null });
+): MemoryTask => ({ ...ownTask(at, line, memory), line: null });
+
+/** 지금의 줄과 기억으로 새로 정한다. 기억의 글로 채웠던 것이면 지금 기억의 글로 채운다. */
+export function renewed(
+  room: RoomLine[],
+  task: MemoryTask,
+  line: MeetingLine,
+): MemoryTask {
+  if (task.line === null || line.kind !== 'DECIDED')
+    return cancelOf(task, line, line.memory);
+  const next = taskOf(room, task.meetingId, line);
+  return {
+    ...next,
+    fact: task.fact !== null && inUse(next.memory) ? next.memory.text : null,
+  };
+}
 
 // ------------------------------------------------------------------ 남긴 뒤에 물을 것
 
@@ -129,69 +199,118 @@ function followUp(
   // 거둔 뒤 다시 보낼 수 없는 방이면 거둘지만 묻는다.
   if (!savable) return cancelOf(at, after, memory);
   // 시작일만 바뀌었으면 사람이 다듬어 둔 문장을 그대로 쓴다.
-  return { ...taskOf(at, after, memory), fact: sameText ? memory.text : null };
+  return { ...ownTask(at, after, memory), fact: sameText ? memory.text : null };
 }
+
+/** 목록을 읽지 못했을 때 창이 아는 지난 줄. */
+const knownLines = ({ id, lines, draft }: Meeting): RoomLine[] => [
+  ...lines.map((line) => ({ meetingId: id, line })),
+  ...draft
+    .flatMap(({ saved, previous }) => [saved, previous])
+    .filter((ref) => ref !== null)
+    .map((ref) => ({
+      meetingId: ref.meetingId,
+      line: {
+        ...ref,
+        id: ref.lineId,
+        written: false,
+        current: true,
+        previous: null,
+        later: null,
+        closed: null,
+      },
+    })),
+];
+
+/** 남기기 전에 읽은 줄에 방금 남긴 기록을 얹는다. */
+const withSaved = (room: RoomLine[], now: Meeting): RoomLine[] => {
+  const ids = new Set(now.lines.map(({ id }) => id));
+  return [
+    ...room
+      .filter(({ meetingId }) => meetingId !== now.id)
+      .map((each) =>
+        // 이 기록의 줄로 이어지던 것은 남기며 끊었을 수 있다. 이어졌으면 그 줄의 previous에 있다.
+        ids.has(each.line.later?.lineId ?? '')
+          ? { ...each, line: { ...each.line, later: null } }
+          : each,
+      ),
+    ...linesIn([now]),
+  ];
+};
 
 /**
  * 남긴 뒤에 물을 것. 고른 줄, 글이 바뀌었거나 뺀 줄의 기억, 지난 결정의 기억이다. before와 form은 남기기 전의 것이고, 고친 것이 없어
- * 저장하지 않았으면 now도 before다.
+ * 저장하지 않았으면 now도 before다. listed는 남기기 직전에 읽은 방의 기록이고, 읽지 못했으면 null이다.
  */
 export function tasksOf(
   before: Meeting,
   form: MeetingForm,
   now: Meeting,
+  listed: Meeting[] | null,
 ): MemoryTask[] {
+  const held = listed ? linesIn(listed) : knownLines(before);
+  const heldLine = (id: string) =>
+    held.find(({ line }) => line.id === id)?.line;
+  const room = withSaved(held, now);
   const tasks: (MemoryTask | null)[] = linesOf(form).map(({ line }, index) => {
     // 새 줄에는 보낼 때 id가 없다. 서버는 보낸 순서대로 돌려준다.
     const saved =
       line.from === 'SAVED'
         ? now.lines.find(({ id }) => id === line.id)
         : now.lines[index];
-    if (!saved) return null;
+    // 뒤의 결정이 대신한 줄이면 그 기억은 이제 뒤의 결정의 것이다.
+    if (!saved?.current) return null;
     const at = { meetingId: now.id, lineId: saved.id };
-    if (line.from === 'SAVED') {
-      // 뒤의 결정이 대신한 줄이면 그 기억은 이제 뒤의 결정의 것이다.
-      const asked =
-        saved.current && line.base
-          ? followUp(at, line.base, saved, saved.memory, now.memorySavable)
-          : null;
+    if (line.from === 'SAVED' && line.base) {
+      const asked = followUp(
+        at,
+        line.base,
+        saved,
+        saved.memory,
+        now.memorySavable,
+      );
       if (asked) return asked;
     }
     if (!now.memorySavable || saved.kind !== 'DECIDED') return null;
-    const past = pastOf(line);
-    if (past && isPastAsked(past.memory))
-      return taskOf(at, saved, saved.memory, {
-        at: { meetingId: past.meetingId, lineId: past.lineId },
-        memory: past.memory,
-      });
-    // 그사이 남이 먼저 보냈어도 고른 것을 말없이 빼지 않고, 카드가 지금 상태를 보인다.
-    return line.remember && saved.current
-      ? taskOf(at, saved, saved.memory)
-      : null;
+    const task = taskOf(room, now.id, saved);
+    // 물어보겠다고 한 기억이 그사이 다른 줄의 것이 됐으면 말없이 빼지 않는다.
+    const promised = task.taken && isPastAsked(pastOf(line)?.memory ?? null);
+    const linked = line.from !== 'SAVED' && task.ofPrevious;
+    // 고른 줄을 그사이 남이 먼저 보냈어도 카드가 지금 상태를 보인다.
+    return line.remember || linked || promised ? task : null;
   });
   const removed = form.topics
     .flatMap(({ lines }) => lines)
     .filter(({ from, removed }) => from === 'SAVED' && removed)
     .map(({ base }) => base as MeetingLine)
-    .filter(
-      ({ memory, current }) =>
-        memory?.cancellable || (current && inUse(memory)),
-    )
+    .map((base) => heldLine(base.id) ?? base)
+    .filter((line) => isLeft(held, line))
     .map((line) =>
       cancelOf({ meetingId: before.id, lineId: line.id }, line, line.memory),
     );
   const replaced = picksOf(before, form).map((line) => {
     const saved = line.saved as MeetingLineRef;
+    const past = heldLine(saved.lineId);
+    if (past && !past.current) return null;
     return followUp(
       { meetingId: saved.meetingId, lineId: saved.lineId },
       saved,
       replacementOf(line, form.replaced[line.key].mine),
-      saved.memory,
+      past ? past.memory : saved.memory,
       now.memorySavable,
     );
   });
   return [...tasks, ...removed, ...replaced].filter((task) => task !== null);
 }
+
+/** 없어질 줄에 남을, 취소할지 물을 기억이 있는가. 뒤의 결정이 보낸 기억은 그 줄의 것이라 묻지 않는다. */
+export const isLeft = (
+  room: RoomLine[],
+  { id, current, memory }: MeetingLine,
+) =>
+  inUse(memory) &&
+  (memory.cancellable || current) &&
+  !isOthers(room, memory, new Set([id]));
 
 /** 이은 지난 줄. 초안에만 있다. */
 export const pastOf = ({
@@ -203,23 +322,38 @@ export const pastOf = ({
 >): MeetingLineRef | null =>
   linked && base && 'match' in base ? base.previous : null;
 
-/** 쓰던 글이 남아 아직 묻지 못한 것에, 그 뒤 다시 남긴 것을 더한다. 묻지 못한 사이 줄이 없어졌으면 뺀다. */
+/**
+ * 쓰던 글이 남아 아직 묻지 못한 것에, 그 뒤 다시 남긴 것을 더한다. 묻지 못한 것은 지금의 줄로 새로 정하고, 줄이 없어졌거나 그사이 잇기를
+ * 끊어 물을 까닭이 없어졌으면 뺀다.
+ */
 export function moreTasks(
   tasks: MemoryTask[],
   added: MemoryTask[],
   now: Meeting,
+  listed: Meeting[] | null,
 ): MemoryTask[] {
   const known = new Set(added.map(({ lineId }) => lineId));
+  const room = withSaved(linesIn(listed ?? []), now);
   const left = tasks.flatMap((task) => {
     if (known.has(task.lineId)) return [];
-    if (task.meetingId !== now.id) return [task];
-    const line = now.lines.find(({ id }) => id === task.lineId);
-    const decided = line?.kind === 'DECIDED';
-    // 정한 줄로 돌아왔으면 거둘 까닭이 없다. 기억을 남길 수 없는 방에서는 정한 줄도 거둘지를 묻는다.
-    if (task.line === null) return decided && now.memorySavable ? [] : [task];
-    return decided
-      ? [{ ...task, topic: line.topic, text: line.text, line }]
-      : [];
+    const line = room.find((each) => each.line.id === task.lineId)?.line;
+    if (!line)
+      return task.line === null || task.meetingId !== now.id ? [task] : [];
+    const next = renewed(room, task, line);
+    const decided = line.kind === 'DECIDED';
+    if (task.line === null)
+      // 정한 줄로 돌아왔으면 거둘 까닭이 없다. 기억을 남길 수 없는 방에서는 정한 줄도 거둘지를 묻는다.
+      return (decided && now.memorySavable) || !inUse(next.memory)
+        ? []
+        : [next];
+    if (!decided || !line.current) return [];
+    // 지난 줄을 읽지 못했으면 물으려던 것을 그대로 둔다.
+    if (listed === null && task.ofPrevious && line.previous)
+      return [{ ...task, topic: line.topic, text: line.text, line }];
+    const asked = task.ofPrevious || task.taken;
+    return asked && !next.ofPrevious && !next.taken && !inUse(next.memory)
+      ? []
+      : [next];
   });
   return [...left, ...added];
 }
@@ -257,10 +391,29 @@ export function together(
   return all.includes('common') ? ['common'] : all;
 }
 
-const CONTACT =
-  /\d{6}[- ]?[1-8]\d{6}|(?:\+82[- ]?|0)\d{1,2}[-. )]?\d{3,4}[-. ]?\d{4}|[\w.+-]+@[\w-]+\.[\w.]+/;
-const STYLE =
-  /말투|존댓말|반말|(답|답변|대답)할 때|(답|답변|대답|말|설명|정리)해\s*(줘|주세요|달라)|(짧게|길게|표로|영어로|쉽게)\s*(보여|알려|써)\s*(줘|주세요|달라)/;
+// 앞뒤에 숫자가 이어지면 큰 금액이나 번호의 일부다.
+const CONTACT = new RegExp(
+  [
+    /(^|\D)\d{6}[- ]?[1-8]\d{6}(?!\d)/,
+    /(^|\D)(\+82[- ]?|0)\d{1,2}(\)\s?|[-. ])?\d{3,4}[-. ]?\d{4}(?!\d)/,
+    // 1588 같은 대표번호. "1600-2000만 원"은 금액이다.
+    /(^|\D)1(5(22|33|44|66|77|88|99)|6(00|44|61|66|70|88)|8(00|11|33|55|77|99))-\d{4}(?!\d|\s?[만억천원명개])/,
+    /[\w.+-]+@[\w-]+\.[\w.]+/,
+  ]
+    .map(({ source }) => source)
+    .join('|'),
+);
+// "답할 때는", "해 달라고"는 부탁이 아니라 일하는 규칙이나 남의 말을 옮긴 것이다.
+const STYLE = new RegExp(
+  [
+    /(^|[^가-힣])(말투|존댓말|반말)/,
+    /(답|답변|대답)할 때(?!에?는)/,
+    /(답|답변|대답|말|설명|정리|요약)해\s*(줘|주세요|달라(?!고))/,
+    /(짧게|길게|간단히|간단하게|쉽게|자세히|자세하게|표로|영어로|한국어로|요약해서?)\s*(답변?|대답|설명|정리)?\s*(해|보여|알려|써|만들어|말해|적어)\s*(줘|주세요|달라(?!고))/,
+  ]
+    .map(({ source }) => source)
+    .join('|'),
+);
 
 /** 기억에 남기지 않는 것이 좋아 보이는 글. 글의 모양만 보므로 막지 않고 알린다. */
 export const cautionsOf = (fact: string): string[] => [

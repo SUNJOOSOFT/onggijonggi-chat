@@ -33,12 +33,19 @@ vi.mock('@/lib/api/http', () => ({ authFetch: vi.fn() }));
 vi.mock('sonner', () => ({ toast: { success: vi.fn() } }));
 
 const fetched = vi.mocked(authFetch);
-const list = (...meetings: Meeting[]) => Response.json({ meetings });
+let listed: Response | null = null;
+let queue: (Response | (() => Promise<Response>))[] = [];
+const lists = new Set<Response>();
+const list = (...meetings: Meeting[]) => {
+  const response = Response.json({ meetings });
+  lists.add(response);
+  return response;
+};
 const conflict = () =>
   Response.json({ error: { code: 'MEETING_STATE_CONFLICT' } }, { status: 409 });
-/** 응답을 온 순서대로 준다. */
-const replies = (...values: Response[]) => {
-  for (const value of values) fetched.mockResolvedValueOnce(value);
+/** 응답을 온 순서대로 준다. 목록의 차례가 아닌데 목록을 읽으면 앞의 목록을 다시 준다. */
+const replies = (...values: typeof queue) => {
+  queue.push(...values);
 };
 const calls = (method: string) =>
   fetched.mock.calls.filter(([, init]) => (init?.method ?? 'GET') === method);
@@ -124,6 +131,20 @@ const deleted = savedMeeting([], {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  queue = [];
+  listed = null;
+  fetched.mockImplementation(async (url, init) => {
+    const isList =
+      /\/meetings$/.test(String(url)) && (init?.method ?? 'GET') === 'GET';
+    const next = queue[0];
+    if (isList && next instanceof Response && !lists.has(next) && listed)
+      return listed.clone();
+    if (isList && !next && listed) return listed.clone();
+    queue.shift();
+    if (typeof next === 'function') return next();
+    if (isList) listed = (next as Response).clone();
+    return next as Response;
+  });
 });
 afterEach(cleanup);
 
@@ -233,7 +254,7 @@ it('바꾸는 동안에는 다른 단추가 눌리지 않고, 누른 단추는 �
     { ...mine, lines: [openLine, { ...openLine, id: 'l3', text: '장소' }] },
   ]);
   let answer: (response: Response) => void = () => undefined;
-  fetched.mockImplementationOnce(
+  replies(
     () =>
       new Promise((resolve) => {
         answer = resolve;
@@ -261,7 +282,7 @@ it.each([
   ['서버 오류면', () => Promise.resolve(Response.json({}, { status: 502 }))],
 ])('%s 다시 하라고 하지 않고 지금 기록을 보게 한다', async (_name, lost) => {
   await open([mine]);
-  fetched.mockImplementationOnce(lost);
+  replies(lost);
   replies(list(closedMine));
   await press(button('안건 닫기: 날짜를 정한다'));
   expect(screen.getByRole('alert').textContent).toBe(
@@ -284,7 +305,7 @@ it('그사이 바뀌어 닫지 못하면 알리고 지금 기록을 다시 읽�
 it('다시 읽지 못해도 보이던 목록을 둔다', async () => {
   await open([mine]);
   replies(Response.json(closedMine));
-  fetched.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+  replies(() => Promise.reject(new TypeError('Failed to fetch')));
   await press(button('안건 닫기: 날짜를 정한다'));
   expect(screen.getByRole('alert').textContent).toContain(
     '서버에 연결하지 못했어요',
@@ -527,7 +548,7 @@ it.each([true, false])(
     const card = screen.getByRole('region', { name: /^기억: / });
     expect(focused()).toBe(card);
     replies(gone(), list(savedMeeting([{ ...line, memory: ended() }])));
-    await press(within(card).getByRole('button', { name: '요청 거두기' }));
+    await press(within(card).getByRole('button', { name: /^요청 거두기/ }));
     expect(sentTo()).toEqual(['memories/mem-1/cancel']);
     await screen.findByText('요청을 거둠');
     screen.getByText('요청을 거뒀어요.');
@@ -547,7 +568,7 @@ it('기억으로 남기기를 누르면 그 줄 아래에서 보내고 상태로
     Response.json({ line: now, similar: [], similarityChecked: true }),
     list(savedMeeting([now])),
   );
-  await press(screen.getByRole('button', { name: '기억으로 남기기' }));
+  await press(button('기억으로 남기기: 승인 기준 · 3,000만 원부터 승인한다'));
   expect(sentTo()).toEqual(['meetings/m1/lines/l1/memory']);
   await screen.findByText('승인을 기다리는 중');
   expect(screen.queryByLabelText('기억할 문장')).toBeNull();
@@ -576,7 +597,7 @@ it('지난 결정의 기억이 쓰이고 있으면 목록에서도 그 기억을
   ]);
   await press(button('기억으로 남기기: 새 글'));
   screen.getByText(/지난 결정에서 보낸 기억이 있어요/);
-  button('기억 바꾸기');
+  button(/^기억 바꾸기: 승인 기준/);
 });
 
 it('기록을 지워도 보낸 기억을 취소할 수 있고 초점이 그 기록으로 간다', async () => {
@@ -591,7 +612,7 @@ it('기록을 지워도 보낸 기억을 취소할 수 있고 초점이 그 기�
   await waitFor(() => expect(focused()).toBe(cards()[0]));
   expect(calls('POST')).toHaveLength(0);
   replies(gone(), list(deleted));
-  await press(button('기억 취소'));
+  await press(button(/^기억 취소/));
   expect(sentTo()).toEqual(['memories/mem-1/cancel']);
   await screen.findByText('기억을 취소했어요.');
 });

@@ -12,7 +12,10 @@ import {
   askOf,
   cautionsOf,
   factOf,
+  isLeft,
   isUnchanged,
+  linesIn,
+  memoryFor,
   memoryLabel,
   moreTasks,
   startOf,
@@ -43,6 +46,59 @@ const elsewhere = (change: Partial<MeetingMemory> = {}) =>
     ...change,
   });
 
+const link = (lineId: string) => ({
+  lineId,
+  date: '2026-12-22',
+  topic: '승인 기준',
+  kind: 'DECIDED' as const,
+  relation: 'CHANGED' as const,
+  overlap: false,
+});
+const reading = (...lines: ReturnType<typeof savedLine>[]) =>
+  linesIn([savedMeeting(lines)]);
+
+describe('줄이 다룰 기억을 찾는다', () => {
+  const line = savedLine('l3', { previous: link('l2') });
+  const oldest = savedLine('l1', { memory: confirmed(), current: false });
+  const middle = savedLine('l2', { previous: link('l1'), current: false });
+
+  it.each([
+    ['다시 이야기한 줄', { ...middle, kind: 'OPEN' as const }],
+    ['반려된 줄', { ...middle, memory: ended({ state: 'REJECTED' }) }],
+  ])('%s을 지나 더 앞의 결정까지 본다', (_name, passed) => {
+    const found = memoryFor(reading(line, passed, oldest), line);
+    expect(found).toMatchObject({ memory: { id: 'mem-1' }, ofPrevious: true });
+  });
+
+  it('가운데 줄이 지워졌어도 앞의 줄이 이 줄을 가리키면 이어진 것으로 본다', () => {
+    const next = savedLine('l3');
+    const room = reading(next, { ...oldest, later: link('l3') });
+    expect(memoryFor(room, next).ofPrevious).toBe(true);
+  });
+
+  it('서로 가리키는 줄이 있어도 끝난다', () => {
+    const loop = { ...middle, previous: link('l3') };
+    expect(memoryFor(reading(line, loop), line).memory).toBeNull();
+  });
+
+  it('함께 쓰기로만 이은 다른 줄이 있으면 그 줄의 것으로 보지 않는다', () => {
+    const other = (share: boolean) =>
+      savedLine('l9', { memory: confirmed({ share }) });
+    expect(
+      [true, false].map(
+        (share) =>
+          memoryFor(reading(line, middle, oldest, other(share)), line).taken,
+      ),
+    ).toEqual([false, true]);
+  });
+
+  it('없어질 줄의 기억이 뒤의 결정의 것이면 남는 것으로 보지 않는다', () => {
+    const next = savedLine('l3', { memory: confirmed() });
+    expect(isLeft(reading(oldest, next), oldest)).toBe(false);
+    expect(isLeft(reading(oldest), oldest)).toBe(true);
+  });
+});
+
 describe('무엇을 물을지', () => {
   it.each<[string, MeetingMemory | null, MeetingMemory | null, string]>([
     ['보낸 적이 없으면 보낸다', null, null, 'SEND'],
@@ -68,11 +124,14 @@ describe('무엇을 물을지', () => {
     // 이 줄의 것을 두고 지난 결정의 것을 바꾸려 하면 거절된다.
     ['이 줄의 것이 먼저다', waiting(), confirmed({ id: 'p' }), 'WITHDRAW'],
   ])('%s', (_name, own, past, ask) => {
-    const task = taskOf(at, words(), own, {
-      at: { meetingId: 'm0', lineId: 'past-1' },
-      memory: past,
-    });
-    expect(askOf(task)).toBe(ask);
+    const line = savedLine('l1', { memory: own, previous: link('past-1') });
+    const room = linesIn([
+      savedMeeting([line]),
+      savedMeeting([savedLine('past-1', { memory: past, current: false })], {
+        id: 'm0',
+      }),
+    ]);
+    expect(askOf(taskOf(room, 'm1', line))).toBe(ask);
   });
 });
 
@@ -99,6 +158,7 @@ describe('남긴 뒤에 물을 것', () => {
       before,
       edited(before, form),
       savedMeeting([savedLine('l1', { memory, ...now })], change),
+      null,
     );
   };
 
@@ -148,6 +208,7 @@ describe('남긴 뒤에 물을 것', () => {
       savedMeeting([
         savedLine('l1', { memory: waiting({ cancellable: false }) }),
       ]),
+      null,
     );
     expect(tasks.map(askOf)).toEqual(['TELL']);
   });
@@ -181,6 +242,7 @@ describe('남긴 뒤에 물을 것', () => {
         savedLine('n1', { text: '첫째' }),
         savedLine('n2', { text: '둘째' }),
       ]),
+      null,
     );
     expect(tasks.map(({ lineId, text }) => [lineId, text])).toEqual([
       ['n2', '둘째'],
@@ -189,7 +251,7 @@ describe('남긴 뒤에 물을 것', () => {
 
   it('미룬 것은 지금 줄의 글로 고치고, 없어진 줄과 다시 물을 줄은 뺀다', () => {
     const task = (lineId: string, change: Partial<MemoryTask> = {}) => ({
-      ...taskOf({ meetingId: 'm1', lineId }, words({ text: '옛 글' }), null),
+      ...taskOf([], 'm1', savedLine(lineId, { text: '옛 글' })),
       ...change,
     });
     const elsewhereTask = task('p1', { meetingId: 'm0' });
@@ -198,10 +260,12 @@ describe('남긴 뒤에 물을 것', () => {
       savedLine('l1', { text: '지금 글' }),
       savedLine('l2'),
     ]);
-    const left = moreTasks(
+    const more = (tasks: MemoryTask[], at = now, more: MemoryTask[] = []) =>
+      moreTasks(tasks, more, at, [at]);
+    const left = more(
       [task('l1'), task('l2'), task('gone'), elsewhereTask],
-      [added],
       now,
+      [added],
     );
     expect(left.map(({ lineId, text }) => [lineId, text])).toEqual([
       ['l1', '지금 글'],
@@ -210,13 +274,19 @@ describe('남긴 뒤에 물을 것', () => {
     ]);
     // 기억을 남길 수 없는 방에서는 줄이 그대로 있어도 거둘지를 묻는다.
     const asking = task('l1', { line: null, memory: waiting() });
-    expect(moreTasks([asking], [], now)).toEqual([]);
-    expect(moreTasks([asking], [], { ...now, memorySavable: false })).toEqual([
-      asking,
+    const held = savedMeeting([savedLine('l1', { memory: confirmed() })]);
+    expect(more([asking], held)).toEqual([]);
+    expect(more([asking], { ...held, memorySavable: false })).toMatchObject([
+      { line: null, memory: { state: 'CONFIRMED' } },
     ]);
     // 뺀 줄의 기억은 줄이 없어도 묻는다.
     const removed = task('gone', { line: null, memory: waiting() });
-    expect(moreTasks([removed], [], now)).toEqual([removed]);
+    expect(more([removed])).toEqual([removed]);
+    // 그사이 잇기를 끊었으면 지난 결정의 기억을 묻지 않는다. 읽지 못했으면 물으려던 대로 둔다.
+    const past = task('l1', { memory: confirmed(), ofPrevious: true });
+    expect(more([past])).toEqual([]);
+    const still = savedMeeting([savedLine('l1', { previous: link('p1') })]);
+    expect(moreTasks([past], [], still, null)).toHaveLength(1);
   });
 });
 
@@ -251,6 +321,17 @@ describe('보낼 문장', () => {
     ['표로 보여줘', '답변 말투'],
     ['영어로 답변해줘', '답변 말투'],
     ['결론부터 말해줘', '답변 말투'],
+    ['부드러운 말투로 써야 한다', '답변 말투'],
+    ['답변은 영어로 해줘', '답변 말투'],
+    ['답변을 짧게 해주세요', '답변 말투'],
+    ['간단히 알려줘', '답변 말투'],
+    ['요약해서 보여줘', '답변 말투'],
+    ['표로 만들어줘', '답변 말투'],
+    ['대표 번호는 02) 123-4567이다', '개인정보'],
+    ['대표 번호는 (02) 123-4567이다', '개인정보'],
+    ['담당자는 (010) 1234-5678이다', '개인정보'],
+    ['고객센터는 1588-1234이다', '개인정보'],
+    ['번호는 01012345678', '개인정보'],
   ])('알린다: %s', (fact, said) => {
     expect(cautionsOf(fact)).toHaveLength(1);
     expect(cautionsOf(fact)[0]).toContain(said);
@@ -263,6 +344,15 @@ describe('보낼 문장', () => {
     '계약서는 영어로 써야 한다',
     '표로 정리해 월말에 제출한다',
     '점검 결과는 표로 보여 준다',
+    '연말투자 심의는 재무실장이 한다',
+    '주말투입 인력은 3명으로 한다',
+    '고객 문의에 답할 때는 담당자를 함께 적는다',
+    '고객이 설명해 달라고 하면 담당자가 답한다',
+    '거래처가 정리해 달라고 한 자료는 이틀 안에 보낸다',
+    '예산은 1000000000원이다',
+    '용역비 30000000000원',
+    '500-1000-2000명',
+    '한도는 1600-2000만 원이다',
   ])('알리지 않는다: %s', (fact) => {
     expect(cautionsOf(fact)).toEqual([]);
   });

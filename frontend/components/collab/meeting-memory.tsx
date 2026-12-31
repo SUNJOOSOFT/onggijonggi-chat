@@ -1,10 +1,10 @@
 /********************************************************
  파일명 : meeting-memory.tsx (components/collab)
- 설 명 : 회의 기록(이슈 #620)의 줄 하나를 기억으로 보내거나, 보낸 기억을 바꾸고 거두는 카드. 창과 목록이 함께 쓴다. 거절되면 지금 상태를 다시
- 읽어 물을 것을 새로 정하고, 사람이 누르기 전에는 아무것도 보내지 않는다.
+ 설 명 : 회의 기록(이슈 #620)의 줄 하나를 기억으로 보내거나, 보낸 기억을 바꾸고 거두는 카드. 창과 목록이 함께 쓴다. 보내기 전에 줄이
+ 그대로인지 보고, 달라졌거나 거절되면 물을 것을 새로 정한다. 사람이 누르기 전에는 아무것도 보내지 않는다.
  *********************************************************/
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 
 import {
   CommonNote,
@@ -16,7 +16,7 @@ import {
   MeetingError,
   type MeetingMemory,
   type SimilarMemory,
-  readMeeting,
+  listMeetings,
   sendMeetingMemory,
 } from '@/lib/api/meetings';
 import { cancelThreadMemory } from '@/lib/api/thread-memories';
@@ -24,22 +24,28 @@ import { withoutDisguising } from '@/lib/chat/visible-text';
 import { MARKS, markLabels } from '@/lib/knowledge/documents';
 import { Note, SmallButton } from './meeting-lines';
 import {
-  type LineAt,
   type MemoryTask,
   askOf,
   cautionsOf,
   factOf,
   inUse,
   isUnchanged,
+  linesIn,
   memoryLabel,
+  renewed,
   startOf,
-  targetOf,
   together,
 } from './meeting-tasks';
 import { SimilarChoices, quoted, whoRewrites } from './memory-choice';
 import { TextField, fits, oneLine } from './room-memories';
 
 const LINE_GONE = '그사이 이 줄이 지워졌어요.';
+const LINE_CHANGED = '그사이 이 줄이 바뀌었어요. 확인하고 다시 보내 주세요.';
+const NOT_DECIDED = '그사이 이 줄이 정한 것이 아니게 됐어요.';
+const SUPERSEDED =
+  '그사이 이 줄이 더는 쓰이지 않게 됐어요. 뒤에 정한 줄에서 보내 주세요.';
+/** 앞서 응답을 잃은 요청이 있으면 그것은 저장됐을 수 있다. */
+const NOT_SENT = '이번에는 보내지 않았어요.';
 const SEE_MEMORIES = '방 위쪽 [기억]에서 지금 상태를 확인해 주세요.';
 /** 서버는 아래 까닭을 모두 이 코드 하나로 거절한다. */
 const MEMORY_CONFLICT =
@@ -49,55 +55,83 @@ const messageOf = (cause: unknown) =>
   cause instanceof Error ? cause.message : '잠시 후 다시 시도해 주세요.';
 
 /** 줄과 그 기억을 다시 읽어 물을 것을 새로 정한다. 줄이 없어졌으면 null이다. */
-async function reread(
-  threadId: string,
-  task: MemoryTask,
-): Promise<MemoryTask | null> {
-  const lineAt = async ({ meetingId, lineId }: LineAt) =>
-    (await readMeeting(threadId, meetingId)).lines.find(
-      ({ id }) => id === lineId,
-    );
-  const line = await lineAt(task);
-  if (!line) return null;
-  if (task.line === null || line.kind !== 'DECIDED')
-    return { ...task, line: null, memory: line.memory, ofPrevious: false };
-  const past =
-    task.previous && !inUse(line.memory) ? await lineAt(task.previous) : null;
-  return { ...task, line, ...targetOf(line.memory, past?.memory ?? null) };
+async function reread(threadId: string, task: MemoryTask) {
+  const room = linesIn(await listMeetings(threadId));
+  const line = room.find((each) => each.line.id === task.lineId)?.line;
+  return line
+    ? { task: renewed(room, task, line), current: line.current }
+    : null;
+}
+type Fresh = Awaited<ReturnType<typeof reread>>;
+
+/** 보이던 줄 그대로인가. 기억은 보지 않는다 — 응답을 잃은 뒤에는 이미 바뀌어 있고, 그때 같은 요청이 다시 가야 한다. */
+const isSameLine = (
+  now: NonNullable<MemoryTask['line']>,
+  seen: NonNullable<MemoryTask['line']>,
+) =>
+  oneLine(now.topic) === oneLine(seen.topic) &&
+  oneLine(now.text) === oneLine(seen.text) &&
+  now.since === seen.since;
+
+/** 거두거나 취소하려던 것이 끝나고 다른 기억이 보인다. 승인된 것이면 id가 같으므로, 승인됐다고 읽히지 않게 말한다. */
+function endedText(target: MeetingMemory, now: MeetingMemory | null): string {
+  if (target.state === 'WAITING')
+    return inUse(now) && now.state !== 'WAITING'
+      ? '이 요청은 이미 끝났어요. 앞서 저장된 기억은 그대로 쓰여요.'
+      : `이 요청은 이미 끝났어요.${now ? ` 지금 상태: ${memoryLabel(now)}` : ''}`;
+  return now
+    ? `그사이 상태가 바뀌었어요: ${memoryLabel(now)}`
+    : '이미 끝난 기억이에요.';
 }
 
 const sameMemory = (a: MeetingMemory | null, b: MeetingMemory | null) =>
   a?.id === b?.id && a?.status === b?.status && a?.state === b?.state;
+
+/** 목록에서는 안건 이름이 바뀌면 카드가 새로 만들어진다. 고치던 것과 알림을 함께 넘긴다. */
+export interface OpenTask extends MemoryTask {
+  draft?: {
+    written: string | null;
+    chosen: KnowledgeMark[] | null;
+    failure: string;
+  };
+}
 
 export function MemoryTaskCard({
   threadId,
   task: given,
   focus = false,
   onChanged,
+  onTask,
+  onBusy,
   onDone,
 }: {
   threadId: string;
   /** 처음 물을 것. 그 뒤에는 카드가 다시 읽은 것을 따른다. */
-  task: MemoryTask;
+  task: OpenTask;
   /** 열리면 첫 칸으로 초점을 옮긴다. */
   focus?: boolean;
   /** 기억이 바뀌었거나 바뀐 것을 알게 됐다. */
   onChanged: () => void;
+  /** 다시 읽어 물을 것이 달라졌다. */
+  onTask?: (task: OpenTask) => void;
+  /** 보내는 중인가. */
+  onBusy?: (busy: boolean) => void;
   /** 더 물을 것이 없다. */
   onDone?: (message: string) => void;
 }) {
-  const [task, setTask] = useState(given);
+  const [task, setTask] = useState<MemoryTask>(given);
   // 고치기 전에는 줄의 글과 전문가를 따른다.
-  const [written, setWritten] = useState<string | null>(null);
-  const [chosen, setChosen] = useState<KnowledgeMark[] | null>(null);
+  const [written, setWritten] = useState(given.draft?.written ?? null);
+  const [chosen, setChosen] = useState(given.draft?.chosen ?? null);
   const [similar, setSimilar] = useState<SimilarMemory[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
-  const [failure, setFailure] = useState('');
+  const [failure, setFailure] = useState(given.draft?.failure ?? '');
   const [done, setDone] = useState(false);
   const card = useRef<HTMLElement>(null);
   const acted = useRef(false);
   const send = useResend();
+  const titleId = useId();
 
   const ask = askOf(task);
   const { line, memory } = task;
@@ -114,13 +148,14 @@ export function MemoryTaskCard({
     if (focus)
       (card.current?.querySelector('textarea') ?? card.current)?.focus();
   }, []);
-  // 누른 단추가 사라져 초점을 잃었으면 카드로 옮긴다. 그사이 다른 곳에서 쓰고 있으면 빼앗지 않는다.
-  useEffect(() => {
-    if (busy || !acted.current) return;
-    acted.current = false;
+  // 누른 단추가 사라져 초점을 잃었으면 카드로 옮긴다. 그사이 다른 곳에서 쓰고 있으면 빼앗지 않는다. 늦게 옮기면 창이 먼저 초점을 창
+  // 전체로 가져간다.
+  useLayoutEffect(() => {
+    if (!acted.current) return;
+    if (!busy) acted.current = false;
     const active = document.activeElement;
     if (!active || active === document.body) card.current?.focus();
-  }, [busy]);
+  });
 
   function finish(message: string) {
     setDone(true);
@@ -129,16 +164,26 @@ export function MemoryTaskCard({
     onDone?.(message);
   }
 
+  /** 물을 것을 바꾼다. */
+  function show(next: MemoryTask, said: string) {
+    setTask(next);
+    setSimilar(null);
+    setFailure(said);
+    onTask?.({ ...next, draft: { written, chosen, failure: said } });
+  }
+
   async function act(work: () => Promise<void>) {
     if (busy) return;
     acted.current = true;
     setBusy(true);
+    onBusy?.(true);
     setNotice('');
     setFailure('');
     try {
       await work();
     } finally {
       setBusy(false);
+      onBusy?.(false);
     }
   }
 
@@ -154,6 +199,18 @@ export function MemoryTaskCard({
         share: pick.share ?? null,
         keepBoth: pick.keepBoth ?? false,
       };
+      // 서버는 시작일을 지금의 줄에서 읽고, 글이 바뀐 것도 거절하지 않는다. 보이던 줄과 다르면 보내지 않는다.
+      const now = await reread(threadId, task).catch((cause) => {
+        setFailure(
+          `지금 기록을 확인하지 못했어요. ${NOT_SENT} ${messageOf(cause)}`,
+        );
+        return undefined;
+      });
+      if (now === undefined) return;
+      if (!now?.current || !now.task.line || !isSameLine(now.task.line, at)) {
+        settle(now, LINE_CHANGED);
+        return;
+      }
       try {
         const sent = await send(JSON.stringify([body, at.since]), (requestId) =>
           sendMeetingMemory(
@@ -191,42 +248,56 @@ export function MemoryTaskCard({
       }
     });
 
+  /** 다시 읽은 것으로 물을 것을 바꾼다. 더 물을 것이 없으면 끝낸다. */
+  function settle(now: Fresh, said: string) {
+    if (now === null) {
+      const left = !task.ofPrevious && inUse(task.memory) ? task.memory : null;
+      // 목록에서는 카드가 줄과 함께 사라져 여기서 더 물을 수 없다.
+      if (left && !onDone) {
+        onChanged();
+        show(
+          {
+            ...task,
+            line: null,
+            memory: left,
+            ofPrevious: false,
+            taken: false,
+          },
+          LINE_GONE,
+        );
+      } else
+        finish(
+          `${LINE_GONE} ${NOT_SENT}${left ? ` 보낸 기억은 그대로 있어요. ${SEE_MEMORIES}` : ''}`,
+        );
+      return;
+    }
+    const { task: next, current } = now;
+    if (next.line && !current) finish(`${SUPERSEDED} ${NOT_SENT}`);
+    else if (!next.line && !inUse(next.memory))
+      finish(`${NOT_DECIDED} ${NOT_SENT}`);
+    else {
+      onChanged();
+      show(next, next.line ? said : NOT_DECIDED);
+    }
+  }
+
   async function refused(cause: MeetingError) {
-    const next = await reread(threadId, task).catch(() => undefined);
-    if (next === undefined) {
+    const now = await reread(threadId, task).catch(() => undefined);
+    if (now === undefined) {
       setFailure(messageOf(cause));
       return;
     }
-    onChanged();
-    setSimilar(null);
-    if (next === null) {
-      setTask({
-        ...task,
-        line: null,
-        memory: task.ofPrevious ? null : task.memory,
-        ofPrevious: false,
-      });
-      setFailure(LINE_GONE);
-      return;
-    }
-    setTask(next);
-    if (next.line === null)
-      setFailure('그사이 이 줄이 정한 것이 아니게 됐어요.');
-    else if (
-      inUse(next.memory) &&
-      !next.ofPrevious &&
-      !sameMemory(next.memory, task.memory)
-    )
-      setFailure(
-        `그사이 이 줄의 기억이 바뀌었어요: ${memoryLabel(next.memory)}`,
-      );
-    else if (cause.code === 'MEMORY_STATE_CONFLICT')
-      setFailure(MEMORY_CONFLICT);
-    else if (cause.code === 'MEETING_STATE_CONFLICT')
-      setFailure(
-        '그사이 이 줄이나 기록이 바뀌었어요. 지금 글을 확인하고 다시 보내 주세요.',
-      );
-    else setFailure(messageOf(cause));
+    const memory = now?.task.ofPrevious ? null : (now?.task.memory ?? null);
+    settle(
+      now,
+      inUse(memory) && !sameMemory(memory, task.memory)
+        ? `그사이 이 줄의 기억이 바뀌었어요: ${memoryLabel(memory)}`
+        : cause.code === 'MEMORY_STATE_CONFLICT'
+          ? MEMORY_CONFLICT
+          : cause.code === 'MEETING_STATE_CONFLICT'
+            ? '그사이 이 줄이나 기록이 바뀌었어요. 지금 글을 확인하고 다시 보내 주세요.'
+            : messageOf(cause),
+    );
   }
 
   const cancel = (target: MeetingMemory) =>
@@ -245,19 +316,17 @@ export function MemoryTaskCard({
       } catch (cause) {
         refusal = cause;
       }
-      const next = await reread(threadId, task).catch(() => undefined);
+      const now = await reread(threadId, task).catch(() => undefined);
+      const next = now?.task;
       if (refusal === null) {
         // 거둔 요청이 앞서 보낸 기억을 바꾸려던 것이었으면 그 기억이 다시 보인다.
-        setTask(
-          next ?? {
-            ...task,
-            line: next === null ? null : task.line,
-            memory: null,
-            ofPrevious: false,
-          },
-        );
-        if (next === null) finish(`${said} ${LINE_GONE}`);
+        if (now === null) finish(`${said} ${LINE_GONE}`);
+        else if (next?.line && !now?.current) finish(`${said} ${SUPERSEDED}`);
         else {
+          show(
+            next ?? { ...task, memory: null, ofPrevious: false, fact: null },
+            '',
+          );
           setNotice(said);
           onChanged();
         }
@@ -268,21 +337,25 @@ export function MemoryTaskCard({
         setFailure(`${messageOf(refusal)} ${SEE_MEMORIES}`);
         return;
       }
-      setTask(next);
-      onChanged();
-      if (sameMemory(next.memory, target)) setFailure(messageOf(refusal));
-      else if (!inUse(next.memory) && task.line === null)
+      const same = next.memory?.id === target.id;
+      // 거두기만 물었는데 다른 기억이 보이면 끝낸다. 이어서 물으면 거두려던 것이 아닌 기억을 취소하게 된다.
+      if (task.line === null && (!same || !inUse(next.memory))) {
         finish(
-          next.memory
-            ? `이미 끝난 기억이에요: ${memoryLabel(next.memory)}`
-            : '이미 끝난 기억이에요.',
+          same
+            ? `이미 끝난 기억이에요: ${memoryLabel(next.memory as MeetingMemory)}`
+            : endedText(target, next.memory),
         );
-      else
-        setFailure(
-          next.memory
+        return;
+      }
+      onChanged();
+      show(
+        next,
+        sameMemory(next.memory, target)
+          ? messageOf(refusal)
+          : same && next.memory
             ? `그사이 상태가 바뀌었어요: ${memoryLabel(next.memory)}`
-            : '그사이 상태가 바뀌었어요.',
-        );
+            : endedText(target, next.memory),
+      );
     });
 
   const name = withoutDisguising(`${task.topic} · ${task.text}`);
@@ -294,7 +367,9 @@ export function MemoryTaskCard({
       tabIndex={-1}
       className="flex w-full min-w-0 flex-col gap-2 rounded-lg border p-3 text-sm [overflow-wrap:anywhere] focus:outline-none focus:ring-2 focus:ring-inset focus:ring-ring"
     >
-      <p className="font-medium">{name}</p>
+      <p id={titleId} className="font-medium">
+        {name}
+      </p>
       <output className="empty:hidden">{notice}</output>
       {!done && (
         <>
@@ -343,6 +418,12 @@ export function MemoryTaskCard({
               <p>{stuckText(memory, false)}</p>
             </>
           )}
+          {ask === 'SEND' && task.taken && (
+            <p>
+              지난 결정의 기억은 이미 다른 줄의 글로 바뀌었어요. 이 글은 따로
+              남겨요.
+            </p>
+          )}
           {ask === 'SEND' && past && memory && (
             <>
               <NowText memory={memory} />
@@ -353,6 +434,7 @@ export function MemoryTaskCard({
             <>
               <TextField
                 label="기억할 문장"
+                describedBy={titleId}
                 value={fact}
                 busy={busy}
                 onChange={(text) => {
@@ -362,7 +444,7 @@ export function MemoryTaskCard({
                 }}
               />
               {task.fact !== null &&
-                fact === task.fact &&
+                fact === memory?.text &&
                 fact !== factOf(line) && (
                   <Note>
                     지금 기억의 글로 채웠어요. 회의 기록의 글과 다르면 고쳐
@@ -412,6 +494,7 @@ export function MemoryTaskCard({
                 ...each,
                 fact: text,
               }))}
+              dated
               busy={busy}
               failure={failure}
               onChoose={(kind, id) =>
@@ -433,6 +516,7 @@ export function MemoryTaskCard({
               {line && ask === 'SEND' && (
                 <Submit
                   label="기억으로 남기기"
+                  name={name}
                   busy={busy}
                   blocked={!fits(fact) || marks.length === 0}
                   onPress={() => void submit(line, {})}
@@ -441,6 +525,7 @@ export function MemoryTaskCard({
               {line && ask === 'REPLACE' && memory && (
                 <Submit
                   label="기억 바꾸기"
+                  name={name}
                   busy={busy}
                   blocked={
                     !fits(fact) ||
@@ -455,6 +540,7 @@ export function MemoryTaskCard({
                   label={
                     memory.state === 'WAITING' ? '요청 거두기' : '기억 취소'
                   }
+                  name={name}
                   busy={busy}
                   onPress={() => void cancel(memory)}
                 />
@@ -470,17 +556,21 @@ export function MemoryTaskCard({
 /** 보내는 동안에도 초점을 잃지 않게 disabled 대신 aria-disabled를 쓴다. */
 const Submit = ({
   label,
+  name,
   busy,
   blocked = false,
   onPress,
 }: {
   label: string;
+  /** 카드가 여럿일 때 어느 줄의 단추인지. */
+  name: string;
   busy: boolean;
   blocked?: boolean;
   onPress: () => void;
 }) => (
   <SmallButton
     className="self-start"
+    aria-label={`${busy ? '보내는 중' : label}: ${name}`}
     aria-disabled={busy || blocked}
     onClick={() => {
       if (!busy && !blocked) onPress();

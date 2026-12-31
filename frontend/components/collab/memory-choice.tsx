@@ -54,6 +54,7 @@ export function SimilarChoices({
   startsOn,
   memories,
   choosable = true,
+  dated = false,
   busy,
   failure,
   onChoose,
@@ -62,6 +63,8 @@ export function SimilarChoices({
   memories: (MemoryChoice['memories'][number] & { waiting?: boolean })[];
   /** 보는 사람이 고를 수 있는지. */
   choosable?: boolean;
+  /** 글이 같아도 시작일이 다르면 바꿀 수 있다. 서버가 회의 기록의 줄에서만 받는다. */
+  dated?: boolean;
   busy: boolean;
   failure: string;
   onChoose: (kind: MemoryChoiceKind, memoryId: string | null) => void;
@@ -73,7 +76,13 @@ export function SimilarChoices({
       memory.waiting ||
       (memory.fact === fact && sameMarks(memory.together, memory.agents)),
   );
-  const pickable = choosable && there.length < memories.length;
+  const isDateOnly = (memory: (typeof memories)[number]) =>
+    dated &&
+    !memory.waiting &&
+    memory.fact === fact &&
+    (memory.startsOn ?? null) !== (startsOn ?? null);
+  const pickable =
+    choosable && (there.length < memories.length || memories.some(isDateOnly));
   const option = (
     label: string,
     note: string,
@@ -125,7 +134,9 @@ export function SimilarChoices({
               <p>
                 {memory.waiting
                   ? '같은 문장이 이미 승인을 기다리고 있어요.'
-                  : '같은 문장이 이미 기억에 있어요.'}
+                  : isDateOnly(memory)
+                    ? '같은 문장이 이미 기억에 있고 시작일만 달라요.'
+                    : '같은 문장이 이미 기억에 있어요.'}
               </p>
             )}
             {choosable &&
@@ -144,10 +155,12 @@ export function SimilarChoices({
               )}
             {choosable &&
               !memory.waiting &&
-              memory.fact !== fact &&
+              (memory.fact !== fact || isDateOnly(memory)) &&
               option(
                 '바꾸기',
-                whoRewrites(memory.together),
+                isDateOnly(memory)
+                  ? `시작일을 ${startsOn ? `${startsOn}부터로` : '바로 쓰이게'} 바꿔요. ${whoRewrites(memory.together)}`
+                  : whoRewrites(memory.together),
                 memory.fact,
                 'REPLACE',
                 memory.id,

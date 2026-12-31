@@ -18,7 +18,7 @@ import { toast } from 'sonner';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { authFetch } from '@/lib/api/http';
-import type { Meeting, MeetingSave } from '@/lib/api/meetings';
+import type { Meeting, MeetingMemory, MeetingSave } from '@/lib/api/meetings';
 import { MeetingDialog } from './meeting-dialog';
 import {
   confirmed,
@@ -40,14 +40,23 @@ const onClose = vi.fn();
 const confirm = vi.fn();
 
 type Reply = Meeting | Response | Error;
+/** 방의 목록은 차례를 기다리지 않는다. 다른 회의의 기록과, 마지막으로 온 남긴 기록이다. */
+let others: Meeting[] = [];
+let latest: Meeting | null = null;
+type Answer = () => Promise<Response>;
+let queue: Answer[] = [];
 /** 응답을 온 순서대로 준다. */
 const replies = (...values: Reply[]) => {
   for (const value of values)
-    fetched.mockImplementationOnce(async () => {
+    queue.push(async () => {
       if (value instanceof Error) throw value;
-      return value instanceof Response ? value : Response.json(value);
+      if (value instanceof Response) return value;
+      if (value.status === 'SAVED') latest = value;
+      return Response.json(value);
     });
 };
+const listing = () =>
+  Response.json({ meetings: latest ? [latest, ...others] : others });
 const refusal = (status: number, code: string) =>
   Response.json({ error: { code } }, { status });
 const conflict = () => refusal(409, 'MEETING_STATE_CONFLICT');
@@ -99,6 +108,14 @@ const twoLines = meeting({
 
 beforeEach(() => {
   vi.resetAllMocks();
+  others = [];
+  latest = null;
+  queue = [];
+  fetched.mockImplementation(async (url, init) =>
+    /\/meetings$/.test(String(url)) && (init?.method ?? 'GET') === 'GET'
+      ? listing()
+      : ((await queue.shift()?.()) as Response),
+  );
   vi.stubGlobal('confirm', confirm);
 });
 afterEach(() => {
@@ -450,7 +467,7 @@ describe('초안을 기다린다', () => {
   it('늦게 온 상태 응답이 새 초안을 덮지 않는다', async () => {
     const { rerender } = await openWaiting();
     let late: (response: Response) => void = () => undefined;
-    fetched.mockImplementationOnce(
+    queue.push(
       () =>
         new Promise((resolve) => {
           late = resolve;
@@ -571,7 +588,10 @@ describe('저장에 실패해도 글이 남는다', () => {
     replies(refusal(status, code));
     await save();
     expect(screen.getByRole('alert').textContent).toContain(why);
-    expect(calls('GET')).toHaveLength(0);
+    // 남기기 전에 방의 목록만 읽는다.
+    expect(
+      calls('GET').map(([url]) => /\/meetings$/.test(String(url))),
+    ).toEqual([true]);
     screen.getByDisplayValue('하나 고침');
   });
 
@@ -594,13 +614,13 @@ describe('저장에 실패해도 글이 남는다', () => {
   it('남기는 동안에는 고치거나 닫을 수 없다', async () => {
     await open(twoLines);
     let answer: (response: Response) => void = () => undefined;
-    fetched.mockImplementationOnce(
+    queue.push(
       () =>
         new Promise((resolve) => {
           answer = resolve;
         }),
     );
-    fireEvent.click(button('남기기'));
+    await act(async () => fireEvent.click(button('남기기')));
     const fields = screen.getByRole<HTMLFieldSetElement>('group', {
       name: '회의 기록의 안건',
     });
@@ -1002,10 +1022,10 @@ describe('기억으로 보낸다', () => {
   const boxes = () => screen.getAllByLabelText(REMEMBER);
   const card = (name: string) =>
     within(screen.getByRole('region', { name: `기억: ${name}` }));
+  const of = (label: string, name: string) =>
+    card(name).getByRole('button', { name: `${label}: ${name}` });
   const press = async (name: string, label: string) => {
-    await act(async () =>
-      fireEvent.click(card(name).getByRole('button', { name: label })),
-    );
+    await act(async () => fireEvent.click(of(label, name)));
   };
   const posts = () =>
     calls('POST')
@@ -1071,7 +1091,7 @@ describe('기억으로 보낸다', () => {
     await save('고친 대로 남기기');
     expect(calls('PUT')).toHaveLength(0);
     expect(onClose).not.toHaveBeenCalled();
-    card('승인 기준 · 하나').getByRole('button', { name: '기억으로 남기기' });
+    of('기억으로 남기기', '승인 기준 · 하나');
   });
 
   it('이미 보낸 줄에는 기억 체크박스가 없다', async () => {
@@ -1126,6 +1146,9 @@ describe('기억으로 보낸다', () => {
       body: { expectedStatus: 'CONFIRMED' },
     });
     expect(body()).toContain('기억을 취소했어요.');
+    // 뺀 줄은 회의 기록에서 다시 찾을 수 없다.
+    expect(body()).toContain('방 위쪽 [기억]에서 볼 수 있어요.');
+    expect(body()).not.toContain('나중에 보낼 수 있어요.');
   });
 
   it('지난 결정을 바꾸면 고르지 않아도 그 기억을 바꿀지 묻는다', async () => {
@@ -1139,7 +1162,15 @@ describe('기억으로 보낸다', () => {
     );
     expect(screen.queryByLabelText(REMEMBER)).toBeNull();
     expect(body()).toContain('남긴 뒤에 그 기억도 바꿀지 물어봐요.');
-    replies(savedMeeting([savedLine('l1', { text: '새 글' })]));
+    others = [past(confirmed({ agents: ['law'] }))];
+    replies(
+      savedMeeting([
+        savedLine('l1', {
+          text: '새 글',
+          previous: { ...previous, lineId: 'past-1' },
+        }),
+      ]),
+    );
     await save();
     expect(posts()).toHaveLength(0);
     replies(answer('l1'));
@@ -1150,6 +1181,8 @@ describe('기억으로 보낸다', () => {
     });
   });
 
+  const past = (memory: MeetingMemory, change = {}) =>
+    savedMeeting([savedLine('past-1', { memory, ...change })], { id: 'm0' });
   const replacing = (memory = confirmed()) =>
     meeting({
       draft: [
@@ -1167,6 +1200,7 @@ describe('기억으로 보낸다', () => {
   it('이미 남긴 안건을 바꾸면 그 안건이 든 기록으로 보낸다', async () => {
     await open(replacing());
     fireEvent.click(pick());
+    others = [past(confirmed(), { text: '새 글' })];
     replies(savedMeeting([]));
     await save();
     replies(answer('past-1'));
@@ -1180,10 +1214,11 @@ describe('기억으로 보낸다', () => {
     replies(conflict(), { ...replacing(), basis: 5 });
     await save();
     expect(pick().checked).toBe(true);
+    others = [past(confirmed())];
     replies(savedMeeting([]));
     await save();
     // 다시 읽은 상태로 묻는다.
-    card('승인 기준 · 새 글').getByRole('button', { name: '기억 바꾸기' });
+    of('기억 바꾸기', '승인 기준 · 새 글');
   });
 
   it('옮기지 않은 글이 남아 있으면 그 글을 두고, 닫을 때 기억을 묻는다', async () => {
@@ -1201,6 +1236,6 @@ describe('기억으로 보낸다', () => {
     confirm.mockReturnValue(true);
     fireEvent.click(button('취소'));
     expect(onClose).not.toHaveBeenCalled();
-    card('승인 기준 · 하나').getByRole('button', { name: '기억으로 남기기' });
+    of('기억으로 남기기', '승인 기준 · 하나');
   });
 });

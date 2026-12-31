@@ -27,6 +27,7 @@ import {
   MeetingError,
   type MeetingLineRef,
   type MeetingSave,
+  listMeetings,
   readMeeting,
   redraftMeeting,
   saveMeeting,
@@ -164,6 +165,8 @@ export function MeetingDialog({
   /** 남긴 뒤 기억을 두고 물을 것. asking이면 창이 이것만 보인다. */
   const [tasks, setTasks] = useState<MemoryTask[]>([]);
   const [asking, setAsking] = useState<string | null>(null);
+  /** 마지막으로 남기기 직전에 읽은 방의 기록. 읽지 못했으면 null이다. */
+  const listed = useRef<Meeting[] | null>(null);
   const title = useRef<HTMLHeadingElement>(null);
   // 겹침 알림은 긴 창의 맨 위에 있어, 남기기를 누른 자리에서는 보이지 않는다. 늘 때마다 그리로 간다.
   const [alerted, setAlerted] = useState(0);
@@ -275,7 +278,9 @@ export function MeetingDialog({
     if (busy || (dirty && !window.confirm(LEAVE_QUESTION))) return;
     // 남긴 뒤에 옮기던 글을 두고 닫아도, 기억을 두고 물을 것은 묻는다.
     const left =
-      asking === null && meeting ? moreTasks(tasks, [], meeting) : [];
+      asking === null && meeting
+        ? moreTasks(tasks, [], meeting, listed.current)
+        : [];
     if (meeting && left.length > 0) ask(left, '기억으로 보내기', meeting);
     else onClose();
   }
@@ -290,13 +295,25 @@ export function MeetingDialog({
     setFailure('');
   }
 
+  /** 뺀 줄이나 지난 결정을 창을 연 사이 다른 사람이 기억으로 보냈을 수 있다. 읽지 못해도 남기기를 막지 않는다. */
+  const lookAround = async () => {
+    listed.current = await listMeetings(threadId).catch(() => null);
+  };
+  const nextTasks = (before: Meeting, now: Meeting) =>
+    moreTasks(
+      tasks,
+      tasksOf(before, form, now, listed.current),
+      now,
+      listed.current,
+    );
+
   function finish(before: Meeting, now: Meeting) {
     onChanged(now.answerId, refOf(now));
     const done =
       before.status === 'SAVED'
         ? '고친 것을 남겼어요'
         : '회의 기록으로 남겼어요';
-    const next = moreTasks(tasks, tasksOf(before, form, now), now);
+    const next = nextTasks(before, now);
     if (kept.length === 0) {
       if (next.length > 0) ask(next, done, now);
       else {
@@ -342,8 +359,16 @@ export function MeetingDialog({
     }
     // 바뀐 것이 없는데 보내면 고친 사람만 바뀌고 다른 사람이 연 창이 옛것이 된다.
     if (before.status === 'SAVED' && !isChanged(before, form)) {
-      const next = moreTasks(tasks, tasksOf(before, form, before), before);
       if (kept.length > 0 && !window.confirm(LEAVE_QUESTION)) return;
+      const picked = form.topics.some(({ lines }) =>
+        lines.some(({ remember }) => remember),
+      );
+      if (picked || tasks.length > 0) {
+        setBusy(true);
+        await lookAround();
+        setBusy(false);
+      }
+      const next = nextTasks(before, before);
       if (next.length > 0) ask(next, '기억으로 보내기', before);
       else onClose();
       return;
@@ -352,6 +377,7 @@ export function MeetingDialog({
     ++sequence.current;
     setBusy(true);
     try {
+      await lookAround();
       finish(before, await saveMeeting(threadId, before.id, sent));
     } catch (cause) {
       if (isGone(cause)) setFailure(GONE);
@@ -520,9 +546,16 @@ export function MeetingDialog({
                 onChanged={() => onChanged(meeting.answerId, refOf(meeting))}
               />
             ))}
-            <p className="text-xs text-muted-foreground">
-              보내지 않은 것은 방 위쪽 [회의 기록]에서 나중에 보낼 수 있어요.
-            </p>
+            {tasks.some(({ line }) => line !== null) && (
+              <p className="text-xs text-muted-foreground">
+                보내지 않은 것은 방 위쪽 [회의 기록]에서 나중에 보낼 수 있어요.
+              </p>
+            )}
+            {tasks.some(({ line }) => line === null) && (
+              <p className="text-xs text-muted-foreground">
+                여기서 취소하지 않은 기억은 방 위쪽 [기억]에서 볼 수 있어요.
+              </p>
+            )}
           </div>
         )}
         {editable && (

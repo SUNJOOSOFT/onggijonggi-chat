@@ -130,6 +130,7 @@ beforeEach(() => {
   threads('ACTIVE');
   vi.mocked(fetchThreadParticipants).mockResolvedValue([]);
   vi.mocked(listThreadApprovals).mockResolvedValue([]);
+  vi.mocked(listMeetings).mockResolvedValue([]);
 });
 afterEach(cleanup);
 

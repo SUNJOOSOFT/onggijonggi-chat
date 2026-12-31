@@ -14,8 +14,15 @@ import {
 } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import {
+  AlertDialog,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
 import { authFetch } from '@/lib/api/http';
 import type {
+  Meeting,
   MeetingLine,
   MeetingLineText,
   MeetingMemory,
@@ -24,7 +31,7 @@ import type {
   SimilarMemory,
 } from '@/lib/api/meetings';
 import { MemoryTaskCard } from './meeting-memory';
-import { type MemoryTask, cancelOf, taskOf } from './meeting-tasks';
+import { type MemoryTask, cancelOf, linesIn, taskOf } from './meeting-tasks';
 import {
   confirmed,
   ended,
@@ -40,13 +47,16 @@ const fetched = vi.mocked(authFetch);
 const onChanged = vi.fn();
 const onDone = vi.fn();
 
-const replies = (...values: (Response | Error | object)[]) => {
-  for (const value of values)
-    fetched.mockImplementationOnce(async () => {
-      if (value instanceof Error) throw value;
-      return value instanceof Response ? value : Response.json(value);
-    });
+/** 방의 지금 기록. 보내기 전과 거절된 뒤에 읽는다. */
+let room: Meeting[] = [];
+let queue: (Response | Error | object)[] = [];
+/** 보내기의 응답을 차례로 준다. 기록을 넣으면 그 뒤로 읽는 방의 기록이 된다. */
+const replies = (...values: typeof queue) => {
+  queue.push(...values);
 };
+const isRoom = (value: unknown): value is Meeting | Meeting[] =>
+  Array.isArray(value) ||
+  (typeof value === 'object' && value !== null && 'lines' in value);
 const refusal = (status: number, code: string) =>
   Response.json({ error: { code } }, { status });
 const cancelled = () => new Response(null, { status: 204 });
@@ -96,21 +106,44 @@ const show = (task: MemoryTask) =>
       onDone={onDone}
     />,
   );
+const taskIn = (...meetings: Meeting[]) => {
+  room = meetings;
+  return taskOf(linesIn(room), 'm1', room[0].lines[0]);
+};
 const lineTask = (
   own: MeetingMemory | null = null,
   change: Partial<MeetingLineText> = {},
-) => taskOf(at, words(change), own);
-const pastTask = (past: MeetingMemory) =>
-  taskOf(at, words({ text: '4,000만 원부터 승인한다' }), null, {
-    at: { meetingId: 'm0', lineId: 'past-1' },
-    memory: past,
-  });
+) => taskIn(now(own, change));
+const cancelTask = (memory: MeetingMemory) => {
+  room = [now(memory)];
+  return cancelOf(at, words(), memory);
+};
+const NEXT = {
+  text: '4,000만 원부터 승인한다',
+  previous: {
+    lineId: 'past-1',
+    date: '2026-12-22',
+    topic: '승인 기준',
+    kind: 'DECIDED' as const,
+    relation: 'CHANGED' as const,
+    overlap: false,
+  },
+};
+const pastRoom = (past: MeetingMemory) => [
+  now(null, NEXT),
+  savedMeeting([savedLine('past-1', { memory: past, current: false })], {
+    id: 'm0',
+  }),
+];
+const pastTask = (past: MeetingMemory) => taskIn(...pastRoom(past));
 const card = () => screen.getByRole('region', { name: /^기억: / });
 const button = (name: string | RegExp) => screen.getByRole('button', { name });
 const none = (name: string | RegExp) =>
   expect(screen.queryByRole('button', { name })).toBeNull();
 const press = async (name: string | RegExp) => {
-  const target = button(name);
+  const target = button(
+    typeof name === 'string' ? new RegExp(`^${name}: `) : name,
+  );
   target.focus();
   await act(async () => fireEvent.click(target));
 };
@@ -120,6 +153,17 @@ const write = (value: string) =>
 
 beforeEach(() => {
   vi.resetAllMocks();
+  queue = [];
+  fetched.mockImplementation(async (_input, init) => {
+    if (init?.method !== 'POST') {
+      if (isRoom(queue[0]))
+        room = [queue.shift() as Meeting | Meeting[]].flat();
+      return Response.json({ meetings: room });
+    }
+    const value = queue.shift();
+    if (value instanceof Error) throw value;
+    return value instanceof Response ? value : Response.json(value);
+  });
 });
 afterEach(cleanup);
 
@@ -157,7 +201,7 @@ describe('보내기', () => {
     await press('기억으로 남기기');
     expect(onChanged).not.toHaveBeenCalled();
     expect(card().textContent).toContain('아직 저장하지 않았어요');
-    none('기억으로 남기기');
+    none(/^기억으로 남기기/);
     button(/^FIN도 함께 쓰기/);
     button(/^따로 남기기/);
     replies(answer(waiting()));
@@ -273,16 +317,16 @@ describe('보내기', () => {
       '그사이 이 줄의 기억이 바뀌었어요: 승인을 기다리는 중',
     );
     expect(card().textContent).toContain('보낸 사람이나 관리자가 거둘 수');
-    none('기억으로 남기기');
+    none(/^기억으로 남기기/);
     expect(onChanged).toHaveBeenCalled();
   });
 
   it('보내려는 사이 줄이 지워졌으면 더 보내지 않는다', async () => {
     show(lineTask());
-    replies(refusal(404, 'NOT_FOUND'), savedMeeting([]));
+    replies(refusal(409, 'MEETING_STATE_CONFLICT'), savedMeeting([]));
     await press('기억으로 남기기');
-    expect(screen.getByRole('alert').textContent).toBe(
-      '그사이 이 줄이 지워졌어요.',
+    expect(onDone).toHaveBeenCalledWith(
+      '그사이 이 줄이 지워졌어요. 이번에는 보내지 않았어요.',
     );
     none(/./);
   });
@@ -321,7 +365,7 @@ describe('바꾸기', () => {
   it('회의 기록의 글이 아니라 지금 기억의 글로 채웠으면 그렇게 알린다', () => {
     const said = '지금 기억의 글로 채웠어요';
     const filled = (fact: string) => ({
-      ...lineTask(confirmed(), { since: '2099-01-01' }),
+      ...lineTask(confirmed({ text: fact }), { since: '2099-01-01' }),
       fact,
     });
     const view = show(filled('승인 기준: 2,000만 원부터 승인한다'));
@@ -354,13 +398,9 @@ describe('거두기와 취소', () => {
   it('지난 결정의 기억이 승인을 기다리면 거두고 다시 보낼지 묻는다', async () => {
     show(pastTask(waiting()));
     expect(card().textContent).toContain('옛 글로 승인을 기다리고 있어요');
-    none('기억으로 남기기');
+    none(/^기억으로 남기기/);
     // 거둔 뒤에는 이 줄과 지난 줄을 다시 읽는다.
-    replies(
-      cancelled(),
-      now(null, { text: '4,000만 원부터 승인한다' }),
-      savedMeeting([savedLine('past-1', { memory: ended() })], { id: 'm0' }),
-    );
+    replies(cancelled(), pastRoom(ended()));
     await press('요청 거두기');
     expect(posts()).toEqual([
       {
@@ -379,7 +419,7 @@ describe('거두기와 취소', () => {
     show(lineTask(waiting({ id: 'mem-2' }), { text: '새 글' }));
     replies(cancelled(), now(confirmed(), { text: '새 글' }));
     await press('요청 거두기');
-    none('기억으로 남기기');
+    none(/^기억으로 남기기/);
     replies(answer(waiting()));
     await press('기억 바꾸기');
     expect(posts()[1].body.replaces).toBe('mem-1');
@@ -395,12 +435,12 @@ describe('거두기와 취소', () => {
     expect(screen.getByRole('alert').textContent).toBe(
       '그사이 상태가 바뀌었어요: 기억으로 저장됨',
     );
-    none('요청 거두기');
-    button('기억 바꾸기');
+    none(/^요청 거두기/);
+    button(/^기억 바꾸기/);
   });
 
   it('거두기만 물은 사이 승인됐으면 저절로 취소하지 않고 다시 묻는다', async () => {
-    show(cancelOf(at, words(), waiting()));
+    show(cancelTask(waiting()));
     expect(card().textContent).not.toContain('이전 기억이 있으면');
     replies(refusal(409, 'MEMORY_STATE_CONFLICT'), now(confirmed()));
     await press('요청 거두기');
@@ -416,13 +456,83 @@ describe('거두기와 취소', () => {
   });
 
   it('뺀 줄의 기억을 거두지 못하면 확인할 곳을 알리고 다시 누를 수 있다', async () => {
-    show(cancelOf(at, words(), waiting()));
+    show(cancelTask(waiting()));
     replies(refusal(409, 'MEMORY_STATE_CONFLICT'), savedMeeting([]));
     await press('요청 거두기');
     expect(screen.getByRole('alert').textContent).toContain(
       '방 위쪽 [기억]에서 지금 상태를 확인해 주세요.',
     );
-    button('요청 거두기');
+    button(/^요청 거두기/);
     expect(onDone).not.toHaveBeenCalled();
   });
+});
+
+it('비슷한 기억과 글이 같아도 시작일이 다르면 바꿀 수 있다', async () => {
+  show(lineTask(null, { since: '2099-01-10' }));
+  const same = similar({
+    text: '승인 기준: 3,000만 원부터 승인한다',
+    startsOn: '2099-03-01',
+    agents: ['fin'],
+    together: ['fin'],
+  });
+  replies(asks(same));
+  await press('기억으로 남기기');
+  expect(card().textContent).toContain(
+    '같은 문장이 이미 기억에 있고 시작일만 달라요.',
+  );
+  expect(card().textContent).toContain('어떻게 할지 골라 주세요');
+  none(/^따로 남기기/);
+  replies(answer(waiting()));
+  await press(/^바꾸기/);
+  expect(posts()[1].body.replaces).toBe('old-1');
+});
+
+it('글도 시작일도 같은 기억이면 누를 것 없이 있다고만 알린다', async () => {
+  show(lineTask());
+  const same = similar({
+    text: '승인 기준: 3,000만 원부터 승인한다',
+    agents: ['fin'],
+    together: ['fin'],
+  });
+  replies(asks(same));
+  await press('기억으로 남기기');
+  expect(card().textContent).toContain('같은 문장이 이미 기억에 있어요.');
+  none(/^(바꾸기|따로 남기기|FIN도)/);
+});
+
+it('단추와 문장 칸이 어느 줄의 것인지 알 수 있다', () => {
+  show(lineTask());
+  const name = '승인 기준 · 3,000만 원부터 승인한다';
+  button(`기억으로 남기기: ${name}`);
+  expect(
+    document.getElementById(fact().getAttribute('aria-describedby') ?? '')
+      ?.textContent,
+  ).toBe(name);
+});
+
+it('창 안에서 누른 단추가 사라지면 초점이 창이 아니라 그 카드로 간다', async () => {
+  const task = lineTask();
+  render(
+    <AlertDialog open>
+      <AlertDialogContent>
+        <AlertDialogTitle>창</AlertDialogTitle>
+        <AlertDialogDescription>설명</AlertDialogDescription>
+        <MemoryTaskCard threadId="room-1" task={task} onChanged={onChanged} />
+      </AlertDialogContent>
+    </AlertDialog>,
+  );
+  replies(answer(waiting()));
+  // act로 감싸면 효과가 바로 돌아, 창이 먼저 초점을 가져가는 것을 볼 수 없다.
+  const target = button(/^기억으로 남기기/);
+  target.focus();
+  const environment = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+  environment.IS_REACT_ACT_ENVIRONMENT = false;
+  try {
+    target.click();
+    await vi.waitFor(() => expect(target.isConnected).toBe(false));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  } finally {
+    environment.IS_REACT_ACT_ENVIRONMENT = true;
+  }
+  expect(document.activeElement).toBe(card());
 });
