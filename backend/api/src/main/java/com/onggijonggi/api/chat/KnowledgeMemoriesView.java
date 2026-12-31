@@ -69,13 +69,23 @@ public final class KnowledgeMemoriesView {
 	public record Counts(int waiting, Map<UUID, Integer> nodes) {
 	}
 
-	/** 원문과 앞뒤 대화. 어느 방인지는 알리지 않는다. @param deleted 방이나 원문이 지워졌는가 */
-	public record Source(boolean deleted, List<Message> messages) {
+	/**
+	 * 원문과 앞뒤 대화. 어느 방인지는 알리지 않는다.
+	 *
+	 * @param deleted 방이나 원문이 지워졌는가
+	 * @param meeting 회의 기록에서 온 기억이면 그 줄을 어떻게 적었는가(#619). 아니면 null이다
+	 */
+	public record Source(boolean deleted, List<Message> messages, Meeting meeting) {
+	}
+
+	/** 대화에서 정한 글, 원문 없이 사람이 회의 기록에 직접 쓴 글. */
+	public enum Meeting {
+		DISCUSSED, WRITTEN
 	}
 
 	/**
 	 * @param agent 답한 전문가. 사람이 썼으면 null이고, 전문가를 고르지 않은 AI면 ai다
-	 * @param origin 기억해 달라고 한 메시지인가
+	 * @param origin 기억해 달라고 한 메시지인가. 회의 기록에서 왔으면 그것을 정한 메시지이고, 직접 쓴 것이면 회의록을 부탁한 메시지다
 	 */
 	public record Message(UUID userId, String userName, String agent, String content, Instant createdAt, boolean origin) {
 	}

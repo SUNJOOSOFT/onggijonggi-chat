@@ -97,7 +97,7 @@ public class KnowledgeMemoryController {
 		return as(actor -> reads.source(tenantKey, memoryId, actor)).flatMap(found -> names(found.messages().stream()
 				.map(KnowledgeMemoriesView.Message::userId).toList()).map(by -> new KnowledgeMemoriesView.Source(found.deleted(), found.messages().stream()
 						.map(each -> new KnowledgeMemoriesView.Message(each.userId(), nameOf(each.userId(), by), each.agent(), each.content(), each.createdAt(),
-								each.origin())).toList())));
+								each.origin())).toList(), found.meeting())));
 	}
 
 	@GetMapping("/{memoryId}/similar")

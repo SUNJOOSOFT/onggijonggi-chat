@@ -61,7 +61,7 @@ public class KnowledgeMemoryService {
 			+ " and p.wrk_node_id = m.wrk_node_id and p.status = 'REPLACED' and p.fact is not null as revives, " + ThreadMemoryService.SHARE + " as share,"
 			+ " used.total as uses, used.last_at from knw_mem m join wrk_node n on n.id = m.wrk_node_id left join knw_mem p on p.id = m.prv_id"
 			+ " cross join lateral (select count(*) as total, max(created_at) as last_at from knw_mem_use where mem_id = m.id) used where m.tnn_id = ? and ";
-	private static final List<String> EVENT_VALUES = List.of("status", "nodeId", "replaces", "withoutReplacing", "grade", "agents", "sharedWith",
+	private static final List<String> EVENT_VALUES = List.of("status", "nodeId", "replaces", "withoutReplacing", "grade", "agents", "sharedWith", "meeting",
 			KnowledgeRevert.REVERTED_SEQ);
 	private static final String NEWEST = " order by m.created_at desc, m.id desc";
 
@@ -156,7 +156,21 @@ public class KnowledgeMemoryService {
 						rs.getString("ath_kind").equals("HUMAN") ? null : agent(rs.getString("pyl_json"), "ai"), rs.getString("content"),
 						instant(rs, "created_at"), rs.getBoolean("origin")), id, tenant);
 		if (!messages.isEmpty()) log.info("기억 원문 열람 userId={} tenantId={} memoryId={}", viewer.userId(), tenant, id);
-		return new KnowledgeMemoriesView.Source(messages.isEmpty(), messages);
+		return new KnowledgeMemoriesView.Source(messages.isEmpty(), messages, meeting(id));
+	}
+
+	/** 관리자가 고쳐 새로 만든 기억도 출처가 옛 기억의 것이라(rewrite), 같은 답변에서 온 앞 기억까지 본다. */
+	private KnowledgeMemoriesView.Meeting meeting(UUID id) {
+		return jdbc.query("""
+				with recursive earlier as (
+					select id, tnn_id, prv_id, ans_msg_id, 0 as depth from knw_mem where id = ?
+					union all
+					select p.id, p.tnn_id, p.prv_id, p.ans_msg_id, e.depth + 1 from knw_mem p join earlier e on p.id = e.prv_id and p.ans_msg_id = e.ans_msg_id
+				) select cardinality(i.msg_seq) = 0 as written from earlier e join knw_adt a on a.tnn_id = e.tnn_id and a.trg_id = e.id
+					and a.trg_kind = 'MEMORY' and a.evt_kind = 'CREATED'
+				join thr_mtn_item i on i.tnn_id = a.tnn_id and i.id::text = a.aft_json ->> 'lineId' order by e.depth limit 1""",
+				(rs, row) -> rs.getBoolean("written") ? KnowledgeMemoriesView.Meeting.WRITTEN : KnowledgeMemoriesView.Meeting.DISCUSSED, id).stream()
+				.findFirst().orElse(null);
 	}
 
 	/** 같은 노드와 그 위 노드의 확정 기억 가운데 뜻이 비슷하거나 문장이 같은 것. 전문가 표시는 가리지 않는다. */

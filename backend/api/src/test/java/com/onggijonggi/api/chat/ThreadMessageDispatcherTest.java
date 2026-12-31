@@ -5348,7 +5348,7 @@ class ThreadMessageDispatcherTest {
 		when(memories.save(any())).thenAnswer(call -> {
 			ThreadMemoryService.Save command = call.getArgument(0);
 			commands.add(command);
-			return new ThreadMemoryService.Outcome(new MemoryView(command.key(), List.of(command.mark()), "재무팀", command.fact(), "CONFIRMED", false, true, false), List.of(), true);
+			return new ThreadMemoryService.Outcome(new MemoryView(command.key(), command.marks(), "재무팀", command.fact(), "CONFIRMED", false, true, false), List.of(), true);
 		});
 		List<Flux<String>> endings = List.of(Flux.just("답"), Flux.error(new IllegalStateException("gateway failure")), Flux.never());
 		List<ChatAnswerStatus> statuses = List.of(ChatAnswerStatus.DONE, ChatAnswerStatus.FAILED, ChatAnswerStatus.CANCELLED);

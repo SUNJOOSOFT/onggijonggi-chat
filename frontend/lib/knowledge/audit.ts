@@ -202,6 +202,7 @@ const FIELDS: Readonly<Record<string, string>> = {
   replaces: '대체한 기억',
   replacedBy: '대신하는 기억',
   sharedWith: '함께 쓰는 기억',
+  meeting: '어디서',
   withoutReplacing: '이전 기억',
   purged: '기억의 글',
   proposed: '제안한 문장',
@@ -215,12 +216,14 @@ const HIDDEN = [
   'objectionId',
   'reasonHash',
   'sharedFrom',
+  'lineId',
 ];
 /** 참과 거짓으로 남는 칸의 말. */
 const FLAGS: Readonly<Record<string, readonly [yes: string, no: string]>> = {
   withoutReplacing: ['대체하지 않음', '대체함'],
   purged: ['완전히 지움', '남아 있음'],
   proposed: ['있음', '없음'],
+  meeting: ['회의 기록에서', '말로 저장'],
 };
 
 function valueLabel(

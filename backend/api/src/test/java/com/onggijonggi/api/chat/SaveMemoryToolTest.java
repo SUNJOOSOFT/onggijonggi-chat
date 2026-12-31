@@ -54,7 +54,7 @@ class SaveMemoryToolTest {
 	}
 
 	private static ThreadMemoryService.Outcome saved(ThreadMemoryService.Save command, String status, boolean checked) {
-		return new ThreadMemoryService.Outcome(new MemoryView(UUID.randomUUID(), List.of(command.mark()), "재무팀", command.fact(), status, false, true, false), List.of(), checked);
+		return new ThreadMemoryService.Outcome(new MemoryView(UUID.randomUUID(), command.marks(), "재무팀", command.fact(), status, false, true, false), List.of(), checked);
 	}
 
 	@Test
@@ -65,7 +65,7 @@ class SaveMemoryToolTest {
 		assertThat(command.originMsg()).isEqualTo(origin);
 		assertThat(command.answerMsg()).isEqualTo(answer);
 		assertThat(command.called()).isEqualTo(Agent.FIN);
-		assertThat(command.mark()).isEqualTo("common");
+		assertThat(command.marks()).containsExactly("common");
 		assertThat(command.validFrom()).isEqualTo(LocalDate.of(2026, 7, 1));
 		assertThat(command.replaces()).isNull();
 		assertThat(tool.saved()).singleElement().satisfies(memory -> assertThat(memory.fact()).isEqualTo("기준은 500만 원이다"));

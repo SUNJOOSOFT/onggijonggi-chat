@@ -216,6 +216,15 @@ describe('바뀐 칸', () => {
     ).toEqual([{ field: '전문가 표시', label: 'FIN → FIN · LAW' }]);
   });
 
+  it('회의 기록에서 보낸 기억이면 그렇게 보이고, 줄의 id는 보이지 않는다', () => {
+    expect(
+      changedFields(
+        { before: null, after: { meeting: true, lineId: '12345678-aaaa' } },
+        options,
+      ),
+    ).toEqual([{ field: '어디서', label: '회의 기록에서' }]);
+  });
+
   it('역할 설명을 비우면 기본 설명으로 보인다', () => {
     expect(
       changedFields(
