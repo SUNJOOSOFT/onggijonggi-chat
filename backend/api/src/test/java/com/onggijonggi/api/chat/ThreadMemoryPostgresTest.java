@@ -9,9 +9,11 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.onggijonggi.api.auth.CurrentActor;
@@ -70,8 +72,10 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.dao.DataAccessException;
+import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowCallbackHandler;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -1278,6 +1282,63 @@ class ThreadMemoryPostgresTest {
 		assertThat(used(memory)).as("없는 답변").containsExactly(answer);
 	}
 
+	/** 이력의 근거에는 그 기억이 지금 쓰이지 않는지만 얹는다(#625). 저장한 근거는 그대로고, 되살리면 표시도 사라진다. */
+	@Test void anAnswerSaysWhenItsMemoryIsNoLongerUsed() {
+		UUID memory = savedAt(finance, Agent.FIN, LIMIT_500);
+		UUID answer = answered(room, 1, memory);
+		message(2, "AGENT", null);
+		String stored = jdbc.queryForObject("select src_json::text from msg where id = ?", String.class, answer);
+		assertThat(citedIn(answer, null)).containsExactly(cited(memory));
+
+		UUID next = replacedFrom(null, "품의 기준은 700만 원이다", memory);
+
+		assertThat(citedIn(answer, null)).containsExactly(cited(memory).asChanged());
+		assertThat(citedIn(answer, 2L)).as("위로 더 볼 때").containsExactly(cited(memory).asChanged());
+		assertThat(jdbc.queryForObject("select src_json::text from msg where id = ?", String.class, answer)).isEqualTo(stored);
+
+		service.cancel(room, next, UUID.randomUUID(), manager, "CONFIRMED");
+		assertThat(citedIn(answer, null)).as("되살림").containsExactly(cited(memory));
+	}
+
+	/** 새 문장, 바꾼 사람, 이유, 무엇이 일어났는지는 화면으로 가지 않는다. */
+	@Test void theMarkTellsNothingAboutWhatChanged() {
+		UUID memory = savedAt(finance, Agent.FIN, LIMIT_500);
+		UUID answer = answered(room, 1, memory);
+		service.object(room, memory, UUID.randomUUID(), member, "결산과 다름", null);
+		UUID next = replacedFrom(null, "품의 기준은 700만 원이다", memory);
+
+		String sent = new ObjectMapper().writeValueAsString(inHistory(answer, null));
+
+		assertThat(sent).contains("\"changed\":true", LIMIT_500).doesNotContain("700만", next.toString(), manager.subject(), manager.userId().toString(),
+				member.subject(), "결산과 다름", "REPLACED");
+	}
+
+	/** 기억의 상태를 읽지 못해도 이력은 열린다. 일부만 읽었으면 표시를 모두 비운다. */
+	@Test void unreadableMemoryStatesLeaveNoMark() {
+		UUID ended = savedAt(finance, Agent.FIN, LIMIT_300);
+		replacedFrom(null, LIMIT_500, ended);
+		UUID kept = savedAt(finance, Agent.FIN, "출장비는 월말에 정산한다");
+		replacedFrom(LocalDate.now().plusMonths(1), "출장비는 바로 정산한다", kept);
+		ThreadMemoryService first = reading(new JdbcTemplate(jdbc.getDataSource()) {
+			@Override public void query(String sql, RowCallbackHandler rows, Object... args) {
+				throw new DataAccessResourceFailureException("끊김");
+			}
+		});
+		ThreadMemoryService second = reading(new JdbcTemplate(jdbc.getDataSource()) {
+			@Override public <T> List<T> queryForList(String sql, Class<T> type, Object... args) {
+				throw new DataAccessResourceFailureException("끊김");
+			}
+		});
+
+		assertThat(service.ended(List.of(ended, kept))).containsExactly(ended);
+		assertThat(first.ended(List.of(ended, kept))).isEmpty();
+		assertThat(second.ended(List.of(ended, kept))).isEmpty();
+		assertThat(second.ended(List.of(ended))).as("종료가 앞날인 대체가 없으면 뒤를 이은 기억을 찾지 않는다").containsExactly(ended);
+		JdbcTemplate untouched = mock(JdbcTemplate.class);
+		assertThat(reading(untouched).ended(List.of())).isEmpty();
+		verifyNoInteractions(untouched);
+	}
+
 	/** 기억이 나온 방은 보는 사람이 그 방을 볼 수 있을 때만 제목이 나간다. 지워졌으면 지워졌다고 한다. */
 	@Test void theOriginRoomIsNamedOnlyForThoseWhoCanSeeIt() {
 		UUID origin = room;
@@ -1602,6 +1663,21 @@ class ThreadMemoryPostgresTest {
 		UUID answer = pending(room, seq);
 		messages.completeBlocking(answer, "답", new ObjectMapper().writeValueAsString(List.of(cited(memory))), null, null, List.of(memory));
 		return answer;
+	}
+
+	/** 이 답변을 이력으로 다시 읽은 것. before를 주면 그 앞쪽을 받는다. */
+	private MsgItem inHistory(UUID answer, Long before) {
+		return history.listMessagesForParticipant(room, null, before, 50, true, member.subject()).collectList().block().stream()
+				.filter(item -> item.id().equals(answer)).findFirst().orElseThrow();
+	}
+
+	private List<Citation> citedIn(UUID answer, Long before) {
+		return inHistory(answer, before).citations();
+	}
+
+	/** DB만 갈아 끼운 서비스. 기억의 상태를 읽는 데는 다른 것이 쓰이지 않는다. */
+	private static ThreadMemoryService reading(JdbcTemplate jdbc) {
+		return new ThreadMemoryService(jdbc, null, null, null, null, null, null, null, null, null, Duration.ZERO, "Asia/Seoul");
 	}
 
 	private List<UUID> used(UUID memory) {

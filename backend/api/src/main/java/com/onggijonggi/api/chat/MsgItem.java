@@ -25,7 +25,8 @@ import tools.jackson.databind.ObjectMapper;
  * @param completedAt 완료 시각(PENDING이면 null)
  * @param attachments HUMAN 메시지에 실린 첨부. 없으면 빈 배열이다. WS chat.message의 같은 필드와 짝이다
  * @param citations 방 문서 검색으로 찾은 근거(이슈 #347). 근거 없이 답했거나 HUMAN·SYSTEM 메시지면
- *        빈 배열이다 — 실시간 스트리밍 DONE 프레임과 같은 값을 이력 조회에서도 복원한다
+ *        빈 배열이다 — 실시간 스트리밍 DONE 프레임과 같은 값을 이력 조회에서도 복원한다. 기억의 changed만
+ *        이력을 읽을 때의 값이고 프레임에는 없다(이슈 #625)
  * @param agent `@SOL`·`@FIN`·`@LAW`로 멘션해 역할별 페르소나로 답했을 때만 채워진다(이슈 #357).
  *        `@AI`로 답했거나 HUMAN·SYSTEM 메시지면 null이다 — WS chat.answer의 같은 필드와 짝이다
  * @param membership SYSTEM 메시지가 입퇴장 줄이면 그 내용. 그 밖의 메시지는 null이다. 표시 이름은 authorDisplayName처럼
@@ -104,11 +105,11 @@ public record MsgItem(
 
 	/** pyl_json은 종류마다 담는 것이 달라, AGENT만 에이전트 표시로·HUMAN만 이어받은 답변으로·SYSTEM만 입퇴장 줄로 읽는다. */
 	static MsgItem from(Msg msg, String authorSubject, String authorDisplayName, List<MsgFileView> attachments,
-			Membership membership, Approval approval, boolean askable, UUID askedMsgId,
+			List<Citation> citations, Membership membership, Approval approval, boolean askable, UUID askedMsgId,
 			List<MemoryView> memories, SkillDraftView skillDraft, List<MemoryChoiceView> memoryChoices, MeetingRef meeting, ObjectMapper objectMapper) {
 		return new MsgItem(msg.getId(), msg.getSeq(), msg.getAthKind().name(), msg.getStatus().name(),
 				msg.getContent(), authorSubject, authorDisplayName, msg.getCreatedAt(), msg.getCompletedAt(),
-				attachments, Citation.fromSrcJson(objectMapper, msg.getSrcJson()),
+				attachments, citations,
 				msg.getAthKind() == AthKind.AGENT ? Agent.fromPylJson(objectMapper, msg.getPylJson()) : null,
 				membership, approval, askable, askedMsgId, msg.getClientMsgId(),
 				msg.getAthKind() == AthKind.HUMAN ? HandoffRef.fromPylJson(objectMapper, msg.getPylJson()) : null, memories,

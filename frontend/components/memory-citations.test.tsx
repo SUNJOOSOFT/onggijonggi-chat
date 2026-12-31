@@ -140,4 +140,22 @@ describe('MemoryCitations', () => {
     open([{ ...MEMORY, agents: null }]);
     expect(toggle().textContent).toBe('📝 FIN 기억 · 재무팀 · 2026-07-02');
   });
+
+  it('그 뒤 쓰이지 않게 된 기억이면 단추 이름 끝에 그 뒤 바뀜을 붙인다', () => {
+    open([{ ...MEMORY, changed: true }]);
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: '📝 FIN 기억 · 재무팀 · 2026-07-02 · 그 뒤 바뀜',
+      }),
+    );
+    expect(screen.getByText('품의 기준은 500만 원이다')).toBeTruthy();
+  });
+
+  it('표시가 없거나 false면 붙이지 않는다', () => {
+    for (const changed of [undefined, null, false]) {
+      open([{ ...MEMORY, changed }]);
+      expect(toggle().textContent).toBe('📝 FIN 기억 · 재무팀 · 2026-07-02');
+      cleanup();
+    }
+  });
 });
