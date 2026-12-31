@@ -12,12 +12,13 @@ import {
   askOf,
   cautionsOf,
   factOf,
-  isLeft,
+  leftOf,
   isUnchanged,
   linesIn,
   memoryFor,
   memoryLabel,
   moreTasks,
+  renewed,
   startOf,
   taskOf,
   tasksOf,
@@ -45,6 +46,10 @@ const elsewhere = (change: Partial<MeetingMemory> = {}) =>
     cancellable: false,
     ...change,
   });
+
+/** 다른 기억으로 바뀐 것을 따라온 쪽. 보낸 것이 아니라 취소할 수 없다. */
+const followed = (change: Partial<MeetingMemory> = {}) =>
+  confirmed({ state: 'CHANGED', cancellable: false, ...change });
 
 const link = (lineId: string) => ({
   lineId,
@@ -84,18 +89,117 @@ describe('줄이 다룰 기억을 찾는다', () => {
   it('함께 쓰기로만 이은 다른 줄이 있으면 그 줄의 것으로 보지 않는다', () => {
     const other = (share: boolean) =>
       savedLine('l9', { memory: confirmed({ share }) });
+    const moved = { ...oldest, memory: followed() };
     expect(
       [true, false].map(
         (share) =>
-          memoryFor(reading(line, middle, oldest, other(share)), line).taken,
+          memoryFor(reading(line, middle, moved, other(share)), line).taken,
       ),
     ).toEqual([false, true]);
   });
+});
 
-  it('없어질 줄의 기억이 뒤의 결정의 것이면 남는 것으로 보지 않는다', () => {
-    const next = savedLine('l3', { memory: confirmed() });
-    expect(isLeft(reading(oldest, next), oldest)).toBe(false);
-    expect(isLeft(reading(oldest), oldest)).toBe(true);
+describe('이어지지 않은 두 줄 가운데 L이 X의 기억을 바꾼 뒤', () => {
+  const x = savedLine('x', { text: '엑스', memory: followed() });
+  const l = savedLine('l', { text: '엘', memory: confirmed() });
+  const ids = (...gone: (typeof x)[]) =>
+    leftOf(reading(x, l), gone).map(({ id }) => id);
+
+  it('L을 빼면 취소를 묻고, X만 빼면 묻지 않는다', () => {
+    expect(ids(l)).toEqual(['l']);
+    expect(ids(x)).toEqual([]);
+  });
+
+  it('둘을 함께 빼면 보낸 줄에서 한 번만 묻는다', () => {
+    expect(ids(x, l)).toEqual(['l']);
+    expect(ids(l, x)).toEqual(['l']);
+  });
+
+  it('바뀐 기억을 따라온 줄만 함께 빼면 한 번은 알린다', () => {
+    const y = savedLine('y', { memory: followed() });
+    expect(leftOf(reading(x, y), [x, y]).map(({ id }) => id)).toEqual(['x']);
+  });
+
+  it('L을 잇는 결정은 그 기억을 바꾸고, X를 잇는 결정은 따로 보낸다', () => {
+    const next = (id: string) => savedLine('n', { previous: link(id) });
+    const past = (line: typeof x) => ({ ...line, current: false });
+    expect(
+      taskOf(reading(next('l'), x, past(l)), 'm1', next('l')),
+    ).toMatchObject({ memory: { id: 'mem-1' }, ofPrevious: true });
+    expect(
+      taskOf(reading(next('x'), past(x), l), 'm1', next('x')),
+    ).toMatchObject({ memory: null, taken: true });
+  });
+
+  it('X에서는 바꾸기를 묻지 않고 알리기만 한다', () => {
+    const task = taskOf(reading(x, l), 'm1', x);
+    expect([task.taken, askOf(task)]).toEqual([true, 'TELL']);
+    // 직접 보낸 줄이 없으면 전처럼 바꿀 수 있다.
+    expect(askOf(taskOf(reading(x), 'm1', x))).toBe('REPLACE');
+    const y = savedLine('y', { memory: followed() });
+    expect(askOf(taskOf(reading(x, y), 'm1', x))).toBe('REPLACE');
+  });
+
+  it('X의 글을 고쳐 남겨도 바꾸기를 묻지 않는다', () => {
+    const before = savedMeeting([x]);
+    const form = savedForm(before);
+    form.topics[0].lines[0].text = '고친 엑스';
+    const now = savedMeeting([{ ...x, text: '고친 엑스' }]);
+    const other = savedMeeting([l], { id: 'm0' });
+    expect(tasksOf(before, form, now, [before, other]).map(askOf)).toEqual([
+      'TELL',
+    ]);
+  });
+});
+
+describe('기억의 글로 채운 칸', () => {
+  const since = '2099-01-01';
+  const line = (memory: MeetingMemory | null) =>
+    savedLine('l1', { since, memory, previous: link('p1') });
+  const past = savedLine('p1', {
+    current: false,
+    memory: confirmed({ id: 'M0', text: '지난 글' }),
+  });
+  const filled = (memory: MeetingMemory): MemoryTask => ({
+    ...taskOf([], 'm1', line(memory)),
+    fact: memory.text,
+  });
+  const seen = waiting({ id: 'M2', text: '다듬은 글' });
+  const revived = confirmed({ id: 'M1', text: '옛 글' });
+  const factAfter = (from: MemoryTask, memory: MeetingMemory | null) =>
+    renewed(reading(line(memory), past), from, line(memory));
+
+  it('거둔 뒤 이 줄의 앞선 기억이 되살아나도 다듬은 글을 둔다', () => {
+    const next = factAfter(filled(seen), revived);
+    expect(next).toMatchObject({ memory: { id: 'M1' }, fact: '다듬은 글' });
+    // 되살아난 것을 두고 또 읽어도 옛 글이 들어오지 않는다.
+    expect(factAfter(next, revived).fact).toBe('다듬은 글');
+    expect(factAfter(filled(seen), { ...revived, state: 'CHANGED' }).fact).toBe(
+      '다듬은 글',
+    );
+  });
+
+  it('지난 결정의 기억이 되살아나도 다듬은 글을 둔다', () => {
+    const next = factAfter(filled(seen), ended({ id: 'M2' }));
+    expect(next).toMatchObject({
+      memory: { id: 'M0' },
+      ofPrevious: true,
+      fact: '다듬은 글',
+    });
+    expect(factAfter(next, ended({ id: 'M2' })).fact).toBe('다듬은 글');
+  });
+
+  it('보던 기억이 이어진 것이면 새 글로 바꾼다', () => {
+    // 고쳐 승인됐거나, 쓰이던 것이 다른 기억으로 바뀌었다.
+    expect(
+      factAfter(filled(seen), confirmed({ id: 'M2', text: '고쳐 승인' })).fact,
+    ).toBe('고쳐 승인');
+    expect(
+      factAfter(
+        filled(confirmed({ text: '보던 글' })),
+        followed({ id: 'M9', text: '남이 바꾼 글' }),
+      ).fact,
+    ).toBe('남이 바꾼 글');
   });
 });
 
@@ -287,6 +391,57 @@ describe('남긴 뒤에 물을 것', () => {
     expect(more([past])).toEqual([]);
     const still = savedMeeting([savedLine('l1', { previous: link('p1') })]);
     expect(moreTasks([past], [], still, null)).toHaveLength(1);
+  });
+
+  it('미룬 것이 다른 기록의 줄이면 글은 그대로 두고 기억만 새로 정한다', () => {
+    // 목록은 바꾸기 전에 읽은 것이라 옛 글과 옛 종류가 들어 있다.
+    const listed = (kind: 'DECIDED' | 'OPEN', memory: MeetingMemory | null) =>
+      savedMeeting([savedLine('p1', { text: '옛 글', kind, memory })], {
+        id: 'm0',
+      });
+    const task = {
+      ...taskOf([], 'm0', savedLine('p1', { text: '새 글' })),
+      memory: waiting(),
+    };
+    const more = (task: MemoryTask, before: Meeting) =>
+      moreTasks([task], [], savedMeeting([]), [before]);
+    expect(more(task, listed('OPEN', confirmed()))).toMatchObject([
+      {
+        text: '새 글',
+        line: { text: '새 글' },
+        memory: { state: 'CONFIRMED' },
+      },
+    ]);
+    // 정한 것이 아니게 바꿔 거둘지 묻던 것이다.
+    const cancelling = { ...task, line: null };
+    expect(more(cancelling, listed('DECIDED', confirmed()))).toMatchObject([
+      { text: '새 글', line: null, memory: { state: 'CONFIRMED' } },
+    ]);
+    expect(more(cancelling, listed('DECIDED', ended()))).toEqual([]);
+  });
+
+  it('가운데 줄이 지워진 이어짐은 남긴 뒤에도 잇고, 잇기를 끊었을 때만 끊는다', () => {
+    const past = savedMeeting(
+      [
+        savedLine('p1', {
+          current: false,
+          memory: confirmed({ id: 'M0' }),
+          later: link('l1'),
+        }),
+      ],
+      { id: 'm0' },
+    );
+    const asks = (previous: ReturnType<typeof link> | null) => {
+      const before = savedMeeting([savedLine('l1', { previous })]);
+      return tasksOf(
+        before,
+        edited(before, { remember: true }),
+        savedMeeting([savedLine('l1')]),
+        [before, past],
+      ).map(askOf);
+    };
+    expect(asks(null)).toEqual(['REPLACE']);
+    expect(asks(link('p1'))).toEqual(['SEND']);
   });
 });
 

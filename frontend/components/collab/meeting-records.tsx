@@ -38,14 +38,14 @@ import {
   previousText,
   rangeLabel,
 } from './meeting-lines';
-import { MemoryTaskCard, type OpenTask } from './meeting-memory';
+import { MOVED, MemoryTaskCard, type OpenTask } from './meeting-memory';
 import {
   type MemoryTask,
   type RoomLine,
   cancelOf,
   inUse,
-  isLeft,
   isSendable,
+  leftOf,
   linesIn,
   memoryLabel,
   taskOf,
@@ -315,11 +315,8 @@ function RecordsSheet({
                   now.find(({ id }) => id === removing.id) ?? removing;
                 setLeftover((before) => ({
                   ...before,
-                  [removing.id]: lines
-                    .filter(
-                      (line) =>
-                        line.memory?.cancellable && isLeft(linesIn(now), line),
-                    )
+                  [removing.id]: leftOf(linesIn(now), lines)
+                    .filter(({ memory }) => memory?.cancellable)
                     .map((line) =>
                       cancelOf(
                         { meetingId: removing.id, lineId: line.id },
@@ -495,7 +492,8 @@ function RecordLine({
   const at = { meetingId: meeting.id, lineId: line.id };
   const { task } = memories;
   const opened = task?.lineId === line.id ? task : null;
-  const send = () => taskOf(memories.lines, meeting.id, line);
+  const asking = taskOf(memories.lines, meeting.id, line);
+  const moved = asking.taken && inUse(memory);
   const sending =
     !writable || line.kind !== 'DECIDED' || !line.current
       ? null
@@ -503,7 +501,7 @@ function RecordLine({
         ? memory
           ? '다시 보내기'
           : '기억으로 남기기'
-        : memory?.replaceable
+        : memory?.replaceable && !moved
           ? '기억 바꾸기'
           : null;
   // 거두기와 취소는 잠긴 방에서도 된다.
@@ -541,6 +539,7 @@ function RecordLine({
       <LineText line={line} />
       <Note>{states.join(' · ')}</Note>
       {memory && <Note>{memoryLabel(memory)}</Note>}
+      {moved && line.current && <Note>{MOVED}</Note>}
       {/* 닫으면 current가 false로 온다. 같은 버튼이 글만 바뀌어 초점을 잃지 않는다. */}
       {onClosing && (closed || (line.kind === 'OPEN' && line.current)) && (
         <SmallButton
@@ -553,7 +552,7 @@ function RecordLine({
       )}
       {(sending || cancelling) && (
         <div className="flex flex-wrap gap-2">
-          {sending && askButton(sending, Boolean(opened?.line), send)}
+          {sending && askButton(sending, Boolean(opened?.line), () => asking)}
           {cancelling &&
             askButton(cancelling, opened?.line === null, () =>
               cancelOf(at, line, memory),

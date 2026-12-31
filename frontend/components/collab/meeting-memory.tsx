@@ -51,6 +51,9 @@ const SEE_MEMORIES = '방 위쪽 [기억]에서 지금 상태를 확인해 주�
 const MEMORY_CONFLICT =
   '기억이 그사이 바뀌었거나 같은 문장의 기억이 이미 있어요. 지금 상태를 확인하고 다시 보내 주세요.';
 
+/** 이 줄에서 보낸 기억을 다른 줄의 글로 바꿨다. */
+export const MOVED = '이 기억은 이제 다른 줄의 글이에요.';
+
 const messageOf = (cause: unknown) =>
   cause instanceof Error ? cause.message : '잠시 후 다시 시도해 주세요.';
 
@@ -75,7 +78,10 @@ const isSameLine = (
 
 /** 거두거나 취소하려던 것이 끝나고 다른 기억이 보인다. 승인된 것이면 id가 같으므로, 승인됐다고 읽히지 않게 말한다. */
 function endedText(target: MeetingMemory, now: MeetingMemory | null): string {
-  if (target.state === 'WAITING')
+  // 함께 쓰기 요청이 승인되면 요청이 아니라 함께 쓰게 된 기억이 온다.
+  const shared =
+    target.share && now?.share && inUse(now) && now.state !== 'WAITING';
+  if (target.state === 'WAITING' && !shared)
     return inUse(now) && now.state !== 'WAITING'
       ? '이 요청은 이미 끝났어요. 앞서 저장된 기억은 그대로 쓰여요.'
       : `이 요청은 이미 끝났어요.${now ? ` 지금 상태: ${memoryLabel(now)}` : ''}`;
@@ -415,7 +421,7 @@ export function MemoryTaskCard({
           {ask === 'TELL' && memory && inUse(memory) && (
             <>
               <NowText memory={memory} />
-              <p>{stuckText(memory, false)}</p>
+              <p>{task.taken ? MOVED : stuckText(memory, false)}</p>
             </>
           )}
           {ask === 'SEND' && task.taken && (
@@ -444,7 +450,8 @@ export function MemoryTaskCard({
                 }}
               />
               {task.fact !== null &&
-                fact === memory?.text &&
+                inUse(memory) &&
+                fact === memory.text &&
                 fact !== factOf(line) && (
                   <Note>
                     지금 기억의 글로 채웠어요. 회의 기록의 글과 다르면 고쳐

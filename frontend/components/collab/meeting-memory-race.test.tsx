@@ -400,6 +400,24 @@ describe('거두기가 다른 기억의 취소로 바뀌지 않는다', () => {
     expect(posts).toHaveLength(1);
   });
 
+  it('함께 쓰기 요청이 승인됐으면 끝났다고 하지 않고 함께 쓴다고 말한다', async () => {
+    await openRecords(
+      savedMeeting([
+        savedLine('l1', { memory: waiting({ id: 'ask', share: true }) }),
+      ]),
+    );
+    await press(/^요청 거두기/);
+    onPost = () => {
+      alter('l1', {
+        memory: confirmed({ id: 'M7', share: true, cancellable: false }),
+      });
+      return refusal(409, 'MEMORY_STATE_CONFLICT');
+    };
+    await press(inCard(/^요청 거두기/));
+    expect(text()).toContain('그사이 상태가 바뀌었어요: 있던 기억을 함께 씀');
+    expect(text()).not.toContain('이미 끝났어요');
+  });
+
   it('취소하려던 기억이 다른 기억으로 바뀌었으면 지금 상태를 말하고 끝낸다', async () => {
     await openRecords(savedMeeting([savedLine('l1', { memory: confirmed() })]));
     await press(/^기억 취소/);
@@ -604,6 +622,65 @@ describe('어느 기억을 다룰지', () => {
     onPost = accept();
     await press(inCard(/^기억 바꾸기/));
     expect(posts[1].body.replaces).toBe('M0');
+  });
+
+  it.each([
+    ['거두면', gone],
+    ['거두기 전에 반려됐으면', () => refusal(409, 'MEMORY_STATE_CONFLICT')],
+  ])(
+    '시작일만 고친 뒤 %s 되살아난 옛 기억의 글이 아니라 다듬은 글을 보낸다',
+    async (_name, reply) => {
+      const line = savedLine('l1', {
+        text: '하나',
+        memory: waiting({ id: 'M2', text: '다듬은 글' }),
+      });
+      saved = savedMeeting([{ ...line, since: '2099-01-01' }], { version: 3 });
+      await openDialog(savedMeeting([line]));
+      await press('고치기: 하나');
+      fireEvent.change(screen.getByLabelText(/^언제부터/), {
+        target: { value: '2099-01-01' },
+      });
+      await save('고친 대로 남기기');
+      onPost = () => {
+        alter('l1', { memory: confirmed({ id: 'M1', text: '옛 글' }) });
+        return reply();
+      };
+      await press(inCard(/^요청 거두기/));
+      expect(fact().value).toBe('다듬은 글');
+      onPost = accept();
+      await press(inCard(/^기억 바꾸기/));
+      expect(posts.at(-1)?.body).toMatchObject({
+        fact: '다듬은 글',
+        replaces: 'M1',
+      });
+    },
+  );
+
+  it('다른 줄의 글로 바뀐 기억은 목록에서 바꾸게 하지 않고, 직접 보낸 줄을 지우면 취소할지 묻는다', async () => {
+    const memory = confirmed({ id: 'M2' });
+    const moved = { ...memory, state: 'CHANGED' as const, cancellable: false };
+    await openRecords(
+      savedMeeting([savedLine('x', { text: '엑스', memory: moved })], {
+        id: 'm0',
+        answerId: 'a0',
+      }),
+      savedMeeting([savedLine('l', { text: '엘', memory })], {
+        deletable: true,
+      }),
+    );
+    expect(screen.queryByRole('button', { name: '기억 바꾸기: 엑스' })).toBe(
+      null,
+    );
+    expect(text()).toContain('이 기억은 이제 다른 줄의 글이에요.');
+    button('기억 바꾸기: 엘');
+    await press(/^지우기: /);
+    await press(
+      within(screen.getByRole('alertdialog')).getByRole('button', {
+        name: '지우기',
+      }),
+    );
+    // 직접 보낸 줄을 지웠으므로 묻는다.
+    await waitFor(() => inCard(/^기억 취소/));
   });
 
   it('목록을 읽지 못해도 남기기를 막지 않고 창이 아는 기억으로 묻는다', async () => {
