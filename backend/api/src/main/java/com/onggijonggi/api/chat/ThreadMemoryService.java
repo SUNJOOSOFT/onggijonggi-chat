@@ -135,6 +135,8 @@ public class ThreadMemoryService implements KnowledgeReverter {
 	/** 회의 기록에서 보낸 기억(#619). 고치거나 옮겨도 만든 기록은 그대로라 그것으로 가린다. 관리자가 고쳐 새로 만든 기억은 아니다. */
 	private static final String FROM_MEETING = "exists (select 1 from knw_adt a where a.tnn_id = m.tnn_id and a.trg_kind = 'MEMORY' and a.trg_id = m.id"
 			+ " and a.evt_kind = 'CREATED' and a.aft_json ->> 'meeting' is not null)";
+	/** 회의의 줄 i에서 보내며 만든 기억이나 요청의 기록. */
+	private static final String MADE_BY_LINE = "a.tnn_id = i.tnn_id and a.trg_kind = 'MEMORY' and a.evt_kind = 'CREATED' and a.aft_json ->> 'lineId' = i.id::text";
 	private static final String SELECT = "select m.*, " + LIVE + " as live, " + WAITING + " as waiting from knw_mem m where ";
 
 	/** 방의 노드에서 ROOT까지에 붙은 기억. 상태는 가리지 않는다. 읽을 칸을 채워 쓰고 뒤에 조건을 잇는다. */
@@ -412,24 +414,28 @@ public class ThreadMemoryService implements KnowledgeReverter {
 	/**
 	 * 회의의 줄에서 보낸 기억과 지금.
 	 * @param id 보낸 기억
-	 * @param own 이 줄에서 새로 만든 기억이나 요청인가. 있던 기억을 바로 함께 쓰게 됐으면 아니다
-	 * @param share 함께 쓰기 요청인가
+	 * @param own first를 이 줄에서 만들었는가. 있던 기억을 함께 쓰게 됐으면 아니다
+	 * @param request 보낸 것이 함께 쓰기 요청인가
 	 * @param first 뒤를 이은 것을 찾기 시작한 기억. 승인된 함께 쓰기면 함께 쓰는 그 기억이다
-	 * @param now 지금 쓰이는 기억. 없으면 보낸 기억이다
+	 * @param now 지금 쓰이는 기억. 없거나, 함께 쓰기로 한 전문가가 거기서 빠졌으면(SHARING) 보낸 기억이다
 	 * @param approved now가 승인된 적이 있는가
 	 * @param here now가 이 방에서 볼 수 있는 조직에 있는가
 	 * @param replaceable now가 이 방의 조직에 바로 붙어 있는가
 	 */
-	private record Sent(UUID line, UUID id, boolean own, boolean share, UUID first, Memory now, boolean approved, boolean here, boolean replaceable) {
+	private record Sent(UUID line, UUID id, boolean own, boolean request, UUID first, Memory now, boolean approved, boolean here, boolean replaceable) {
 
 		boolean inUse() {
 			return now.live() || now.waiting();
 		}
 
+		boolean share() {
+			return !own || request && now.id().equals(id);
+		}
+
 		MeetingView.MemoryState state() {
 			if (now.waiting()) return MeetingView.MemoryState.WAITING;
 			if (now.live()) return !here ? MeetingView.MemoryState.ELSEWHERE
-					: !now.id().equals(first) || own && now.id().equals(id) && now.edited() ? MeetingView.MemoryState.CHANGED : MeetingView.MemoryState.CONFIRMED;
+					: !now.id().equals(first) || own && now.edited() ? MeetingView.MemoryState.CHANGED : MeetingView.MemoryState.CONFIRMED;
 			return switch (now.status()) {
 				case "CANDIDATE", "EXPIRED" -> MeetingView.MemoryState.EXPIRED;
 				case "REJECTED" -> MeetingView.MemoryState.REJECTED;
@@ -447,22 +453,23 @@ public class ThreadMemoryService implements KnowledgeReverter {
 		Map<UUID, Sent> found = new HashMap<>();
 		jdbc.query("""
 				with recursive sent as (
-					select i.id as line, i.thr_id, s.ord, m.id, case when %1$s then m.prv_id else m.id end as first, %2$s as share,
-						exists (select 1 from knw_adt a where a.tnn_id = m.tnn_id and a.trg_kind = 'MEMORY' and a.trg_id = m.id and a.evt_kind = 'CREATED'
-							and a.aft_json ->> 'lineId' = i.id::text) as own
+					select i.id as line, i.thr_id, s.ord, m.id, f.id as first, %2$s as request, case when f.id <> m.id then m.agn end as asked,
+						exists (select 1 from knw_adt a where a.trg_id = f.id and %5$s) as own
 					from thr_mtn_item i cross join unnest(i.mem_id) with ordinality s(mem, ord) join knw_mem m on m.id = s.mem and m.tnn_id = i.tnn_id
+						cross join lateral (select case when %1$s then m.prv_id else m.id end as id) f
 					where i.id = any(?) and i.deleted_at is null
 				), chain as (
 					select line, ord, first as id, 0 as depth from sent
 					union all
 					select c.line, c.ord, n.id, c.depth + 1 from knw_mem n join chain c on n.prv_id = c.id
 					where n.status in ('CONFIRMED', 'REPLACED') and (n.vld_unt is null or n.vld_unt >= n.vld_from)
-				) select s.line, s.id as sent_id, s.own, s.share, s.first, m.*, %3$s as live, %4$s as waiting, m.apv_at is not null as approved,
+				) select s.line, s.id as sent_id, s.own, s.request, s.first, m.*, %3$s as live, %4$s as waiting, m.apv_at is not null as approved,
 					m.wrk_node_id = any(r.path) as here, m.wrk_node_id = r.id as at_room
 				from sent s join thr h on h.id = s.thr_id join wrk_node r on r.id = h.wrk_node_id join knw_mem m on m.id = coalesce((
-					select c.id from chain c join knw_mem m on m.id = c.id where c.line = s.line and c.ord = s.ord and %3$s order by c.depth desc limit 1), s.id)
-				order by s.line, s.ord""".formatted(SHARED, SHARE, LIVE, WAITING),
-				(rs, row) -> new Sent(rs.getObject("line", UUID.class), rs.getObject("sent_id", UUID.class), rs.getBoolean("own"), rs.getBoolean("share"),
+					select c.id from chain c join knw_mem m on m.id = c.id where c.line = s.line and c.ord = s.ord and %3$s
+						and (s.asked is null or m.agn @> s.asked or '%6$s' = any(m.agn)) order by c.depth desc limit 1), s.id)
+				order by s.line, s.ord""".formatted(SHARED, SHARE, LIVE, WAITING, MADE_BY_LINE, COMMON),
+				(rs, row) -> new Sent(rs.getObject("line", UUID.class), rs.getObject("sent_id", UUID.class), rs.getBoolean("own"), rs.getBoolean("request"),
 						rs.getObject("first", UUID.class), memory(rs, row), rs.getBoolean("approved"), rs.getBoolean("here"), rs.getBoolean("at_room")),
 				(Object) lines.toArray(UUID[]::new)).forEach(sent -> found.merge(sent.line(), sent, (before, next) -> next.inUse() || !before.inUse() ? next : before));
 		return found;
@@ -478,10 +485,10 @@ public class ThreadMemoryService implements KnowledgeReverter {
 		sent(lines).forEach((line, sent) -> {
 			Memory now = sent.now();
 			// 방에서 취소할 때(cancel)와 같은 조건이다. 함께 쓰는 남의 기억은 여기서 취소하지 않는다.
-			boolean cancellable = sent.own() && sent.inUse() && sent.here() && now.id().equals(sent.id()) && !now.edited()
+			boolean cancellable = sent.own() && sent.inUse() && sent.here() && now.id().equals(sent.first()) && !now.edited()
 					&& (now.user().equals(viewer.userId()) || managed.computeIfAbsent(now.node(), node -> manages(viewer, node)));
 			views.put(line, new MeetingView.Memory(sent.here() ? now.id() : sent.id(), sent.state(), sent.here() ? now.fact() : null,
-					sent.here() ? now.agents() : List.of(), sent.here() ? startsOn(now) : null, now.status(), sent.share() || !sent.own(), cancellable,
+					sent.here() ? now.agents() : List.of(), sent.here() ? startsOn(now) : null, now.status(), sent.share(), cancellable,
 					open && now.live() && sent.replaceable(), open && !sent.inUse()));
 		});
 		return views;
@@ -1020,7 +1027,7 @@ public class ThreadMemoryService implements KnowledgeReverter {
 	 * 대체된 것을 바꾸면 더 오래된 기억이 다시 쓰인다(USABLE). 색인에서는 ETL이 뺀다. 이 문장으로 고쳐 달라던 요청과 받아들여 이 기억이 된 요청은
 	 * 다른 기억에 달려 있어도 글을 지운다. 승인하면서 고쳤으면 고치기 전 문장도 찾는다. 그 문장은 어디에도 없어 승인 기록의 해시와 견준다. 이유나
 	 * salt가 남으면 변경 기록의 해시로 문장을 맞춰 볼 수 있어 함께 지운다. 이 기억을 함께 쓰거나 시작일만 고쳐 달라던 요청(#617)은 같은 문장을 담고 있어 함께 지운다.
-	 * 이 기억을 보낸 회의의 줄(#619)도 글을 비운다. 그 뒤 줄의 글을 고쳤어도 그렇다.
+	 * 이 기억을 만든 회의의 줄(#619)도 글을 비운다(unlink).
 	 * @param expected 관리자가 보고 있던 상태
 	 */
 	void purge(UUID tenant, UUID id, UUID requestId, CurrentActor actor, String expected) {
@@ -1041,12 +1048,29 @@ public class ThreadMemoryService implements KnowledgeReverter {
 			shares.forEach(share -> related.add(new Related("DELETED", "DELETED:" + share.id(), erase(share))));
 			jdbc.update("update knw_mem_obj set rsn = null, fact = null, salt = null, prc_rsn = null where id = any(?)",
 					(Object) objections.toArray(UUID[]::new));
-			List<UUID> lines = jdbc.queryForList("select id from thr_mtn_item where tnn_id = ? and mem_id && ?::uuid[] and deleted_at is null order by id"
-					+ " for no key update", UUID.class, tenant, Stream.concat(Stream.of(id), shares.stream().map(Memory::id)).toArray(UUID[]::new));
-			jdbc.update("update thr_mtn_item set " + MeetingService.CLEARED + " where id = any(?)", (Object) lines.toArray(UUID[]::new));
+			unlink(memory, Stream.concat(Stream.of(id), shares.stream().map(Memory::id)).toArray(UUID[]::new));
 			record(request, change, related);
 			return null;
 		});
+	}
+
+	/**
+	 * 완전 삭제하는 기억을 보낸 회의의 줄(#619). 자기 글로 그 기억을 만든 줄은 그 뒤 고쳤어도 글을 비운다. 있던 기억을 함께 쓰려고 이은 줄은 글이 다를 수 있어,
+	 * 지우는 문장과 같을 때만 비우고 아니면 이은 것만 끊는다.
+	 */
+	private void unlink(Memory memory, UUID[] erased) {
+		record Line(UUID id, String text, boolean made) {
+		}
+		// 줄을 고치는 중이면 기다렸다가 고친 글을 본다.
+		Map<Boolean, List<UUID>> lines = jdbc.query("select i.id, i.content, exists (select 1 from knw_adt a where a.trg_id = any(?) and " + MADE_BY_LINE
+				+ " and a.aft_json ->> 'sharedWith' is null) as made from thr_mtn_item i where i.tnn_id = ? and i.mem_id && ?::uuid[] and i.deleted_at is null"
+				+ " order by i.id for no key update of i",
+				(rs, row) -> new Line(rs.getObject("id", UUID.class), rs.getString("content"), rs.getBoolean("made")), erased, memory.tenant(), erased).stream()
+				.collect(Collectors.partitioningBy(line -> line.made() || collapse(line.text()).equals(memory.fact()),
+						Collectors.mapping(Line::id, Collectors.toList())));
+		jdbc.update("update thr_mtn_item set " + MeetingService.CLEARED + " where id = any(?)", (Object) lines.get(true).toArray(UUID[]::new));
+		jdbc.update("update thr_mtn_item set mem_id = array(select s.mem from unnest(mem_id) with ordinality s(mem, ord) where s.mem <> all(?::uuid[]) order by s.ord)"
+				+ " where id = any(?)", erased, lines.get(false).toArray(UUID[]::new));
 	}
 
 	private KnowledgeChange erase(Memory memory) {

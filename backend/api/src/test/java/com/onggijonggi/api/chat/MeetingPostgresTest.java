@@ -5,6 +5,7 @@ import static com.onggijonggi.api.chat.MeetingLines.Kind.OPEN;
 import static com.onggijonggi.api.chat.MeetingLines.Kind.TODO;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -129,6 +130,7 @@ class MeetingPostgresTest {
 	@Autowired MeetingService service;
 	@Autowired ThreadMemoryService memories;
 	@Autowired KnowledgeMemoryService reads;
+	@Autowired KnowledgeRevertService reverts;
 	@Autowired ThreadMessageQueryService history;
 	@Autowired TenantRepository tenants;
 	@Autowired WorkspaceNodeRepository nodes;
@@ -1237,6 +1239,100 @@ class MeetingPostgresTest {
 		assertThat(memoryOf(saved, 0, member)).extracting(MeetingView.Memory::id, MeetingView.Memory::state).containsExactly(next, MemoryState.CHANGED);
 	}
 
+	/** 부탁한 전문가가 그 뒤 빠졌으면 말로 저장한 것처럼 끝난 것이고, 다시 보낼 수 있다. */
+	@Test void aShareEndsWhenTheAskedExpertIsRemoved() {
+		UUID old = said(manager, FACT, "fin");
+		MeetingView saved = keep(member, answer, line("d1", DECIDED, "3,000만 원", 3));
+		UUID asked = share(member, saved, 0, old, "law").id();
+		approve(asked, null, null);
+		memories.changeAgents(tenant, old, UUID.randomUUID(), manager, Set.of("fin", "law"), Set.of("fin"));
+		assertThat(memoryOf(saved, 0, member)).extracting(MeetingView.Memory::id, MeetingView.Memory::state, MeetingView.Memory::share, MeetingView.Memory::resendable,
+				MeetingView.Memory::replaceable, MeetingView.Memory::cancellable).containsExactly(asked, MemoryState.CANCELLED, true, true, false, false);
+		assertThat(share(member, saved, 0, old, "law").state()).isEqualTo(MemoryState.WAITING);
+	}
+
+	/** 줄이 만든 기억을 그 줄에서 다른 전문가도 쓰게 해도, 이 줄의 기억이라 그대로 취소할 수 있다. */
+	@Test void sharingItsOwnMemoryKeepsItTheLinesOwn() {
+		MeetingView saved = keep(member, answer, line("d1", DECIDED, "3,000만 원", 3));
+		UUID own = sent(manager, saved, 0, FACT, "fin").id();
+		MeetingView.Memory asked = share(member, saved, 0, own, "law");
+		assertThat(asked).extracting(MeetingView.Memory::state, MeetingView.Memory::share, MeetingView.Memory::cancellable).containsExactly(MemoryState.WAITING, true, true);
+		approve(asked.id(), null, null);
+		MeetingView.Memory shared = memoryOf(saved, 0, manager);
+		assertThat(shared).extracting(MeetingView.Memory::id, MeetingView.Memory::state, MeetingView.Memory::agents, MeetingView.Memory::share, MeetingView.Memory::cancellable)
+				.containsExactly(own, MemoryState.CONFIRMED, List.of("fin", "law"), false, true);
+		memories.cancel(room, own, UUID.randomUUID(), manager, shared.status());
+		assertThat(memoryOf(saved, 0, manager).state()).isEqualTo(MemoryState.CANCELLED);
+	}
+
+	@Test void aSentenceWaitingForApprovalLeavesNothingToChoose() {
+		UUID waiting = said(member, FACT, "fin");
+		MeetingView saved = keep(member, answer, line("d1", DECIDED, "3,000만 원", 3));
+		UUID line = saved.lines().get(0).id();
+		for (CurrentActor actor : List.of(manager, member)) {
+			assertThat(service.send(room, saved.id(), line, actor, request(FACT, "fin")).similar()).extracting(MeetingView.Similar::id, MeetingView.Similar::waiting)
+					.containsExactly(tuple(waiting, true));
+			for (SendRequest chosen : List.of(new SendRequest(UUID.randomUUID(), FACT, List.of("fin"), null, null, true),
+					new SendRequest(UUID.randomUUID(), FACT, List.of("fin"), waiting, null, false), new SendRequest(UUID.randomUUID(), FACT, List.of("fin"), null, waiting, false)))
+				refused("MEMORY_STATE_CONFLICT", () -> service.send(room, saved.id(), line, actor, chosen));
+		}
+		assertThat(memories()).isEqualTo(1);
+	}
+
+	@Test void aShareAlreadyWaitingIsNotAskedTwice() {
+		UUID old = said(manager, FACT, "fin");
+		MeetingView saved = keep(member, answer, line("d1", DECIDED, "3,000만 원", 3), line("d2", DECIDED, "출장비", 8));
+		share(member, saved, 0, old, "law");
+		refused("MEMORY_SHARE_WAITING", () -> share(member, saved, 1, old, "law"));
+	}
+
+	/** 다른 조직이나 다른 고객사의 기억은 바꾸거나 함께 쓸 수 없다. */
+	@ParameterizedTest
+	@ValueSource(booleans = { true, false })
+	void memoriesOfAnotherNodeOrTenantAreRefused(boolean sameTenant) {
+		UUID other = said(manager, "남의 문장", "fin");
+		if (sameTenant) jdbc.update("update knw_mem set wrk_node_id = ? where id = ?", node(), other);
+		else {
+			UUID company = tenants.saveAndFlush(new Tenant("t-" + UUID.randomUUID(), "다른 회사", TenantStatus.ACTIVE)).getId();
+			WorkspaceNode root = nodes.saveAndFlush(WorkspaceNode.root(company, "다른 회사"));
+			jdbc.update("update knw_mem set tnn_id = ?, wrk_node_id = ? where id = ?", company, nodes.saveAndFlush(WorkspaceNode.child(company, root.getId(), root.getPath(),
+					"n-" + UUID.randomUUID(), WorkspaceNodeKind.ORG, "다른 팀", WorkspaceNodeStatus.ACTIVE)).getId(), other);
+		}
+		MeetingView saved = keep(member, answer, line("d1", DECIDED, "3,000만 원", 3));
+		UUID line = saved.lines().get(0).id();
+		String row = "select m::text from knw_mem m where id = ?";
+		String before = jdbc.queryForObject(row, String.class, other);
+		for (CurrentActor actor : List.of(manager, member)) {
+			refused("MEMORY_STATE_CONFLICT", () -> service.send(room, saved.id(), line, actor, new SendRequest(UUID.randomUUID(), FACT, List.of("law"), other, null, false)));
+			Runnable sharing = () -> service.send(room, saved.id(), line, actor, new SendRequest(UUID.randomUUID(), FACT, List.of("law"), null, other, false));
+			if (sameTenant) refused("MEMORY_STATE_CONFLICT", sharing);
+			else status(HttpStatus.NOT_FOUND, sharing);
+		}
+		assertThat(jdbc.queryForObject(row, String.class, other)).isEqualTo(before);
+		assertThat(memoryOf(saved, 0, manager)).isNull();
+		assertThat(jdbc.queryForObject("select count(*) from knw_mem where thr_id = ?", Integer.class, room)).isEqualTo(1);
+	}
+
+	/** 앞날부터 바뀌는 대체가 끼어도 끝까지 따라가고, 대체를 되돌리면 옛 줄은 다시 쓰이고 새 줄은 끝난 것이다. */
+	@Test void aReplacementStartingLaterIsFollowedAndCanBeUndone() {
+		MeetingView saved = keep(member, answer, line("d1", DECIDED, "3,000만 원", 3), line("d2", DECIDED, "5,000만 원", 8));
+		UUID old = sent(manager, saved, 0, "하나", "fin").id();
+		jdbc.update("update thr_mtn_item set vld_from = '2099-01-01' where id = ?", saved.lines().get(1).id());
+		UUID later = sent(manager, saved, 1, new SendRequest(UUID.randomUUID(), "둘", List.of("fin"), old, null, false)).id();
+		assertThat(memoryOf(saved, 0, member)).extracting(MeetingView.Memory::id, MeetingView.Memory::state, MeetingView.Memory::startsOn)
+				.containsExactly(later, MemoryState.CHANGED, LocalDate.of(2099, 1, 1));
+		UUID last = said(manager, "셋", later, "fin");
+		for (int line : List.of(0, 1)) assertThat(memoryOf(saved, line, member)).extracting(MeetingView.Memory::id, MeetingView.Memory::state)
+				.containsExactly(last, MemoryState.CHANGED);
+
+		undoReplacing(later);
+		assertThat(memoryOf(saved, 1, member)).extracting(MeetingView.Memory::id, MeetingView.Memory::state).containsExactly(later, MemoryState.CONFIRMED);
+		undoReplacing(old);
+		assertThat(memoryOf(saved, 0, member)).extracting(MeetingView.Memory::id, MeetingView.Memory::state).containsExactly(old, MemoryState.CONFIRMED);
+		assertThat(memoryOf(saved, 1, member)).extracting(MeetingView.Memory::id, MeetingView.Memory::state, MeetingView.Memory::resendable)
+				.containsExactly(later, MemoryState.CANCELLED, true);
+	}
+
 	/** 같은 회의의 다른 줄이 만든 기억을 함께 써도, 이 줄에서 취소하면 그 줄의 것까지 없어지므로 취소할 수 없다. */
 	@Test void aMemoryAnotherLineMadeIsNotCancelledFromThisOne() {
 		MeetingView saved = keep(member, answer, line("d1", DECIDED, "3,000만 원", 3), line("d2", DECIDED, "계약서에도 적는다", 8));
@@ -1413,22 +1509,50 @@ class MeetingPostgresTest {
 
 	// 완전 삭제
 
-	/** 보낸 기억이 없어지면 줄의 글도 남지 않는다. 함께 쓰기를 부탁했거나 바로 함께 쓰게 된 줄도 같은 문장이라 비운다. 다른 줄은 그대로다. */
+	/** 줄이 만든 기억이 없어지면 그 뒤 고친 글도 남지 않는다. 다른 줄은 그대로다. */
 	@Test void aPurgedMemoryClearsItsLine() {
-		UUID old = said(manager, FACT, "fin");
-		MeetingView saved = keep(member, answer, line("d1", DECIDED, "3,000만 원", 3), line("d2", DECIDED, "5,000만 원", 8), line("d3", DECIDED, "출장비", 12));
-		approve(share(member, saved, 0, old, "law").id(), null, null);
-		share(manager, saved, 1, old, "sol");
-		UUID kept = sent(manager, saved, 2, "출장비는 월말에 정산한다", "fin").id();
+		MeetingView saved = keep(member, answer, line("d1", DECIDED, "3,000만 원", 3), line("d2", DECIDED, "출장비", 12));
+		UUID id = sent(manager, saved, 0, FACT, "fin").id();
+		UUID kept = sent(manager, saved, 1, "출장비는 월말에 정산한다", "fin").id();
 
-		memories.purge(tenant, old, UUID.randomUUID(), manager, "CONFIRMED");
+		memories.purge(tenant, id, UUID.randomUUID(), manager, "CONFIRMED");
 
-		assertThat(service.get(room, saved.id(), member).lines()).extracting(MeetingView.Line::id).containsExactly(saved.lines().get(2).id());
-		assertThat(jdbc.queryForList("select content from thr_mtn_item where mtn_id = ? order by item_seq", String.class, saved.id())).containsExactly(null, null, "출장비");
+		assertThat(contents(saved)).containsExactly(null, "출장비");
+		assertThat(service.get(room, saved.id(), member).lines()).extracting(MeetingView.Line::id).containsExactly(saved.lines().get(1).id());
 		assertThat(jdbc.queryForMap("select tpc, rsn, opt_json, own from thr_mtn_item where id = ?", saved.lines().get(0).id()).values()).containsOnlyNulls();
 		assertThat(memory(kept)).containsEntry("status", "CONFIRMED");
 		// 옛 글을 열어 둔 사람이 저장해도 되살아나지 않는다.
 		conflict(() -> service.save(room, saved.id(), member, edit(saved, change(saved.lines().get(0).id(), DECIDED, "3,000만 원", false))));
+	}
+
+	/** 있던 기억을 함께 쓰려고 이은 줄은 글이 지우는 문장과 같을 때만 비운다. 부탁해 승인됐든, 반려됐든, 관리자가 바로 했든 같다. */
+	@Test void purgingASharedMemoryClearsOnlyLinesWithTheSameSentence() {
+		UUID old = said(manager, FACT, "fin");
+		MeetingView saved = keep(member, answer, line("d1", DECIDED, FACT, 3), line("d2", DECIDED, "5,000만 원", 5), line("d3", DECIDED, FACT, 7),
+				line("d4", DECIDED, "7,000만 원", 9), line("d5", DECIDED, "9,000만 원", 11));
+		approve(share(member, saved, 0, old, "law").id(), null, null);
+		share(manager, saved, 2, old, "sol");
+		share(manager, saved, 3, old, "common");
+		memories.changeAgents(tenant, old, UUID.randomUUID(), manager, Set.of("common"), Set.of("fin"));
+		memories.reject(tenant, share(member, saved, 1, old, "law").id(), UUID.randomUUID(), manager, "아님");
+		approve(share(member, saved, 4, old, "sol").id(), null, null);
+
+		memories.purge(tenant, old, UUID.randomUUID(), manager, "CONFIRMED");
+
+		assertThat(contents(saved)).containsExactly(null, "5,000만 원", null, "7,000만 원", "9,000만 원");
+		assertThat(service.get(room, saved.id(), member).lines()).extracting(MeetingView.Line::memory).containsOnlyNulls();
+		assertThat(jdbc.queryForList("select cardinality(mem_id) from thr_mtn_item where mtn_id = ? and deleted_at is null", Integer.class, saved.id())).containsOnly(0);
+	}
+
+	/** 남의 기억을 함께 쓰려던 요청이 반려된 뒤 자기 문장으로 보냈으면, 그 남의 기억을 지워도 줄과 자기 기억은 그대로다. */
+	@Test void purgingAMemoryOnceAskedForKeepsTheLinesOwnMemory() {
+		UUID old = said(manager, FACT, "fin");
+		MeetingView saved = keep(member, answer, line("d1", DECIDED, "5,000만 원", 3));
+		memories.reject(tenant, share(member, saved, 0, old, "law").id(), UUID.randomUUID(), manager, "아님");
+		MeetingView.Memory own = sent(manager, saved, 0, "용역비는 5,000만 원부터 승인한다", "law");
+		memories.purge(tenant, old, UUID.randomUUID(), manager, "CONFIRMED");
+		assertThat(contents(saved)).containsExactly("5,000만 원");
+		assertThat(memoryOf(saved, 0, manager)).isEqualTo(own);
 	}
 
 	/** 줄을 고치는 중에 완전 삭제하면 기다렸다가 고친 글까지 비운다. */
@@ -1443,15 +1567,28 @@ class MeetingPostgresTest {
 		assertThat(jdbc.queryForObject("select content from thr_mtn_item where id = ?", String.class, line)).isNull();
 	}
 
-	/** 완전 삭제를 모르는 앞 버전으로 되돌렸다가 다시 올릴 때 돌리는 SQL. 그 기억을 보낸 줄만 비운다. */
-	@Test void theCleanupAfterRollingBackClearsOnlyPurgedLines() {
-		MeetingView saved = keep(member, answer, line("d1", DECIDED, "3,000만 원", 3), line("d2", DECIDED, "출장비", 8));
+	/**
+	 * 완전 삭제가 줄을 비우지 않는 앞 버전으로 되돌렸다가 다시 올릴 때 돌리는 SQL. 줄이 만든 기억이 지워진 것만 비운다. 함께 쓰기로만 이은 줄은 지운 문장이
+	 * 남아 있지 않아 견줄 수 없으므로 찾아만 준다.
+	 */
+	@Test void theCleanupAfterRollingBackClearsOnlyLinesThatMadeThePurgedMemory() {
+		UUID old = said(manager, "용역비는 2,000만 원부터 승인한다", "fin");
+		MeetingView saved = keep(member, answer, line("d1", DECIDED, "3,000만 원", 3), line("d2", DECIDED, "출장비", 8), line("d3", DECIDED, "5,000만 원", 9));
 		UUID purged = sent(manager, saved, 0, FACT, "fin").id();
 		sent(manager, saved, 1, "출장비는 월말에 정산한다", "fin");
-		jdbc.update("update knw_mem set status = 'CANCELLED', fact = null, salt = null where id = ?", purged);
-		assertThat(jdbc.update("update thr_mtn_item i set tpc = null, content = null, rsn = null, opt_json = null, own = null, deleted_at = now()"
-				+ " where i.deleted_at is null and exists (select 1 from knw_mem m where m.id = any(i.mem_id) and m.fact is null)")).isEqualTo(1);
-		assertThat(service.get(room, saved.id(), member).lines()).extracting(MeetingView.Line::id).containsExactly(saved.lines().get(1).id());
+		share(manager, saved, 2, old, "law");
+		jdbc.update("update knw_mem set status = 'CANCELLED', fact = null, salt = null where id in (?, ?)", purged, old);
+		jdbc.update("""
+				update thr_mtn_item i set tpc = null, content = null, rsn = null, opt_json = null, own = null, deleted_at = now()
+				where i.deleted_at is null and exists (
+				  select 1 from knw_mem m join knw_adt a on a.tnn_id = m.tnn_id and a.trg_kind = 'MEMORY' and a.trg_id = m.id and a.evt_kind = 'CREATED'
+				  where m.id = any(i.mem_id) and m.tnn_id = i.tnn_id and m.fact is null
+				    and a.aft_json ->> 'lineId' = i.id::text and a.aft_json ->> 'sharedWith' is null)""");
+		assertThat(contents(saved)).containsExactly(null, "출장비", "5,000만 원");
+		assertThat(jdbc.queryForList("""
+				select i.id, i.mtn_id, i.content from thr_mtn_item i
+				where i.deleted_at is null and exists (select 1 from knw_mem m where m.id = any(i.mem_id) and m.fact is null)""")).extracting(row -> row.get("id"))
+				.contains(saved.lines().get(2).id()).doesNotContain(saved.lines().get(0).id(), saved.lines().get(1).id());
 	}
 
 	// 다시 보내기와 겹친 요청
@@ -1535,6 +1672,15 @@ class MeetingPostgresTest {
 		assertThat(result).isInstanceOfSatisfying(ThreadDocumentException.class, error -> assertThat(error.getCode()).isEqualTo("MEMORY_STATE_CONFLICT"));
 		assertThat(memories()).isEqualTo(1);
 		assertThat(memoryOf(saved, 0, member)).isNull();
+	}
+
+	private void undoReplacing(UUID memory) {
+		reverts.revert(key(), manager, jdbc.queryForObject("select max(seq) from knw_adt where trg_kind = 'MEMORY' and trg_id = ? and evt_kind = 'REPLACED'", Long.class,
+				memory), UUID.randomUUID(), null);
+	}
+
+	private List<String> contents(MeetingView meeting) {
+		return jdbc.queryForList("select content from thr_mtn_item where mtn_id = ? order by item_seq", String.class, meeting.id());
 	}
 
 	private static SendRequest request(String fact, String... agents) {
