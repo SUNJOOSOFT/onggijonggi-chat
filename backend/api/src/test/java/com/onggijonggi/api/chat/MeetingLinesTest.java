@@ -243,7 +243,9 @@ class MeetingLinesTest {
 				{ "13,000만 원", "3,000만 원" }, { "2.5%로 한다", "5%" }, { "3~5년 치", "5년 치" }, { "안 1.5", "안 1" } })
 			assertThat(rejectedAfter(kept[0], kept[1])).as(String.join(" / ", kept)).isEqualTo(1);
 		for (String[] chosen : new String[][] { { "수수료는 5천 원으로 한다", "5천원" }, { "기간은 1년 6개월", "1년 6개월" }, { "문서는 공개로 한다", "공개" }, { "비공개가 아니라 공개로", "공개" },
-				{ "(B사)로 한다", "B사" }, { "한도 3,000만 원", "3000만 원" } })
+				{ "(B사)로 한다", "B사" }, { "한도 3,000만 원", "3000만 원" },
+				{ "예산은 월 300만 원으로 한다", "300만 원" }, { "계약 기간 1년으로 한다", "1년" }, { "회의 시간 30분으로 한다", "30분" }, { "회식은 금요일 7시로 한다", "금요일" },
+				{ "워크숍은 제주 1박 2일로 간다", "제주" } })
 			assertThat(rejectedAfter(chosen[0], chosen[1])).as(String.join(" / ", chosen)).isZero();
 	}
 
@@ -254,12 +256,23 @@ class MeetingLinesTest {
 
 	/** 앞 글에 수가 있으면 단위까지 모두 같아야 같은 결정이다. */
 	@Test void aReasonIsKeptOnlyWithTheSameValues() {
-		for (String[] changed : new String[][] { { "300만 원", "300만 원에서 500만 원으로 올린다" }, { "3개월", "3년" }, { "3개", "3개월" }, { "5만 원", "5천 원" }, { "2,000만 원과 3명", "2,000만 원" } })
+		for (String[] changed : new String[][] { { "300만 원", "300만 원에서 500만 원으로 올린다" }, { "3개월", "3년" }, { "3개", "3개월" }, { "5명", "5건" }, { "5 명", "5 건" }, { "10%", "10" }, { "5만 원", "5천 원" }, { "2,000만 원과 3명", "2,000만 원" } })
 			assertThat(MeetingLines.inherited(text(DECIDED, changed[1]), reasoned(changed[0]), 10)).as(String.join(" / ", changed))
 					.extracting(Text::reason, Text::since).containsExactly(null, null);
-		for (String[] same : new String[][] { { "2,000만 원부터", "승인은 2000만원으로 한다" }, { "1만 5천 원", "수수료 1만 5천 원으로" }, { "3 개월", "3개월 동안" }, { "A사로 한다", "A사로 하고 1월에 계약" } })
+		for (String[] same : new String[][] { { "2,000만 원부터", "승인은 2000만원으로 한다" }, { "1만 5천 원", "수수료 1만 5천 원으로" }, { "3 개월", "3개월 동안" }, { "A사로 한다", "A사로 하고 1월에 계약" },
+				{ "메일은 M365로 옮긴다", "M365를 전 직원이 쓴다" }, { "10:30에 한다", "10:30부터 한다" }, { "300만으로", "300만까지" } })
 			assertThat(MeetingLines.inherited(text(DECIDED, same[1]), reasoned(same[0]), 10)).as(String.join(" / ", same))
 					.extracting(Text::reason, Text::since).containsExactly("까닭", LocalDate.of(2027, 1, 1));
+	}
+
+	/** 안 정한 줄의 까닭은 그 안을 고르지 않은 까닭이다. 정한 까닭으로 옮겨 적지 않는다. */
+	@Test void theReasonAgainstAnOptionIsNotTheReasonForTheDecision() {
+		Text past = new Text("ERP", OPEN, "B사", "연결에 석 달이 걸린다", List.of(), null, null, null, null);
+		assertThat(MeetingLines.inherited(text(DECIDED, "A사로 한다"), past, 10)).extracting(Text::reason, Text::rejected)
+				.containsExactly(null, List.of(new Rejected("B사", "연결에 석 달이 걸린다")));
+		assertThat(MeetingLines.inherited(text(DECIDED, "B사로 한다"), past, 10)).as("그 안을 골랐다").extracting(Text::reason, Text::rejected).containsExactly(null, List.of());
+		assertThat(MeetingLines.inherited(text(OPEN, "B사를 더 알아본다"), past, 10)).extracting(Text::reason, Text::rejected)
+				.containsExactly("연결에 석 달이 걸린다", List.of());
 	}
 
 	/** 새로 말한 시작일을 날짜로 읽지 못했으면 옛 시작일을 붙이지 않는다. 까닭은 값이 같으면 그대로다. */

@@ -874,6 +874,18 @@ class MeetingPostgresTest {
 				"A사로 하고 1월에 계약한다", "3월 전에 된다", List.of(new MeetingLines.Rejected("B사", "석 달 걸림")), null, null, null, List.of("fin")));
 	}
 
+	/** 앞 조각에 고르지 않은 안만 있었어도, 뒤에 정한 줄에 그 안과 까닭이 남는다. */
+	@Test void anOptionRejectedBeforeTheDecisionStaysWithIt() {
+		room = room();
+		UUID id = start(member, minutes(1, 45)).id();
+		answers("{\"topics\":[{\"name\":\"ERP\",\"rejected\":[{\"text\":\"B사\",\"reason\":\"연결에 석 달이 걸린다\",\"messages\":[4]}]}]}",
+				topics("ERP", decided("A사로 한다", "P1", 40)));
+		continued();
+		drafter.draft(id);
+		assertThat(service.get(room, id, member).draft()).singleElement().extracting(MeetingView.Draft::line).isEqualTo(new Text("ERP", DECIDED, "A사로 한다", null,
+				List.of(new MeetingLines.Rejected("B사", "연결에 석 달이 걸린다")), null, null, null, null));
+	}
+
 	/** 옛 회의를 나중에 남겨도 새 결정이 그대로 쓰인다. 모델에도 뒤의 줄을 보이지 않는다. */
 	@Test void savingAnOlderMeetingLaterKeepsTheNewDecision() {
 		UUID older = answer;

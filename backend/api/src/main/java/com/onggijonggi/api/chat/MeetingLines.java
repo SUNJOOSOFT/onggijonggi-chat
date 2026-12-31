@@ -80,10 +80,15 @@ final class MeetingLines {
 	private static final Pattern IGNORED = Pattern.compile(
 			"(?<=\\p{N}),(?=\\p{N})|(?<!\\p{N})[\\s\\p{Z}\\p{P}&&[^%]]+|[\\s\\p{Z}\\p{P}&&[^%]]+(?!\\p{N})");
 
-	/** 수를 이어 쓰는 단위. "1만 5천", "1년 6개월"처럼 앞뒤의 수와 한 값이 된다. */
+	/** 수를 이어 쓰는 단위. "1만 5천", "1년 6개월"처럼 앞에 수가 있으면 뒤의 수와 한 값이 된다. */
 	private static final String NUMBER_UNITS = "십백천만억조년월주일시간분";
 
-	private static final Pattern NUMBER = Pattern.compile("\\p{N}+(?:[.,]\\p{N}+)*[십백천만억조]*\\s?(?:개월|시간|분기|[\\p{L}\\p{S}%])?");
+	/** 수와 단위로 끝나는 글. */
+	private static final Pattern VALUE_END = Pattern.compile("\\p{N}[십백천만억조]*(?:개월|시간|[" + NUMBER_UNITS + "])$");
+
+	/** 수. 아는 단위가 바로 뒤에 있을 때만 함께 적는다. 조사나 다음 낱말은 단위가 아니다. */
+	private static final Pattern NUMBER = Pattern.compile(
+			"\\p{N}+(?:[.,]\\p{N}+)*[십백천만억조]*(?:\\s?(?:개월|시간|분기|달러|[원명개년월일주시분회번건대배%]))?");
 
 	private MeetingLines() {
 	}
@@ -187,10 +192,10 @@ final class MeetingLines {
 		whole.append(text, from, text.length());
 
 		boolean number = Character.isDigit(part.charAt(0));
-		String last = part.substring(part.length() - 1);
-		Matcher found = Pattern.compile((number ? "(?<![\\p{N}\\p{P}\\p{S}" + NUMBER_UNITS + "])" : "") + Pattern.quote(part)
-				+ (Character.isDigit(last.charAt(0)) ? "(?![\\p{N}\\p{P}\\p{S}" + NUMBER_UNITS + "])" : NUMBER_UNITS.contains(last) ? "(?!\\p{N})" : ""))
-				.matcher(whole);
+		String before = number ? "(?<![\\p{N}\\p{P}\\p{S}])(?<!\\p{N}[" + NUMBER_UNITS + "개]{1,3})" : "";
+		String after = Character.isDigit(part.charAt(part.length() - 1)) ? "(?![\\p{N}\\p{P}\\p{S}" + NUMBER_UNITS + "])"
+				: VALUE_END.matcher(part).find() ? "(?!\\p{N})" : "";
+		Matcher found = Pattern.compile(before + Pattern.quote(part) + after).matcher(whole);
 		for (int at = 0; found.find(at); at = found.start() + 1) {
 			if (number || starts.contains(found.start())) return true;
 		}
@@ -199,18 +204,21 @@ final class MeetingLines {
 
 	/**
 	 * 같은 초안의 뒤 조각에서 다시 적은 줄에, 앞 조각에서만 나온 것을 물려준다. 까닭과 시작일은 앞 글에 수가 있으면 두 글의 수가 단위까지 같을 때만
-	 * 맞는 것으로 본다.
+	 * 맞는 것으로 본다. 안 정한 것을 정했으면 앞의 까닭은 정한 까닭이 아니라 그 안을 고르지 않은 까닭이다.
 	 */
 	static Text inherited(Text line, Text past, int maxRejected) {
 		Map<String, Rejected> rejected = new LinkedHashMap<>();
 		line.rejected().forEach(each -> rejected.putIfAbsent(words(each.text()), each));
 		// 앞에서 고르지 않았다가 뒤에 고른 안은 뺀다.
 		past.rejected().stream().filter(each -> !within(each.text(), line.text())).forEach(each -> rejected.putIfAbsent(words(each.text()), each));
+		boolean settled = past.kind() == Kind.OPEN && line.kind() == Kind.DECIDED;
+		if (settled && past.reason() != null && !within(past.text(), line.text()))
+			rejected.putIfAbsent(words(past.text()), new Rejected(past.text(), past.reason()));
 		Set<String> values = numbers(past.text());
 		boolean same = values.isEmpty() || values.equals(numbers(line.text()));
 		// 날짜로 읽지 못한 시작일은 글 뒤에 붙어 있다.
 		boolean since = line.since() == null && same && line.kind() == Kind.DECIDED && !line.text().contains(MeetingDraftPrompt.SINCE_SAID);
-		return new Text(line.topic(), line.kind(), line.text(), line.reason() == null && same ? past.reason() : line.reason(),
+		return new Text(line.topic(), line.kind(), line.text(), line.reason() == null && same && !settled ? past.reason() : line.reason(),
 				rejected.values().stream().limit(maxRejected).toList(), since ? past.since() : line.since(), line.owner(), line.due(),
 				line.agents() == null || line.agents().isEmpty() ? past.agents() : line.agents());
 	}
