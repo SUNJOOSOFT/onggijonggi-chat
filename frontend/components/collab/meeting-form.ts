@@ -40,6 +40,8 @@ export interface FormLine {
   own: Experts | undefined;
   removed: boolean;
   linked: boolean;
+  /** 남긴 뒤 기억으로도 보낼 줄로 골랐는가. */
+  remember: boolean;
   /** 고치는 칸을 폈는가. */
   open: boolean;
   /** 서버가 준 줄. 고쳤는지 견주고 이어짐을 보인다. 더한 줄이면 null이다. */
@@ -113,6 +115,9 @@ const same = (a: unknown, b: unknown) =>
   JSON.stringify(a) === JSON.stringify(b);
 const sameWords = (a: Words, b: MeetingLineText) =>
   same(a, wordsOf(b.topic, b));
+/** 기억의 상태만 바뀐 것은 남긴 글이 바뀐 것이 아니다. */
+const sameSaved = (a: MeetingLineRef | null, b: MeetingLineRef) =>
+  same({ ...a, memory: null }, { ...b, memory: null });
 const sorted = (agents: Experts) =>
   agents && EXPERTS.filter((key) => agents.includes(key));
 const sameName = (a: string, b: string) => oneLine(a) === oneLine(b);
@@ -151,6 +156,7 @@ function lineOf(
     own: undefined,
     removed: false,
     linked: true,
+    remember: false,
     open: false,
     base,
   };
@@ -169,6 +175,7 @@ export const writtenLine = (): FormLine => ({
   own: undefined,
   removed: false,
   linked: true,
+  remember: false,
   open: true,
   base: null,
 });
@@ -254,7 +261,8 @@ export function draftForm(meeting: Meeting, form: MeetingForm): MeetingForm {
     if (!line) continue;
     if (line.match === 'NEW') {
       if (picked.mine) result = placed(result, meeting, picked.mine);
-    } else if (same(line.saved, picked.saved)) result.replaced[key] = picked;
+    } else if (sameSaved(line.saved, picked.saved))
+      result.replaced[key] = picked;
     else result.unpicked.push(key);
   }
   return result;
@@ -290,13 +298,14 @@ export function replacementOf(
 
 // ------------------------------------------------------------------ 보내기
 
-const linesOf = (form: MeetingForm) =>
+/** 남길 줄. 보내는 순서다. */
+export const linesOf = (form: MeetingForm) =>
   form.topics.flatMap((topic) =>
     topic.lines
       .filter(({ removed }) => !removed)
       .map((line) => ({ topic, line })),
   );
-const picksOf = (meeting: Meeting, form: MeetingForm) =>
+export const picksOf = (meeting: Meeting, form: MeetingForm) =>
   meeting.draft.filter(({ key }) => form.replaced[key]);
 
 export function saveOf(meeting: Meeting, form: MeetingForm): MeetingSave {
@@ -495,7 +504,7 @@ export function keptLines(form: MeetingForm, now: Meeting): KeptLine[] {
       ...picked
         .filter(({ key, saved }) => {
           const present = savedOf(key);
-          return !draft.has(key) || (present && !same(present, saved));
+          return !draft.has(key) || (present && !sameSaved(present, saved));
         })
         .map(({ mine }) => mine),
     ].filter((kept) => {

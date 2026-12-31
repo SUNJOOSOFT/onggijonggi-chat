@@ -589,6 +589,80 @@ describe('승인 대기', () => {
     await screen.findByText('관련된 서류철이 없습니다.');
   });
 
+  /** 서버 응답(KnowledgeMemoryHttpTest)의 모양이다. */
+  const source = (meeting: 'DISCUSSED' | 'WRITTEN' | null) => ({
+    deleted: false,
+    meeting,
+    messages: [
+      {
+        userId: 'u1',
+        userName: '황정민 대리',
+        agent: null,
+        content: '500만 원부터 품의한다',
+        createdAt: '2026-12-01T00:00:00Z',
+        origin: true,
+      },
+      {
+        userId: null,
+        userName: null,
+        agent: 'fin',
+        content: '기준을 확인했습니다',
+        createdAt: '2026-12-01T00:00:01Z',
+        origin: false,
+      },
+    ],
+  });
+  const created = (after: object) => ({
+    lineage: [],
+    events: [
+      {
+        seq: 1,
+        action: 'CREATED',
+        actorName: '황정민 대리',
+        source: null,
+        reason: null,
+        before: null,
+        after: { status: 'CANDIDATE', ...after },
+        createdAt: '2026-12-01T00:00:00Z',
+      },
+    ],
+  });
+  const compare = async () => {
+    await open();
+    click(/^(원문과 비교|쓰인 답변과 이력): /);
+    await screen.findByText('500만 원부터 품의한다');
+    await screen.findByText(/저장을 요청함/);
+  };
+
+  it.each([
+    ['DISCUSSED', '회의에서 정한 글'],
+    ['WRITTEN', '회의록을 부탁한 글'],
+  ] as const)(
+    '회의에서 온 기억은 회의에서 정한 글로, 직접 쓴 것은 회의 기록에서 직접 씀으로 보인다: %s',
+    async (meeting, said) => {
+      api.readMemorySource.mockResolvedValue(source(meeting));
+      api.listMemoryHistory.mockResolvedValue(created({ meeting: true }));
+      await compare();
+      // 기억이 된 글에만 붙는다.
+      expect(screen.getAllByText(new RegExp(` · ${said}$`))).toHaveLength(1);
+      expect(screen.queryByText(/기억해 달라고 한 글/)).toBeNull();
+      // 대화에 없는 글이라, 표시한 메시지를 그 글로 읽지 않게 따로 알린다.
+      expect(screen.queryAllByText(/^회의 기록에서 직접 씀/)).toHaveLength(
+        meeting === 'WRITTEN' ? 1 : 0,
+      );
+      screen.getByText(/ · 회의 기록에서 저장을 요청함$/);
+    },
+  );
+
+  it('회의에서 온 것이 아니면 지금 문구 그대로다', async () => {
+    api.readMemorySource.mockResolvedValue(source(null));
+    api.listMemoryHistory.mockResolvedValue(created({}));
+    await compare();
+    expect(screen.getAllByText(/ · 기억해 달라고 한 글$/)).toHaveLength(1);
+    screen.getByText(/황정민 대리 · 저장을 요청함$/);
+    expect(screen.queryByText(/회의/)).toBeNull();
+  });
+
   it('방이 지워졌으면 원문이 삭제됐다고 보인다', async () => {
     api.readMemorySource.mockResolvedValue({ deleted: true, messages: [] });
     await open();

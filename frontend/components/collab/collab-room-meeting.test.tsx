@@ -130,6 +130,7 @@ beforeEach(() => {
   threads('ACTIVE');
   vi.mocked(fetchThreadParticipants).mockResolvedValue([]);
   vi.mocked(listThreadApprovals).mockResolvedValue([]);
+  vi.mocked(listMeetings).mockResolvedValue([]);
 });
 afterEach(cleanup);
 
@@ -180,7 +181,7 @@ it('잠긴 방에서는 새로 만들 수 없고 남긴 표시만 보인다', as
   fireEvent.click(button(SAVED) as HTMLElement);
   const card = await screen.findByRole('region');
   await waitFor(() => expect(document.activeElement).toBe(card));
-  screen.getByText('잠기거나 보관된 방이라 보기만 할 수 있어요.');
+  screen.getByText('잠기거나 보관된 방이라 회의 기록은 보기만 할 수 있어요.');
 });
 
 it('연결이 늦어도 열린 창은 닫히지 않는다', async () => {

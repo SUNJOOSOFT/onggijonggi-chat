@@ -91,8 +91,15 @@ export interface SourceMessage {
   agent: string | null;
   content: string;
   createdAt: string;
-  /** 기억해 달라고 한 글이다. */
+  /** 기억해 달라고 한 글이다. 회의 기록에서 왔으면 그것을 정한 글이고, 직접 쓴 것이면 회의록을 부탁한 글이다. */
   origin: boolean;
+}
+
+export interface MemoryOriginal {
+  deleted: boolean;
+  /** 회의 기록에서 보낸 기억이면 회의에서 나온 글인지, 사람이 회의 기록에 직접 쓴 것인지. 아니면 null이다. */
+  meeting?: 'DISCUSSED' | 'WRITTEN' | null;
+  messages: SourceMessage[];
 }
 
 /** checked가 false면 끝까지 확인하지 못했다. 비었어도 없다는 뜻이 아니다. */
@@ -161,6 +168,8 @@ export interface MemoryEventValues {
   agents?: KnowledgeMark[];
   /** 지식 감사 화면에서 되돌린 기록의 순번(이슈 #546). */
   revertedSeq?: number;
+  /** 회의 기록에서 보냈다. */
+  meeting?: boolean;
 }
 
 export interface MemoryHistory {
@@ -201,9 +210,7 @@ export const listEndedMemories = (tenantKey: string, before?: string) =>
   );
 
 export const readMemorySource = (tenantKey: string, id: string) =>
-  rbacRequest<{ deleted: boolean; messages: SourceMessage[] }>(
-    `${memoryPath(tenantKey, id)}/source`,
-  );
+  rbacRequest<MemoryOriginal>(`${memoryPath(tenantKey, id)}/source`);
 export const listSimilarMemories = (tenantKey: string, id: string) =>
   rbacRequest<SimilarMemories>(`${memoryPath(tenantKey, id)}/similar`);
 export const listRelatedDocuments = (tenantKey: string, id: string) =>

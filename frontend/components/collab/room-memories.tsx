@@ -629,11 +629,14 @@ function AgentsDialog({
 /** 기억의 문장이나 이유를 적는 칸. 서버가 줄바꿈을 빈칸으로 바꿔 한 줄로 저장한다. */
 export function TextField({
   label,
+  describedBy,
   value,
   busy,
   onChange,
 }: {
   label: string;
+  /** 같은 칸이 여럿일 때 무엇의 것인지 알려 주는 글의 id. */
+  describedBy?: string;
   value: string;
   busy: boolean;
   onChange: (value: string) => void;
@@ -649,6 +652,7 @@ export function TextField({
       </div>
       <Textarea
         id={id}
+        aria-describedby={describedBy}
         value={value}
         disabled={busy}
         onChange={(event) => onChange(event.target.value)}

@@ -10,10 +10,13 @@ import { authFetch } from './http';
 import {
   type Meeting,
   MeetingError,
+  type MeetingMemory,
+  type MeetingMemorySent,
   deleteMeeting,
   listMeetings,
   redraftMeeting,
   saveMeeting,
+  sendMeetingMemory,
   startMeeting,
 } from './meetings';
 
@@ -30,6 +33,18 @@ const decided = {
   owner: null,
   due: null,
   agents: ['fin'],
+};
+const waiting: MeetingMemory = {
+  id: '00000000-0000-0000-0000-0000000000c4',
+  state: 'WAITING',
+  text: '용역비는 3,000만 원부터 재무실장이 승인한다',
+  agents: ['fin'],
+  startsOn: '2027-01-01',
+  status: 'CANDIDATE',
+  share: false,
+  cancellable: true,
+  replaceable: false,
+  resendable: false,
 };
 const drafted: Meeting = {
   id: 'm1',
@@ -65,8 +80,10 @@ const drafted: Meeting = {
       near: null,
       previous: {
         lineId: 'l1',
+        meetingId: 'm0',
         date: '2026-12-22',
         ...decided,
+        memory: waiting,
         relation: 'CHANGED',
         overlap: true,
       },
@@ -145,4 +162,61 @@ it('연결이 끊긴 것은 거절과 다르게 알린다', async () => {
   const failure = await redraftMeeting('room-1', 'm1').catch((cause) => cause);
   expect(failure).not.toBeInstanceOf(MeetingError);
   expect(failure.message).toContain('서버에 연결하지 못했어요');
+});
+
+it('줄을 기억으로 보내고, 비슷한 기억이 있으면 저장하지 않은 것을 받는다', async () => {
+  const similar: MeetingMemorySent = {
+    line: null,
+    similarityChecked: true,
+    similar: [
+      {
+        id: 'mem-1',
+        text: '용역비는 2,000만 원부터',
+        savedOn: '2026-07-02',
+        startsOn: null,
+        agents: ['fin'],
+        together: ['fin', 'law'],
+        waiting: false,
+      },
+    ],
+  };
+  const sent: MeetingMemorySent = {
+    similarityChecked: false,
+    similar: [],
+    line: {
+      id: 'l1',
+      ...decided,
+      date: '2026-12-29',
+      written: false,
+      current: true,
+      previous: null,
+      later: null,
+      closed: { by: '황정민 대리', at: '2026-12-29T01:00:00Z' },
+      memory: waiting,
+    },
+  };
+  fetched
+    .mockResolvedValueOnce(Response.json(similar))
+    .mockResolvedValueOnce(Response.json(sent));
+  const body = {
+    fact: '용역비',
+    agents: ['fin' as const, 'law' as const],
+    replaces: null,
+    share: null,
+    keepBoth: false,
+  };
+  await expect(
+    sendMeetingMemory('room-1', 'm1', 'l/1', 'r1', body),
+  ).resolves.toEqual(similar);
+  await expect(
+    sendMeetingMemory('room-1', 'm1', 'l/1', 'r2', { ...body, share: 'mem-1' }),
+  ).resolves.toEqual(sent);
+  const [url, init] = fetched.mock.calls[0];
+  expect(String(url).split('/meetings')[1]).toBe('/m1/lines/l%2F1/memory');
+  expect(JSON.parse(String(init?.body))).toEqual({ requestId: 'r1', ...body });
+
+  fetched.mockResolvedValue(refusal(409, 'MEMORY_NODE_NOT_ATTACHABLE'));
+  await expect(
+    sendMeetingMemory('room-1', 'm1', 'l1', 'r3', body),
+  ).rejects.toMatchObject({ message: '이 방에서는 기억으로 남길 수 없어요.' });
 });

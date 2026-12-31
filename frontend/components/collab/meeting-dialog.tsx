@@ -27,6 +27,7 @@ import {
   MeetingError,
   type MeetingLineRef,
   type MeetingSave,
+  listMeetings,
   readMeeting,
   redraftMeeting,
   saveMeeting,
@@ -65,6 +66,13 @@ import {
   expertsText,
   rangeLabel,
 } from './meeting-lines';
+import { MemoryTaskCard } from './meeting-memory';
+import {
+  type MemoryTask,
+  memoryLabel,
+  moreTasks,
+  tasksOf,
+} from './meeting-tasks';
 import type { MeetingTarget } from './use-meetings';
 
 const POLL_MS = 3000;
@@ -154,6 +162,12 @@ export function MeetingDialog({
   const [pollFailure, setPollFailure] = useState('');
   const [busy, setBusy] = useState(false);
   const [focusOn, setFocusOn] = useState<{ at: string } | null>(null);
+  /** 남긴 뒤 기억을 두고 물을 것. asking이면 창이 이것만 보인다. */
+  const [tasks, setTasks] = useState<MemoryTask[]>([]);
+  const [asking, setAsking] = useState<string | null>(null);
+  /** 마지막으로 남기기 직전에 읽은 방의 기록. 읽지 못했으면 null이다. */
+  const listed = useRef<Meeting[] | null>(null);
+  const title = useRef<HTMLHeadingElement>(null);
   // 겹침 알림은 긴 창의 맨 위에 있어, 남기기를 누른 자리에서는 보이지 않는다. 늘 때마다 그리로 간다.
   const [alerted, setAlerted] = useState(0);
   const noticeAt = useRef<HTMLOutputElement>(null);
@@ -251,29 +265,69 @@ export function MeetingDialog({
     if (alerted > 0) noticeAt.current?.focus();
   }, [alerted]);
 
+  useEffect(() => {
+    if (asking !== null) title.current?.focus();
+  }, [asking]);
+
   function change(next: MeetingForm) {
     setView({ ...view, form: next });
     setEdited(true);
   }
 
   function close() {
-    if (!busy && (!dirty || window.confirm(LEAVE_QUESTION))) onClose();
+    if (busy || (dirty && !window.confirm(LEAVE_QUESTION))) return;
+    // 남긴 뒤에 옮기던 글을 두고 닫아도, 기억을 두고 물을 것은 묻는다.
+    const left =
+      asking === null && meeting
+        ? moreTasks(tasks, [], meeting, listed.current)
+        : [];
+    if (meeting && left.length > 0) ask(left, '기억으로 보내기', meeting);
+    else onClose();
   }
 
-  function finish(now: Meeting) {
+  /** 창을 기억을 묻는 화면으로 바꾼다. 여기서부터는 버릴 글이 없다. */
+  function ask(next: MemoryTask[], heading: string, now: Meeting) {
+    setTasks(next);
+    setAsking(heading);
+    setView({ meeting: now, form: EMPTY_FORM, kept: [] });
+    setEdited(false);
+    setNotice('');
+    setFailure('');
+  }
+
+  /** 뺀 줄이나 지난 결정을 창을 연 사이 다른 사람이 기억으로 보냈을 수 있다. 읽지 못해도 남기기를 막지 않는다. */
+  const lookAround = async () => {
+    listed.current = await listMeetings(threadId).catch(() => null);
+  };
+  const nextTasks = (before: Meeting, now: Meeting) =>
+    moreTasks(
+      tasks,
+      tasksOf(before, form, now, listed.current),
+      now,
+      listed.current,
+    );
+
+  function finish(before: Meeting, now: Meeting) {
     onChanged(now.answerId, refOf(now));
+    const done =
+      before.status === 'SAVED'
+        ? '고친 것을 남겼어요'
+        : '회의 기록으로 남겼어요';
+    const next = nextTasks(before, now);
     if (kept.length === 0) {
-      toast.success(
-        meeting?.status === 'SAVED'
-          ? '고친 것을 남겼어요.'
-          : '회의 기록으로 남겼어요.',
-      );
-      onClose();
+      if (next.length > 0) ask(next, done, now);
+      else {
+        toast.success(`${done}.`);
+        onClose();
+      }
       return;
     }
+    setTasks(next);
     setView({ meeting: now, form: savedForm(now), kept });
     setEdited(false);
-    setNotice('남겼어요. 아직 옮기지 않은 글이 아래에 있어요.');
+    setNotice(
+      `남겼어요. 아직 옮기지 않은 글이 아래에 있어요.${next.length > 0 ? ' 기억은 이 글을 옮기거나 창을 닫을 때 물어봐요.' : ''}`,
+    );
     setAlerted((times) => times + 1);
   }
 
@@ -305,7 +359,17 @@ export function MeetingDialog({
     }
     // 바뀐 것이 없는데 보내면 고친 사람만 바뀌고 다른 사람이 연 창이 옛것이 된다.
     if (before.status === 'SAVED' && !isChanged(before, form)) {
-      if (kept.length > 0) close();
+      if (kept.length > 0 && !window.confirm(LEAVE_QUESTION)) return;
+      const picked = form.topics.some(({ lines }) =>
+        lines.some(({ remember }) => remember),
+      );
+      if (picked || tasks.length > 0) {
+        setBusy(true);
+        await lookAround();
+        setBusy(false);
+      }
+      const next = nextTasks(before, before);
+      if (next.length > 0) ask(next, '기억으로 보내기', before);
       else onClose();
       return;
     }
@@ -313,7 +377,8 @@ export function MeetingDialog({
     ++sequence.current;
     setBusy(true);
     try {
-      finish(await saveMeeting(threadId, before.id, sent));
+      await lookAround();
+      finish(before, await saveMeeting(threadId, before.id, sent));
     } catch (cause) {
       if (isGone(cause)) setFailure(GONE);
       else if (isRefusal(cause)) setFailure(messageOf(cause));
@@ -337,7 +402,7 @@ export function MeetingDialog({
       return;
     }
     if (isSaved(sent, now)) {
-      finish(now);
+      finish(before, now);
       return;
     }
     const conflict = cause instanceof MeetingError && cause.status === 409;
@@ -402,7 +467,9 @@ export function MeetingDialog({
   }
 
   const editable =
-    meeting !== null && ['DRAFTED', 'FAILED', 'SAVED'].includes(meeting.status);
+    asking === null &&
+    meeting !== null &&
+    ['DRAFTED', 'FAILED', 'SAVED'].includes(meeting.status);
   const left = unchosen(form);
   return (
     <AlertDialog
@@ -419,15 +486,22 @@ export function MeetingDialog({
         }}
       >
         <AlertDialogHeader className="min-w-0 text-left">
-          <AlertDialogTitle>
-            {(meeting ? meeting.status === 'SAVED' : id !== null)
-              ? '회의 기록 고치기'
-              : '이 회의 기억하기'}
+          <AlertDialogTitle
+            ref={title}
+            tabIndex={-1}
+            className="focus:outline-none"
+          >
+            {asking ??
+              ((meeting ? meeting.status === 'SAVED' : id !== null)
+                ? '회의 기록 고치기'
+                : '이 회의 기억하기')}
           </AlertDialogTitle>
           <AlertDialogDescription className="[overflow-wrap:anywhere]">
-            {meeting
-              ? `${rangeLabel(meeting)} · 메시지 ${meeting.range.messages}개`
-              : '회의록이 읽은 대화를 정리해 남겨요.'}
+            {asking !== null
+              ? '기억은 저절로 생기거나 바뀌지 않아요. 하나씩 확인하고 보내 주세요. 다른 방의 답변에도 쓰이고, 관리자 승인이 필요할 수 있어요.'
+              : meeting
+                ? `${rangeLabel(meeting)} · 메시지 ${meeting.range.messages}개`
+                : '회의록이 읽은 대화를 정리해 남겨요.'}
           </AlertDialogDescription>
         </AlertDialogHeader>
         <output
@@ -462,6 +536,28 @@ export function MeetingDialog({
             <p role="status">{pollFailure}</p>
           </div>
         )}
+        {asking !== null && meeting && (
+          <div className="flex min-w-0 flex-col gap-3">
+            {tasks.map((task) => (
+              <MemoryTaskCard
+                key={task.lineId}
+                threadId={threadId}
+                task={task}
+                onChanged={() => onChanged(meeting.answerId, refOf(meeting))}
+              />
+            ))}
+            {tasks.some(({ line }) => line !== null) && (
+              <p className="text-xs text-muted-foreground">
+                보내지 않은 것은 방 위쪽 [회의 기록]에서 나중에 보낼 수 있어요.
+              </p>
+            )}
+            {tasks.some(({ line }) => line === null) && (
+              <p className="text-xs text-muted-foreground">
+                여기서 취소하지 않은 기억은 방 위쪽 [기억]에서 볼 수 있어요.
+              </p>
+            )}
+          </div>
+        )}
         {editable && (
           <fieldset
             ref={fields}
@@ -484,6 +580,7 @@ export function MeetingDialog({
               <TopicEditor
                 key={topic.id}
                 topic={topic}
+                savable={meeting.memorySavable}
                 onChange={(next) => change(withTopic(form, next))}
                 onUnfold={(next) =>
                   setView({ ...view, form: withTopic(form, next) })
@@ -524,7 +621,11 @@ export function MeetingDialog({
                 맡을 전문가를 고르지 않은 안건이 {left}개 있어요.
               </p>
             )}
-            <p>남기면 이 방의 답변에 쓰여요.</p>
+            <p>
+              남기면 이 방의 답변에 쓰여요.
+              {!meeting.memorySavable &&
+                ' 이 방에서는 기억으로 남길 수 없어요.'}
+            </p>
           </div>
         )}
         {failure && (
@@ -577,7 +678,8 @@ function arrivedNotice(now: Meeting): string {
   }
 }
 
-const PICK_AGAIN = '뺀 줄, 바꾼 전문가, 잇지 않기는 다시 골라 주세요.';
+const PICK_AGAIN =
+  '뺀 줄, 바꾼 전문가, 잇지 않기, 기억으로 남기기는 다시 골라 주세요.';
 const firstNotice = ({ savedBy }: Meeting) =>
   `${by(savedBy)} 먼저 남겼어요. 아래는 남긴 기록이에요. ${PICK_AGAIN}`;
 
@@ -647,11 +749,13 @@ function MeetingNotes({
 
 function TopicEditor({
   topic,
+  savable,
   onChange,
   onUnfold,
   onFocus,
 }: {
   topic: FormTopic;
+  savable: boolean;
   onChange: (topic: FormTopic) => void;
   onUnfold: (topic: FormTopic) => void;
   onFocus: (at: string) => void;
@@ -676,6 +780,7 @@ function TopicEditor({
             key={line.id}
             line={line}
             topicAgents={topic.agents}
+            savable={savable}
             onChange={(next) => onChange(withLine(topic, next))}
             onOpen={(open) => onUnfold(withLine(topic, { ...line, open }))}
           />
@@ -743,6 +848,7 @@ function SavedAlready({
                   </div>
                   <p className="text-xs text-muted-foreground">
                     {expertsText(saved.agents)} (그대로 둬요)
+                    {saved.memory && ` · ${memoryLabel(saved.memory)}`}
                   </p>
                   {form.unpicked.includes(line.key) && (
                     <p className="text-xs font-medium">

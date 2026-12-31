@@ -5,7 +5,12 @@
 
 import { expect, it } from 'vitest';
 
-import type { Meeting, MeetingSave } from '@/lib/api/meetings';
+import type {
+  Meeting,
+  MeetingMemorySend,
+  MeetingMemorySent,
+  MeetingSave,
+} from '@/lib/api/meetings';
 import { MeetingsMock } from './meetings';
 import {
   ERROR_BEFORE_THREAD_ID,
@@ -16,13 +21,18 @@ import {
 function client(thread: string) {
   const mock = new MeetingsMock();
   const call = (method: string, path = '', body?: unknown) => {
+    const memories = path.startsWith('memories/');
     const [bare] = path.split('?');
     return mock.handle(
       new Request(`http://local/${path}`, {
         method,
         body: body === undefined ? undefined : JSON.stringify(body),
       }),
-      [thread, 'meetings', ...bare.split('/').filter(Boolean)],
+      [
+        thread,
+        ...(memories ? [] : ['meetings']),
+        ...bare.split('/').filter(Boolean),
+      ],
     );
   };
   const json = async <T>(...args: Parameters<typeof call>) =>
@@ -152,4 +162,84 @@ it('방마다 실패한 초안과 빈 목록을 볼 수 있다', async () => {
   );
   const empty = client(ERROR_BEFORE_THREAD_ID);
   expect(await empty.json('GET')).toEqual({ meetings: [] });
+});
+
+it('기억은 이미 보낸 줄과 달라지지 않는 바꾸기, 같은 문장, 옛 상태의 취소를 거절한다', async () => {
+  const { json, code, call } = client(NORMAL_THREAD_ID);
+  const past = async () =>
+    (await json<{ meetings: Meeting[] }>('GET')).meetings[0];
+  const { id, lines } = await past();
+  const [cost, training, room] = lines;
+  expect(lines.map(({ memory }) => memory?.state)).toEqual([
+    'CONFIRMED',
+    'REJECTED',
+    'WAITING',
+    undefined,
+    undefined,
+    undefined,
+  ]);
+  const send = (
+    line: string,
+    change: Partial<MeetingMemorySend> & { requestId?: string } = {},
+  ) =>
+    [
+      'POST',
+      `${id}/lines/${line}/memory`,
+      {
+        requestId: crypto.randomUUID(),
+        fact: '교육비는 60만 원까지 지원한다',
+        agents: ['fin'],
+        replaces: null,
+        share: null,
+        keepBoth: false,
+        ...change,
+      },
+    ] as const;
+  expect(await code(...send(room.id))).toBe('409 MEETING_STATE_CONFLICT');
+  expect(await code(...send(training.id, { agents: [] }))).toBe(
+    '400 MEETING_LINE_INVALID',
+  );
+  const same = { fact: cost.memory?.text ?? '', replaces: cost.memory?.id };
+  expect(await code(...send(cost.id, same))).toBe('409 MEMORY_STATE_CONFLICT');
+
+  // 비슷한 기억이 있으면 저장하지 않는다. 고른 뒤 같은 요청을 다시 보내도 한 번만 된다.
+  const asked = await json<MeetingMemorySent>(
+    ...send(training.id, { fact: '외주 용역비는 3,000만 원부터 승인한다' }),
+  );
+  expect(asked.line).toBeNull();
+  expect(asked.similar[0]).toMatchObject({
+    id: 'mock-cost',
+    together: ['fin', 'law'],
+    waiting: false,
+  });
+  const kept = send(training.id, { requestId: 'r1', keepBoth: true });
+  const sent = await json<MeetingMemorySent>(...kept);
+  expect(sent.line?.memory?.state).toBe('WAITING');
+  expect(await json<MeetingMemorySent>(...kept)).toEqual(sent);
+
+  // 바꾸려던 요청을 거두면 앞서 보낸 기억이 다시 보인다.
+  const replaced = await json<MeetingMemorySent>(
+    ...send(cost.id, { fact: '외주비 기준', replaces: 'mock-cost' }),
+  );
+  const cancel = (status: string) =>
+    [
+      'POST',
+      `memories/${replaced.line?.memory?.id}/cancel`,
+      { requestId: crypto.randomUUID(), expectedStatus: status },
+    ] as const;
+  expect(await code(...cancel('CONFIRMED'))).toBe('409 MEMORY_STATE_CONFLICT');
+  expect((await call(...cancel('CANDIDATE'))).status).toBe(204);
+  expect((await past()).lines[0].memory).toEqual(cost.memory);
+
+  // 같은 문장이 이미 기다리면 따로 남기지도 못한다.
+  const other = { fact: '교육비는 60만 원까지 지원한다', keepBoth: true };
+  const added = await json<Meeting>('PUT', id, {
+    version: 2,
+    lines: [...lines, { ...training, id: undefined }],
+    replacements: [],
+  });
+  const line = added.lines[6].id;
+  expect(await code(...send(line, other))).toBe('409 MEMORY_STATE_CONFLICT');
+  const waits = await json<MeetingMemorySent>(...send(line));
+  expect(waits.similar.some(({ waiting }) => waiting)).toBe(true);
 });

@@ -4,6 +4,7 @@
  지어낸 것이다.
  *********************************************************/
 
+import type { KnowledgeMark } from '@/lib/api/knowledge';
 import type {
   Meeting,
   MeetingDraftLine,
@@ -11,6 +12,9 @@ import type {
   MeetingLineKind,
   MeetingLineRef,
   MeetingLineText,
+  MeetingMemory,
+  MeetingMemorySend,
+  MeetingMemorySent,
   MeetingRelation,
   MeetingSave,
   MeetingSaveLine,
@@ -37,6 +41,19 @@ interface StoredLine {
   previous: string | null;
   date: string;
   closed: { by: string; at: string } | null;
+  /** 이 줄에서 보낸 기억. 보낸 순서다. */
+  memories: string[];
+}
+interface StoredMemory {
+  id: string;
+  text: string;
+  agents: KnowledgeMark[];
+  since: string | null;
+  status: 'CANDIDATE' | 'CONFIRMED' | 'REJECTED' | 'CANCELLED';
+  mine: boolean;
+  /** 함께 쓰게 해 달라는 요청이다. */
+  share: boolean;
+  savedOn: string;
 }
 interface Stored {
   meeting: Omit<
@@ -133,9 +150,64 @@ const DRAFT: Seed[] = [
   },
 ];
 
+const memory = (
+  id: string,
+  text: string,
+  agents: KnowledgeMark[],
+  status: StoredMemory['status'],
+  mine: boolean,
+): StoredMemory => ({
+  id,
+  text,
+  agents,
+  since: null,
+  status,
+  mine,
+  share: false,
+  savedOn: '2026-12-22',
+});
+/** 정상 방에 처음부터 있는 기억. 마지막 것은 회의 기록에서 보낸 것이 아니다. */
+const lastMemories = (): StoredMemory[] => [
+  memory(
+    'mock-cost',
+    '외주 용역비는 2,000만 원부터 재무실장이 승인한다',
+    ['fin', 'law'],
+    'CONFIRMED',
+    false,
+  ),
+  memory(
+    'mock-training',
+    '교육비는 한 사람에 한 해 50만 원까지 지원한다',
+    ['fin'],
+    'REJECTED',
+    true,
+  ),
+  memory(
+    'mock-room',
+    '회의실은 하루 전까지 예약한다',
+    ['common'],
+    'CANDIDATE',
+    true,
+  ),
+  memory(
+    'mock-supplies',
+    '비품은 달마다 한 번 산다',
+    ['law'],
+    'CONFIRMED',
+    false,
+  ),
+];
+/** 이 말이 함께 들어 있으면 비슷한 기억으로 본다. 실 서버는 뜻으로 견준다. */
+const ALIKE = ['용역비', '비품', '교육비', '회의실'];
+
 /** 정상 방에 처음부터 있는 지난 회의. */
 function lastMeeting(): Stored {
-  const saved = (talk: string | null, text: MeetingLineText): StoredLine => ({
+  const saved = (
+    talk: string | null,
+    text: MeetingLineText,
+    ...memories: string[]
+  ): StoredLine => ({
+    memories,
     id: crypto.randomUUID(),
     text,
     talk,
@@ -163,6 +235,7 @@ function lastMeeting(): Stored {
           '2,000만 원부터 재무실장이 승인한다',
           ['fin'],
         ),
+        'mock-cost',
       ),
       saved(
         'training',
@@ -177,12 +250,14 @@ function lastMeeting(): Stored {
             since: '2027-01-01',
           },
         ),
+        'mock-training',
       ),
       saved(
         'room',
         line('회의실 예약', 'DECIDED', '하루 전까지 예약한다', [], {
           reason: '당일 예약이 겹쳤다',
         }),
+        'mock-room',
       ),
       saved(
         'archive',
@@ -241,10 +316,28 @@ const refused = (status: number, code: string) =>
   Response.json({ error: { code } }, { status });
 const invalid = () => refused(400, 'MEETING_LINE_INVALID');
 const conflict = () => refused(409, 'MEETING_STATE_CONFLICT');
+/** 오늘 뒤에 시작하면 그날. 실 서버처럼 서울의 날로 센다. */
+function startOf(since: string | null): string | null {
+  const today = new Date(Date.now() + 9 * 60 * 60 * 1000)
+    .toISOString()
+    .slice(0, 10);
+  return since && since > today ? since : null;
+}
+/** 둘을 합친 전문가. 공통이 있으면 공통만 남는다. */
+function together(...marks: KnowledgeMark[]): KnowledgeMark[] {
+  const all: KnowledgeMark[] = ['common', 'sol', 'fin', 'law'];
+  return marks.includes('common')
+    ? ['common']
+    : all.filter((mark) => marks.includes(mark));
+}
+const memoryConflict = () => refused(409, 'MEMORY_STATE_CONFLICT');
 const missing = () => refused(404, 'NOT_FOUND');
 
 export class MeetingsMock {
   private rooms = new Map<string, Stored[]>();
+  private memories = new Map<string, StoredMemory[]>();
+  /** 이미 처리한 보내기. 응답을 잃고 다시 보내도 한 번만 한다. */
+  private done = new Set<string>();
 
   /** 답변에 달린, 지우지 않은 기록. */
   refOf(thread: string, answerId: string): MeetingRef | null {
@@ -253,19 +346,23 @@ export class MeetingsMock {
   }
 
   async handle(request: Request, segments: string[]): Promise<Response> {
-    const [thread, collection, id, operation] = segments;
+    const [thread, collection, id, operation, lineId, last] = segments;
     if (
-      collection !== 'meetings' ||
+      !['meetings', 'memories'].includes(collection) ||
       !/^[a-f0-9-]{36}$/i.test(thread ?? '') ||
       roomAccess(thread) === 'deny'
     )
       return missing();
     const room = this.room(thread);
     const { method } = request;
+    if (collection === 'memories')
+      return id && operation === 'cancel' && method === 'POST'
+        ? this.cancel(thread, id, await request.json())
+        : missing();
     if (!id && method === 'POST') {
       const { answerId } = (await request.json()) as { answerId: string };
       const found = this.live(thread, answerId) ?? this.start(thread, answerId);
-      return this.answer(room, found);
+      return this.answer(thread, found);
     }
     if (!id && method === 'GET')
       return Response.json({
@@ -278,14 +375,21 @@ export class MeetingsMock {
           .sort((a, b) =>
             b.meeting.range.lastAt.localeCompare(a.meeting.range.lastAt),
           )
-          .map((stored) => this.view(room, stored)),
+          .map((stored) => this.view(thread, stored)),
       });
     const stored = room.find(({ meeting }) => meeting.id === id);
     if (!stored) return missing();
     if (method === 'GET') {
       this.advance(stored);
-      return this.answer(room, stored);
+      return this.answer(thread, stored);
     }
+    if (method === 'POST' && operation === 'lines' && last === 'memory')
+      return this.send(
+        thread,
+        stored,
+        lineId,
+        (await request.json()) as MeetingMemorySend & { requestId: string },
+      );
     if (method === 'POST' && operation === 'draft') {
       if (stored.meeting.status !== 'FAILED') return conflict();
       stored.fails = false;
@@ -295,10 +399,10 @@ export class MeetingsMock {
         progress: { done: 0, total: 0 },
         version: stored.meeting.version + 1,
       });
-      return this.answer(room, stored);
+      return this.answer(thread, stored);
     }
     if (method === 'PUT')
-      return this.save(room, stored, (await request.json()) as MeetingSave);
+      return this.save(thread, stored, (await request.json()) as MeetingSave);
     if (method === 'DELETE') {
       const version = Number(new URL(request.url).searchParams.get('version'));
       const { meeting } = stored;
@@ -356,7 +460,8 @@ export class MeetingsMock {
       });
   }
 
-  private save(room: Stored[], stored: Stored, sent: MeetingSave): Response {
+  private save(thread: string, stored: Stored, sent: MeetingSave): Response {
+    const room = this.room(thread);
     const { meeting } = stored;
     const replacements = sent.replacements ?? [];
     const texts = [...sent.lines, ...replacements].map(cleaned);
@@ -369,26 +474,27 @@ export class MeetingsMock {
     const [error, commit] =
       meeting.status === 'SAVED'
         ? this.edited(stored, sent, texts as MeetingLineText[])
-        : this.kept(room, stored, sent, texts as MeetingLineText[]);
+        : this.kept(thread, stored, sent, texts as MeetingLineText[]);
     if (error) return error;
     commit?.();
-    return this.answer(room, stored);
+    return this.answer(thread, stored);
   }
 
   /** 초안을 남긴다. 모두 맞을 때만 바꾸도록 할 일을 돌려준다. */
   private kept(
-    room: Stored[],
+    thread: string,
     stored: Stored,
     sent: MeetingSave,
     texts: MeetingLineText[],
   ): [Response | null, (() => void)?] {
+    const room = this.room(thread);
     const { meeting } = stored;
     if (sent.basis === undefined || sent.lines.some(({ id }) => id))
       return [invalid()];
     if (sent.basis !== basisOf(room)) return [conflict()];
     const draft = new Map(
       meeting.status === 'DRAFTED'
-        ? this.draft(room).map((each) => [each.key, each])
+        ? this.draft(thread).map((each) => [each.key, each])
         : [],
     );
     const used = new Set<string>();
@@ -410,6 +516,7 @@ export class MeetingsMock {
             : (from?.previous?.lineId ?? null),
         date: dayOf(meeting.range.lastAt),
         closed: null,
+        memories: [],
       });
     }
     const changes: [Stored, StoredLine, MeetingLineText][] = [];
@@ -466,6 +573,7 @@ export class MeetingsMock {
           previous: null,
           date: dayOf(stored.meeting.range.lastAt),
           closed: null,
+          memories: [],
         });
         continue;
       }
@@ -495,23 +603,206 @@ export class MeetingsMock {
     ];
   }
 
-  private answer = (room: Stored[], stored: Stored) =>
-    Response.json(this.view(room, stored));
+  private memoriesOf(thread: string): StoredMemory[] {
+    const memories =
+      this.memories.get(thread) ??
+      (thread === NORMAL_THREAD_ID ? lastMemories() : []);
+    this.memories.set(thread, memories);
+    return memories;
+  }
 
-  private view(room: Stored[], { meeting, lines }: Stored): Meeting {
+  /** 줄에서 보낸 것 가운데 쓰이거나 기다리는 마지막 것. 없으면 마지막에 보낸 것이다. */
+  private memoryOf(thread: string, line: StoredLine): MeetingMemory | null {
+    const sent = line.memories.flatMap((id) =>
+      this.memoriesOf(thread).filter((each) => each.id === id),
+    );
+    const live = ({ status }: StoredMemory) =>
+      status === 'CANDIDATE' || status === 'CONFIRMED';
+    const now = sent.filter(live).at(-1) ?? sent.at(-1);
+    if (!now) return null;
+    const { status, mine, share } = now;
+    return {
+      id: now.id,
+      state:
+        status === 'CANDIDATE'
+          ? 'WAITING'
+          : status === 'CANCELLED'
+            ? 'WITHDRAWN'
+            : status,
+      text: now.text,
+      agents: now.agents,
+      startsOn: startOf(now.since),
+      status,
+      share,
+      cancellable: mine && live(now),
+      replaceable: status === 'CONFIRMED',
+      resendable: !live(now),
+    };
+  }
+
+  /** 가짜 화면의 사람은 관리 권한이 없어, 보낸 것은 모두 승인을 기다린다. */
+  private send(
+    thread: string,
+    stored: Stored,
+    lineId: string,
+    sent: MeetingMemorySend & { requestId: string },
+  ): Response {
+    const { fact, agents, replaces, share, keepBoth } = sent;
+    const target = stored.lines.find(({ id }) => id === lineId);
+    if (!target) return missing();
+    if (
+      target.text.kind !== 'DECIDED' ||
+      agents.length === 0 ||
+      (agents.includes('common') && agents.length > 1) ||
+      [replaces, share, keepBoth].filter(Boolean).length > 1
+    )
+      return invalid();
+    if (!fact || Array.from(fact).length > 300)
+      return refused(400, 'MEMORY_TEXT_INVALID');
+    const all = this.memoriesOf(thread);
+    const answer = (value: Partial<MeetingMemorySent>) =>
+      Response.json({
+        line: null,
+        similar: [],
+        similarityChecked: true,
+        ...value,
+      });
+    const line = () => this.shown(thread, target);
+    if (this.done.has(sent.requestId)) return answer({ line: line() });
+    const own = this.memoryOf(thread, target);
+    if (own && !own.resendable && own.id !== (replaces ?? share))
+      return conflict();
+
+    const { since } = target.text;
+    const uses = (memory: StoredMemory) =>
+      memory.agents.includes('common') ||
+      agents.every((mark) => memory.agents.includes(mark));
+    const live = all.filter(({ status }) => status === 'CONFIRMED');
+    const same = all.filter(
+      (each) =>
+        each.text === fact &&
+        each.id !== replaces &&
+        ['CONFIRMED', 'CANDIDATE'].includes(each.status) &&
+        uses(each),
+    );
+    const picked = live.find(({ id }) => id === (replaces ?? share));
+    if (share) {
+      if (!picked || uses(picked)) return memoryConflict();
+      if (
+        all.some(
+          (each) =>
+            each.share &&
+            each.status === 'CANDIDATE' &&
+            each.text === picked.text,
+        )
+      )
+        return refused(409, 'MEMORY_SHARE_WAITING');
+    } else if (replaces || keepBoth) {
+      if (
+        (replaces && !picked) ||
+        same.length > 0 ||
+        (picked?.text === fact && startOf(picked.since) === startOf(since))
+      )
+        return memoryConflict();
+    } else {
+      const similar = [
+        ...new Set([
+          ...same,
+          ...live.filter(
+            ({ text }) =>
+              text === fact ||
+              ALIKE.some((word) => text.includes(word) && fact.includes(word)),
+          ),
+        ]),
+      ];
+      if (similar.length > 0)
+        return answer({
+          similar: similar.map((each) => ({
+            id: each.id,
+            text: each.text,
+            savedOn: each.savedOn,
+            startsOn: startOf(each.since),
+            agents: each.agents,
+            together: together(...each.agents, ...agents),
+            waiting: each.status === 'CANDIDATE',
+          })),
+        });
+    }
+    const id = crypto.randomUUID();
+    all.push({
+      id,
+      text: share && picked ? picked.text : fact,
+      agents:
+        share && picked
+          ? agents.filter((mark) => !picked.agents.includes(mark))
+          : agents,
+      since,
+      status: 'CANDIDATE',
+      mine: true,
+      share: share !== null,
+      savedOn: dayOf(now()),
+    });
+    target.memories.push(id);
+    this.done.add(sent.requestId);
+    return answer({ line: line() });
+  }
+
+  private cancel(
+    thread: string,
+    id: string,
+    { requestId, expectedStatus }: Record<string, string>,
+  ): Response {
+    const found = this.memoriesOf(thread).find((each) => each.id === id);
+    if (!found) return missing();
+    if (!this.done.has(requestId)) {
+      if (!found.mine) return refused(403, 'FORBIDDEN');
+      if (
+        found.status !== expectedStatus ||
+        !['CANDIDATE', 'CONFIRMED'].includes(found.status)
+      )
+        return memoryConflict();
+      found.status = 'CANCELLED';
+      this.done.add(requestId);
+    }
+    return new Response(null, { status: 204 });
+  }
+
+  private refTo(thread: string, line: StoredLine): MeetingLineRef {
+    const owner = this.room(thread).find(({ lines }) => lines.includes(line));
+    return {
+      lineId: line.id,
+      meetingId: owner?.meeting.id ?? '',
+      date: line.date,
+      ...line.text,
+      memory: this.memoryOf(thread, line),
+    };
+  }
+
+  private shown(thread: string, line: StoredLine): MeetingLine {
+    return {
+      ...shown(line, linesOf(this.room(thread))),
+      memory: this.memoryOf(thread, line),
+    };
+  }
+
+  private answer = (thread: string, stored: Stored) =>
+    Response.json(this.view(thread, stored));
+
+  private view(thread: string, { meeting, lines }: Stored): Meeting {
+    const room = this.room(thread);
     return {
       ...meeting,
       basis: basisOf(room),
       memorySavable: true,
       deletable: meeting.status === 'SAVED' && meeting.savedBy === ME,
-      draft: meeting.status === 'DRAFTED' ? this.draft(room) : [],
-      lines: lines.map((each) => shown(each, linesOf(room))),
+      draft: meeting.status === 'DRAFTED' ? this.draft(thread) : [],
+      lines: lines.map((each) => this.shown(thread, each)),
     };
   }
 
   /** 초안을 지금 남아 있는 줄과 견준다. */
-  private draft(room: Stored[]): MeetingDraftLine[] {
-    const all = linesOf(room);
+  private draft(thread: string): MeetingDraftLine[] {
+    const all = linesOf(this.room(thread));
     const by = (talk?: string) =>
       talk === undefined ? undefined : all.find((each) => each.talk === talk);
     return DRAFT.map(({ talk, before, near, key, ...text }) => {
@@ -527,16 +818,16 @@ export class MeetingsMock {
           (['text', 'since', 'owner', 'due'] as const).some(
             (field) => saved.text[field] !== text[field],
           ),
-        saved: saved ? refTo(saved) : null,
+        saved: saved ? this.refTo(thread, saved) : null,
         previous:
           past && past.text.kind !== 'TODO'
             ? {
-                ...refTo(past),
+                ...this.refTo(thread, past),
                 relation: relationOf(past.text.kind, text.kind),
                 overlap: false,
               }
             : null,
-        near: close ? refTo(close) : null,
+        near: close ? this.refTo(thread, close) : null,
       };
     });
   }
@@ -553,11 +844,6 @@ const edit = ({ meeting }: Stored) => ({
   updatedBy: ME,
   updatedAt: now(),
 });
-const refTo = ({ id, date, text }: StoredLine): MeetingLineRef => ({
-  lineId: id,
-  date,
-  ...text,
-});
 
 function relationOf(
   past: MeetingLineKind,
@@ -567,7 +853,10 @@ function relationOf(
   return kind === 'DECIDED' ? 'CHANGED' : 'REOPENED';
 }
 
-function shown(stored: StoredLine, all: StoredLine[]): MeetingLine {
+function shown(
+  stored: StoredLine,
+  all: StoredLine[],
+): Omit<MeetingLine, 'memory'> {
   const { id, date, text, talk, closed } = stored;
   const past = all.find((each) => each.id === stored.previous);
   const next = all.find((each) => each.previous === id);
