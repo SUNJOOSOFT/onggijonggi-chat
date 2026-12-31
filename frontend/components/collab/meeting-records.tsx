@@ -38,6 +38,15 @@ import {
   previousText,
   rangeLabel,
 } from './meeting-lines';
+import { MemoryTaskCard } from './meeting-memory';
+import {
+  type MemoryTask,
+  cancelOf,
+  inUse,
+  isSendable,
+  memoryLabel,
+  taskOf,
+} from './meeting-tasks';
 import type { useMeetings } from './use-meetings';
 
 interface Props {
@@ -67,6 +76,7 @@ export function MeetingRecordsButton(props: Props) {
   );
 }
 
+const lineOf = (id: string) => document.getElementById(`meeting-line-${id}`);
 const cardOf = (id: string) => document.getElementById(`meeting-${id}`);
 const messageOf = (cause: unknown) =>
   cause instanceof Error ? cause.message : '잠시 후 다시 시도해 주세요.';
@@ -90,6 +100,10 @@ function RecordsSheet({
   const [failure, setFailure] = useState('');
   const [busy, setBusy] = useState(false);
   const [removingId, setRemovingId] = useState<string | null>(null);
+  /** 줄 아래에 편, 기억을 두고 물을 것. 한 번에 하나만 편다. */
+  const [task, setTask] = useState<MemoryTask | null>(null);
+  /** 지우기 전에 잡아 둔, 기록마다 취소할 수 있는 기억. 지우면 목록에 줄이 없다. */
+  const [leftover, setLeftover] = useState<Record<string, MemoryTask[]>>({});
   // 위쪽 버튼이나 답변의 버튼으로 연다. 닫으면 그 버튼으로 돌아간다.
   const [opener] = useState(() => document.activeElement as HTMLElement | null);
   const sequence = useRef(0);
@@ -175,7 +189,9 @@ function RecordsSheet({
           </SheetDescription>
         </SheetHeader>
         {!writable && (
-          <p className="text-sm">잠기거나 보관된 방이라 보기만 할 수 있어요.</p>
+          <p className="text-sm">
+            잠기거나 보관된 방이라 회의 기록은 보기만 할 수 있어요.
+          </p>
         )}
         <output className="text-sm font-medium empty:hidden">
           {notice || (busy ? '바꾸는 중…' : missing ? NO_LINES : '')}
@@ -215,6 +231,28 @@ function RecordsSheet({
               writable={writable}
               busy={busy}
               onEdit={() => edit(meeting.id)}
+              memories={{
+                threadId,
+                lines: list.flatMap(({ id, lines }) =>
+                  lines.map((line) => ({ meetingId: id, line })),
+                ),
+                task,
+                leftover:
+                  meeting.status === 'DELETED'
+                    ? (leftover[meeting.id] ?? [])
+                    : [],
+                onAsk: (next) => {
+                  setNotice('');
+                  setFailure('');
+                  setTask(next);
+                },
+                onChanged: () => void refresh(),
+                onDone: (lineId, message) => {
+                  setTask(null);
+                  setNotice(message);
+                  lineOf(lineId)?.focus();
+                },
+              }}
               onRemove={() => {
                 if (busy) return;
                 removed.current = false;
@@ -262,6 +300,18 @@ function RecordsSheet({
             }}
             onSubmit={() =>
               void change(async () => {
+                setLeftover((now) => ({
+                  ...now,
+                  [removing.id]: removing.lines
+                    .filter(({ memory }) => memory?.cancellable)
+                    .map((line) =>
+                      cancelOf(
+                        { meetingId: removing.id, lineId: line.id },
+                        line,
+                        line.memory,
+                      ),
+                    ),
+                }));
                 await deleteMeeting(threadId, removing.id, removing.version);
                 removed.current = true;
                 setRemovingId(null);
@@ -277,6 +327,12 @@ function RecordsSheet({
             <p className="text-sm">
               글이 지워지고 되돌릴 수 없어요. 누가 남기고 지웠는지만 남아요.
             </p>
+            {removing.lines.some(({ memory }) => inUse(memory)) && (
+              <p className="text-sm">
+                기억으로 보낸 것은 그대로 있어요. 취소할 수 있는 것은 지운 뒤에
+                여기서 물어봐요.
+              </p>
+            )}
             {removing.lines.some(
               ({ previous }) => previous && previous.relation !== 'REOPENED',
             ) && (
@@ -296,15 +352,29 @@ const did = (by: string | null, at: string | null, what: string) =>
   at &&
   `${by === null ? '' : `${withoutDisguising(by)} 님이 `}${formatShortDay(at)}에 ${what}`;
 
+/** 줄마다 기억을 보이고 묻는 데 쓰는 것. */
+interface Memories {
+  threadId: string;
+  /** 이 방의 모든 줄. 지난 결정의 기억을 찾는다. */
+  lines: { meetingId: string; line: MeetingLine }[];
+  task: MemoryTask | null;
+  leftover: MemoryTask[];
+  onAsk: (task: MemoryTask | null) => void;
+  onChanged: () => void;
+  onDone: (lineId: string, message: string) => void;
+}
+
 function RecordCard({
   meeting,
   writable,
   busy,
+  memories,
   onEdit,
   onRemove,
   onClosing,
 }: {
   meeting: Meeting;
+  memories: Memories;
   writable: boolean;
   /** 바꾸는 중이면 누를 수 없다. 누른 버튼이 초점을 잃지 않게 disabled는 쓰지 않는다. */
   busy: boolean;
@@ -336,6 +406,14 @@ function RecordCard({
           <p>{did(meeting.deletedBy, meeting.deletedAt, '지웠어요.')}</p>
         )}
       </div>
+      {memories.leftover.map((each) => (
+        <MemoryTaskCard
+          key={each.lineId}
+          threadId={memories.threadId}
+          task={each}
+          onChanged={memories.onChanged}
+        />
+      ))}
       {!gone && topics.length === 0 && <Note>{NO_LINES}</Note>}
       {topics.map((topic) => (
         <div key={topic} className="flex min-w-0 flex-col gap-2">
@@ -346,8 +424,11 @@ function RecordCard({
               .map((line) => (
                 <RecordLine
                   key={line.id}
+                  meeting={meeting}
                   line={line}
                   busy={busy}
+                  writable={writable}
+                  memories={memories}
                   onClosing={writable ? onClosing : null}
                 />
               ))}
@@ -379,15 +460,68 @@ function RecordCard({
 }
 
 function RecordLine({
+  meeting,
   line,
   busy,
+  writable,
+  memories,
   onClosing,
 }: {
+  meeting: Meeting;
   line: MeetingLine;
   busy: boolean;
+  writable: boolean;
+  memories: Memories;
   onClosing: ((line: MeetingLine, closed: boolean) => void) | null;
 }) {
-  const { closed } = line;
+  const { closed, memory } = line;
+  const at = { meetingId: meeting.id, lineId: line.id };
+  const { task } = memories;
+  const opened = task?.lineId === line.id ? task : null;
+  const send = () => {
+    const past = memories.lines.find(
+      (each) => each.line.id === line.previous?.lineId,
+    );
+    return taskOf(
+      at,
+      line,
+      memory,
+      past
+        ? {
+            at: { meetingId: past.meetingId, lineId: past.line.id },
+            memory: past.line.memory,
+          }
+        : null,
+    );
+  };
+  const sending =
+    !writable || line.kind !== 'DECIDED' || !line.current
+      ? null
+      : isSendable(meeting, line)
+        ? memory
+          ? '다시 보내기'
+          : '기억으로 남기기'
+        : memory?.replaceable
+          ? '기억 바꾸기'
+          : null;
+  // 거두기와 취소는 잠긴 방에서도 된다.
+  const cancelling = !memory?.cancellable
+    ? null
+    : memory.state === 'WAITING'
+      ? '요청 거두기'
+      : '기억 취소';
+  const askButton = (label: string, open: boolean, next: () => MemoryTask) => (
+    <SmallButton
+      aria-disabled={busy}
+      aria-expanded={open}
+      aria-label={`${label}: ${withoutDisguising(line.text)}`}
+      onClick={() => {
+        if (!busy) memories.onAsk(open ? null : next());
+      }}
+    >
+      {label}
+    </SmallButton>
+  );
   const label = closed ? '다시 열기' : '안건 닫기';
   const states = [
     expertsText(line.agents),
@@ -397,9 +531,14 @@ function RecordLine({
     closed && did(closed.by, closed.at, '닫음'),
   ].filter(Boolean);
   return (
-    <li className="flex min-w-0 flex-col items-start gap-1">
+    <li
+      id={`meeting-line-${line.id}`}
+      tabIndex={-1}
+      className="flex min-w-0 flex-col items-start gap-1 rounded-sm focus:outline-none focus:ring-2 focus:ring-ring"
+    >
       <LineText line={line} />
       <Note>{states.join(' · ')}</Note>
+      {memory && <Note>{memoryLabel(memory)}</Note>}
       {/* 닫으면 current가 false로 온다. 같은 버튼이 글만 바뀌어 초점을 잃지 않는다. */}
       {onClosing && (closed || (line.kind === 'OPEN' && line.current)) && (
         <SmallButton
@@ -409,6 +548,25 @@ function RecordLine({
         >
           {label}
         </SmallButton>
+      )}
+      {(sending || cancelling) && (
+        <div className="flex flex-wrap gap-2">
+          {sending && askButton(sending, Boolean(opened?.line), send)}
+          {cancelling &&
+            askButton(cancelling, opened?.line === null, () =>
+              cancelOf(at, line, memory),
+            )}
+        </div>
+      )}
+      {opened && (
+        <MemoryTaskCard
+          key={String(opened.line === null)}
+          threadId={memories.threadId}
+          task={opened}
+          focus
+          onChanged={memories.onChanged}
+          onDone={(message) => memories.onDone(line.id, message)}
+        />
       )}
     </li>
   );

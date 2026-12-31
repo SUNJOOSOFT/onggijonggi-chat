@@ -27,6 +27,7 @@ import {
   type FormLine,
   NAME_LIMIT,
 } from './meeting-form';
+import { inUse, isPastAsked, memoryLabel, pastOf } from './meeting-tasks';
 import { TextField, oneLine } from './room-memories';
 
 const KINDS: Record<MeetingLineKind, string> = {
@@ -274,11 +275,14 @@ export const Note = ({ children }: { children: ReactNode }) => (
 export function LineEditor({
   line,
   topicAgents,
+  savable,
   onChange,
   onOpen,
 }: {
   line: FormLine;
   topicAgents: Experts;
+  /** 이 방에서 기억을 남길 수 있는가. */
+  savable: boolean;
   onChange: (line: FormLine) => void;
   /** 펴고 접는 것은 고친 것이 아니다. */
   onOpen: (open: boolean) => void;
@@ -295,6 +299,8 @@ export function LineEditor({
   const near = base && 'near' in base ? base.near : null;
   const later = laterText(base && 'later' in base ? base.later : null);
   const closed = base && 'closed' in base && base.closed !== null;
+  const memory = base && 'memory' in base ? base.memory : null;
+  const current = !(base && 'current' in base) || base.current;
 
   return (
     <li className="flex min-w-0 flex-col gap-2">
@@ -334,6 +340,27 @@ export function LineEditor({
               {shortDay(near.date)}에 남긴 것과 같은 대화에서 나왔어요.
             </Note>
           )}
+          {memory && <Note>{memoryLabel(memory)}</Note>}
+          {savable &&
+            line.kind === 'DECIDED' &&
+            current &&
+            !inUse(memory) &&
+            (isPastAsked(pastOf(line)?.memory ?? null) ? (
+              <Note>
+                지난 결정에서 보낸 기억이 있어요. 남긴 뒤에 그 기억도 바꿀지
+                물어봐요.
+              </Note>
+            ) : (
+              <label className="flex items-center gap-1.5 text-sm">
+                <input
+                  type="checkbox"
+                  aria-label={`다른 방에서도 쓰는 기억으로 남기기: ${name}`}
+                  checked={line.remember}
+                  onChange={(event) => set({ remember: event.target.checked })}
+                />
+                다른 방에서도 쓰는 기억으로 남기기
+              </label>
+            ))}
           {!line.open && line.own !== undefined && (
             <Note>{expertsText(line.own, '이 줄을 맡은 전문가')}</Note>
           )}

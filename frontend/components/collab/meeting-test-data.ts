@@ -9,6 +9,7 @@ import type {
   MeetingLine,
   MeetingLineRef,
   MeetingLineText,
+  MeetingMemory,
 } from '@/lib/api/meetings';
 
 export const words = (
@@ -30,10 +31,46 @@ export const savedRef = (
   change: Partial<MeetingLineRef> = {},
 ): MeetingLineRef => ({
   lineId: 'past-1',
+  meetingId: 'm0',
   date: '2026-12-22',
   ...words(),
+  memory: null,
   ...change,
 });
+
+/** 줄에서 보내 승인을 기다리는 기억. */
+export const waiting = (
+  change: Partial<MeetingMemory> = {},
+): MeetingMemory => ({
+  id: 'mem-1',
+  state: 'WAITING',
+  text: '승인 기준: 3,000만 원부터 승인한다',
+  agents: ['fin'],
+  startsOn: null,
+  status: 'CANDIDATE',
+  share: false,
+  cancellable: true,
+  replaceable: false,
+  resendable: false,
+  ...change,
+});
+/** 확정되어 쓰이는 기억. */
+export const confirmed = (change: Partial<MeetingMemory> = {}) =>
+  waiting({
+    state: 'CONFIRMED',
+    status: 'CONFIRMED',
+    replaceable: true,
+    ...change,
+  });
+/** 거두거나 반려된, 다시 보낼 수 있는 것. */
+export const ended = (change: Partial<MeetingMemory> = {}) =>
+  waiting({
+    state: 'WITHDRAWN',
+    status: 'CANCELLED',
+    cancellable: false,
+    resendable: true,
+    ...change,
+  });
 
 export const draftLine = (
   key: string,
@@ -61,6 +98,7 @@ export const savedLine = (
   previous: null,
   later: null,
   closed: null,
+  memory: null,
   ...change,
 });
 

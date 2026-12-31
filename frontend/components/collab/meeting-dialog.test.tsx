@@ -21,11 +21,13 @@ import { authFetch } from '@/lib/api/http';
 import type { Meeting, MeetingSave } from '@/lib/api/meetings';
 import { MeetingDialog } from './meeting-dialog';
 import {
+  confirmed,
   draftLine,
   meeting,
   savedLine,
   savedMeeting,
   savedRef,
+  waiting,
 } from './meeting-test-data';
 import type { MeetingTarget } from './use-meetings';
 
@@ -218,11 +220,6 @@ describe('초안을 고쳐 남긴다', () => {
     expect(body()).toContain('앞부분 메시지 12개는 초안에 담지 못했어요');
     expect(body()).toContain('읽지 못한 부분이 있어요: 그림 두 장');
     expect(body()).toContain('기밀 회의라 물어볼 때만 내용을 읽어요');
-  });
-
-  it('기억으로 남기는 자리는 아직 없다', async () => {
-    await open(twoLines);
-    expect(body()).not.toContain('기억으로 남기기');
   });
 });
 
@@ -657,7 +654,7 @@ describe('그사이 남이 바꿨다', () => {
     await save();
     expect(body()).toContain('김서연 대리 님이 먼저 남겼어요');
     expect(body()).toContain(
-      '뺀 줄, 바꾼 전문가, 잇지 않기는 다시 골라 주세요',
+      '뺀 줄, 바꾼 전문가, 잇지 않기, 기억으로 남기기는 다시 골라 주세요',
     );
     // 고르지 않은 것은 말하지 않는다.
     expect(body()).not.toContain('바꾸기로 고른 안건은');
@@ -997,5 +994,213 @@ describe('남긴 기록을 고친다', () => {
   it('줄이 없는 기록이면 그렇게 알린다', async () => {
     await open(savedMeeting([]), { meetingId: 'm1' });
     expect(body()).toContain('이 회의 기록에는 따로 남은 줄이 없어요.');
+  });
+});
+
+describe('기억으로 보낸다', () => {
+  const REMEMBER = /^다른 방에서도 쓰는 기억으로 남기기/;
+  const boxes = () => screen.getAllByLabelText(REMEMBER);
+  const card = (name: string) =>
+    within(screen.getByRole('region', { name: `기억: ${name}` }));
+  const press = async (name: string, label: string) => {
+    await act(async () =>
+      fireEvent.click(card(name).getByRole('button', { name: label })),
+    );
+  };
+  const posts = () =>
+    calls('POST')
+      .map(([url, init]) => ({
+        path: String(url).replace(/^.*\/threads\/room-1\//, ''),
+        body: JSON.parse(String(init?.body)),
+      }))
+      .filter(({ path }) => path !== 'meetings');
+  const answer = (id: string) =>
+    Response.json({
+      line: savedLine(id, { memory: waiting() }),
+      similar: [],
+      similarityChecked: true,
+    });
+  const both = () =>
+    savedMeeting([
+      savedLine('l1', { text: '하나' }),
+      savedLine('l2', { topic: '회식', text: '둘', agents: [] }),
+    ]);
+
+  it('남긴 뒤 줄마다 보내고 상태를 보인다', async () => {
+    await open(twoLines);
+    fireEvent.click(boxes()[0]);
+    replies(both());
+    await save();
+    // 고른 줄만 묻고, 누르기 전에는 보내지 않는다.
+    expect(screen.getAllByRole('region')).toHaveLength(1);
+    expect(posts()).toHaveLength(0);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(document.activeElement?.textContent).toBe('회의 기록으로 남겼어요');
+    replies(answer('l1'));
+    await press('승인 기준 · 하나', '기억으로 남기기');
+    expect(posts()[0]).toMatchObject({
+      path: 'meetings/m1/lines/l1/memory',
+      body: { fact: '승인 기준: 하나', agents: ['fin'] },
+    });
+    expect(body()).toContain('기억으로 보냈어요: 승인을 기다리는 중');
+    fireEvent.click(button('닫기'));
+    expect(onClose).toHaveBeenCalled();
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it('하나가 실패해도 나머지는 보내지고 실패한 것만 같은 요청으로 다시 보낸다', async () => {
+    await open(twoLines);
+    for (const box of boxes()) fireEvent.click(box);
+    replies(both());
+    await save();
+    fireEvent.click(card('회식 · 둘').getByLabelText('SOL'));
+    replies(offline(), answer('l2'), answer('l1'));
+    await press('승인 기준 · 하나', '기억으로 남기기');
+    await press('회식 · 둘', '기억으로 남기기');
+    card('승인 기준 · 하나').getByRole('alert');
+    await press('승인 기준 · 하나', '기억으로 남기기');
+    const [first, second, again] = posts();
+    expect(second.path).toBe('meetings/m1/lines/l2/memory');
+    expect(again).toEqual(first);
+    expect(calls('PUT')).toHaveLength(1);
+  });
+
+  it('고친 것 없이 기억만 고르면 다시 저장하지 않고 보낼 화면으로 간다', async () => {
+    await open(both(), { meetingId: 'm1' });
+    fireEvent.click(boxes()[0]);
+    await save('고친 대로 남기기');
+    expect(calls('PUT')).toHaveLength(0);
+    expect(onClose).not.toHaveBeenCalled();
+    card('승인 기준 · 하나').getByRole('button', { name: '기억으로 남기기' });
+  });
+
+  it('이미 보낸 줄에는 기억 체크박스가 없다', async () => {
+    await open(
+      savedMeeting([
+        savedLine('l1', { text: '하나', memory: waiting() }),
+        savedLine('l2', { text: '둘', memory: confirmed() }),
+        savedLine('l3', { text: '셋' }),
+        savedLine('l4', { text: '넷', kind: 'TODO' }),
+      ]),
+      { meetingId: 'm1' },
+    );
+    expect(boxes().map((box) => box.getAttribute('aria-label'))).toEqual([
+      '다른 방에서도 쓰는 기억으로 남기기: 셋',
+    ]);
+  });
+
+  it('남긴 기록을 고치는 창에도 보낸 기억의 상태가 보인다', async () => {
+    await open(
+      savedMeeting([
+        savedLine('l1', { memory: waiting() }),
+        savedLine('l2', { memory: confirmed() }),
+      ]),
+      { meetingId: 'm1' },
+    );
+    expect(body()).toContain('승인을 기다리는 중');
+    expect(body()).toContain('기억으로 저장됨');
+  });
+
+  it('기억을 남길 수 없는 방에서는 고르게 하지 않는다', async () => {
+    await open({ ...twoLines, memorySavable: false });
+    expect(screen.queryByLabelText(REMEMBER)).toBeNull();
+    expect(body()).toContain('이 방에서는 기억으로 남길 수 없어요.');
+  });
+
+  it('뺀 줄의 기억은 남긴 뒤에도 취소할 수 있다', async () => {
+    await open(
+      savedMeeting([
+        savedLine('l1', { text: '하나', memory: confirmed() }),
+        savedLine('l2', { text: '둘' }),
+      ]),
+      { meetingId: 'm1' },
+    );
+    fireEvent.click(button('빼기: 하나'));
+    replies(savedMeeting([savedLine('l2', { text: '둘' })], { version: 3 }));
+    await save('고친 대로 남기기');
+    expect(posts()).toHaveLength(0);
+    replies(new Response(null, { status: 204 }));
+    await press('승인 기준 · 하나', '기억 취소');
+    expect(posts()[0]).toMatchObject({
+      path: 'memories/mem-1/cancel',
+      body: { expectedStatus: 'CONFIRMED' },
+    });
+    expect(body()).toContain('기억을 취소했어요.');
+  });
+
+  it('지난 결정을 바꾸면 고르지 않아도 그 기억을 바꿀지 묻는다', async () => {
+    const previous = {
+      ...savedRef({ memory: confirmed({ agents: ['law'] }) }),
+      relation: 'CHANGED' as const,
+      overlap: false,
+    };
+    await open(
+      meeting({ draft: [draftLine('d1', { text: '새 글', previous })] }),
+    );
+    expect(screen.queryByLabelText(REMEMBER)).toBeNull();
+    expect(body()).toContain('남긴 뒤에 그 기억도 바꿀지 물어봐요.');
+    replies(savedMeeting([savedLine('l1', { text: '새 글' })]));
+    await save();
+    expect(posts()).toHaveLength(0);
+    replies(answer('l1'));
+    await press('승인 기준 · 새 글', '기억 바꾸기');
+    expect(posts()[0]).toMatchObject({
+      path: 'meetings/m1/lines/l1/memory',
+      body: { fact: '승인 기준: 새 글', replaces: 'mem-1' },
+    });
+  });
+
+  const replacing = (memory = confirmed()) =>
+    meeting({
+      draft: [
+        draftLine('d1', {
+          match: 'SAME',
+          changed: true,
+          text: '새 글',
+          saved: savedRef({ memory }),
+        }),
+      ],
+    });
+  const pick = () =>
+    screen.getByLabelText<HTMLInputElement>(/^새로 정리한 글로 바꾸기/);
+
+  it('이미 남긴 안건을 바꾸면 그 안건이 든 기록으로 보낸다', async () => {
+    await open(replacing());
+    fireEvent.click(pick());
+    replies(savedMeeting([]));
+    await save();
+    replies(answer('past-1'));
+    await press('승인 기준 · 새 글', '기억 바꾸기');
+    expect(posts()[0].path).toBe('meetings/m0/lines/past-1/memory');
+  });
+
+  it('기억의 상태만 바뀌었으면 바꾸기로 고른 것을 풀지 않는다', async () => {
+    await open(replacing(waiting()));
+    fireEvent.click(pick());
+    replies(conflict(), { ...replacing(), basis: 5 });
+    await save();
+    expect(pick().checked).toBe(true);
+    replies(savedMeeting([]));
+    await save();
+    // 다시 읽은 상태로 묻는다.
+    card('승인 기준 · 새 글').getByRole('button', { name: '기억 바꾸기' });
+  });
+
+  it('옮기지 않은 글이 남아 있으면 그 글을 두고, 닫을 때 기억을 묻는다', async () => {
+    await open(twoLines);
+    rewrite('하나', '내가 고친 하나');
+    replies(conflict(), both());
+    await save();
+    fireEvent.click(boxes()[0]);
+    rewrite('하나', '까닭', '이유');
+    replies({ ...both(), version: 3 });
+    await save('고친 대로 남기기');
+    expect(screen.queryByRole('region')).toBeNull();
+    button('이 글로 바꾸기: 내가 고친 하나');
+    expect(body()).toContain('기억은 이 글을 옮기거나 창을 닫을 때 물어봐요.');
+    confirm.mockReturnValue(true);
+    fireEvent.click(button('취소'));
+    expect(onClose).not.toHaveBeenCalled();
+    card('승인 기준 · 하나').getByRole('button', { name: '기억으로 남기기' });
   });
 });

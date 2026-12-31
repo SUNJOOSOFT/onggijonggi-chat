@@ -6,6 +6,7 @@
 import { bffUrl } from './config';
 import { friendlyMessageForCode, parseErrorEnvelope } from './errors';
 import { authFetch } from './http';
+import type { KnowledgeMark } from './knowledge';
 
 export type MeetingStatus =
   | 'DRAFTING'
@@ -35,10 +36,47 @@ export interface MeetingLineText {
   agents: string[] | null;
 }
 
+/**
+ * 승인을 기다림, 확정됨, 확정된 뒤 바뀜, 이 방에서 볼 수 없는 조직으로 옮겨짐, 요청을 거둠, 승인 기한이 지남, 반려됨, 확정된 뒤 끝남.
+ */
+export type MeetingMemoryState =
+  | 'WAITING'
+  | 'CONFIRMED'
+  | 'CHANGED'
+  | 'ELSEWHERE'
+  | 'WITHDRAWN'
+  | 'EXPIRED'
+  | 'REJECTED'
+  | 'CANCELLED';
+
+/** 줄에서 보낸 기억의 지금 상태. */
+export interface MeetingMemory {
+  /** 지금 쓰이는 기억. 대체됐으면 뒤를 이은 것이다. */
+  id: string;
+  state: MeetingMemoryState;
+  /** 지금 문장. ELSEWHERE면 null이다. */
+  text: string | null;
+  /** 지금 이 기억을 쓰는 전문가. 승인을 기다리면 부탁한 전문가다. */
+  agents: KnowledgeMark[];
+  /** 아직 시작하지 않았으면 시작일. */
+  startsOn: string | null;
+  /** 거두거나 취소할 때 보고 있던 상태로 보낸다. */
+  status: string;
+  /** 있던 기억을 함께 쓰는 것이거나 그 요청이다. */
+  share: boolean;
+  cancellable: boolean;
+  replaceable: boolean;
+  resendable: boolean;
+}
+
 /** 이미 남긴 줄. */
 export interface MeetingLineRef extends MeetingLineText {
   lineId: string;
+  /** 그 줄이 든 기록. */
+  meetingId: string;
   date: string;
+  /** 그 줄에서 보낸 기억의 지금. */
+  memory: MeetingMemory | null;
 }
 
 export interface MeetingDraftLine extends MeetingLineText {
@@ -81,6 +119,8 @@ export interface MeetingLine extends MeetingLineText {
   } | null;
   /** 사람이 닫음. */
   closed: { by: string | null; at: string } | null;
+  /** 이 줄에서 보낸 기억의 지금. 보낸 적이 없으면 null이다. */
+  memory: MeetingMemory | null;
 }
 
 export interface Meeting {
@@ -211,6 +251,64 @@ export async function deleteMeeting(
   await request(`${meetingsPath(threadId, id)}?version=${version}`, {
     method: 'DELETE',
   });
+}
+
+export interface MeetingMemorySend {
+  fact: string;
+  agents: KnowledgeMark[];
+  /** 비슷한 기억을 어떻게 할지 고른 것. 셋 가운데 하나만 넣는다. 바꿀 기억, 함께 쓸 기억, 따로 남기기. */
+  replaces: string | null;
+  share: string | null;
+  keepBoth: boolean;
+}
+
+/** 보내려는 문장과 비슷한, 이미 있는 기억. */
+export interface SimilarMemory {
+  id: string;
+  text: string;
+  savedOn: string;
+  startsOn: string | null;
+  agents: KnowledgeMark[];
+  /** 함께 쓰거나 바꾸면 이 기억을 쓸 전문가. */
+  together: KnowledgeMark[];
+  /** 아직 승인을 기다린다. */
+  waiting: boolean;
+}
+
+/** line이 null이면 저장하지 않았고, similar에서 고르게 한 뒤 다시 보낸다. */
+export interface MeetingMemorySent {
+  line: MeetingLine | null;
+  similar: SimilarMemory[];
+  /** false면 비슷한 기억이 있는지 확인하지 못했다. */
+  similarityChecked: boolean;
+}
+
+/** 정한 줄 하나를 기억으로 보낸다. requestId는 응답을 못 받아 다시 보낼 때도 그대로 쓴다. */
+export async function sendMeetingMemory(
+  threadId: string,
+  meetingId: string,
+  lineId: string,
+  requestId: string,
+  send: MeetingMemorySend,
+): Promise<MeetingMemorySent> {
+  try {
+    return await json(
+      `${meetingsPath(threadId, meetingId)}/lines/${encodeURIComponent(lineId)}/memory`,
+      body('POST', { requestId, ...send }),
+    );
+  } catch (cause) {
+    // 이 코드의 문구는 조직을 고르는 관리 화면의 것이다.
+    if (
+      cause instanceof MeetingError &&
+      cause.code === 'MEMORY_NODE_NOT_ATTACHABLE'
+    )
+      throw new MeetingError(
+        '이 방에서는 기억으로 남길 수 없어요.',
+        cause.status,
+        cause.code,
+      );
+    throw cause;
+  }
 }
 
 const meetingsPath = (threadId: string, id?: string) =>
