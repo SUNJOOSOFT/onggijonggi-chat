@@ -65,8 +65,15 @@ class MeetingHttpTest {
 		when(names.displayName("gone")).thenReturn(Mono.just(Optional.empty()));
 	}
 
+	private static final MeetingView.Memory WAITING = new MeetingView.Memory(UUID.fromString("00000000-0000-0000-0000-0000000000c4"), MeetingView.MemoryState.WAITING,
+			"용역비는 3,000만 원부터 재무실장이 승인한다", List.of("fin"), LocalDate.of(2027, 1, 1), "CANDIDATE", false, true, false, false);
+	private static final String WAITING_JSON = """
+			"memory":{"id":"00000000-0000-0000-0000-0000000000c4","state":"WAITING","text":"용역비는 3,000만 원부터 재무실장이 승인한다","agents":["fin"],"startsOn":"2027-01-01",
+			"status":"CANDIDATE","share":false,"cancellable":true,"replaceable":false,"resendable":false}""";
+
 	@Test void aDraftGoesOutFlat() {
-		MeetingView.Ref past = new MeetingView.Ref(line, LocalDate.of(2026, 12, 22), DECIDED);
+		UUID earlier = UUID.randomUUID();
+		MeetingView.Ref past = new MeetingView.Ref(line, earlier, LocalDate.of(2026, 12, 22), DECIDED, WAITING);
 		when(meetings.start(eq(thread), eq(answer), any())).thenReturn(view("DRAFTED", null,
 				List.of(new MeetingView.Draft("d1", DECIDED, "NEW", false, null, new MeetingView.Previous(past, Relation.CHANGED, true), null)), List.of()));
 		call(HttpMethod.POST, "", "{\"answerId\":\"" + answer + "\"}").expectStatus().isOk().expectBody().json("""
@@ -74,7 +81,8 @@ class MeetingHttpTest {
 				"range":{"firstAt":"2026-12-29T01:00:00Z","lastAt":"2026-12-29T01:00:00Z","messages":20,"unread":null},"grade":"NORMAL","memorySavable":true,
 				"savedBy":null,"savedAt":null,"updatedBy":null,"updatedAt":null,"deletedBy":null,"deletedAt":null,"deletable":false,"lines":[],
 				"draft":[{"key":"d1",%s,"match":"NEW","changed":false,"saved":null,"near":null,
-				"previous":{"lineId":"%s","date":"2026-12-22",%s,"relation":"CHANGED","overlap":true}}]}""".formatted(meeting, answer, DECIDED_JSON, line, DECIDED_JSON),
+				"previous":{"lineId":"%s","meetingId":"%s","date":"2026-12-22",%s,%s,"relation":"CHANGED","overlap":true}}]}""".formatted(meeting, answer,
+				DECIDED_JSON, line, earlier, DECIDED_JSON, WAITING_JSON),
 				JsonCompareMode.STRICT);
 	}
 
@@ -101,9 +109,31 @@ class MeetingHttpTest {
 
 	@Test void peopleGoOutByName() {
 		when(meetings.list(eq(thread), any())).thenReturn(List.of(view("SAVED", "saver", List.of(), List.of(new MeetingView.Line(line, DECIDED,
-				LocalDate.of(2026, 12, 29), false, false, null, null, new MeetingView.Closed("gone", AT))))));
+				LocalDate.of(2026, 12, 29), false, false, null, null, new MeetingView.Closed("gone", AT), null)))));
 		call(HttpMethod.GET, "", null).expectStatus().isOk().expectBody().jsonPath("$.meetings[0].savedBy").isEqualTo("황정민 대리")
 				.jsonPath("$.meetings[0].lines[0].closed.at").isEqualTo("2026-12-29T01:00:00Z").jsonPath("$.meetings[0].lines[0].closed.by").isEmpty();
+	}
+
+	/** 보낸 줄 하나만 돌려준다. 사람은 여기서도 이름으로 나간다. */
+	@Test void sendingALineReturnsItWithItsMemory() {
+		UUID similar = UUID.randomUUID();
+		UUID request = UUID.randomUUID();
+		MeetingView.Line sent = new MeetingView.Line(line, DECIDED, LocalDate.of(2026, 12, 29), false, true, null, null, new MeetingView.Closed("saver", AT), WAITING);
+		MeetingView.Line another = new MeetingView.Line(UUID.randomUUID(), DECIDED, LocalDate.of(2026, 12, 29), false, true, null, null, null, null);
+		when(meetings.send(eq(thread), eq(meeting), eq(line), any(), eq(new MeetingService.SendRequest(request, "용역비", List.of("fin", "law"), null, similar, false))))
+				.thenReturn(new MeetingService.Sent(view("SAVED", "saver", List.of(), List.of(another, sent)), line, List.of(), false));
+		when(meetings.send(eq(thread), eq(meeting), eq(line), any(), eq(new MeetingService.SendRequest(request, "용역비", List.of("fin", "law"), null, null, null))))
+				.thenReturn(new MeetingService.Sent(null, null, List.of(new MeetingView.Similar(similar, "용역비는 2,000만 원부터", LocalDate.of(2026, 7, 2), null,
+						List.of("fin"), List.of("fin", "law"), false)), true));
+
+		call(HttpMethod.POST, "/" + meeting + "/lines/" + line + "/memory", """
+				{"requestId":"%s","fact":"용역비","agents":["fin","law"],"replaces":null,"share":null}""".formatted(request)).expectStatus().isOk().expectBody().json("""
+				{"line":null,"similarityChecked":true,"similar":[{"id":"%s","text":"용역비는 2,000만 원부터","savedOn":"2026-07-02","startsOn":null,"agents":["fin"],
+				"together":["fin","law"],"waiting":false}]}""".formatted(similar), JsonCompareMode.STRICT);
+		call(HttpMethod.POST, "/" + meeting + "/lines/" + line + "/memory", """
+				{"requestId":"%s","fact":"용역비","agents":["fin","law"],"share":"%s","keepBoth":false}""".formatted(request, similar)).expectStatus().isOk().expectBody().json("""
+				{"similarityChecked":false,"similar":[],"line":{"id":"%s",%s,"date":"2026-12-29","written":false,"current":true,"previous":null,"later":null,
+				"closed":{"by":"황정민 대리","at":"2026-12-29T01:00:00Z"},%s}}""".formatted(line, DECIDED_JSON, WAITING_JSON), JsonCompareMode.STRICT);
 	}
 
 	@Test void savingAndDeletingReachTheService() {
@@ -120,6 +150,7 @@ class MeetingHttpTest {
 	@Test void refusalsKeepTheirCodeAndIncompleteOrAnonymousRequestsStopHere() {
 		call(HttpMethod.POST, "", "{}").expectStatus().isBadRequest();
 		call(HttpMethod.DELETE, "/" + meeting, null).expectStatus().isBadRequest();
+		call(HttpMethod.POST, "/" + meeting + "/lines/" + line + "/memory", "{\"fact\":\"글\",\"agents\":[\"fin\"]}").expectStatus().isBadRequest();
 		client.get().uri("/api/threads/" + thread + "/meetings").exchange().expectStatus().isUnauthorized();
 		verifyNoInteractions(meetings);
 

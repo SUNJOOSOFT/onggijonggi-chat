@@ -1576,10 +1576,10 @@ class KnowledgeMemoryPostgresTest {
 		UUID outside = message(other, 1, "HUMAN", "다른 방의 글", "COMPLETE");
 		UUID mismatched = save(member, OLD, outside, UUID.randomUUID(), null, null);
 		UUID inside = save(member, NEW, message(room, 1, "HUMAN", "글", "COMPLETE"), UUID.randomUUID(), null, null);
-		assertThat(reads.source(tenantKey, mismatched, admin)).isEqualTo(new KnowledgeMemoriesView.Source(true, List.of()));
+		assertThat(reads.source(tenantKey, mismatched, admin)).isEqualTo(new KnowledgeMemoriesView.Source(true, List.of(), null));
 
 		jdbc.update("delete from thr where id = ?", room);
-		assertThat(reads.source(tenantKey, inside, admin)).isEqualTo(new KnowledgeMemoriesView.Source(true, List.of()));
+		assertThat(reads.source(tenantKey, inside, admin)).isEqualTo(new KnowledgeMemoriesView.Source(true, List.of(), null));
 	}
 
 	@Test void aMemoryOfAnotherCompanyIsNotFoundAnywhere() {
@@ -1906,8 +1906,8 @@ class KnowledgeMemoryPostgresTest {
 	}
 
 	private UUID save(CurrentActor actor, String fact, UUID origin, UUID answer, LocalDate from, String replaces) {
-		return service.save(new ThreadMemoryService.Save(room, actor, UUID.randomUUID(), origin, answer, Agent.FIN, false, fact, from, replaces, true,
-				id -> true, () -> false, SeenGrade.NONE)).saved().id();
+		return service.save(new ThreadMemoryService.Save(room, actor, UUID.randomUUID(), origin, answer, Agent.FIN, List.of("fin"), fact, from, replaces, true,
+				id -> true, () -> false, SeenGrade.NONE, null)).saved().id();
 	}
 
 	/** old를 called도 함께 쓰게 해 달라고 답변 아래에서 고른 요청. */
@@ -1926,8 +1926,8 @@ class KnowledgeMemoryPostgresTest {
 	}
 
 	private UUID saveSeeing(SeenGrade seen, String fact, UUID replaces) {
-		return service.save(new ThreadMemoryService.Save(room, manager, UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), Agent.FIN, false, fact, null,
-				replaces == null ? null : replaces.toString(), true, id -> true, () -> false, seen)).saved().id();
+		return service.save(new ThreadMemoryService.Save(room, manager, UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), Agent.FIN, List.of("fin"), fact, null,
+				replaces == null ? null : replaces.toString(), true, id -> true, () -> false, seen, null)).saved().id();
 	}
 
 	private UUID threadDocument(UUID thread, String name, Grade grade) {

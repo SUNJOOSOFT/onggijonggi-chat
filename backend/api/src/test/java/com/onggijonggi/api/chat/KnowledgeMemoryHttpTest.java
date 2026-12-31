@@ -129,9 +129,9 @@ class KnowledgeMemoryHttpTest {
 	void theSourceCarriesNothingAboutTheRoom() {
 		when(reads.source(eq("acme"), eq(memory), any())).thenReturn(new KnowledgeMemoriesView.Source(false, List.of(
 				new KnowledgeMemoriesView.Message(saver, null, null, "기억해 줘", now, true),
-				new KnowledgeMemoriesView.Message(null, null, "fin", "기억했습니다", now, false))));
+				new KnowledgeMemoriesView.Message(null, null, "fin", "기억했습니다", now, false)), KnowledgeMemoriesView.Meeting.DISCUSSED));
 		get("/" + memory + "/source").expectBody().json("""
-				{"deleted":false,"messages":[
+				{"deleted":false,"meeting":"DISCUSSED","messages":[
 				{"userId":"%s","userName":"황정민 대리","agent":null,"content":"기억해 줘","createdAt":"2026-12-28T01:00:00Z","origin":true},
 				{"userId":null,"userName":null,"agent":"fin","content":"기억했습니다","createdAt":"2026-12-28T01:00:00Z","origin":false}]}"""
 				.formatted(saver), JsonCompareMode.STRICT);

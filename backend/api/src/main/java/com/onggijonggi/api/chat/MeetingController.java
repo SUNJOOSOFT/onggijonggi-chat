@@ -26,7 +26,7 @@ import reactor.core.scheduler.Schedulers;
 
 /**
  * Class Name : MeetingController.java
- * Description : 회의 기록의 API(#619). 회의록 답변에서 초안을 만들고, 사람이 확인해 남기고, 고치고, 지운다.
+ * Description : 회의 기록의 API(#619). 회의록 답변에서 초안을 만들고, 사람이 확인해 남기고, 고치고, 지우고, 정한 줄을 기억으로 보낸다.
  */
 @RestController
 @RequestMapping("/api/threads/{threadId}/meetings")
@@ -48,6 +48,10 @@ public class MeetingController {
 	}
 
 	public record Meetings(List<MeetingView> meetings) {
+	}
+
+	/** @param line 보낸 줄. null이면 저장하지 않았고, similar에서 어떻게 할지 골라 다시 보낸다 */
+	public record SentLine(MeetingView.Line line, List<MeetingView.Similar> similar, boolean similarityChecked) {
 	}
 
 	/** 이미 있으면 있는 것을 돌려준다. */
@@ -78,6 +82,17 @@ public class MeetingController {
 		return one(actor -> meetings.save(threadId, id, actor, request));
 	}
 
+	/** 정한 줄 하나를 기억으로 보낸다. 같은 요청을 다시 보내면 앞 결과를 돌려준다. */
+	@PostMapping("/{id}/lines/{lineId}/memory")
+	public Mono<SentLine> send(@PathVariable UUID threadId, @PathVariable UUID id, @PathVariable UUID lineId,
+			@Valid @RequestBody MeetingService.SendRequest request) {
+		return actors.currentActor().flatMap(actor -> Mono.fromCallable(() -> meetings.send(threadId, id, lineId, actor, request))
+				.subscribeOn(Schedulers.boundedElastic()))
+				.flatMap(sent -> named(sent.meeting() == null ? List.of() : List.of(sent.meeting())).map(views -> new SentLine(views.stream()
+						.flatMap(view -> view.lines().stream()).filter(line -> line.id().equals(sent.line())).findFirst().orElse(null), sent.similar(),
+						sent.similarityChecked())));
+	}
+
 	@DeleteMapping("/{id}")
 	@ResponseStatus(HttpStatus.NO_CONTENT)
 	public Mono<Void> delete(@PathVariable UUID threadId, @PathVariable UUID id, @RequestParam int version) {
@@ -100,9 +115,13 @@ public class MeetingController {
 
 	private Mono<List<MeetingView>> named(Function<CurrentActor, List<MeetingView>> call) {
 		return actors.currentActor().flatMap(actor -> Mono.fromCallable(() -> call.apply(actor)).subscribeOn(Schedulers.boundedElastic()))
-				.flatMap(views -> Flux.fromStream(views.stream().flatMap(MeetingView::people).distinct())
-						.flatMap(subject -> names.displayName(subject).map(name -> Map.entry(subject, name)), 8)
-						.collect(HashMap<String, String>::new, (found, name) -> name.getValue().ifPresent(value -> found.put(name.getKey(), value)))
-						.map(found -> views.stream().map(view -> view.named(found)).toList()));
+				.flatMap(this::named);
+	}
+
+	private Mono<List<MeetingView>> named(List<MeetingView> views) {
+		return Flux.fromStream(views.stream().flatMap(MeetingView::people).distinct())
+				.flatMap(subject -> names.displayName(subject).map(name -> Map.entry(subject, name)), 8)
+				.collect(HashMap<String, String>::new, (found, name) -> name.getValue().ifPresent(value -> found.put(name.getKey(), value)))
+				.map(found -> views.stream().map(view -> view.named(found)).toList());
 	}
 }

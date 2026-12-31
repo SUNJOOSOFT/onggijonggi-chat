@@ -264,7 +264,7 @@ class ThreadMemoryPostgresTest {
 		UUID saved = service.save(first).saved().id();
 
 		var again = service.save(new ThreadMemoryService.Save(first.thread(), first.actor(), first.key(), first.originMsg(), first.answerMsg(), first.called(),
-				false, LIMIT_500, null, null, false, id -> true, () -> false, SeenGrade.knowledge(Map.of(UUID.randomUUID(), Grade.SECRET))));
+				List.of("fin"), LIMIT_500, null, null, false, id -> true, () -> false, SeenGrade.knowledge(Map.of(UUID.randomUUID(), Grade.SECRET)), null));
 
 		assertThat(again.saved()).extracting(MemoryView::id, MemoryView::status, MemoryView::secret).containsExactly(saved, "CONFIRMED", false);
 		assertThat(row(saved)).containsEntry("grd", "NORMAL");
@@ -310,8 +310,8 @@ class ThreadMemoryPostgresTest {
 		UUID old = indexed(save(manager, Agent.FIN, LIMIT_300).saved().id());
 		List<UUID> asked = new ArrayList<>();
 		for (String target : List.of(old.toString(), LIMIT_300)) {
-			var command = new ThreadMemoryService.Save(room, manager, UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), Agent.FIN, false,
-					LIMIT_500, null, target, false, asked::contains, () -> false, SeenGrade.NONE);
+			var command = new ThreadMemoryService.Save(room, manager, UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), Agent.FIN, List.of("fin"),
+					LIMIT_500, null, target, false, asked::contains, () -> false, SeenGrade.NONE, null);
 			var outcome = service.save(command);
 			assertThat(outcome.saved()).isNull();
 			assertThat(outcome.similar()).extracting(ThreadMemoryService.Similar::id).containsExactly(old);
@@ -319,8 +319,8 @@ class ThreadMemoryPostgresTest {
 			assertThat(jdbc.queryForObject("select status from knw_mem where id = ?", String.class, old)).isEqualTo("CONFIRMED");
 		}
 		asked.add(old);
-		assertThat(service.save(new ThreadMemoryService.Save(room, manager, UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), Agent.FIN, false,
-				LIMIT_500, null, LIMIT_300, false, asked::contains, () -> false, SeenGrade.NONE)).saved()).isNotNull();
+		assertThat(service.save(new ThreadMemoryService.Save(room, manager, UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), Agent.FIN, List.of("fin"),
+				LIMIT_500, null, LIMIT_300, false, asked::contains, () -> false, SeenGrade.NONE, null)).saved()).isNotNull();
 		assertThat(jdbc.queryForObject("select status from knw_mem where id = ?", String.class, old)).isEqualTo("REPLACED");
 	}
 
@@ -373,8 +373,8 @@ class ThreadMemoryPostgresTest {
 		UUID shared = savedAt(finance, null, "품의 기준은 400만 원이다");
 		when(searcher.similar(any(), any(), eq(LIMIT_500))).thenReturn(List.of(law, shared));
 
-		var outcome = service.save(new ThreadMemoryService.Save(room, manager, UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), Agent.FIN, false,
-				LIMIT_500, null, "아까 그 기억", false, law::equals, () -> false, SeenGrade.NONE));
+		var outcome = service.save(new ThreadMemoryService.Save(room, manager, UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), Agent.FIN, List.of("fin"),
+				LIMIT_500, null, "아까 그 기억", false, law::equals, () -> false, SeenGrade.NONE, null));
 
 		assertThat(outcome.saved()).isNull();
 		assertThat(outcome.similar()).extracting(ThreadMemoryService.Similar::id, ThreadMemoryService.Similar::hidden).containsExactly(tuple(shared, false));
@@ -1383,7 +1383,7 @@ class ThreadMemoryPostgresTest {
 		assertThat(results).extracting(result -> ((ThreadMemoryService.Outcome) result).saved().id()).containsOnly(
 				jdbc.queryForObject("select id from knw_mem where tnn_id = ?", UUID.class, tenant));
 		assertThatThrownBy(() -> service.save(new ThreadMemoryService.Save(command.thread(), command.actor(), command.key(), command.originMsg(),
-				command.answerMsg(), command.called(), false, LIMIT_300, null, null, false, id -> true, () -> false, SeenGrade.NONE))).isInstanceOf(KnowledgeRequestConflictException.class);
+				command.answerMsg(), command.called(), List.of("fin"), LIMIT_300, null, null, false, id -> true, () -> false, SeenGrade.NONE, null))).isInstanceOf(KnowledgeRequestConflictException.class);
 	}
 
 	/** 서로 다른 답변이 같은 문장을 동시에 저장해도 둘째는 비슷한 기억으로 걸린다. */
@@ -1512,8 +1512,8 @@ class ThreadMemoryPostgresTest {
 	}
 
 	private ThreadMemoryService.Outcome save(CurrentActor actor, String fact, String replaces, SeenGrade seen) {
-		return service.save(new ThreadMemoryService.Save(room, actor, UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), Agent.FIN, false, fact, null,
-				replaces, false, id -> true, () -> false, seen));
+		return service.save(new ThreadMemoryService.Save(room, actor, UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), Agent.FIN, List.of("fin"), fact, null,
+				replaces, false, id -> true, () -> false, seen, null));
 	}
 
 	private static Map<UUID, Grade> unknown(UUID id) {
@@ -1536,12 +1536,12 @@ class ThreadMemoryPostgresTest {
 
 	private ThreadMemoryService.Save command(CurrentActor actor, Agent agent, String fact, boolean common, LocalDate validFrom, String replaces,
 			boolean keepBoth, BooleanSupplier ended) {
-		return new ThreadMemoryService.Save(room, actor, UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), agent, common, fact, validFrom,
-				replaces, keepBoth, id -> true, ended, SeenGrade.NONE);
+		return new ThreadMemoryService.Save(room, actor, UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), agent, List.of(common || agent == null ? "common" : agent.key()), fact, validFrom,
+				replaces, keepBoth, id -> true, ended, SeenGrade.NONE, null);
 	}
 
 	private ThreadMemoryService.Save command(CurrentActor actor, UUID answer, String fact) {
-		return new ThreadMemoryService.Save(room, actor, UUID.randomUUID(), UUID.randomUUID(), answer, Agent.FIN, false, fact, null, null, false, id -> true, () -> false, SeenGrade.NONE);
+		return new ThreadMemoryService.Save(room, actor, UUID.randomUUID(), UUID.randomUUID(), answer, Agent.FIN, List.of("fin"), fact, null, null, false, id -> true, () -> false, SeenGrade.NONE, null);
 	}
 
 	private UUID message(int seq, String kind, UUID author) {

@@ -141,11 +141,13 @@ public class SaveMemoryTool {
 			return NOT_SAVED + "비슷한 기억을 어떻게 할지 사용자가 아직 답하지 않았습니다. 먼저 사용자에게 묻고 다음 메시지를 기다립니다.";
 		Integer ordinal = ordinals.computeIfAbsent(fact, added -> ordinals.size() + 1);
 		UUID key = UUID.nameUUIDFromBytes(("memory:" + answerMsg + ":" + ordinal).getBytes(StandardCharsets.UTF_8));
-		ThreadMemoryService.Outcome outcome = memories.save(new ThreadMemoryService.Save(thread, actor, key, originMsg, answerMsg, called, common,
-				fact, validFrom, replaces, keepBoth && !askedEarlier.isEmpty(), askedEarlier::containsKey, ended, inherited));
+		// 전문가를 고르지 않은 호출(@AI)은 늘 공통으로 저장한다.
+		List<String> marks = List.of(common || called == null ? ThreadMemoryService.COMMON : called.key());
+		ThreadMemoryService.Outcome outcome = memories.save(new ThreadMemoryService.Save(thread, actor, key, originMsg, answerMsg, called, marks,
+				fact, validFrom, replaces, keepBoth && !askedEarlier.isEmpty(), askedEarlier::containsKey, ended, inherited, null));
 		if (outcome.saved() == null) {
 			List<ThreadMemoryService.Similar> hidden = outcome.similar().stream().filter(ThreadMemoryService.Similar::hidden).toList();
-			if (!hidden.isEmpty()) return offer(new MemoryChoice(ordinal, fact, List.of(common || called == null ? ThreadMemoryService.COMMON : called.key()), validFrom,
+			if (!hidden.isEmpty()) return offer(new MemoryChoice(ordinal, fact, marks, validFrom,
 					outcome.similar().stream().map(ThreadMemoryService.Similar::id).toList()), outcome.similar(), hidden);
 			onSimilar.accept(outcome.similar());
 			List<ThreadMemoryService.Similar> replaceable = outcome.similar().stream().filter(memory -> !memory.waiting()).toList();

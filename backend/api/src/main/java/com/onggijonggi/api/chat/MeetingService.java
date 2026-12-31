@@ -10,6 +10,8 @@ import com.onggijonggi.api.chat.MeetingLines.SavedLine;
 import com.onggijonggi.api.chat.MeetingLines.Standing;
 import com.onggijonggi.api.chat.MeetingLines.Text;
 import com.onggijonggi.api.chat.ThreadConversationReader.Range;
+import com.onggijonggi.api.chat.ThreadMemoryService.Choice;
+import com.onggijonggi.api.chat.ThreadMemoryService.Save;
 import com.onggijonggi.common.chat.domain.AthKind;
 import com.onggijonggi.common.chat.domain.Msg;
 import com.onggijonggi.common.chat.domain.MsgStatus;
@@ -20,6 +22,7 @@ import com.onggijonggi.common.chat.persistence.MsgRepository;
 import com.onggijonggi.common.chat.persistence.MsgRepository.ConversationExtent;
 import com.onggijonggi.common.document.DocumentGrade;
 import com.onggijonggi.common.document.Grade;
+import jakarta.validation.constraints.NotNull;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.DateTimeException;
@@ -41,6 +44,7 @@ import java.util.TreeSet;
 import java.util.UUID;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -56,10 +60,10 @@ import tools.jackson.databind.ObjectMapper;
 
 /**
  * Class Name : MeetingService.java
- * Description : 협업방의 회의 기록(thr_mtn, thr_mtn_item, #619). 회의록 답변 하나에 기록 하나를 두고, 초안을 사람이 확인해 남기고, 고치고, 지운다.
+ * Description : 협업방의 회의 기록(thr_mtn, thr_mtn_item, #619). 회의록 답변 하나에 기록 하나를 두고, 초안을 사람이 확인해 남기고, 고치고, 지우고, 정한 줄을 기억으로 보낸다.
  *               방의 지금 참여자만 쓰고, 지우는 것은 남긴 사람과 그 조직의 관리 권한이 있는 사람만 한다.
  *               고객사 → 방 → 회의 기록(id 순) → 회의의 줄(id 순) 순서로 잠근다. 방의 기록을 모두 잠가 남기는 요청을 줄 세우고, 다른 기록이 그사이
- *               바뀌었는지는 잠근 뒤에 다시 읽어 본다. 초안을 만드는 것은 MeetingDrafter다.
+ *               바뀌었는지는 잠근 뒤에 다시 읽어 본다. 초안을 만드는 것은 MeetingDrafter이고, 보낸 기억을 저장하고 줄에 적는 것은 ThreadMemoryService다.
  */
 @Service
 public class MeetingService {
@@ -76,7 +80,9 @@ public class MeetingService {
 	/** 초안이 만들 수 있는 가장 많은 줄. 이보다 적으면 초안을 그대로 남기지 못한다. */
 	private static final int MAX_LINES = MeetingDrafter.MAX_PARTS * MeetingDraftPrompt.MAX_LINES;
 
-	private static final String CLEARED = "tpc = null, content = null, rsn = null, opt_json = null, own = null, deleted_at = now()";
+	/** 줄의 글을 비운다. 보낸 기억을 완전 삭제할 때(ThreadMemoryService.purge)도 이렇게 한다. */
+	static final String CLEARED = "tpc = null, content = null, rsn = null, opt_json = null, own = null, deleted_at = now()";
+	private static final List<String> EXPERTS = Arrays.stream(Agent.values()).map(Agent::key).toList();
 	private static final String SELECT = "select t.*, a.pyl_json, s.keycloak_subj as saver, u.keycloak_subj as updater, d.keycloak_subj as deleter"
 			+ " from thr_mtn t join msg a on a.id = t.ans_msg_id left join app_user s on s.id = t.user_id"
 			+ " left join app_user u on u.id = t.updated_by left join app_user d on d.id = t.deleted_by where t.thr_id = ?";
@@ -125,6 +131,19 @@ public class MeetingService {
 		static final Draft EMPTY = new Draft(0, 0, 0, false, List.of());
 	}
 
+	/**
+	 * 줄을 기억으로 보내는 요청. 비슷한 기억이 있어 고른 뒤에는 replaces, share, keepBoth 가운데 하나만 있다.
+	 *
+	 * @param requestId 재전송 식별자
+	 * @param agents 이 문장을 쓸 전문가. 모든 전문가면 common 하나다
+	 * @param replaces 바꿀 기억
+	 * @param share 함께 쓸 기억
+	 */
+	public record SendRequest(@NotNull UUID requestId, String fact, List<String> agents, UUID replaces, UUID share, Boolean keepBoth) { }
+
+	/** @param meeting 보낸 줄(line)이 든 기록. 비슷한 기억이 있어 저장하지 않았으면 null이다 */
+	record Sent(MeetingView meeting, UUID line, List<MeetingView.Similar> similar, boolean similarityChecked) { }
+
 	record Meeting(UUID id, UUID answer, String status, SeqSpans spans, int messages, Instant firstAt, Instant lastAt, SeenGrade grade, int version,
 			Draft draft, String unread, UUID saverId, String saver, Instant savedAt, String updater, Instant updatedAt, String deleter,
 			Instant deletedAt) {
@@ -158,7 +177,8 @@ public class MeetingService {
 	}
 
 	/** 화면에 돌려줄 것을 한 트랜잭션에서 읽은 것. 등급은 트랜잭션 밖에서 푼다. */
-	private record Loaded(List<Meeting> meetings, Visible visible, boolean savable, boolean active, boolean manager, UUID viewer) { }
+	private record Loaded(List<Meeting> meetings, Visible visible, Map<UUID, MeetingView.Memory> memories, boolean savable, boolean active, boolean manager,
+			UUID viewer) { }
 
 	// ------------------------------------------------------------------ 초안 시작
 
@@ -266,7 +286,9 @@ public class MeetingService {
 	}
 
 	private Loaded load(Thr room, CurrentActor actor, List<Meeting> meetings, Visible visible) {
-		return new Loaded(meetings, visible, memories.savable(room.getWorkspaceNodeId()), room.getStatus() == ThrStatus.ACTIVE,
+		boolean savable = memories.savable(room.getWorkspaceNodeId());
+		boolean active = room.getStatus() == ThrStatus.ACTIVE;
+		return new Loaded(meetings, visible, memories.sentFrom(visible.standing().keySet(), actor, savable && active), savable, active,
 				memories.manages(actor, room.getWorkspaceNodeId()), actor.userId());
 	}
 
@@ -279,34 +301,37 @@ public class MeetingService {
 		SeenGrade seen = grades.resolve(meeting.grade());
 		String grade = !seen.waiting() || seen.known() == Grade.SECRET ? seen.effective().name() : DocumentGrade.PENDING;
 		List<MeetingView.Draft> draft = !meeting.is(DRAFTED) ? List.of()
-				: MeetingLines.compare(meeting.draft().lines(), visible.lines(), visible.covered(), meeting.lastAt()).stream().map(this::draftLine).toList();
+				: MeetingLines.compare(meeting.draft().lines(), visible.lines(), visible.covered(), meeting.lastAt()).stream()
+						.map(line -> draftLine(line, loaded.memories())).toList();
 		return new MeetingView(meeting.id(), meeting.answer(), meeting.status(), meeting.version(), visible.basis(),
 				meeting.is(DRAFTING) ? new MeetingView.Progress(meeting.draft().done(), meeting.draft().total()) : null,
 				meeting.is(DRAFTED) ? meeting.draft().skipped() : 0,
 				new MeetingView.Range(meeting.firstAt(), meeting.lastAt(), meeting.messages(), meeting.unread()), grade, loaded.savable(),
 				meeting.saver(), meeting.savedAt(), meeting.updater(), meeting.updatedAt(), meeting.deleter(), meeting.deletedAt(),
 				loaded.active() && meeting.is(SAVED) && (loaded.manager() || loaded.viewer().equals(meeting.saverId())), draft,
-				meeting.is(SAVED) ? visible.of(meeting.id()).stream().map(line -> savedLine(line, visible.standing().get(line.id()))).toList() : List.of());
+				meeting.is(SAVED) ? visible.of(meeting.id()).stream().map(line -> savedLine(line, visible.standing().get(line.id()),
+						loaded.memories().get(line.id()))).toList() : List.of());
 	}
 
-	private MeetingView.Draft draftLine(Compared line) {
+	private MeetingView.Draft draftLine(Compared line, Map<UUID, MeetingView.Memory> memories) {
 		Link previous = line.previous();
-		return new MeetingView.Draft(line.draft().key(), line.draft().line(), line.saved() == null ? "NEW" : "SAME", line.changed(), ref(line.saved()),
-				previous == null ? null : new MeetingView.Previous(ref(previous.line()), previous.relation(), previous.overlap()), ref(line.near()));
+		return new MeetingView.Draft(line.draft().key(), line.draft().line(), line.saved() == null ? "NEW" : "SAME", line.changed(),
+				ref(line.saved(), memories), previous == null ? null : new MeetingView.Previous(ref(previous.line(), memories), previous.relation(),
+						previous.overlap()), ref(line.near(), memories));
 	}
 
-	private MeetingView.Ref ref(SavedLine line) {
-		return line == null ? null : new MeetingView.Ref(line.id(), day(line.at()), line.line());
+	private MeetingView.Ref ref(SavedLine line, Map<UUID, MeetingView.Memory> memories) {
+		return line == null ? null : new MeetingView.Ref(line.id(), line.meeting(), day(line.at()), line.line(), memories.get(line.id()));
 	}
 
-	private MeetingView.Line savedLine(SavedLine line, Standing standing) {
+	private MeetingView.Line savedLine(SavedLine line, Standing standing, MeetingView.Memory memory) {
 		Link previous = standing.previous();
 		Link later = standing.later();
 		return new MeetingView.Line(line.id(), line.line(), day(line.at()), line.messages().isEmpty(), standing.current(),
 				previous == null ? null : new MeetingView.Before(previous.line().id(), day(previous.line().at()), previous.line().line().topic(),
 						previous.line().kind(), previous.relation(), previous.overlap()),
 				later == null ? null : new MeetingView.After(later.line().id(), day(later.line().at()), later.relation(), later.overlap()),
-				line.closedAt() == null ? null : new MeetingView.Closed(line.closer(), line.closedAt()));
+				line.closedAt() == null ? null : new MeetingView.Closed(line.closer(), line.closedAt()), memory);
 	}
 
 	// ------------------------------------------------------------------ 남기고 고치기
@@ -442,6 +467,45 @@ public class MeetingService {
 		});
 	}
 
+	// ------------------------------------------------------------------ 기억으로 보내기
+
+	/**
+	 * 정한 줄 하나를 사람이 다듬은 문장으로 기억에 남긴다. 말로 저장할 때와 같은 규칙으로 확정하거나 승인을 기다린다. 전문가는 대신 정하지 않는다. 줄이 그사이
+	 * 바뀌었는지는 저장하는 트랜잭션에서 다시 본다(ThreadMemoryService).
+	 */
+	Sent send(UUID threadId, UUID id, UUID lineId, CurrentActor actor, SendRequest request) {
+		boolean keep = Boolean.TRUE.equals(request.keepBoth());
+		if (Stream.of(request.replaces() != null, request.share() != null, keep).filter(chosen -> chosen).count() > 1 || request.agents() == null
+				|| request.agents().isEmpty() || !request.agents().equals(List.of(ThreadMemoryService.COMMON)) && !EXPERTS.containsAll(request.agents()))
+			throw ThreadDocumentException.meetingLineInvalid();
+		Choice choice = keep ? Choice.KEEP : request.replaces() != null ? Choice.REPLACE : request.share() != null ? Choice.SHARE : null;
+		UUID target = request.share() == null ? request.replaces() : request.share();
+		List<String> marks = ThreadMemoryService.marks(new HashSet<>(request.agents()));
+		Save command = transactions.execute(tx -> {
+			Thr room = openRoom(threadId, actor);
+			Meeting meeting = find(threadId, id);
+			SavedLine line = visible(threadId).lines().stream().filter(each -> each.id().equals(lineId) && each.meeting().equals(id)).findFirst()
+					.orElseThrow(MeetingService::notFound);
+			if (line.deleted()) throw ThreadDocumentException.meetingConflict();
+			if (line.kind() != Kind.DECIDED) throw ThreadDocumentException.meetingLineInvalid();
+			if (!memories.savable(room.getWorkspaceNodeId())) throw ThreadDocumentException.memoryNodeNotAttachable();
+			return new Save(threadId, actor, request.requestId(), origin(threadId, meeting, line), meeting.answer(), null, marks, request.fact(),
+					line.line().since(), target == null ? null : target.toString(), keep, asked -> true, () -> false, meeting.grade(), lineId);
+		});
+		ThreadMemoryService.Outcome outcome = memories.send(command, choice);
+		if (!outcome.similar().isEmpty()) return new Sent(null, null, outcome.similar().stream().map(memory -> new MeetingView.Similar(memory.id(), memory.fact(),
+				memory.savedOn(), memory.startsOn(), memory.agents(), ThreadMemoryService.together(memory.agents(), marks), memory.waiting())).toList(),
+				outcome.similarityChecked());
+		return new Sent(get(threadId, id, actor), lineId, List.of(), outcome.similarityChecked());
+	}
+
+	/** 승인하는 사람에게 앞뒤를 보일 메시지. 정한 자리일 가능성이 큰 마지막 근거이고, 직접 쓴 줄이면 회의록을 부탁한 메시지다. */
+	private UUID origin(UUID threadId, Meeting meeting, SavedLine line) {
+		UUID asked = messages.findById(meeting.answer()).map(Msg::getRplMsgId).orElse(null);
+		return jdbc.queryForList("select id from msg where thr_id = ? and seq = ?", UUID.class, threadId,
+				line.messages().stream().max(Long::compare).orElse(null)).stream().findFirst().orElse(asked == null ? meeting.answer() : asked);
+	}
+
 	// ------------------------------------------------------------------ 보낸 글 검사
 
 	/** 화면이 보낸 줄을 다듬은 것. */
@@ -458,9 +522,8 @@ public class MeetingService {
 		Kind kind = Arrays.stream(Kind.values()).filter(each -> each.name().equals(line.kind())).findFirst()
 				.orElseThrow(ThreadDocumentException::meetingLineInvalid);
 		List<Rejected> rejected = line.rejected() == null ? List.of() : line.rejected();
-		List<String> experts = Arrays.stream(Agent.values()).map(Agent::key).toList();
 		// 고르지 않은 채로 남기면 "맡을 전문가 없음"과 가를 수 없다.
-		if (rejected.size() > MAX_REJECTED || rejected.stream().anyMatch(Objects::isNull) || line.agents() == null || !experts.containsAll(line.agents()))
+		if (rejected.size() > MAX_REJECTED || rejected.stream().anyMatch(Objects::isNull) || line.agents() == null || !EXPERTS.containsAll(line.agents()))
 			throw ThreadDocumentException.meetingLineInvalid();
 		LocalDate since = date(line.since());
 		LocalDate due = date(line.due());
@@ -468,7 +531,7 @@ public class MeetingService {
 		return new Text(text(line.topic(), MAX_NAME, true), kind, text(line.text(), MAX_TEXT, true), text(line.reason(), MAX_TEXT, false),
 				rejected.stream().map(each -> new Rejected(text(each.text(), MAX_TEXT, true), text(each.reason(), MAX_TEXT, false))).toList(),
 				kind == Kind.DECIDED ? since : null, kind == Kind.TODO ? owner : null, kind == Kind.TODO ? due : null,
-				experts.stream().filter(line.agents()::contains).toList());
+				EXPERTS.stream().filter(line.agents()::contains).toList());
 	}
 
 	private static String text(String written, int max, boolean required) {
